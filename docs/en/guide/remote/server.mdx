@@ -81,7 +81,9 @@ OpenIDEA can keep a log, on your computer, of what remote windows do on the host
 Remote Development › Keep an audit log of remote actions** (the `remoteAuditLog` setting, off by default). The setting
 belongs to the desktop app: a remote host cannot change it. A change applies to remote sessions started after it; a
 session that is already open keeps recording, or not recording, until it ends. Turning the log off deletes nothing.
-If the log is on and a session's file cannot be created, the remote window does not connect. **Help › Show Remote
+If the log is on and a session's file cannot be created, the remote window does not connect. If writing fails later in a
+session, the session carries on unrecorded and the IDE log gets a warning; after a restart Verify reports that session as
+not sealed. **Help › Show Remote
 Activity Log** opens the **Remote Activity** tool window, where you can browse the records and check them.
 
 ### What is recorded
@@ -95,8 +97,10 @@ record.
 Recorded: the command name, the file paths and short ids it names (document, repository, branch, terminal, run ids),
 the result (`ok`, or the kind of error such as `notFound`) and how long it took. Never recorded: file contents, text
 you type, terminal input and output, command lines, environment variables, URLs, passwords, tokens, secret values, and
-error messages (they can quote file content). Values that look like secrets or URLs are dropped, not masked. A few
-commands that carry credentials are recorded by name only. Programs the host starts by itself (terminals, runs,
+error messages (they can quote file content). Secrets are left out by argument name: a fixed list of names is never
+recorded. By value only these are dropped: URLs, remote locations (`user@host:`), control characters, and strings with
+whitespace under identifier fields. There is no value-based secret detection, so a secret passed under an unlisted name
+can be recorded. A few commands that carry credentials are recorded by name only. Programs the host starts by itself (terminals, runs,
 agents) are not recorded unless a command sent from the window starts them.
 
 ### Where the files are
@@ -126,28 +130,54 @@ data, not a cache: **Invalidate Caches** does not touch it. There is one file pe
 Every record carries the SHA-256 of the previous line, so changing a record breaks the next one, removing a record
 breaks the chain and the `seq` numbers, and cutting the end removes the final `seal` record or makes its count
 disagree. A new session's `start` also names the previous session and its seal, so removing the newest file is noticed
-by the next session. **Verify** in the tool window checks one session or all of them and shows the first problem with
+by the next session, but only while OpenIDEA keeps running: the newest file deleted while OpenIDEA is closed leaves no
+trace, and its number is reused. **Verify** in the tool window checks one session or all of them and shows the first problem with
 its line number.
 
 The chain is not keyed. Anyone who can write to the folder and who rewrites a file from an edited record to its end,
 recomputing every hash, produces a file that passes Verify. Verify detects edits, removed records, a cut end and
 missing sessions in between; it does not prove that nobody could rewrite the whole tail. Deleting a whole file is
-visible only as a gap in the session numbers, or when the next session starts. A process running as your user on the
+visible only as a gap in the session numbers, or when the next session starts. A final `seal` that no later session
+names can have its `reason` edited and still pass Verify, because no hash covers it. A process running as your user on the
 desktop can still edit or delete the files.
 
-To check a file without OpenIDEA:
+To check one file without OpenIDEA (links between sessions are checked only in the viewer):
 
 ```sh
 python3 - 000012-20261202T101500Z.jsonl <<'EOF'
 import hashlib, json, sys
-prev = "0" * 64
-lines = open(sys.argv[1], "rb").read().split(b"\n")[:-1]
-for n, line in enumerate(lines, 1):
-    record = json.loads(line)
-    if record["seq"] != n - 1 or record["prev"] != prev:
-        sys.exit(f"line {n}: the chain is broken here")
-    prev = hashlib.sha256(line).hexdigest()
-sys.exit("not sealed") if json.loads(lines[-1])["kind"] != "seal" else print(f"ok, {len(lines)} records")
+data = open(sys.argv[1], "rb").read()
+
+def problem():
+    if not data.endswith(b"\n"):
+        return "the last line is cut off (no line break at the end)"
+    lines = data.split(b"\n")[:-1]
+    prev = "0" * 64
+    for n, line in enumerate(lines, 1):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            return f"line {n}: not a record"
+        if record.get("seq") != n - 1:
+            return f"line {n}: seq is {record.get('seq')}, expected {n - 1}"
+        if record.get("prev") != prev:
+            return f"line {n}: the chain is broken here"
+        kind = record.get("kind")
+        if (n == 1) != (kind == "start"):
+            return f"line {n}: " + ("the first record is not a start" if n == 1 else "a second start")
+        if kind == "seal" and n < len(lines):
+            return f"line {n}: records after the seal"
+        if kind == "seal" and record.get("records") != n - 1:
+            return f"line {n}: the seal counts {record.get('records')} records, {n - 1} are there"
+        prev = hashlib.sha256(line).hexdigest()
+    if not lines:
+        return "the file is empty"
+    return None if json.loads(lines[-1]).get("kind") == "seal" else "not sealed"
+
+bad = problem()
+count = data.count(b"\n")
+print(bad or f"ok, {count} records")
+sys.exit(1 if bad else 0)
 EOF
 ```
 
@@ -168,7 +198,9 @@ If a record was edited, both report the line after it.
 The desktop writes the log and no command of the host can read, change or remove it.
 
 - **SSH and dev containers:** the remote side has no access to your computer's files, so it cannot change the log. A dev
-  container can reach it only if you mount your home folder or the app data folder into it.
+  container can reach it only if you mount your home folder or the app data folder into it. One exception: a trusted
+  project's `initializeCommand` runs on this computer, before the container starts, with your user's access, so it can
+  reach the log and the settings like any local process.
 - **WSL:** a distribution runs as your Windows user and reaches your Windows files under `/mnt/c`, so it can edit the log
   and the desktop settings. For WSL sessions only the hash chain protects the records, and the viewer says so.
 

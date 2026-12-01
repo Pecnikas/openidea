@@ -118,6 +118,7 @@ export function appActions(): Action[] {
       title: t("app.action.showRemoteActivityLog"),
       category: t("app.category.help"),
       icon: "toolwindow-remote-activity",
+      when: "projectOpen",
       keywords: ["remote", "audit", "log", "activity", "ssh", "wsl", "container"],
       run: () => showToolWindow("remoteActivity", true),
     },

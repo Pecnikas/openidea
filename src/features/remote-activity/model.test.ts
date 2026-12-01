@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { SessionSummary, VerifyReport } from "@/platform/ipc";
-import { ALL, filterRows, matchSessions, parseRecord, verifyLine } from "./model";
+import type { Problem, ProblemCode, SessionSummary, VerifyReport } from "@/platform/ipc";
+import { setLocale } from "@/platform/i18n";
+import { ALL, causeText, filterRows, matchSessions, newerFirst, parseRecord, resultText, verifyLine } from "./model";
 
 const invoke = JSON.stringify({
   v: 1,
@@ -78,6 +79,55 @@ describe("verifyLine", () => {
   it("writes OK and the problem", () => {
     expect(verifyLine(report({}))).toBe("#3: OK, 12 records, sealed");
     expect(verifyLine(report({ sealed: false, inProgress: true }))).toBe("#3: OK, 12 records, in progress");
-    expect(verifyLine(report({ ok: false, problem: "line 5: prev mismatch" }))).toBe("#3: line 5: prev mismatch");
+    expect(verifyLine(report({ ok: false, problem: problem("seqGap") }))).toBe(
+      "#3: Line 5 has number 9, but 6 was due",
+    );
+  });
+});
+
+const problem = (code: ProblemCode): Problem => ({
+  code,
+  line: 5,
+  session: 2,
+  expected: 6,
+  found: 9,
+  detail: "denied",
+});
+const CODES: ProblemCode[] = [
+  "unreadable",
+  "empty",
+  "incomplete",
+  "notJson",
+  "seqGap",
+  "chainBreak",
+  "noStart",
+  "afterSeal",
+  "notSealed",
+  "countMismatch",
+  "missingSession",
+  "linkMismatch",
+  "sealMismatch",
+  "writingStopped",
+];
+
+describe("causeText", () => {
+  it("words every cause in English and in Chinese", async () => {
+    const en = CODES.map((c) => causeText(problem(c)));
+    expect(new Set(en).size).toBe(CODES.length);
+    expect(en.join("\n")).not.toMatch(/null|undefined|\{/);
+    await setLocale("zh");
+    const zh = CODES.map((c) => causeText(problem(c)));
+    zh.forEach((t, i) => expect(t, CODES[i]).toMatch(/[\u4e00-\u9fff]/));
+    expect(resultText("granted")).toBe("已允许");
+    expect(resultText("notFound")).toBe("notFound");
+    await setLocale("en");
+  });
+});
+
+describe("newerFirst", () => {
+  it("orders by time, then session, then sequence", () => {
+    const r = (ts: number, session: number, seq: number) => ({ ts, session, seq }) as never;
+    const rows = [r(1, 1, 5), r(2, 1, 1), r(2, 2, 0), r(2, 2, 3)];
+    expect(rows.sort(newerFirst)).toEqual([r(2, 2, 3), r(2, 2, 0), r(2, 1, 1), r(1, 1, 5)]);
   });
 });

@@ -45,6 +45,8 @@
 
 .reports {
   flex: none;
+  max-height: 30%;
+  overflow: auto;
   padding: 3px 8px;
   border-bottom: 1px solid var(--border);
   color: var(--fg-editor);

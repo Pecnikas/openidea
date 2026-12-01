@@ -65,7 +65,8 @@ description: "运行在远程主机上的 IDE 后端：桌面端如何安装和�
 OpenIDEA 可以在你的电脑上记录远程窗口在主机上做了什么。在**设置 › 工具 › 远程开发 › 保留远程操作的审计日志**中打开
 （设置项 `remoteAuditLog`，默认关闭）。该设置属于桌面端，远程主机无法更改它。更改只对之后开始的远程会话生效；
 已经打开的会话在结束前保持原状（正在记录就继续记录，没有记录就不记录）。关闭日志不会删除任何内容。
-日志已开启但某个会话的文件无法创建时，远程窗口不会连接。**帮助 › 显示远程活动日志**会打开**远程活动**工具窗口，
+日志已开启但某个会话的文件无法创建时，远程窗口不会连接。如果会话中途写入失败，会话会继续进行但不再记录，IDE 日志里会有一条警告；
+重启后，校验会把该会话报告为未封存。**帮助 › 显示远程活动日志**会打开**远程活动**工具窗口，
 可以在其中浏览并校验记录。
 
 ### 记录什么
@@ -76,7 +77,8 @@ OpenIDEA 可以在你的电脑上记录远程窗口在主机上做了什么。�
 
 会记录：命令名称、命令涉及的文件路径和简短的 id（文档、仓库、分支、终端、运行 id）、结果（`ok`，或错误类型，如
 `notFound`）以及耗时。不会记录：文件内容、你输入的文字、终端的输入和输出、命令行、环境变量、URL、密码、令牌、密钥的值，
-以及错误信息（它们可能引用文件内容）。看起来像密钥或 URL 的值会被丢弃，而不是打码。少数携带凭据的命令只记录名称。
+以及错误信息（它们可能引用文件内容）。密钥按参数名排除：固定名单中的参数从不记录。按值只会丢弃这几类：URL、远程位置（`user@host:`）、控制字符，以及标识符字段下含空白的字符串。
+不做基于值的密钥识别，所以放在名单之外的参数名下的密钥可能被记录。少数携带凭据的命令只记录名称。
 主机自行启动的程序（终端、运行、智能体）不会被记录，除非是窗口发出的命令启动了它们。
 
 ### 文件在哪里
@@ -104,25 +106,49 @@ OpenIDEA 可以在你的电脑上记录远程窗口在主机上做了什么。�
 
 每条记录都带有上一行的 SHA-256，所以改动一条记录会使下一条对不上，删除一条记录会破坏哈希链和 `seq` 编号，
 截掉末尾会使最后的 `seal` 记录缺失或使其计数对不上。新会话的 `start` 还会指明上一个会话及其封存记录，
-所以删除最新的文件会在下一个会话开始时被发现。工具窗口中的**校验**可以检查一个或全部会话，并给出第一个问题所在的行号。
+所以删除最新的文件会在下一个会话开始时被发现，但只有在 OpenIDEA 一直运行时才行：在 OpenIDEA 关闭期间删除最新的文件不会留下任何痕迹，其编号还会被重用。工具窗口中的**校验**可以检查一个或全部会话，并给出第一个问题所在的行号。
 
 哈希链没有密钥。能写入该文件夹的人，如果从被改动的记录起把文件重写到末尾并重新计算所有哈希，得到的文件能通过校验。
 校验能发现改动、删除的记录、被截断的末尾和中间缺失的会话；它不能证明没有人能重写整个后半部分。删除整个文件只能从
-会话编号的缺口，或下一个会话开始时看出来。以你的用户身份在桌面端运行的进程仍然可以修改或删除这些文件。
+会话编号的缺口，或下一个会话开始时看出来。没有被后续会话引用的最后一条 `seal` 记录，其 `reason` 被改动后仍能通过校验，因为没有哈希覆盖它。以你的用户身份在桌面端运行的进程仍然可以修改或删除这些文件。
 
-不用 OpenIDEA 检查一个文件：
+不用 OpenIDEA 检查单个文件（会话之间的衔接只在查看器中检查）：
 
 ```sh
 python3 - 000012-20261202T101500Z.jsonl <<'EOF'
 import hashlib, json, sys
-prev = "0" * 64
-lines = open(sys.argv[1], "rb").read().split(b"\n")[:-1]
-for n, line in enumerate(lines, 1):
-    record = json.loads(line)
-    if record["seq"] != n - 1 or record["prev"] != prev:
-        sys.exit(f"line {n}: the chain is broken here")
-    prev = hashlib.sha256(line).hexdigest()
-sys.exit("not sealed") if json.loads(lines[-1])["kind"] != "seal" else print(f"ok, {len(lines)} records")
+data = open(sys.argv[1], "rb").read()
+
+def problem():
+    if not data.endswith(b"\n"):
+        return "the last line is cut off (no line break at the end)"
+    lines = data.split(b"\n")[:-1]
+    prev = "0" * 64
+    for n, line in enumerate(lines, 1):
+        try:
+            record = json.loads(line)
+        except ValueError:
+            return f"line {n}: not a record"
+        if record.get("seq") != n - 1:
+            return f"line {n}: seq is {record.get('seq')}, expected {n - 1}"
+        if record.get("prev") != prev:
+            return f"line {n}: the chain is broken here"
+        kind = record.get("kind")
+        if (n == 1) != (kind == "start"):
+            return f"line {n}: " + ("the first record is not a start" if n == 1 else "a second start")
+        if kind == "seal" and n < len(lines):
+            return f"line {n}: records after the seal"
+        if kind == "seal" and record.get("records") != n - 1:
+            return f"line {n}: the seal counts {record.get('records')} records, {n - 1} are there"
+        prev = hashlib.sha256(line).hexdigest()
+    if not lines:
+        return "the file is empty"
+    return None if json.loads(lines[-1]).get("kind") == "seal" else "not sealed"
+
+bad = problem()
+count = data.count(b"\n")
+print(bad or f"ok, {count} records")
+sys.exit(1 if bad else 0)
 EOF
 ```
 
@@ -142,7 +168,8 @@ done < 000012-20261202T101500Z.jsonl
 
 日志由桌面端写入，主机上的任何命令都不能读取、修改或删除它。
 
-- **SSH 和开发容器：** 远程一侧无法访问你电脑上的文件，所以不能更改日志。只有当你把主目录或应用数据文件夹挂载进开发容器时，容器才能访问它。
+- **SSH 和开发容器：** 远程一侧无法访问你电脑上的文件，所以不能更改日志。只有当你把主目录或应用数据文件夹挂载进开发容器时，容器才能访问它。例外：受信任项目的 `initializeCommand` 在容器启动前于本机运行，
+  拥有你的用户权限，所以它和任何本地进程一样可以访问日志和设置。
 - **WSL：** 发行版以你的 Windows 用户身份运行，可以通过 `/mnt/c` 访问你的 Windows 文件，因此可以修改日志和桌面端设置。
   对 WSL 会话，只有哈希链保护这些记录，查看器也会这样提示。
 
