@@ -63,6 +63,8 @@ pub struct Settings {
     /// Tools › SSH Configurations.
     pub ssh: SshSettings,
     pub remote_development: RemoteDevelopmentSettings,
+    /// Record remote activity for sessions started while enabled.
+    pub remote_audit_log: bool,
     /// Build, Execution, Deployment › Deployment.
     pub deployment: DeploymentSettings,
     /// Build, Execution, Deployment › Run Targets.
@@ -789,6 +791,7 @@ impl Default for Settings {
             spelling: SpellingSettings::default(),
             ssh: SshSettings::default(),
             remote_development: RemoteDevelopmentSettings::default(),
+            remote_audit_log: false,
             deployment: DeploymentSettings::default(),
             run_targets: Vec::new(),
             cmake: CMakeSettings::default(),
@@ -2231,6 +2234,15 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_audit_log_defaults_off_and_round_trips() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.remote_audit_log);
+        let enabled: Settings = serde_json::from_str(r#"{"remoteAuditLog":true}"#).unwrap();
+        assert!(enabled.remote_audit_log);
+        assert_eq!(serde_json::to_value(enabled).unwrap()["remoteAuditLog"], true);
+    }
 
     #[test]
     fn the_xcode_setting_becomes_a_developer_dir() {

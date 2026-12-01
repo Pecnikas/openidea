@@ -1786,6 +1786,13 @@ export const commands = {
 	refactorMoveFiles: (moves: FileMove[], edit: WorkspaceEdit, label: string) => typedError<number, IdeError>(__TAURI_INVOKE("refactor_move_files", { moves, edit, label })),
 	/**  Undoes a file move: moves back and reverts the reference updates. */
 	refactorUndoFileMove: (id: number) => typedError<UndoOutcome, IdeError>(__TAURI_INVOKE("refactor_undo_file_move", { id })),
+	/**  The latest records of session `session`, one JSON text each. */
+	remoteAuditRecords: (session: number) => __TAURI_INVOKE<string[]>("remote_audit_records", { session }),
+	/**  The recorded sessions, oldest first. */
+	remoteAuditSessions: () => __TAURI_INVOKE<SessionSummary[]>("remote_audit_sessions"),
+	remoteAuditStatus: () => __TAURI_INVOKE<RemoteAuditStatus>("remote_audit_status"),
+	/**  Checks one session, or all of them with their numbering and links. */
+	remoteAuditVerify: (session: number | null) => __TAURI_INVOKE<VerifyReport[]>("remote_audit_verify", { session }),
 	/**  Browse before connecting, using the desktop's SSH configuration even in a remote window. */
 	remoteBootstrapList: (ssh: string, path: string) => typedError<RemoteEntry[], IdeError>(__TAURI_INVOKE("remote_bootstrap_list", { ssh, path })),
 	/**
@@ -13941,6 +13948,12 @@ export type Remote = {
 	resolvedUrl?: string | null,
 };
 
+export type RemoteAuditStatus = {
+	/**  Whether a remote session started now would be recorded. */
+	enabledNow: boolean,
+	folder: string,
+};
+
 /**  Tools › Remote Development. This is a user setting on the remote host. */
 export type RemoteDevelopmentSettings = {
 	/**  Zero disables idle shutdown. Positive values from older configurations keep their meaning. */
@@ -14825,6 +14838,21 @@ export type SessionInfo = {
 	parent: DebugSessionId | null,
 };
 
+/**  One session in the viewer's list. */
+export type SessionSummary = {
+	session: number,
+	file: string,
+	/**  Unix milliseconds of the `start` record. */
+	start: number,
+	target: string,
+	host: string,
+	project: string,
+	window: string,
+	records: number,
+	sealed: boolean,
+	open: boolean,
+};
+
 export type Settings = Settings_Serialize | Settings_Deserialize;
 
 export type SettingsImport = SettingsImport_Serialize | SettingsImport_Deserialize;
@@ -14979,6 +15007,8 @@ export type Settings_Deserialize = {
 	/**  Tools › SSH Configurations. */
 	ssh?: SshSettings,
 	remoteDevelopment?: RemoteDevelopmentSettings,
+	/**  Record remote activity for sessions started while enabled. */
+	remoteAuditLog?: boolean,
 	/**  Build, Execution, Deployment › Deployment. */
 	deployment?: DeploymentSettings,
 	/**  Build, Execution, Deployment › Run Targets. */
@@ -15060,6 +15090,8 @@ export type Settings_Serialize = {
 	/**  Tools › SSH Configurations. */
 	ssh: SshSettings,
 	remoteDevelopment: RemoteDevelopmentSettings,
+	/**  Record remote activity for sessions started while enabled. */
+	remoteAuditLog: boolean,
 	/**  Build, Execution, Deployment › Deployment. */
 	deployment: DeploymentSettings,
 	/**  Build, Execution, Deployment › Run Targets. */
@@ -16514,6 +16546,19 @@ export type VenvTool =
 "pipenv" | 
 /**  `hatch env create <env>` in the project (hatch must be on PATH). */
 "hatch";
+
+/**  The result of checking one session file. */
+export type VerifyReport = {
+	session: number,
+	file: string,
+	ok: boolean,
+	records: number,
+	sealed: boolean,
+	/**  Not sealed yet because the session is running in this app. */
+	inProgress: boolean,
+	/**  The first problem found. */
+	problem: string | null,
+};
 
 /**  What a view or custom editor shows. */
 export type View = {

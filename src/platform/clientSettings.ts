@@ -3,6 +3,7 @@
  * Keep this module dependency-free: the transport also consumes this metadata.
  */
 export const CLIENT_SETTINGS_KEYS = [
+  "remoteAuditLog",
   "keymap",
   "keymapOverrides",
   "customKeymaps",

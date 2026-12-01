@@ -10,14 +10,16 @@ use ide_core::{EventSink, IdeError, IdeResult};
 use ide_host::catalogue::TrustClass;
 use ide_host::rpc::{ChannelMessage, EventMessage, Invoke, RemoteIdlePolicy, ServerInfo};
 use ide_jsonrpc::{Handler, Peer};
+use ide_remote::audit::{self, AuditDir, AuditSession, Body};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State, Window};
 
@@ -94,6 +96,9 @@ pub struct Connection {
     forwards: Mutex<Vec<(ForwardKey, Forward)>>,
     /// Ports of the remote built-in web server forwarded here, by remote port.
     web_forwards: Mutex<Vec<(u16, Forward)>>,
+    /// The audit log of this session; `None` when the setting was off at connect. Sealed when the
+    /// last reference goes, so calls still in flight record first.
+    audit: Option<Arc<AuditSession>>,
 }
 
 /// A forwarded port's host (`None`: the remote host itself) and remote port.
@@ -126,6 +131,7 @@ pub struct Connections {
     /// The connect attempt allowed to publish for each window. A later connect, or a
     /// disconnect, supersedes an attempt that is still starting the server.
     attempts: Mutex<HashMap<String, u64>>,
+    audit_dir: std::sync::OnceLock<Arc<AuditDir>>,
 }
 
 impl Connection {
@@ -171,6 +177,89 @@ impl Connection {
     fn location(&self) -> String {
         serde_json::to_string(&(&self.target, &self.root)).unwrap_or_default()
     }
+
+    /// Says why the audit log ends; the first reason stays.
+    fn end(&self, reason: &'static str) {
+        if let Some(audit) = &self.audit {
+            audit.set_end_reason(reason);
+        }
+    }
+
+    fn audit_forward(
+        &self,
+        action: &str,
+        host: Option<&str>,
+        remote_port: u16,
+        local_port: Option<u16>,
+        cause: &str,
+        error: Option<&IdeError>,
+    ) {
+        if let Some(audit) = &self.audit {
+            audit.append(Body::Forward(audit::Forward {
+                action: action.into(),
+                remote_host: host.map(str::to_owned),
+                remote_port,
+                local_port,
+                cause: cause.into(),
+                ok: error.is_none(),
+                error: error.map(error_kind),
+            }));
+        }
+    }
+
+    fn audit_transfer(
+        &self,
+        action: &str,
+        remote: Value,
+        local: &std::path::Path,
+        result: &IdeResult<impl Sized>,
+        started: Instant,
+    ) {
+        if let Some(audit) = &self.audit {
+            audit.append(Body::Transfer(audit::Transfer {
+                action: action.into(),
+                paths: audit::redact("transfer", &remote).0,
+                local: local.to_string_lossy().into_owned(),
+                ok: result.is_ok(),
+                error: result.as_ref().err().map(error_kind),
+                ms: started.elapsed().as_millis() as u64,
+            }));
+        }
+    }
+}
+
+fn error_kind(e: &IdeError) -> String {
+    serde_json::to_value(e.kind).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_else(|| "unknown".into())
+}
+
+/// Records a request this desktop sends to the server, when the session audits. The call runs as
+/// it would without the log; only its duration and outcome are noted.
+async fn audited<T: Serialize>(
+    audit: Option<&AuditSession>,
+    cmd: &str,
+    args: &Value,
+    call: impl Future<Output = IdeResult<T>>,
+) -> IdeResult<T> {
+    let Some(audit) = audit else { return call.await };
+    let _in_flight = audit.begin_call();
+    let started = Instant::now();
+    let result = call.await;
+    let ms = started.elapsed().as_millis() as u64;
+    let trust = match crate::commands::trust_of(cmd) {
+        Some(TrustClass::Always) => "always",
+        Some(TrustClass::OutsideRestricted) => "outsideRestricted",
+        Some(TrustClass::Trusted) => "trusted",
+        None => "unknown",
+    };
+    match &result {
+        Ok(value) => {
+            // Only `doc_open` needs the reply: it names the document the later `doc_*` calls use.
+            let reply = if cmd == "doc_open" { serde_json::to_value(value).unwrap_or_default() } else { Value::Null };
+            audit.record_invoke(cmd, trust, args, Ok(&reply), ms);
+        }
+        Err(e) => audit.record_invoke(cmd, trust, args, Err(&error_kind(e)), ms),
+    }
+    result
 }
 
 impl Connections {
@@ -190,6 +279,20 @@ impl Connections {
                     && (matches!(target, RemoteTarget::DevContainer { .. }) || c.root.trim_end_matches('/') == root)
             })
             .map(|(label, _)| label.clone())
+    }
+
+    /// The folder of the audit log under `data_dir`; nothing is created until a session starts.
+    pub fn audit_dir(&self, data_dir: &std::path::Path) -> Arc<AuditDir> {
+        self.audit_dir.get_or_init(|| AuditDir::new(data_dir)).clone()
+    }
+
+    /// Seals every open audit log when the app exits, noting the calls still in flight.
+    pub fn seal_audits(&self) {
+        for (_, c) in self.all() {
+            if let Some(audit) = &c.audit {
+                audit.seal(audit.in_flight());
+            }
+        }
     }
 
     /// Every connected window.
@@ -217,6 +320,7 @@ impl Connections {
             return false;
         }
         if let Some(old) = self.windows.lock().insert(window.to_owned(), connection) {
+            old.end("replaced");
             old.peer.kill();
             old.forwards.lock().clear();
         }
@@ -224,10 +328,16 @@ impl Connections {
     }
 
     pub fn disconnect(&self, window: &str) {
+        self.disconnect_because(window, "disconnect");
+    }
+
+    /// [`disconnect`](Self::disconnect), saying why in the audit log.
+    pub fn disconnect_because(&self, window: &str, reason: &'static str) {
         // Invalidate an attempt that has not published yet, or it would put the
         // connection back after this disconnect.
         self.bump(window);
         if let Some(c) = self.windows.lock().remove(window) {
+            c.end(reason);
             c.peer.kill();
             c.forwards.lock().clear();
         }
@@ -374,6 +484,15 @@ struct ClientHandler {
     taken_over: Arc<AtomicBool>,
 }
 
+impl ClientHandler {
+    /// A remote plugin asked for a secret or an OAuth listener: who and what, never the value.
+    fn audit_secret(&self, op: &str, plugin: &str, name: Option<String>, granted: bool) {
+        if let Some(audit) = self.connection.get().and_then(std::sync::Weak::upgrade).and_then(|c| c.audit.clone()) {
+            audit.append(Body::Secret(audit::Secret { op: op.into(), plugin: plugin.into(), name, granted }));
+        }
+    }
+}
+
 impl Handler for ClientHandler {
     fn on_notification(&self, method: &str, params: Value) {
         match method {
@@ -429,19 +548,25 @@ impl Handler for ClientHandler {
                 let r: SecretRequest =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
                 let state = self.app.state::<AppState>();
-                Ok(serde_json::to_value(state.plugins.declared_secret(&r.plugin, &r.name)).unwrap_or(Value::Null))
+                let secret = state.plugins.declared_secret(&r.plugin, &r.name);
+                self.audit_secret("read", &r.plugin, Some(r.name), secret.is_some());
+                Ok(serde_json::to_value(secret).unwrap_or(Value::Null))
             }
             SECRET_WRITE => {
                 let request: SecretWrite =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
-                Ok(serde_json::to_value(self.app.state::<AppState>().plugins.remote_secret_write(request))
-                    .unwrap_or(Value::Null))
+                let (plugin, name) = (request.plugin.clone(), request.name.clone());
+                let result = self.app.state::<AppState>().plugins.remote_secret_write(request);
+                self.audit_secret("write", &plugin, Some(name), result.is_ok());
+                Ok(serde_json::to_value(result).unwrap_or(Value::Null))
             }
             AUTH_REQUEST => {
                 let request: AuthRequest =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
-                Ok(serde_json::to_value(self.app.state::<AppState>().plugins.remote_auth(&self.window, request))
-                    .unwrap_or(Value::Null))
+                let plugin = request.plugin.clone();
+                let result = self.app.state::<AppState>().plugins.remote_auth(&self.window, request);
+                self.audit_secret("auth", &plugin, None, result.is_ok());
+                Ok(serde_json::to_value(result).unwrap_or(Value::Null))
             }
             _ => Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, format!("unhandled method {method}"))),
         }
@@ -819,13 +944,47 @@ pub async fn remote_connect(
         path.trim().to_owned()
     };
     progress(RemoteStage::Opening, None);
+    // Read once, from this machine's own settings: a project's file or the host cannot switch it off.
+    let audit = if state.host.global_settings.layer(ide_workspace::settings::SettingsScope::Global).remote_audit_log {
+        let (kind, remote_host) = match &target {
+            RemoteTarget::Ssh { .. } => ("ssh", host.clone()),
+            RemoteTarget::Wsl { .. } => ("wsl", host.clone()),
+            RemoteTarget::DevContainer { .. } => ("devContainer", host.clone()),
+        };
+        Some(state.remote_dev.audit_dir(&state.host.data_dir).start(audit::Start {
+            app: env!("CARGO_PKG_VERSION").into(),
+            server: info.version.clone(),
+            target: kind.into(),
+            host: remote_host,
+            project: root.clone(),
+            window: label.clone(),
+            os: info.os.clone(),
+            ..Default::default()
+        })?)
+    } else {
+        None
+    };
     let call =
         Invoke { window: SERVER_WINDOW.into(), cmd: "open_project".into(), args: serde_json::json!({ "path": root }) };
-    let project: ide_host::ops::project::ProjectInfo =
-        peer.request("invoke", call, None).await.map_err(ide_host::rpc::error_from_reply)?;
+    let opened = audited(audit.as_deref(), "open_project", &call.args, async {
+        peer.request("invoke", &call, None).await.map_err(ide_host::rpc::error_from_reply)
+    })
+    .await;
+    let project: ide_host::ops::project::ProjectInfo = match opened {
+        Ok(project) => project,
+        Err(e) => {
+            if let Some(audit) = &audit {
+                audit.set_end_reason("failed");
+            }
+            return Err(e);
+        }
+    };
     // As the server resolved it (symlinks, a trailing `/`): the frontend compares it with the project's.
     let root = serde_json::to_value(&project.root).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or(root);
     if !server_path(&root) {
+        if let Some(audit) = &audit {
+            audit.set_end_reason("failed");
+        }
         return Err(IdeError::invalid(format!("openidea-server opened an unexpected project folder: {root}")));
     }
     let _ = window.set_title(&format!("{} [{title_tag}]", project.display_name));
@@ -847,6 +1006,7 @@ pub async fn remote_connect(
         forwards: Mutex::new(Vec::new()),
         web_forwards: Mutex::new(Vec::new()),
         exec,
+        audit,
     });
     let _ = connection_slot.set(Arc::downgrade(&connection));
     if let RemoteTarget::DevContainer { folder, config } = &target {
@@ -854,6 +1014,7 @@ pub async fn remote_connect(
     }
     if !state.remote_dev.publish(&label, attempt, connection.clone()) {
         tracing::debug!("{label}: remote connection superseded");
+        connection.end("superseded");
         connection.peer.kill();
         connection.forwards.lock().clear();
         return Err(IdeError::cancelled());
@@ -881,6 +1042,7 @@ pub async fn remote_connect(
             if !connection.stopping.load(Ordering::Acquire) || taken_over.load(Ordering::Acquire) {
                 let taken_over = taken_over.load(Ordering::Acquire);
                 tracing::info!(host = connection.host, taken_over, "remote backend disconnected");
+                connection.end(if taken_over { "takenOver" } else { "lost" });
                 TauriSink { app, window: Some(auth_window) }
                     .emit(ide_core::IdeEvent::RemoteConnectionLost { host: connection.host.clone(), taken_over });
             }
@@ -916,7 +1078,11 @@ pub async fn sync_plugin_languages(plugins: &ide_host::plugins::PluginHost, c: &
         cmd: SYNC_COMMAND.into(),
         args: serde_json::json!({ "languages": plugins.remote_languages() }),
     };
-    match c.peer.request::<_, SyncReport>("invoke", call, None).await {
+    let reply = audited(c.audit.as_deref(), SYNC_COMMAND, &call.args, async {
+        c.peer.request::<_, SyncReport>("invoke", &call, None).await.map_err(ide_host::rpc::error_from_reply)
+    })
+    .await;
+    match reply {
         Ok(report) => {
             for program in &report.unresolved {
                 tracing::info!("{}: plugin program {program} is not installed", c.host);
@@ -927,6 +1093,15 @@ pub async fn sync_plugin_languages(plugins: &ide_host::plugins::PluginHost, c: &
         }
         Err(e) => tracing::warn!("{}: syncing plugin languages: {e}", c.host),
     }
+}
+
+async fn send_sync(c: &Connection, call: Invoke) -> IdeResult<ide_host::plugins::remote_host::PackageSyncReport> {
+    // The packages' files are no arguments worth recording: only the command is.
+    let args = Value::Null;
+    audited(c.audit.as_deref(), &call.cmd, &args, async {
+        c.peer.request("invoke", &call, None).await.map_err(ide_host::rpc::error_from_reply)
+    })
+    .await
 }
 
 /// Sends the desktop's live code plugins to the window's server, which runs
@@ -941,7 +1116,7 @@ pub async fn sync_plugin_packages(plugins: &Arc<ide_host::plugins::PluginHost>, 
         cmd: SYNC_PACKAGES.into(),
         args: serde_json::json!({ "packages": packages, "files": files }),
     };
-    let report: PackageSyncReport = match c.peer.request("invoke", sync(Value::Null), None).await {
+    let report: PackageSyncReport = match send_sync(c, sync(Value::Null)).await {
         Ok(r) => r,
         Err(e) => return tracing::warn!("{}: syncing plugins: {e}", c.host),
     };
@@ -960,11 +1135,7 @@ pub async fn sync_plugin_packages(plugins: &Arc<ide_host::plugins::PluginHost>, 
                 continue;
             }
         };
-        match c
-            .peer
-            .request::<_, PackageSyncReport>("invoke", sync(serde_json::json!({ (id.clone()): files })), None)
-            .await
-        {
+        match send_sync(c, sync(serde_json::json!({ (id.clone()): files }))).await {
             Ok(r) => failed.extend(r.failed),
             Err(e) => failed.push(format!("{id}: {e}")),
         }
@@ -1081,7 +1252,9 @@ pub async fn remote_forward_port(
     if let Some(p) = forwarded(&c).into_iter().find(|p| p.host.is_none() && p.remote_port == remote_port) {
         return Ok(p);
     }
-    let tunnel = open_forward(&c, None, remote_port).await?;
+    let tunnel = open_forward(&c, None, remote_port).await;
+    c.audit_forward("open", None, remote_port, tunnel.as_ref().ok().map(Forward::port), "user", tunnel.as_ref().err());
+    let tunnel = tunnel?;
     let port = ForwardedPort { remote_port, local_port: tunnel.port(), host: None };
     let mut forwards = c.forwards.lock();
     if c.peer.is_closed() {
@@ -1149,15 +1322,24 @@ async fn forward_web_url(c: &Connection, url: &str) -> IdeResult<String> {
     let local = match existing {
         Some(local) => local,
         None => {
-            let forward = if let Some(session) = c.session.clone() {
-                Forward::Ssh(ide_ssh::Tunnel::listen_on(session, Some(remote), "127.0.0.1", remote).await?)
+            let opened = if let Some(session) = c.session.clone() {
+                ide_ssh::Tunnel::listen_on(session, Some(remote), "127.0.0.1", remote).await.map(Forward::Ssh)
             } else if let Some(exec) = c.exec.clone() {
-                Forward::Container(
-                    ide_remote::container_tunnel::Tunnel::listen(exec, remote, "127.0.0.1", remote).await?,
-                )
+                ide_remote::container_tunnel::Tunnel::listen(exec, remote, "127.0.0.1", remote)
+                    .await
+                    .map(Forward::Container)
             } else {
                 return Ok(url.to_owned());
             };
+            c.audit_forward(
+                "open",
+                None,
+                remote,
+                opened.as_ref().ok().map(Forward::port),
+                "webServer",
+                opened.as_ref().err(),
+            );
+            let forward = opened?;
             let local = forward.port();
             c.web_forwards.lock().push((remote, forward));
             local
@@ -1194,7 +1376,16 @@ async fn forward_configured_ports(c: &Connection, folder: &str, config: &str) {
             continue;
         }
         let (host, remote_port) = &key;
-        match open_forward(c, host.as_deref(), *remote_port).await {
+        let opened = open_forward(c, host.as_deref(), *remote_port).await;
+        c.audit_forward(
+            "open",
+            host.as_deref(),
+            *remote_port,
+            opened.as_ref().ok().map(Forward::port),
+            "devcontainer",
+            opened.as_ref().err(),
+        );
+        match opened {
             Ok(tunnel) => c.forwards.lock().push((key, tunnel)),
             Err(e) => {
                 tracing::warn!("{}: cannot forward {}:{remote_port}: {e}", c.host, host.as_deref().unwrap_or("port"))
@@ -1219,6 +1410,9 @@ pub async fn remote_stop_forwarding(
         let mut forwards = c.forwards.lock();
         forwards.iter().position(|(forwarded, _)| *forwarded == key).map(|index| forwards.remove(index).1)
     };
+    if let Some(tunnel) = &tunnel {
+        c.audit_forward("close", key.0.as_deref(), remote_port, Some(tunnel.port()), "user", None);
+    }
     if let Some(Forward::Container(tunnel)) = tunnel {
         tunnel.close().await;
     }
@@ -1246,10 +1440,13 @@ pub async fn remote_stop_backend(window: Window, state: State<'_, AppState>) -> 
         return Err(IdeError::unavailable("The remote backend is already stopping"));
     }
     let result: IdeResult<()> = async {
-        tokio::time::timeout(Duration::from_secs(10), c.peer.request::<_, Value>("shutdown", Value::Null, None))
-            .await
-            .map_err(|_| IdeError::unavailable("The remote backend did not respond to the shutdown request"))?
-            .map_err(ide_host::rpc::error_from_reply)?;
+        audited(c.audit.as_deref(), "shutdown", &Value::Null, async {
+            tokio::time::timeout(Duration::from_secs(10), c.peer.request::<_, Value>("shutdown", Value::Null, None))
+                .await
+                .map_err(|_| IdeError::unavailable("The remote backend did not respond to the shutdown request"))?
+                .map_err(ide_host::rpc::error_from_reply)
+        })
+        .await?;
         tokio::time::timeout(ide_host::rpc::SHUTDOWN_TIMEOUT, c.peer.closed())
             .await
             .map_err(|_| IdeError::unavailable("Timed out waiting for the remote backend to stop"))?;
@@ -1260,6 +1457,7 @@ pub async fn remote_stop_backend(window: Window, state: State<'_, AppState>) -> 
         c.stopping.store(false, Ordering::Release);
     }
     result?;
+    c.end("stopped");
     {
         let mut connections = state.remote_dev.windows.lock();
         if connections.get(&label).is_some_and(|current| Arc::ptr_eq(current, &c)) {
@@ -1327,7 +1525,13 @@ pub async fn remote_invoke(
     };
     let web_url = cmd == "web_url";
     let call = Invoke { window: SERVER_WINDOW.into(), cmd, args };
-    let reply = invoke_reply(&c.peer, call, std::time::Duration::from_secs(30)).await;
+    let reply = audited(
+        c.audit.as_deref(),
+        &call.cmd,
+        &call.args,
+        invoke_reply(&c.peer, &call, std::time::Duration::from_secs(30)),
+    )
+    .await;
     // These commands finish streaming before their reply. Other commands may retain their channels.
     if let Some(id) = finite_channel {
         c.channels.lock().remove(&id);
@@ -1379,6 +1583,7 @@ pub async fn remote_import_local(
         return Err(IdeError::unavailable("Importing local files is not supported in a WSL project yet"));
     };
     let cancel = state.host.begin_request(request);
+    let started = Instant::now();
     let result = async {
         let fs = ide_ssh::RemoteFs::new(session.sftp().await?);
         let result = ide_remote::import::import_local(&fs, &from, &to, &cancel).await;
@@ -1387,6 +1592,7 @@ pub async fn remote_import_local(
     }
     .await;
     state.host.end_request(request);
+    c.audit_transfer("import", serde_json::json!({ "path": to }), &from, &result, started);
     result
 }
 
@@ -1419,6 +1625,7 @@ pub async fn remote_download_local(
         return Err(IdeError::unavailable("Downloading files is not supported in a WSL project yet"));
     };
     let cancel = state.host.begin_request(request);
+    let started = Instant::now();
     let result = async {
         let fs = ide_ssh::RemoteFs::new(session.sftp().await?);
         let mut progress = |path: &str, done: usize, total: usize| {
@@ -1431,6 +1638,7 @@ pub async fn remote_download_local(
     }
     .await;
     state.host.end_request(request);
+    c.audit_transfer("download", serde_json::json!({ "paths": paths }), &target, &result, started);
     result
 }
 
@@ -1455,8 +1663,8 @@ fn lost_connection_error(e: IdeError, c: &Connection) -> IdeError {
 }
 
 // Conversation reads are snapshots; a silent host must not leave them pending forever.
-async fn invoke_reply(peer: &Peer, call: Invoke, entries_timeout: std::time::Duration) -> IdeResult<Value> {
-    let reply = peer.request("invoke", &call, None);
+async fn invoke_reply(peer: &Peer, call: &Invoke, entries_timeout: std::time::Duration) -> IdeResult<Value> {
+    let reply = peer.request("invoke", call, None);
     if call.cmd == "agent_entries" {
         tokio::time::timeout(entries_timeout, reply)
             .await
@@ -1566,7 +1774,7 @@ mod tests {
             cmd: "agent_entries".into(),
             args: serde_json::json!({"task": "saved-codex-task", "subagent": null}),
         };
-        let error = invoke_reply(&peer, call, std::time::Duration::from_millis(10)).await.unwrap_err();
+        let error = invoke_reply(&peer, &call, std::time::Duration::from_millis(10)).await.unwrap_err();
         assert_eq!(error.kind, ide_core::error::ErrorKind::Unavailable);
         assert_eq!(error.message, "Loading the conversation timed out. Try again.");
         peer.kill();
@@ -1617,6 +1825,7 @@ mod tests {
             exec: None,
             forwards: Mutex::new(Vec::new()),
             web_forwards: Mutex::new(Vec::new()),
+            audit: None,
         }
     }
 

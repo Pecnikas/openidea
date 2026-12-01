@@ -35,6 +35,7 @@ pub mod window_group;
 pub mod workspace;
 pub mod wsl;
 
+use crate::remote_audit;
 use crate::remote_dev;
 use ide_host::catalogue::{Command, Placement, TrustClass};
 use std::sync::LazyLock;
@@ -207,6 +208,7 @@ fn catalogue() -> (tauri_specta::Commands<tauri::Wry>, Vec<Command>) {
         desktop perf;
         desktop plugin;
         desktop profiler;
+        desktop remote_audit;
         desktop remote_dev;
         desktop ssh;
         desktop vcs;

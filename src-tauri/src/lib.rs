@@ -28,6 +28,7 @@ mod page_swipe;
 mod plugin_web;
 #[cfg(target_os = "macos")]
 mod relaunch;
+mod remote_audit;
 mod remote_container;
 mod remote_dev;
 mod remote_wsl;
@@ -380,6 +381,7 @@ pub fn run() {
                 } else {
                     ide_agent::AgentShutdownReason::Quit
                 };
+                state.remote_dev.seal_audits();
                 ide_db::stop_external_tunnels_on_exit();
                 state.host.stop_processes_on_exit();
                 state.host.mcp.stop(&state.host);
