@@ -234,7 +234,7 @@ fn error_kind(e: &IdeError) -> String {
 
 /// Records a request this desktop sends to the server, when the session audits. The call runs as
 /// it would without the log; only its duration and outcome are noted.
-async fn audited<T: Serialize>(
+async fn audited<T: Serialize + 'static>(
     audit: Option<&AuditSession>,
     cmd: &str,
     args: &Value,
@@ -252,10 +252,10 @@ async fn audited<T: Serialize>(
         None => "unknown",
     };
     match &result {
+        // Only `doc_open` needs the reply (it names the document later `doc_*` calls use), and it is a `Value`.
         Ok(value) => {
-            // Only `doc_open` needs the reply: it names the document the later `doc_*` calls use.
-            let reply = if cmd == "doc_open" { serde_json::to_value(value).unwrap_or_default() } else { Value::Null };
-            audit.record_invoke(cmd, trust, args, Ok(&reply), ms);
+            let reply = (value as &dyn std::any::Any).downcast_ref::<Value>().unwrap_or(&Value::Null);
+            audit.record_invoke(cmd, trust, args, Ok(reply), ms);
         }
         Err(e) => audit.record_invoke(cmd, trust, args, Err(&error_kind(e)), ms),
     }
@@ -288,10 +288,8 @@ impl Connections {
 
     /// Seals every open audit log when the app exits, noting the calls still in flight.
     pub fn seal_audits(&self) {
-        for (_, c) in self.all() {
-            if let Some(audit) = &c.audit {
-                audit.seal(audit.in_flight());
-            }
+        if let Some(dir) = self.audit_dir.get() {
+            dir.seal_open();
         }
     }
 
@@ -315,11 +313,15 @@ impl Connections {
     /// Installs `connection` when `attempt` is still the one [`begin`] returned for `window`.
     /// An older attempt leaves the connection a newer one published.
     pub fn publish(&self, window: &str, attempt: u64, connection: Arc<Connection>) -> bool {
-        let attempts = self.attempts.lock();
-        if attempts.get(window).copied() != Some(attempt) {
-            return false;
-        }
-        if let Some(old) = self.windows.lock().insert(window.to_owned(), connection) {
+        let old = {
+            let attempts = self.attempts.lock();
+            if attempts.get(window).copied() != Some(attempt) {
+                return false;
+            }
+            self.windows.lock().insert(window.to_owned(), connection)
+        };
+        // No lock is held here: dropping the old connection seals its log.
+        if let Some(old) = old {
             old.end("replaced");
             old.peer.kill();
             old.forwards.lock().clear();
@@ -336,7 +338,8 @@ impl Connections {
         // Invalidate an attempt that has not published yet, or it would put the
         // connection back after this disconnect.
         self.bump(window);
-        if let Some(c) = self.windows.lock().remove(window) {
+        let removed = self.windows.lock().remove(window);
+        if let Some(c) = removed {
             c.end(reason);
             c.peer.kill();
             c.forwards.lock().clear();
@@ -488,7 +491,7 @@ impl ClientHandler {
     /// A remote plugin asked for a secret or an OAuth listener: who and what, never the value.
     fn audit_secret(&self, op: &str, plugin: &str, name: Option<String>, granted: bool) {
         if let Some(audit) = self.connection.get().and_then(std::sync::Weak::upgrade).and_then(|c| c.audit.clone()) {
-            audit.append(Body::Secret(audit::Secret { op: op.into(), plugin: plugin.into(), name, granted }));
+            audit.append_host(Body::Secret(audit::Secret { op: op.into(), plugin: plugin.into(), name, granted }));
         }
     }
 }
@@ -946,16 +949,16 @@ pub async fn remote_connect(
     progress(RemoteStage::Opening, None);
     // Read once, from this machine's own settings: a project's file or the host cannot switch it off.
     let audit = if state.host.global_settings.layer(ide_workspace::settings::SettingsScope::Global).remote_audit_log {
-        let (kind, remote_host) = match &target {
-            RemoteTarget::Ssh { .. } => ("ssh", host.clone()),
-            RemoteTarget::Wsl { .. } => ("wsl", host.clone()),
-            RemoteTarget::DevContainer { .. } => ("devContainer", host.clone()),
+        let kind = match &target {
+            RemoteTarget::Ssh { .. } => "ssh",
+            RemoteTarget::Wsl { .. } => "wsl",
+            RemoteTarget::DevContainer { .. } => "devContainer",
         };
         Some(state.remote_dev.audit_dir(&state.host.data_dir).start(audit::Start {
             app: env!("CARGO_PKG_VERSION").into(),
             server: info.version.clone(),
             target: kind.into(),
-            host: remote_host,
+            host: host.clone(),
             project: root.clone(),
             window: label.clone(),
             os: info.os.clone(),
@@ -1845,6 +1848,51 @@ mod tests {
         assert!(!connections.publish("main", second, newer.clone()));
         older.peer.kill();
         newer.peer.kill();
+    }
+
+    fn audited_connection(
+        connections: &Connections,
+        tmp: &std::path::Path,
+        root: &str,
+    ) -> (Arc<Connection>, std::path::PathBuf) {
+        let session = connections
+            .audit_dir(tmp)
+            .start(audit::Start { app: "1".into(), target: "wsl".into(), ..Default::default() })
+            .unwrap();
+        let mut c = connected(RemoteTarget::Wsl { distro: "Ubuntu".into() }, root);
+        c.audit = Some(session);
+        let file = connections.audit_dir(tmp).path().read_dir().unwrap().flatten().map(|e| e.path()).max().unwrap();
+        (Arc::new(c), file)
+    }
+
+    fn last_record(path: &std::path::Path) -> Value {
+        serde_json::from_str(std::fs::read_to_string(path).unwrap().lines().last().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_audit_log_is_sealed_by_disconnect_replace_and_exit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let connections = Connections::default();
+        let (first, first_file) = audited_connection(&connections, tmp.path(), "/a");
+        let attempt = connections.begin("main");
+        assert!(connections.publish("main", attempt, first));
+        let (second, second_file) = audited_connection(&connections, tmp.path(), "/b");
+        let attempt = connections.begin("main");
+        assert!(connections.publish("main", attempt, second));
+        assert_eq!(last_record(&first_file)["reason"], "replaced");
+        connections.disconnect_because("main", "windowClosed");
+        assert_eq!(last_record(&second_file)["reason"], "windowClosed");
+
+        let (third, third_file) = audited_connection(&connections, tmp.path(), "/c");
+        let attempt = connections.begin("other");
+        assert!(connections.publish("other", attempt, third.clone()));
+        let _call = third.audit.as_ref().unwrap().begin_call();
+        connections.seal_audits();
+        let seal = last_record(&third_file);
+        assert_eq!(
+            (seal["reason"].clone(), seal["pending"].clone()),
+            (serde_json::json!("exit"), serde_json::json!(1))
+        );
     }
 
     #[tokio::test]

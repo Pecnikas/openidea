@@ -1,0 +1,163 @@
+.view {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--bg-editor);
+  font-size: var(--fs-small);
+}
+
+.toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+.picker {
+  width: 180px;
+  min-width: 0;
+}
+.session {
+  width: 280px;
+  min-width: 0;
+}
+.kind {
+  width: 120px;
+  flex: none;
+}
+
+.statusLine {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-subtle);
+}
+.folder {
+  font-family: var(--font-mono);
+}
+
+.reports {
+  flex: none;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--border);
+  color: var(--fg-editor);
+}
+.error {
+  color: var(--danger);
+  padding: 0 8px;
+}
+.reports .error {
+  padding: 0;
+}
+
+.table {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  position: relative;
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  color: var(--fg-editor);
+}
+.table:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+.canvas {
+  position: relative;
+  min-width: 1100px;
+}
+.row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  padding: 0 8px;
+  box-sizing: border-box;
+  min-width: 1100px;
+  white-space: nowrap;
+}
+.canvas .row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+}
+.row:hover {
+  background: var(--bg-hover);
+}
+.head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 22px;
+  background: var(--bg-elev);
+  color: var(--fg-subtle);
+  font-family: var(--font-ui);
+  border-bottom: 1px solid var(--border);
+}
+.active {
+  background: var(--bg-selected);
+}
+.failed {
+  color: var(--danger);
+}
+.dim {
+  color: var(--fg-subtle);
+}
+.time,
+.kindCol,
+.src,
+.result,
+.ms {
+  flex: none;
+}
+.time {
+  width: 210px;
+}
+.kindCol {
+  width: 70px;
+}
+.src {
+  width: 70px;
+}
+.what,
+.paths,
+.ids {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.what {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.paths {
+  flex: 2 1 320px;
+  min-width: 0;
+}
+.ids {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.result {
+  width: 90px;
+}
+.ms {
+  width: 50px;
+  text-align: right;
+}
+
+.footer {
+  flex: none;
+  display: flex;
+  gap: 10px;
+  padding: 2px 8px;
+  border-top: 1px solid var(--border);
+  color: var(--fg-subtle);
+}

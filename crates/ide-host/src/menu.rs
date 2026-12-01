@@ -948,6 +948,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
         SEP,
         act("app.whatsNew", "What's New"),
         act("help.showLog", show_log),
+        act("remote.showActivityLog", "Show Remote Activity Log"),
     ];
     if !mac {
         help.extend([act("app.checkForUpdates", "Check for Updates…"), SEP, act("app.about", "About OpenIDEA")]);

@@ -144,6 +144,8 @@ export interface ValidSettings extends WorkflowSettings {
   /** System Settings › HTTP Proxy (global). */
   proxy: ProxySettingsValid;
   remoteDevelopment: { idleTimeoutMinutes: number };
+  /** Tools › Remote Development (global, kept on the desktop): record remote sessions in an audit log. */
+  remoteAuditLog: boolean;
   /** Tools › Download sources: a mirror prefix for the installer's release downloads. */
   toolDownloads: { githubMirror: string; configuredRegistriesOnly: boolean };
   /** Settings Sync (global): the repository and the categories that sync. */
@@ -271,6 +273,7 @@ export const DEFAULT_SETTINGS: ValidSettings = {
   notifications: DEFAULT_NOTIFICATIONS,
   proxy: DEFAULT_PROXY,
   remoteDevelopment: { idleTimeoutMinutes: DEFAULT_REMOTE_IDLE_MINUTES },
+  remoteAuditLog: false,
   toolDownloads: { githubMirror: "", configuredRegistriesOnly: false },
   settingsSync: DEFAULT_SETTINGS_SYNC,
   languages: DEFAULT_LANGUAGES,
@@ -520,6 +523,7 @@ export function validateSettings(raw: Settings | unknown): ValidSettings {
     remoteDevelopment: {
       idleTimeoutMinutes: validRemoteIdleMinutes(obj(root.remoteDevelopment).idleTimeoutMinutes),
     },
+    remoteAuditLog: bool(root.remoteAuditLog, d.remoteAuditLog),
     toolDownloads: {
       githubMirror:
         typeof obj(root.toolDownloads).githubMirror === "string"

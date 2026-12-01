@@ -1,7 +1,9 @@
 //! The remote audit log: one hash-chained JSON Lines file per remote session, written by the desktop
 //! into `<data dir>/remote-activity`. Nothing here deletes or rewrites a record; [`verify_dir`]
 //! detects edits, removed records and a cut tail, unless the rest of a file is rewritten with
-//! recomputed hashes (the chain is not keyed).
+//! recomputed hashes (the chain is not keyed). Limit: after a restart the next number and the last
+//! seal come from the files on disk, so deleting the newest file(s) before the next launch is not
+//! detected.
 
 use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
@@ -9,12 +11,12 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use specta::Type;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const VERSION: u8 = 1;
@@ -27,6 +29,9 @@ const MAX_PATH_CHARS: usize = 1024;
 const MAX_ID_CHARS: usize = 128;
 const MAX_DOCS: usize = 10_000;
 const MAX_RECORDS_READ: usize = 5000;
+const MAX_HOST_BYTES: u64 = 16 << 20;
+/// The envelope (`v`, `seq`, `ts`, `kind`, `src`, `prev`) around a record body.
+const LINE_OVERHEAD: u64 = 110;
 
 /// Where the previous session ended: the number and the hash of its seal record.
 #[derive(Clone, Debug, Serialize)]
@@ -120,10 +125,13 @@ pub struct Seal {
     /// Calls still in flight when the app exited.
     #[serde(skip_serializing_if = "is_zero")]
     pub pending: usize,
+    /// Host-originated records left out because the session's budget was spent.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub dropped: u64,
 }
 
-fn is_zero(n: &usize) -> bool {
-    *n == 0
+fn is_zero<T: Default + PartialEq>(n: &T) -> bool {
+    *n == T::default()
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -174,7 +182,7 @@ struct Writer {
 
 impl Writer {
     /// Appends one record and returns the hash of its line.
-    fn write(&mut self, body: &Body) -> IdeResult<String> {
+    fn write(&mut self, body: &Body) -> std::io::Result<String> {
         let line = Line {
             v: VERSION,
             seq: self.seq,
@@ -184,7 +192,7 @@ impl Writer {
             prev: &self.prev,
             body,
         };
-        let mut bytes = serde_json::to_vec(&line).map_err(|e| IdeError::internal(e.to_string()))?;
+        let mut bytes = serde_json::to_vec(&line).map_err(std::io::Error::other)?;
         let hash = sha256_hex(&bytes);
         bytes.push(b'\n');
         self.file.write_all(&bytes)?;
@@ -238,7 +246,9 @@ fn session_number(name: &str) -> Option<u32> {
 struct DirState {
     next: Option<u32>,
     last_sealed: Option<After>,
-    open: HashSet<u32>,
+    open: HashMap<u32, Weak<AuditSession>>,
+    /// Sessions whose file stopped being written (an I/O error), by number, with the error kind.
+    stopped: HashMap<u32, String>,
 }
 
 /// The audit folder of this app: hands out session numbers and files.
@@ -270,7 +280,7 @@ impl AuditDir {
     }
 
     fn open_sessions(&self) -> Vec<u32> {
-        self.state.lock().open.iter().copied().collect()
+        self.state.lock().open.keys().copied().collect()
     }
 
     /// Creates the next session's file and writes its `start` record.
@@ -287,19 +297,26 @@ impl AuditDir {
                 .find_map(|(n, path)| scan(path, false).seal_hash.map(|seal| After { session: *n, seal }));
         }
         let stamp = utc_stamp(now_ms() / 1000);
-        let (number, path, file) = (0..8)
-            .find_map(|_| {
-                let n = state.next.unwrap_or(1);
-                state.next = Some(n + 1);
-                let path = self.dir.join(format!("{n:06}-{stamp}.jsonl"));
-                let file = OpenOptions::new().append(true).create_new(true).open(&path).ok()?;
-                Some((n, path, file))
-            })
-            .ok_or_else(|| IdeError::unavailable("Cannot create a file in the remote activity folder"))?;
-        state.open.insert(number);
+        let mut created = None;
+        for _ in 0..8 {
+            let n = state.next.unwrap_or(1);
+            let path = self.dir.join(format!("{n:06}-{stamp}.jsonl"));
+            match OpenOptions::new().append(true).create_new(true).open(&path) {
+                Ok(file) => {
+                    state.next = Some(n + 1);
+                    created = Some((n, path, file));
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => state.next = Some(n + 1),
+                Err(e) => return Err(IdeError::unavailable(format!("Cannot create a remote activity file: {e}"))),
+            }
+        }
+        let (number, path, file) =
+            created.ok_or_else(|| IdeError::unavailable("Cannot create a file in the remote activity folder"))?;
         info.session = number;
         info.after = state.last_sealed.clone();
-        drop(state);
+        info.server = host_text(&info.server);
+        info.os = host_text(&info.os);
         let session = Arc::new(AuditSession {
             dir: self.clone(),
             number,
@@ -308,9 +325,23 @@ impl AuditDir {
             reason: Mutex::new(None),
             docs: Mutex::default(),
             in_flight: AtomicUsize::new(0),
+            sealed: AtomicBool::new(false),
+            host_bytes: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
         });
+        state.open.insert(number, Arc::downgrade(&session));
+        drop(state);
         session.append(Body::Start(info));
         Ok(session)
+    }
+
+    /// Seals every session still open, noting the calls in flight: the app is exiting.
+    pub fn seal_open(&self) {
+        let open: Vec<_> = self.state.lock().open.values().filter_map(Weak::upgrade).collect();
+        for session in open {
+            session.set_end_reason("exit");
+            session.seal(session.in_flight());
+        }
     }
 
     /// Deletes the oldest session files while the folder is over the cap. Never creates the folder.
@@ -348,6 +379,9 @@ pub struct AuditSession {
     reason: Mutex<Option<&'static str>>,
     docs: Mutex<HashMap<String, String>>,
     in_flight: AtomicUsize,
+    sealed: AtomicBool,
+    host_bytes: AtomicU64,
+    dropped: AtomicU64,
 }
 
 /// Counts a call in flight until dropped.
@@ -360,14 +394,6 @@ impl Drop for InFlight<'_> {
 }
 
 impl AuditSession {
-    pub fn number(&self) -> u32 {
-        self.number
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     pub fn begin_call(&self) -> InFlight<'_> {
         self.in_flight.fetch_add(1, Ordering::Relaxed);
         InFlight(&self.in_flight)
@@ -378,10 +404,29 @@ impl AuditSession {
     }
 
     pub fn append(&self, body: Body) {
-        if let Some(w) = self.writer.lock().as_mut()
+        let mut writer = self.writer.lock();
+        if let Some(w) = writer.as_mut()
             && let Err(error) = w.write(&body)
         {
-            tracing::warn!(session = self.number, %error, "cannot write the remote audit log");
+            // A partial line may be on disk: nothing is appended after it.
+            *writer = None;
+            tracing::warn!(session = self.number, path = %self.path.display(), %error, "cannot write the remote audit log; writing stopped");
+            self.dir.state.lock().stopped.insert(self.number, format!("{:?}", error.kind()));
+        }
+    }
+
+    /// Appends a record whose content the remote host controls: strings are bounded and the session
+    /// keeps a byte budget, beyond which records are only counted.
+    pub fn append_host(&self, mut body: Body) {
+        if let Body::Secret(s) = &mut body {
+            s.plugin = host_text(&s.plugin);
+            s.name = s.name.as_deref().map(host_text);
+        }
+        let size = serde_json::to_vec(&body).map_or(0, |b| b.len() as u64) + LINE_OVERHEAD;
+        if self.host_bytes.fetch_add(size, Ordering::Relaxed) + size > MAX_HOST_BYTES {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.append(body);
         }
     }
 
@@ -421,17 +466,24 @@ impl AuditSession {
 
     /// Writes the seal and syncs the file; later calls, and writes, do nothing.
     pub fn seal(&self, pending: usize) {
-        let Some(mut w) = self.writer.lock().take() else { return };
-        let reason = (*self.reason.lock()).unwrap_or("exit").to_owned();
-        let hash = w.write(&Body::Seal(Seal { records: w.seq, reason, pending })).and_then(|hash| {
-            w.file.sync_all()?;
-            Ok(hash)
+        if self.sealed.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let writer = self.writer.lock().take();
+        let hash = writer.map(|mut w| {
+            let reason = (*self.reason.lock()).unwrap_or("exit").to_owned();
+            let dropped = self.dropped.load(Ordering::Relaxed);
+            w.write(&Body::Seal(Seal { records: w.seq, reason, pending, dropped })).and_then(|hash| {
+                w.file.sync_all()?;
+                Ok(hash)
+            })
         });
         let mut state = self.dir.state.lock();
         state.open.remove(&self.number);
         match hash {
-            Ok(seal) => state.last_sealed = Some(After { session: self.number, seal }),
-            Err(error) => tracing::warn!(session = self.number, %error, "cannot seal the remote audit log"),
+            Some(Ok(seal)) => state.last_sealed = Some(After { session: self.number, seal }),
+            Some(Err(error)) => tracing::warn!(session = self.number, %error, "cannot seal the remote audit log"),
+            None => {}
         }
         drop(state);
         self.dir.prune();
@@ -446,6 +498,17 @@ impl Drop for AuditSession {
 
 fn doc_key(id: &Value) -> String {
     id.as_str().map_or_else(|| id.to_string(), str::to_owned)
+}
+
+/// A string the remote host chose, kept short and free of control characters and URLs.
+fn host_text(s: &str) -> String {
+    if !plain(s) {
+        "?".into()
+    } else if s.chars().count() > MAX_ID_CHARS {
+        s.chars().take(MAX_ID_CHARS).chain(['…']).collect()
+    } else {
+        s.to_owned()
+    }
 }
 
 fn plain(s: &str) -> bool {
@@ -726,15 +789,22 @@ fn check_lines(
         .then(|| "not sealed: the IDE exited abnormally or the end of the file was removed".to_owned())
 }
 
-/// Checks one session file; `in_progress`: its session is still running in this app.
-pub fn verify_file(path: &Path, in_progress: bool) -> VerifyReport {
-    scan(path, in_progress).report
-}
-
 /// Checks every session file, the numbering and the links between sessions.
 pub fn verify_dir(dir: &AuditDir) -> Vec<VerifyReport> {
     let open = dir.open_sessions();
-    let scans: Vec<_> = dir.files().into_iter().map(|(n, path)| scan(&path, open.contains(&n))).collect();
+    let stopped = dir.state.lock().stopped.clone();
+    let scans: Vec<_> = dir
+        .files()
+        .into_iter()
+        .map(|(n, path)| {
+            let mut s = scan(&path, open.contains(&n));
+            if let Some(kind) = stopped.get(&n) {
+                s.report.ok = false;
+                s.report.problem = Some(format!("writing stopped: {kind}; the end of this file is missing"));
+            }
+            s
+        })
+        .collect();
     let mut reports: Vec<VerifyReport> = Vec::new();
     let Some((lowest, highest)) = scans.first().zip(scans.last()).map(|(a, b)| (a.report.session, b.report.session))
     else {
@@ -794,14 +864,31 @@ pub struct SessionSummary {
     pub open: bool,
 }
 
+/// The first and the last line of a file and its line count, without parsing any.
+fn first_last(path: &Path) -> (Vec<u8>, Vec<u8>, u64) {
+    let Ok(file) = File::open(path) else { return Default::default() };
+    let mut reader = std::io::BufReader::new(file);
+    let (mut first, mut last, mut line) = (Vec::new(), Vec::new(), Vec::new());
+    let mut count = 0;
+    while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+        if count == 0 {
+            first.clone_from(&line);
+        }
+        std::mem::swap(&mut last, &mut line);
+        line.clear();
+        count += 1;
+    }
+    (first, last, count)
+}
+
 pub fn list_sessions(dir: &AuditDir) -> Vec<SessionSummary> {
     let open = dir.open_sessions();
     dir.files()
         .into_iter()
         .map(|(n, path)| {
-            let text = std::fs::read_to_string(&path).unwrap_or_default();
-            let mut lines = text.lines();
-            let first: Value = lines.next().and_then(|l| serde_json::from_str(l).ok()).unwrap_or_default();
+            let (first, last, records) = first_last(&path);
+            let first: Value = serde_json::from_slice(&first).unwrap_or_default();
+            let last: Value = serde_json::from_slice(&last).unwrap_or_default();
             let text_of = |k: &str| first[k].as_str().unwrap_or_default().to_owned();
             SessionSummary {
                 session: n,
@@ -811,8 +898,8 @@ pub fn list_sessions(dir: &AuditDir) -> Vec<SessionSummary> {
                 host: text_of("host"),
                 project: text_of("project"),
                 window: text_of("window"),
-                records: text.lines().count() as u64,
-                sealed: text.lines().next_back().is_some_and(|l| l.contains(r#""kind":"seal""#)),
+                records,
+                sealed: last["kind"] == "seal",
                 open: open.contains(&n),
             }
         })
@@ -834,6 +921,10 @@ mod tests {
 
     fn start_info() -> Start {
         Start { app: "1".into(), target: "ssh".into(), host: "u@h:22".into(), project: "/p".into(), ..Start::default() }
+    }
+
+    fn verify_file(path: &Path, in_progress: bool) -> VerifyReport {
+        scan(path, in_progress).report
     }
 
     fn invoke(session: &AuditSession, cmd: &str, args: Value) {
@@ -1179,12 +1270,110 @@ mod tests {
         std::fs::write(&other, [b'x'; 5000]).unwrap();
         let odd = dir.path().join("000012-bad.jsonl");
         std::fs::write(&odd, "x").unwrap();
-        dir.state.lock().open.insert(1);
+        dir.state.lock().open.insert(1, Weak::new());
         dir.prune_by(300, 3, Duration::from_secs(30 * 24 * 3600));
         let alive: Vec<_> = files.iter().map(|p| p.exists()).collect();
         // Over the cap: oldest first, but 1 is open, 5 is young and 8, 9, 10 are the newest three.
         assert_eq!(alive, [true, false, false, false, true, false, false, true, true, true]);
         assert!(other.exists() && odd.exists());
+    }
+
+    #[test]
+    fn a_failed_create_does_not_use_up_a_number() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = AuditDir::new(tmp.path());
+        sealed_session(&dir);
+        let mut blocked = std::fs::metadata(dir.path()).unwrap().permissions();
+        blocked.set_readonly(true);
+        std::fs::set_permissions(dir.path(), blocked.clone()).unwrap();
+        let denied = dir.start(start_info());
+        #[allow(clippy::permissions_set_readonly_false)]
+        blocked.set_readonly(false);
+        std::fs::set_permissions(dir.path(), blocked).unwrap();
+        // Root ignores the permission: then there is nothing to check.
+        if denied.is_err() {
+            assert_eq!(dir.state.lock().next, Some(2));
+            assert!(verify_dir(&dir).iter().all(|r| r.ok));
+            let s = dir.start(start_info()).unwrap();
+            assert_eq!(s.number, 2);
+        }
+    }
+
+    #[test]
+    fn an_occupied_number_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = AuditDir::new(tmp.path());
+        sealed_session(&dir);
+        dir.state.lock().next = Some(1);
+        let s = dir.start(start_info()).unwrap();
+        assert_eq!(s.number, 2);
+    }
+
+    #[test]
+    fn a_write_error_stops_the_session_and_is_reported_as_such() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = AuditDir::new(tmp.path());
+        let s = dir.start(start_info()).unwrap();
+        s.writer.lock().as_mut().unwrap().file = File::open(&s.path).unwrap();
+        invoke(&s, "fs_read", json!({}));
+        assert!(s.writer.lock().is_none());
+        let reports = verify_dir(&dir);
+        assert!(reports[0].problem.as_deref().unwrap().starts_with("writing stopped: "), "{reports:?}");
+        s.seal(0);
+        assert!(dir.state.lock().open.is_empty());
+        assert_eq!(dir.state.lock().last_sealed.as_ref().map(|a| a.session), None);
+    }
+
+    #[test]
+    fn host_strings_are_bounded_and_host_records_have_a_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = AuditDir::new(tmp.path());
+        let s = dir.start(Start { server: "x".repeat(500), os: "https://u:p@h".into(), ..start_info() }).unwrap();
+        let secret = |plugin: &str| {
+            Body::Secret(Secret { op: "read".into(), plugin: plugin.into(), name: Some("n\n".into()), granted: true })
+        };
+        s.append_host(secret(&"p".repeat(1000)));
+        let l = lines(&s.path);
+        let start: Value = serde_json::from_str(&l[0]).unwrap();
+        assert_eq!((start["server"].as_str().unwrap().chars().count(), start["os"].clone()), (129, json!("?")));
+        let rec: Value = serde_json::from_str(&l[1]).unwrap();
+        assert_eq!((rec["plugin"].as_str().unwrap().chars().count(), rec["name"].clone()), (129, json!("?")));
+        let extra = MAX_HOST_BYTES / 100 + 5;
+        for _ in 0..extra {
+            s.append_host(secret("p"));
+        }
+        s.seal(0);
+        let l = lines(&s.path);
+        let seal: Value = serde_json::from_str(l.last().unwrap()).unwrap();
+        let dropped = seal["dropped"].as_u64().unwrap();
+        assert!(dropped > 0 && (l.len() as u64) + dropped > extra, "{dropped}");
+        assert!(verify_file(&s.path, false).ok);
+    }
+
+    #[test]
+    fn deleting_the_newest_file_before_a_restart_is_not_detected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = AuditDir::new(tmp.path());
+        sealed_session(&dir);
+        let newest = sealed_session(&dir);
+        std::fs::remove_file(newest).unwrap();
+        let restarted = AuditDir::new(tmp.path());
+        let s = restarted.start(start_info()).unwrap();
+        assert_eq!(s.number, 2);
+        s.seal(0);
+        assert!(verify_dir(&restarted).iter().all(|r| r.ok));
+    }
+
+    #[test]
+    fn exit_seals_open_sessions_with_calls_in_flight() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = AuditDir::new(tmp.path());
+        let s = dir.start(start_info()).unwrap();
+        let _call = s.begin_call();
+        dir.seal_open();
+        let last: Value = serde_json::from_str(lines(&s.path).last().unwrap()).unwrap();
+        assert_eq!((last["reason"].clone(), last["pending"].clone()), (json!("exit"), json!(1)));
+        assert!(verify_dir(&dir).iter().all(|r| r.ok));
     }
 
     #[test]

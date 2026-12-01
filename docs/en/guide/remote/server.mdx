@@ -75,6 +75,109 @@ a window is still connected. It does not stop unrelated processes.
 To free space, delete old version folders under `~/.openidea/server/`. After deleting `~/.openidea/data/`, OpenIDEA
 installs its tools again when they are needed.
 
+## Remote activity log
+
+OpenIDEA can keep a log, on your computer, of what remote windows do on the host. Turn it on in **Settings › Tools ›
+Remote Development › Keep an audit log of remote actions** (the `remoteAuditLog` setting, off by default). The setting
+belongs to the desktop app: a remote host cannot change it. A change applies to remote sessions started after it; a
+session that is already open keeps recording, or not recording, until it ends. Turning the log off deletes nothing.
+If the log is on and a session's file cannot be created, the remote window does not connect. **Help › Show Remote
+Activity Log** opens the **Remote Activity** tool window, where you can browse the records and check them.
+
+### What is recorded
+
+A session is one connection of one window to a remote project, from connect to disconnect, lost connection, take-over,
+stopped backend, window close or app exit. A reconnect is a new session. Each session writes one record per command the
+window sends to the host, per port forward opened or closed, per file transfer, and per request of a remote plugin for a
+stored secret or a sign-in. A command is recorded when it finishes, so a call still running when the app is killed has no
+record.
+
+Recorded: the command name, the file paths and short ids it names (document, repository, branch, terminal, run ids),
+the result (`ok`, or the kind of error such as `notFound`) and how long it took. Never recorded: file contents, text
+you type, terminal input and output, command lines, environment variables, URLs, passwords, tokens, secret values, and
+error messages (they can quote file content). Values that look like secrets or URLs are dropped, not masked. A few
+commands that carry credentials are recorded by name only. Programs the host starts by itself (terminals, runs,
+agents) are not recorded unless a command sent from the window starts them.
+
+### Where the files are
+
+`<user data dir>/remote-activity/`, for example `~/Library/Application Support/ai.l0ng.openidea/remote-activity` on
+macOS. See [Data directories and logs](/en/reference/data-directories) for the location on each system. It is user
+data, not a cache: **Invalidate Caches** does not touch it. There is one file per session, named
+`<number>-<UTC start time>.jsonl`, for example `000012-20261202T101500Z.jsonl`. Each line is one JSON record.
+
+| Field                                                                            | Meaning                                                                                                        |
+| -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `v`                                                                              | Format version, `1`.                                                                                           |
+| `seq`                                                                            | Position in the session, from 0.                                                                               |
+| `ts`                                                                             | Unix time in milliseconds, from the desktop clock (`jq '(.ts/1000)\|todate'`).                                 |
+| `kind`                                                                           | `start`, `invoke`, `forward`, `transfer`, `secret` or `seal`.                                                  |
+| `src`                                                                            | `desktop` when the desktop observed it, `host` when the host's request is the evidence (`secret`).             |
+| `prev`                                                                           | SHA-256 of the previous line, 64 zeros in the first record.                                                    |
+| `cmd`, `paths`, `ids`, `ok`, `error`, `ms`                                       | `invoke`: the command, the paths and ids it named, the result and the duration in milliseconds.                |
+| `action`, `remoteHost`, `remotePort`, `localPort`, `cause`                       | `forward`: open or close, the two ends and who asked (`user`, `devcontainer`, `webServer`).                    |
+| `local`                                                                          | `transfer`: the local path of an import or download; `paths` holds the remote side.                            |
+| `op`, `plugin`, `name`, `granted`                                                | `secret`: what a remote plugin asked for and whether it was granted. The value is never stored.                |
+| `session`, `target`, `host`, `project`, `window`, `app`, `server`, `os`, `after` | `start`: what the session connected to. `after` names the last sealed session in the folder and its seal hash. |
+| `records`, `reason`, `pending`                                                   | `seal`: the number of records before it, why the session ended, and calls still running at app exit.           |
+
+### Hash chain, seal and Verify
+
+Every record carries the SHA-256 of the previous line, so changing a record breaks the next one, removing a record
+breaks the chain and the `seq` numbers, and cutting the end removes the final `seal` record or makes its count
+disagree. A new session's `start` also names the previous session and its seal, so removing the newest file is noticed
+by the next session. **Verify** in the tool window checks one session or all of them and shows the first problem with
+its line number.
+
+The chain is not keyed. Anyone who can write to the folder and who rewrites a file from an edited record to its end,
+recomputing every hash, produces a file that passes Verify. Verify detects edits, removed records, a cut end and
+missing sessions in between; it does not prove that nobody could rewrite the whole tail. Deleting a whole file is
+visible only as a gap in the session numbers, or when the next session starts. A process running as your user on the
+desktop can still edit or delete the files.
+
+To check a file without OpenIDEA:
+
+```sh
+python3 - 000012-20261202T101500Z.jsonl <<'EOF'
+import hashlib, json, sys
+prev = "0" * 64
+lines = open(sys.argv[1], "rb").read().split(b"\n")[:-1]
+for n, line in enumerate(lines, 1):
+    record = json.loads(line)
+    if record["seq"] != n - 1 or record["prev"] != prev:
+        sys.exit(f"line {n}: the chain is broken here")
+    prev = hashlib.sha256(line).hexdigest()
+sys.exit("not sealed") if json.loads(lines[-1])["kind"] != "seal" else print(f"ok, {len(lines)} records")
+EOF
+```
+
+With `jq` and `shasum`, without the seal check:
+
+```sh
+prev=$(printf '%064d' 0); n=0
+while IFS= read -r line; do
+  n=$((n+1)); [ "$(printf %s "$line" | jq -r .prev)" = "$prev" ] || { echo "line $n: the chain is broken here"; break; }
+  prev=$(printf %s "$line" | shasum -a 256 | cut -d' ' -f1)
+done < 000012-20261202T101500Z.jsonl
+```
+
+If a record was edited, both report the line after it.
+
+### Who can reach the log
+
+The desktop writes the log and no command of the host can read, change or remove it.
+
+- **SSH and dev containers:** the remote side has no access to your computer's files, so it cannot change the log. A dev
+  container can reach it only if you mount your home folder or the app data folder into it.
+- **WSL:** a distribution runs as your Windows user and reaches your Windows files under `/mnt/c`, so it can edit the log
+  and the desktop settings. For WSL sessions only the hash chain protects the records, and the viewer says so.
+
+### Size and retention
+
+When the folder is over 64 MiB, OpenIDEA deletes the oldest sessions at the next session start or end, but never the
+newest 20 sessions, never a session younger than 30 days and never a session that is open. One long session can grow
+past the limit until it ends. Nothing else deletes a log file, and no command in the IDE does.
+
 ## Environment
 
 The server reads your login shell's environment when it starts, because an SSH command otherwise gets a minimal one.

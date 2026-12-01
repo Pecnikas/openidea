@@ -5,6 +5,7 @@ import { revealInFileManager } from "@/platform/fileManager";
 import { t } from "@/platform/i18n";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { selectReadingPane } from "@/ui";
+import { showToolWindow } from "@/workbench/toolwindows/store";
 import { maybeEditorService, notifications, runUndoHandlers } from "@/workbench/contributions";
 import { showAbout } from "./AboutDialog";
 import { quitApp } from "./closeGuard";
@@ -111,6 +112,14 @@ export function appActions(): Action[] {
       category: t("app.category.help"),
       keywords: ["log", "logs", "openidea.log"],
       run: showLog,
+    },
+    {
+      id: "remote.showActivityLog",
+      title: t("app.action.showRemoteActivityLog"),
+      category: t("app.category.help"),
+      icon: "toolwindow-logcat",
+      keywords: ["remote", "audit", "log", "activity", "ssh", "wsl", "container"],
+      run: () => showToolWindow("remoteActivity", true),
     },
     edit("edit.undo", "undo", "app.action.undo"),
     edit("edit.redo", "redo", "app.action.redo"),

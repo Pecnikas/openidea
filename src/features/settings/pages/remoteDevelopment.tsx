@@ -138,8 +138,19 @@ export const REMOTE_DEVELOPMENT_PAGE: PageSpec = {
   title: "Remote Development",
   group: TOOLS_GROUP,
   order: 604,
-  keywords: ["SSH", "WSL", "dev container", "disconnect", "shutdown", "idle timeout"],
+  keywords: ["SSH", "WSL", "dev container", "disconnect", "shutdown", "idle timeout", "audit", "activity", "log"],
   sections: [
+    {
+      title: "Audit log",
+      options: [
+        {
+          kind: "toggle",
+          key: "remoteAuditLog",
+          label: "Keep an audit log of remote actions",
+          hint: "Records what remote windows do on the host, on this computer. Applies to remote sessions started after the change.",
+        },
+      ],
+    },
     {
       title: "Remote backend",
       options: [

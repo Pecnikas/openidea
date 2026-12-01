@@ -195,7 +195,8 @@ impl AppState {
 
     pub fn close_project_with(&self, window: &str, reason: ide_agent::AgentShutdownReason) {
         crate::system_notifications::clear_window(window);
-        self.remote_dev.disconnect_because(window, "windowClosed");
+        let quitting = matches!(reason, ide_agent::AgentShutdownReason::Quit | ide_agent::AgentShutdownReason::Restart);
+        self.remote_dev.disconnect_because(window, if quitting { "exit" } else { "windowClosed" });
         self.host.close_project_detached_with(window, reason);
     }
 }
