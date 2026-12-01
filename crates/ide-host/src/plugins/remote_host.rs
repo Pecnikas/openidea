@@ -225,6 +225,15 @@ impl PluginHost {
             .collect()
     }
 
+    /// Whether plugin `id` is installed here and, given `name`, declares that secret.
+    pub fn secret_declared(&self, id: &str, name: Option<&str>) -> (bool, bool) {
+        let Ok(plugin) = self.get(id) else { return (false, false) };
+        let declared = name.is_some_and(|name| {
+            self.ui.items(super::providers::SECRETS_POINT, Some(plugin.id())).iter().any(|s| s.key == name)
+        });
+        (true, declared)
+    }
+
     /// A secret a plugin declares, for its remote instance (`plugin_secret`).
     pub fn declared_secret(&self, id: &str, name: &str) -> Option<String> {
         let plugin = self.get(id).ok()?;

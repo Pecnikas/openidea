@@ -484,16 +484,10 @@ struct ClientHandler {
     window: String,
     channels: Channels,
     connection: Arc<std::sync::OnceLock<std::sync::Weak<Connection>>>,
+    /// The audit log, set as soon as it starts: the connection that will own it does not exist
+    /// until `open_project` returns, and requests are served meanwhile.
+    audit: Arc<std::sync::OnceLock<std::sync::Weak<AuditSession>>>,
     taken_over: Arc<AtomicBool>,
-}
-
-impl ClientHandler {
-    /// A remote plugin asked for a secret or an OAuth listener: who and what, never the value.
-    fn audit_secret(&self, op: &str, plugin: &str, name: Option<String>, granted: bool) {
-        if let Some(audit) = self.connection.get().and_then(std::sync::Weak::upgrade).and_then(|c| c.audit.clone()) {
-            audit.append_host(Body::Secret(audit::Secret { op: op.into(), plugin: plugin.into(), name, granted }));
-        }
-    }
 }
 
 impl Handler for ClientHandler {
@@ -541,6 +535,8 @@ impl Handler for ClientHandler {
         use ide_host::plugins::remote_host::{
             AUTH_REQUEST, AuthRequest, SECRET_REQUEST, SECRET_WRITE, SecretRequest, SecretWrite,
         };
+        // Held until the request is answered, so its record has a file to go to.
+        let audit = self.audit.get().and_then(std::sync::Weak::upgrade);
         match method {
             ide_host::rpc::SESSION_REPLACED => {
                 self.taken_over.store(true, Ordering::Release);
@@ -552,23 +548,34 @@ impl Handler for ClientHandler {
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
                 let state = self.app.state::<AppState>();
                 let secret = state.plugins.declared_secret(&r.plugin, &r.name);
-                self.audit_secret("read", &r.plugin, Some(r.name), secret.is_some());
+                if let Some(audit) = &audit {
+                    let known = state.plugins.secret_declared(&r.plugin, Some(&r.name));
+                    audit.record_secret("read", &r.plugin, Some(&r.name), secret.is_some(), known);
+                }
                 Ok(serde_json::to_value(secret).unwrap_or(Value::Null))
             }
             SECRET_WRITE => {
                 let request: SecretWrite =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
                 let (plugin, name) = (request.plugin.clone(), request.name.clone());
-                let result = self.app.state::<AppState>().plugins.remote_secret_write(request);
-                self.audit_secret("write", &plugin, Some(name), result.is_ok());
+                let plugins = &self.app.state::<AppState>().plugins;
+                let known = plugins.secret_declared(&plugin, Some(&name));
+                let result = plugins.remote_secret_write(request);
+                if let Some(audit) = &audit {
+                    audit.record_secret("write", &plugin, Some(&name), result.is_ok(), known);
+                }
                 Ok(serde_json::to_value(result).unwrap_or(Value::Null))
             }
             AUTH_REQUEST => {
                 let request: AuthRequest =
                     serde_json::from_value(params).map_err(|e| (ide_jsonrpc::codes::INVALID_PARAMS, e.to_string()))?;
                 let plugin = request.plugin.clone();
-                let result = self.app.state::<AppState>().plugins.remote_auth(&self.window, request);
-                self.audit_secret("auth", &plugin, None, result.is_ok());
+                let plugins = &self.app.state::<AppState>().plugins;
+                let known = plugins.secret_declared(&plugin, None);
+                let result = plugins.remote_auth(&self.window, request);
+                if let Some(audit) = &audit {
+                    audit.record_secret("auth", &plugin, None, result.is_ok(), known);
+                }
                 Ok(serde_json::to_value(result).unwrap_or(Value::Null))
             }
             _ => Err((ide_jsonrpc::codes::METHOD_NOT_FOUND, format!("unhandled method {method}"))),
@@ -856,12 +863,14 @@ pub async fn remote_connect(
     let attempt = state.remote_dev.begin(&label);
     let channels: Channels = Arc::default();
     let connection_slot: Arc<std::sync::OnceLock<std::sync::Weak<Connection>>> = Arc::default();
+    let audit_slot: Arc<std::sync::OnceLock<std::sync::Weak<AuditSession>>> = Arc::default();
     let taken_over = Arc::new(AtomicBool::new(false));
     let handler = Arc::new(ClientHandler {
         app: window.app_handle().clone(),
         window: label.clone(),
         channels: channels.clone(),
         connection: connection_slot.clone(),
+        audit: audit_slot.clone(),
         taken_over: taken_over.clone(),
     });
     let tail = crate::remote_wsl::Tail::default();
@@ -954,7 +963,7 @@ pub async fn remote_connect(
             RemoteTarget::Wsl { .. } => "wsl",
             RemoteTarget::DevContainer { .. } => "devContainer",
         };
-        Some(state.remote_dev.audit_dir(&state.host.data_dir).start(audit::Start {
+        let session = state.remote_dev.audit_dir(&state.host.data_dir).start(audit::Start {
             app: env!("CARGO_PKG_VERSION").into(),
             server: info.version.clone(),
             target: kind.into(),
@@ -963,7 +972,9 @@ pub async fn remote_connect(
             window: label.clone(),
             os: info.os.clone(),
             ..Default::default()
-        })?)
+        })?;
+        let _ = audit_slot.set(Arc::downgrade(&session));
+        Some(session)
     } else {
         None
     };
@@ -1048,6 +1059,10 @@ pub async fn remote_connect(
                 connection.end(if taken_over { "takenOver" } else { "lost" });
                 TauriSink { app, window: Some(auth_window) }
                     .emit(ide_core::IdeEvent::RemoteConnectionLost { host: connection.host.clone(), taken_over });
+                // The window keeps this connection to offer a reconnect: the log ends with the transport.
+                if let Some(audit) = &connection.audit {
+                    audit.seal_drained(Duration::from_secs(5)).await;
+                }
             }
         }
     });

@@ -44,7 +44,7 @@ pub fn merge_plugins(remote: Option<&str>, machine: &str, local: &PluginList) ->
 }
 
 /// Global settings that never sync: Settings Sync's own, what this machine serves or reaches
-/// (MCP server, remote development, proxy, SSH hosts, deployment servers, run targets, download
+/// (MCP server, remote development, its audit switch, proxy, SSH hosts, deployment servers, run targets, download
 /// mirror), the tools and shells it runs, what agents may do here, this machine's own state (the
 /// version it last ran, Power Save Mode) and per-project or plugin-defined values. Besides these,
 /// [`is_local_key`] drops every environment, argument, command and path setting.
@@ -55,6 +55,7 @@ const NEVER: &[&[&str]] = &[
     &["general", "projectName"],
     &["mcpServer"],
     &["remoteDevelopment"],
+    &["remoteAuditLog"],
     &["proxy"],
     &["ssh"],
     &["deployment"],
@@ -384,6 +385,15 @@ mod tests {
             })
         );
         assert_eq!(clean("editor", &layer), json!({ "editor": { "smartHome": true } }));
+    }
+
+    #[test]
+    fn the_remote_audit_switch_never_syncs_in_either_direction() {
+        let layer = json!({ "remoteAuditLog": true, "editor": { "fontSize": 14 } });
+        assert_eq!(clean("other", &layer), json!({}));
+        let local = clean("other", &layer);
+        let merged = json!({ "remoteAuditLog": false });
+        assert!(local_changes(&layer, "other", &local, &merged).is_empty());
     }
 
     #[test]

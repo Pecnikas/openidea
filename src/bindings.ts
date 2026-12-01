@@ -13135,6 +13135,44 @@ export type PresentationAssistantSettings = {
 	alternateKeymap?: boolean,
 };
 
+export type Problem = {
+	code: ProblemCode,
+	line: number | null,
+	session: number | null,
+	expected: number | null,
+	found: number | null,
+	detail: string | null,
+};
+
+/**  What Verify found wrong; the viewer words it in the user's language. */
+export type ProblemCode = 
+/**  The file cannot be read (`detail`: the error). */
+"unreadable" | "empty" | 
+/**  The last line has no end: the file was cut (`line`). */
+"incomplete" | 
+/**  `line` is not a record. */
+"notJson" | 
+/**  `line` has seq `found`, `expected` was due. */
+"seqGap" | 
+/**  `line` does not follow the line before it: that one was edited or removed. */
+"chainBreak" | 
+/**  The first record is not a `start`. */
+"noStart" | 
+/**  `line` is a record after the seal. */
+"afterSeal" | 
+/**  No seal: the IDE exited abnormally or the end was removed. */
+"notSealed" | 
+/**  The seal at `line` counts `found` records, `expected` are there. */
+"countMismatch" | 
+/**  Session `session` is missing from the numbering. */
+"missingSession" | 
+/**  This session says it followed session `session`, whose seal is not the one it names. */
+"linkMismatch" | 
+/**  Session `session` says it followed this one, whose seal is not the one it names. */
+"sealMismatch" | 
+/**  Writing stopped (`detail`: the I/O error kind); the end of the file is missing. */
+"writingStopped";
+
 export type ProblemSeverity = "info" | "warning" | "error" | 
 /**  The refactoring can't run at all; there is no edit. */
 "fatal";
@@ -14841,16 +14879,13 @@ export type SessionInfo = {
 /**  One session in the viewer's list. */
 export type SessionSummary = {
 	session: number,
-	file: string,
 	/**  Unix milliseconds of the `start` record. */
 	start: number,
 	target: string,
 	host: string,
 	project: string,
-	window: string,
 	records: number,
 	sealed: boolean,
-	open: boolean,
 };
 
 export type Settings = Settings_Serialize | Settings_Deserialize;
@@ -16557,7 +16592,7 @@ export type VerifyReport = {
 	/**  Not sealed yet because the session is running in this app. */
 	inProgress: boolean,
 	/**  The first problem found. */
-	problem: string | null,
+	problem: Problem | null,
 };
 
 /**  What a view or custom editor shows. */

@@ -17,7 +17,7 @@ pub struct RemoteAuditStatus {
 
 /// The recorded sessions, oldest first.
 #[desktop_command(trust = always)]
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 pub fn remote_audit_sessions(state: State<'_, AppState>) -> Vec<SessionSummary> {
     audit::list_sessions(&state.remote_dev.audit_dir(&state.host.data_dir))
@@ -25,7 +25,7 @@ pub fn remote_audit_sessions(state: State<'_, AppState>) -> Vec<SessionSummary> 
 
 /// The latest records of session `session`, one JSON text each.
 #[desktop_command(trust = always)]
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 pub fn remote_audit_records(state: State<'_, AppState>, session: u32) -> Vec<String> {
     audit::read_records(&state.remote_dev.audit_dir(&state.host.data_dir), session)
@@ -33,7 +33,7 @@ pub fn remote_audit_records(state: State<'_, AppState>, session: u32) -> Vec<Str
 
 /// Checks one session, or all of them with their numbering and links.
 #[desktop_command(trust = always)]
-#[tauri::command]
+#[tauri::command(async)]
 #[specta::specta]
 pub fn remote_audit_verify(state: State<'_, AppState>, session: Option<u32>) -> Vec<VerifyReport> {
     let reports = audit::verify_dir(&state.remote_dev.audit_dir(&state.host.data_dir));
