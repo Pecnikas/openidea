@@ -490,7 +490,7 @@ impl AuditSession {
                 e.tool = host_text(&e.tool);
                 e.client = host_text(&e.client);
                 e.error = e.error.as_deref().map(host_text);
-                e.paths = e.paths.iter().take(MAX_PATHS).map(|p| host_path(p)).collect();
+                e.paths = host_paths(&e.paths);
             }
             Body::Approval(e) => {
                 e.tool = host_text(&e.tool);
@@ -619,7 +619,7 @@ fn identifier(s: &str) -> bool {
 
 /// A command-line part the host chose: no control characters, cut at the path limit.
 fn host_line(s: &str) -> String {
-    if s.chars().any(char::is_control) {
+    if s.chars().any(unsafe_char) {
         "?".into()
     } else if s.chars().count() > MAX_PATH_CHARS {
         s.chars().take(MAX_PATH_CHARS).chain(['…']).collect()
@@ -633,17 +633,30 @@ fn host_path(s: &str) -> String {
     if plain(s) && !scp_like(s) { host_line(s) } else { "?".into() }
 }
 
-/// At most [`MAX_PATHS`] parts, each through [`host_line`], with a `…+N` marker for the rest.
-fn host_lines(parts: &[String]) -> Vec<String> {
-    let mut out: Vec<_> = parts.iter().take(MAX_PATHS).map(|p| host_line(p)).collect();
+/// At most [`MAX_PATHS`] parts, each through `each`, with a `…+N` marker for the rest.
+fn host_capped(parts: &[String], each: fn(&str) -> String) -> Vec<String> {
+    let mut out: Vec<_> = parts.iter().take(MAX_PATHS).map(|p| each(p)).collect();
     if parts.len() > MAX_PATHS {
         out.push(format!("…+{}", parts.len() - MAX_PATHS));
     }
     out
 }
 
+fn host_lines(parts: &[String]) -> Vec<String> {
+    host_capped(parts, host_line)
+}
+
+fn host_paths(parts: &[String]) -> Vec<String> {
+    host_capped(parts, host_path)
+}
+
 fn plain(s: &str) -> bool {
-    !s.contains("://") && !s.chars().any(char::is_control)
+    !s.contains("://") && !s.chars().any(unsafe_char)
+}
+
+/// A control character or a bidi override, embedding or isolate mark, which reorders what a reader sees.
+fn unsafe_char(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 /// `user@host:path`, which `scp` would read as a remote location.
@@ -1662,7 +1675,13 @@ mod tests {
             action: Phase::Started,
             run: Some(1),
             program: Some("a\nb".into()),
-            args: (0..100).map(|i| if i == 0 { "x".repeat(5000) } else { "a".into() }).collect(),
+            args: (0..100)
+                .map(|i| match i {
+                    0 => "x".repeat(5000),
+                    1 => "x\u{202E}y".into(),
+                    _ => "a".into(),
+                })
+                .collect(),
             cwd: Some("https://u:p@h/x".into()),
             pid: Some(7),
             code: None,
@@ -1682,6 +1701,7 @@ mod tests {
         let run: Value = serde_json::from_str(&l[1]).unwrap();
         assert_eq!((run["kind"].clone(), run["src"].clone()), (json!("run"), json!("host")));
         assert_eq!((run["program"].clone(), run["cwd"].clone()), (json!("?"), json!("?")));
+        assert_eq!(run["args"][1], "?");
         let args = run["args"].as_array().unwrap();
         assert_eq!(
             (args.len(), args[0].as_str().unwrap().chars().count(), args[64].clone()),
@@ -1696,6 +1716,26 @@ mod tests {
         );
         s.seal(0);
         assert!(verify_file(&s.path, false).ok);
+    }
+
+    #[test]
+    fn host_mcp_paths_are_capped_with_a_marker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = AuditDir::new(tmp.path());
+        let s = dir.start(start_info()).unwrap();
+        s.append_host(
+            HostAuditEvent::Mcp(ide_core::audit::McpAudit {
+                tool: "t".into(),
+                client: "c".into(),
+                ok: true,
+                error: None,
+                paths: (0..70).map(|i| format!("/p/{i}")).collect(),
+            })
+            .into(),
+        );
+        let mcp: Value = serde_json::from_str(&lines(&s.path)[1]).unwrap();
+        let paths = mcp["paths"].as_array().unwrap();
+        assert_eq!((paths.len(), paths[64].clone()), (65, json!("…+6")));
     }
 
     #[test]

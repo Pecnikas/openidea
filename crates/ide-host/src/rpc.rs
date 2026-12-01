@@ -309,6 +309,8 @@ where
     let (generation, previous) = slot.install(p.clone());
     if let Some(old) = previous {
         old.kill();
+        // The old client's subscription would report to the new one.
+        ide_core::audit::set_sink(None);
     }
     p.closed().await;
     if slot.clear(generation) {

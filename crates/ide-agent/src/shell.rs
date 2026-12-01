@@ -73,6 +73,18 @@ pub(crate) async fn run(command: &str, cwd: &Path, cancel: &CancellationToken) -
         Ok(child) => child,
         Err(e) => return Ran { error: Some(format!("Cannot run it: {e}")), ..Ran::default() },
     };
+    ide_core::audit::emit(|| {
+        ide_core::audit::HostAuditEvent::Run(ide_core::audit::RunAudit {
+            action: ide_core::audit::Phase::Started,
+            run: None,
+            program: Some(cmd.as_std().get_program().to_string_lossy().into_owned()),
+            args: vec![ide_core::audit::redact_command_string(command).join(" ")],
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            pid: child.id(),
+            code: None,
+            debug: false,
+        })
+    });
     let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
         return Ran { error: Some("Cannot read its output".into()), ..Ran::default() };
     };

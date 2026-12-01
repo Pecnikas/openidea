@@ -104,9 +104,14 @@ can be recorded. A few commands that carry credentials are recorded by name only
 
 The host also reports what it starts and decides itself: terminals opened and closed, runs and debug launches, tool
 calls of the IDE's MCP server, agent permission decisions and OS processes of plugins. These records have
-`src: "host"`. They carry the program, its arguments with passwords, tokens, secret-looking `NAME=value` pairs, credential
-headers and URL credentials masked (best effort), the working directory and the exit code; never the environment, input,
-or the command typed in a terminal. They are what the host says: a compromised host can leave events out or make
+`src: "host"`. They carry the program, its arguments, the working directory and the exit code; never the environment,
+input, or the command typed in a terminal. Arguments are masked as `***` on a best-effort basis, and only these forms:
+the value after `-u`, `--user`, `--password`, `--pass`, `--token`, `--secret`, `--api-key`, `--apikey` or `--auth` (also
+as `--flag=value`); the value of every `-H`/`--header` header (the name stays: `Authorization: ***`); `NAME=value` and
+`--flag=value` with a secret-looking name; `-pVALUE` for `mysql` and `mariadb`; and in URLs the user and password part and
+the value of query parameters whose name contains pass, secret, token, key, auth, sig or cred. A command string
+(an agent approval, a shell run) is recorded up to its first line only, marked with `…` when cut. Secrets passed in any
+other form can still appear in a record: do not put secrets on command lines. They are what the host says: a compromised host can leave events out or make
 them up, but it cannot change what was recorded before. Each session keeps at most 16 MiB of them; the `seal` record's
 `dropped` counts the rest. A server older than this version does not report them.
 
@@ -117,23 +122,23 @@ macOS. See [Data directories and logs](/en/reference/data-directories) for the l
 data, not a cache: **Invalidate Caches** does not touch it. There is one file per session, named
 `<number>-<UTC start time>.jsonl`, for example `000012-20261202T101500Z.jsonl`. Each line is one JSON record.
 
-| Field                                                                                        | Meaning                                                                                                                                                            |
-| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `v`                                                                                          | Format version, `1`.                                                                                                                                               |
-| `seq`                                                                                        | Position in the session, from 0.                                                                                                                                   |
-| `ts`                                                                                         | Unix time in milliseconds, from the desktop clock (`jq '(.ts/1000)\|todate'`).                                                                                     |
-| `kind`                                                                                       | `start`, `invoke`, `forward`, `transfer`, `secret`, `terminal`, `run`, `mcp`, `approval`, `plugin` or `seal`.                                                      |
-| `src`                                                                                        | `desktop` when the desktop observed it, `host` when the host reported it (`secret`, `terminal`, `run`, `mcp`, `approval`, `plugin`).                               |
-| `prev`                                                                                       | SHA-256 of the previous line, 64 zeros in the first record.                                                                                                        |
-| `cmd`, `paths`, `ids`, `ok`, `error`, `ms`                                                   | `invoke`: the command, the paths and ids it named, the result and the duration in milliseconds.                                                                    |
-| `action`, `remoteHost`, `remotePort`, `localPort`, `cause`                                   | `forward`: open or close, the two ends and who asked (`user`, `devcontainer`, `webServer`).                                                                        |
-| `local`                                                                                      | `transfer`: the local path of an import or download; `paths` holds the remote side.                                                                                |
-| `op`, `plugin`, `name`, `granted`                                                            | `secret`: what a remote plugin asked for and whether it was granted. The value is never stored.                                                                    |
-| `action`, `terminal`, `run`, `program`, `args`, `cwd`, `pid`, `code`, `debug`, `shell`, `by` | `terminal` and `run` (a debug launch has `debug: true`): what the host started or ended, by whom, and the exit code.                                               |
-| `tool`, `client`, `ok`, `error`, `paths`, `command`, `decision`                              | `mcp`: a tool call. `approval`: an agent permission request and its `decision` (`allowed`, `blocked`, `asked`, `answeredYes`, `answeredNo`) by `policy` or `user`. |
-| `plugin`, `program`, `action`                                                                | `plugin`: an OS process a plugin started on the host.                                                                                                              |
-| `session`, `target`, `host`, `project`, `window`, `app`, `server`, `os`, `after`             | `start`: what the session connected to. `after` names the last sealed session in the folder and its seal hash.                                                     |
-| `records`, `reason`, `pending`                                                               | `seal`: the number of records before it, why the session ended, and calls still running at app exit.                                                               |
+| Field                                                                                        | Meaning                                                                                                                                                                                   |
+| -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v`                                                                                          | Format version, `1`.                                                                                                                                                                      |
+| `seq`                                                                                        | Position in the session, from 0.                                                                                                                                                          |
+| `ts`                                                                                         | Unix time in milliseconds, from the desktop clock (`jq '(.ts/1000)\|todate'`).                                                                                                            |
+| `kind`                                                                                       | `start`, `invoke`, `forward`, `transfer`, `secret`, `terminal`, `run`, `mcp`, `approval`, `plugin` or `seal`.                                                                             |
+| `src`                                                                                        | `desktop` when the desktop observed it, `host` when the host reported it (`secret`, `terminal`, `run`, `mcp`, `approval`, `plugin`).                                                      |
+| `prev`                                                                                       | SHA-256 of the previous line, 64 zeros in the first record.                                                                                                                               |
+| `cmd`, `paths`, `ids`, `ok`, `error`, `ms`                                                   | `invoke`: the command, the paths and ids it named, the result and the duration in milliseconds.                                                                                           |
+| `action`, `remoteHost`, `remotePort`, `localPort`, `cause`                                   | `forward`: open or close, the two ends and who asked (`user`, `devcontainer`, `webServer`).                                                                                               |
+| `local`                                                                                      | `transfer`: the local path of an import or download; `paths` holds the remote side.                                                                                                       |
+| `op`, `plugin`, `name`, `granted`                                                            | `secret`: what a remote plugin asked for and whether it was granted. The value is never stored.                                                                                           |
+| `action`, `terminal`, `run`, `program`, `args`, `cwd`, `pid`, `code`, `debug`, `shell`, `by` | `terminal` and `run` (a debug launch has `debug: true`): what the host started or ended, by whom, and the exit code.                                                                      |
+| `tool`, `client`, `ok`, `error`, `paths`, `command`, `decision`                              | `mcp`: a tool call. `approval`: an agent permission request and its `decision` (`allowed`, `blocked`, `asked`, `answeredYes`, `answeredNo`, `cancelled`) by `policy`, `user` or `bypass`. |
+| `plugin`, `program`, `action`                                                                | `plugin`: an OS process a plugin started on the host.                                                                                                                                     |
+| `session`, `target`, `host`, `project`, `window`, `app`, `server`, `os`, `after`             | `start`: what the session connected to. `after` names the last sealed session in the folder and its seal hash.                                                                            |
+| `records`, `reason`, `pending`                                                               | `seal`: the number of records before it, why the session ended, and calls still running at app exit.                                                                                      |
 
 ### Hash chain, seal and Verify
 

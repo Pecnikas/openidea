@@ -694,16 +694,35 @@ async fn serves_builtin_mcp_over_remote_dispatch_and_routes_ui_requests() {
     peer.kill();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn audit_events_are_sent_only_after_audit_subscribe() {
+static AUDIT_SINK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn plugin_event(plugin: &str) -> ide_core::audit::HostAuditEvent {
     use ide_core::audit::{HostAuditEvent, PluginAction, PluginAudit};
-    let event = |plugin: &str| {
-        HostAuditEvent::Plugin(PluginAudit {
-            action: PluginAction::ProcessStarted,
-            plugin: plugin.into(),
-            program: "/bin/x".into(),
-        })
-    };
+    HostAuditEvent::Plugin(PluginAudit {
+        action: PluginAction::ProcessStarted,
+        plugin: plugin.into(),
+        program: "/bin/x".into(),
+    })
+}
+
+fn plugins(client: &Client) -> Vec<String> {
+    client.audit.lock().iter().filter_map(|e| e["plugin"].as_str().map(str::to_owned)).collect()
+}
+
+/// The sink is process-global and other servers in this process clear it when they end: emit until
+/// `plugin` arrives.
+async fn emitted_until_received(client: &Client, plugin: &str) {
+    for _ in 0..500 {
+        ide_core::audit::emit(|| plugin_event(plugin));
+        if plugins(client).iter().any(|p| p == plugin) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for the audit event {plugin}");
+}
+
+async fn audited_server() -> (Arc<Host>, Arc<Client>, Peer) {
     let tmp = tempfile::tempdir().unwrap();
     let peer_slot = Arc::new(OnceLock::new());
     let sink_peer = peer_slot.clone();
@@ -713,18 +732,35 @@ async fn audit_events_are_sent_only_after_audit_subscribe() {
     }));
     let (client_io, server_io) = tokio::io::duplex(1 << 20);
     let (sr, sw) = tokio::io::split(server_io);
-    tokio::spawn(rpc::serve(host, Dispatcher::standard(), peer_slot, sr, sw));
+    tokio::spawn(rpc::serve(host.clone(), Dispatcher::standard(), peer_slot, sr, sw));
     let (cr, cw) = tokio::io::split(client_io);
     let client = Arc::new(Client::default());
     let peer = Peer::connect(cr, cw, client.clone());
+    (host, client, peer)
+}
 
-    ide_core::audit::emit(|| event("before"));
-    peer.request::<_, Value>("audit_subscribe", Value::Null, None).await.unwrap();
-    ide_core::audit::emit(|| event("after"));
-    until("the audit notification", || !client.audit.lock().is_empty()).await;
-    assert_eq!(
-        *client.audit.lock(),
-        vec![json!({ "kind": "plugin", "action": "processStarted", "plugin": "after", "program": "/bin/x" })]
-    );
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn audit_events_are_sent_only_after_audit_subscribe() {
+    let _one_sink = AUDIT_SINK.lock().await;
+    let (_host, client, peer) = audited_server().await;
     ide_core::audit::set_sink(None);
+    ide_core::audit::emit(|| plugin_event("before"));
+    peer.request::<_, Value>("audit_subscribe", Value::Null, None).await.unwrap();
+    emitted_until_received(&client, "after").await;
+    assert!(!plugins(&client).iter().any(|p| p == "before"));
+    ide_core::audit::set_sink(None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_daemon_detach_ends_the_audit_subscription() {
+    let _one_sink = AUDIT_SINK.lock().await;
+    let (host, client, peer) = audited_server().await;
+    peer.request::<_, Value>("audit_subscribe", Value::Null, None).await.unwrap();
+    emitted_until_received(&client, "attached").await;
+    host.client_disconnected();
+    for _ in 0..20 {
+        ide_core::audit::emit(|| plugin_event("detached"));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!plugins(&client).iter().any(|p| p == "detached"));
 }

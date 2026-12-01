@@ -412,6 +412,21 @@ impl TerminalManager {
             input_logged: AtomicBool::new(false),
         });
         self.sessions.lock().insert(id, session);
+        ide_core::audit::emit(|| {
+            let by = match (exact, agent_login) {
+                (false, _) => ide_core::audit::Actor::User,
+                (true, true) => ide_core::audit::Actor::Agent,
+                (true, false) => ide_core::audit::Actor::Plugin,
+            };
+            HostAuditEvent::Terminal(TerminalAudit {
+                action: Phase::Opened,
+                terminal: id.0,
+                shell: Some(shell.clone()),
+                cwd: Some(cwd.to_string_lossy().into_owned()),
+                code: None,
+                by: Some(by),
+            })
+        });
 
         let (tx, rx) = mpsc::channel::<Msg>();
         let budget = ByteBudget::default();
@@ -445,21 +460,6 @@ impl TerminalManager {
         // Info level, with the first output and input below: a session that starts but never shows a
         // prompt can then be told apart in a user's log (no output, or no reply to the shell's query).
         tracing::info!(%id, shell, pid = ?info.pid, cols = size.cols, rows = size.rows, "terminal spawned");
-        ide_core::audit::emit(|| {
-            let by = match (exact, agent_login) {
-                (false, _) => ide_core::audit::Actor::User,
-                (true, true) => ide_core::audit::Actor::Agent,
-                (true, false) => ide_core::audit::Actor::Plugin,
-            };
-            HostAuditEvent::Terminal(TerminalAudit {
-                action: Phase::Opened,
-                terminal: id.0,
-                shell: Some(shell.clone()),
-                cwd: Some(cwd.to_string_lossy().into_owned()),
-                code: None,
-                by: Some(by),
-            })
-        });
         Ok(info)
     }
 

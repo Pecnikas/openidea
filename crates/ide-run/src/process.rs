@@ -194,8 +194,7 @@ fn audit_started(id: RunId, inv: &Invocation, cwd: &Path, pid: Option<u32>) {
         let program = inv.program.to_string_lossy();
         let (program, args) = if inv.shell {
             // The shell runs one line: mask it word by word.
-            let words: Vec<String> = inv.display.split_whitespace().map(str::to_owned).collect();
-            (program.into_owned(), vec![ide_core::audit::redact_command_line("", &words)[1..].join(" ")])
+            (program.into_owned(), vec![ide_core::audit::redact_command_string(&inv.display).join(" ")])
         } else {
             let mut line = ide_core::audit::redact_command_line(&program, &inv.args).into_iter();
             (line.next().unwrap_or_default(), line.collect())
@@ -582,6 +581,7 @@ impl ProcessManager {
             stopping: AtomicBool::new(false),
         });
         self.register(entry.clone());
+        audit_started(id, &inv, &cwd, *entry.pid.lock());
 
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
 
@@ -637,7 +637,6 @@ impl ProcessManager {
             })
             .map_err(|e| IdeError::internal(format!("failed to start waiter thread: {e}")))?;
 
-        audit_started(id, &inv, &cwd, *entry.pid.lock());
         tracing::debug!(%id, config = %config.id, pid = ?entry.pid, "run started");
         Ok(entry.info())
     }
@@ -736,6 +735,7 @@ impl ProcessManager {
             stopping: AtomicBool::new(false),
         });
         self.register(entry.clone());
+        audit_started(id, inv, cwd, *entry.pid.lock());
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
 
         let (tx, rx) = output_queue();
@@ -765,7 +765,6 @@ impl ProcessManager {
                 let _ = tx.send(Msg::Exited(Exit::Pty(status)));
             })
             .map_err(|e| IdeError::internal(format!("failed to start waiter thread: {e}")))?;
-        audit_started(id, inv, cwd, *entry.pid.lock());
         tracing::debug!(%id, config = %config.id, pid = ?entry.pid, "run started on a pty");
         Ok(entry.info())
     }

@@ -913,6 +913,8 @@ struct Task {
     answering_questions: tokio::sync::Mutex<()>,
     /// Unanswered permission requests: where to send the chosen option id.
     permissions: Mutex<HashMap<u32, std::sync::mpsc::Sender<Option<String>>>>,
+    /// Permission requests a bypass answered, so their record names it and not the user.
+    bypassed: Mutex<HashSet<u32>>,
     next_permission: AtomicU32,
     /// Set while `session/load` replays the session's history.
     replaying: AtomicBool,
@@ -3464,6 +3466,7 @@ impl Task {
             connecting: tokio::sync::Mutex::new(()),
             answering_questions: tokio::sync::Mutex::new(()),
             permissions: Mutex::new(HashMap::new()),
+            bypassed: Mutex::new(HashSet::new()),
             next_permission: AtomicU32::new(1),
             replaying: AtomicBool::new(false),
             adopting_replay: AtomicBool::new(adopt),
@@ -5663,12 +5666,16 @@ impl Task {
                 .as_ref()
                 .and_then(|reply| options.iter().find(|o| &o.id == reply))
                 .is_some_and(|o| o.kind.starts_with("allow"));
-        audit_approval(
-            params,
-            command.as_deref(),
-            if allowed { Decision::AnsweredYes } else { Decision::AnsweredNo },
-            Decider::User,
-        );
+        let (decision, by) = if self.bypassed.lock().remove(&id) {
+            (Decision::AnsweredYes, Decider::Bypass)
+        } else if answer.is_none() {
+            (Decision::Cancelled, Decider::User)
+        } else if allowed {
+            (Decision::AnsweredYes, Decider::User)
+        } else {
+            (Decision::AnsweredNo, Decider::User)
+        };
+        audit_approval(params, command.as_deref(), decision, by);
         self.settle(entry, name, epoch);
         // An agent that answers by index reads the answers beside the outcome, keyed by
         // question index, with its Submit option chosen; anything less cancels the request.
@@ -5803,6 +5810,7 @@ impl Task {
                 && let Some(option) = options.iter().find(|o| o.kind == "allow_once")
                 && let Some(reply) = pending.remove(id)
             {
+                self.bypassed.lock().insert(*id);
                 let _ = reply.send(Some(option.id.clone()));
             }
         }
@@ -5932,13 +5940,9 @@ fn clean(mut prompt: AgentPrompt) -> Option<AgentPrompt> {
 /// Reports what happened to a tool permission request: the tool kind and the command with its secrets masked.
 fn audit_approval(params: &Value, command: Option<&str>, decision: Decision, by: Decider) {
     ide_core::audit::emit(|| {
-        let words: Vec<String> = command.map(|c| c.split_whitespace().map(str::to_owned).collect()).unwrap_or_default();
         ide_core::audit::HostAuditEvent::Approval(ide_core::audit::ApprovalAudit {
             tool: params.pointer("/toolCall/kind").and_then(Value::as_str).unwrap_or("tool").to_owned(),
-            command: words
-                .split_first()
-                .map(|(p, rest)| ide_core::audit::redact_command_line(p, rest))
-                .unwrap_or_default(),
+            command: command.map(ide_core::audit::redact_command_string).unwrap_or_default(),
             decision,
             by,
         })

@@ -701,6 +701,7 @@ impl Host {
                 self.cancel_request(request);
             }
         }
+        ide_core::audit::set_sink(None);
         self.terminals.detach_output();
         self.processes.detach_output();
         for project in self.projects() {

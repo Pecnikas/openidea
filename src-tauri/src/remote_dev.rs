@@ -1033,15 +1033,10 @@ pub async fn remote_connect(
     });
     let _ = connection_slot.set(Arc::downgrade(&connection));
     if connection.audit.is_some() {
-        // An older server answers "unknown method": it reports nothing, which the log shows as an error here.
-        let _ = audited(connection.audit.as_deref(), "audit_subscribe", &Value::Null, async {
-            connection
-                .peer
-                .request::<_, Value>("audit_subscribe", Value::Null, None)
-                .await
-                .map_err(ide_host::rpc::error_from_reply)
-        })
-        .await;
+        // Not recorded: an older server answers "unknown method" and just reports nothing.
+        if let Err(e) = connection.peer.request::<_, Value>("audit_subscribe", Value::Null, None).await {
+            tracing::debug!("{label}: audit_subscribe: {e}");
+        }
     }
     if let RemoteTarget::DevContainer { folder, config } = &target {
         forward_configured_ports(&connection, folder, config).await;
