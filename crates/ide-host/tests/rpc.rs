@@ -15,12 +15,14 @@ use std::time::Duration;
 struct Client {
     channels: Mutex<Vec<ChannelMessage>>,
     events: Mutex<Vec<EventMessage>>,
+    audit: Mutex<Vec<Value>>,
 }
 
 impl Handler for Client {
     fn on_notification(&self, method: &str, params: Value) {
         match method {
             "channel" => self.channels.lock().push(serde_json::from_value(params).unwrap()),
+            "audit" => self.audit.lock().push(params),
             "event" => self.events.lock().push(serde_json::from_value(params).unwrap()),
             _ => {}
         }
@@ -690,4 +692,39 @@ async fn serves_builtin_mcp_over_remote_dispatch_and_routes_ui_requests() {
     host.mcp.stop(&host);
     invoke(&peer, "close_project", json!({})).await.unwrap();
     peer.kill();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn audit_events_are_sent_only_after_audit_subscribe() {
+    use ide_core::audit::{HostAuditEvent, PluginAction, PluginAudit};
+    let event = |plugin: &str| {
+        HostAuditEvent::Plugin(PluginAudit {
+            action: PluginAction::ProcessStarted,
+            plugin: plugin.into(),
+            program: "/bin/x".into(),
+        })
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let peer_slot = Arc::new(OnceLock::new());
+    let sink_peer = peer_slot.clone();
+    let host = Arc::new(Host::new(HostConfig {
+        sink_for: Box::new(move |w| rpc::event_sink(sink_peer.clone(), Some(w.to_owned()))),
+        ..common::host_config(&tmp.path().join("server"))
+    }));
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server_io);
+    tokio::spawn(rpc::serve(host, Dispatcher::standard(), peer_slot, sr, sw));
+    let (cr, cw) = tokio::io::split(client_io);
+    let client = Arc::new(Client::default());
+    let peer = Peer::connect(cr, cw, client.clone());
+
+    ide_core::audit::emit(|| event("before"));
+    peer.request::<_, Value>("audit_subscribe", Value::Null, None).await.unwrap();
+    ide_core::audit::emit(|| event("after"));
+    until("the audit notification", || !client.audit.lock().is_empty()).await;
+    assert_eq!(
+        *client.audit.lock(),
+        vec![json!({ "kind": "plugin", "action": "processStarted", "plugin": "after", "program": "/bin/x" })]
+    );
+    ide_core::audit::set_sink(None);
 }

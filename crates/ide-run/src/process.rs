@@ -4,6 +4,7 @@
 use crate::junit::{ReportSnapshot, TestCaseReport};
 use crate::utf8::OutputDecoder;
 use crate::{OutputChunk, RunAttach, RunConfig, RunInfo};
+use ide_core::audit::{HostAuditEvent, Phase, RunAudit};
 use ide_core::pty::native_pty_system;
 use ide_core::{IdeError, IdeEvent, IdeResult, RunId, SharedSink};
 use parking_lot::Mutex;
@@ -185,6 +186,31 @@ pub(crate) struct Invocation {
     /// A command line run by the platform shell (`display` is the line).
     pub shell: bool,
     pub display: String,
+}
+
+/// Reports a started run with its command line redacted; never its environment.
+fn audit_started(id: RunId, inv: &Invocation, cwd: &Path, pid: Option<u32>) {
+    ide_core::audit::emit(|| {
+        let program = inv.program.to_string_lossy();
+        let (program, args) = if inv.shell {
+            // The shell runs one line: mask it word by word.
+            let words: Vec<String> = inv.display.split_whitespace().map(str::to_owned).collect();
+            (program.into_owned(), vec![ide_core::audit::redact_command_line("", &words)[1..].join(" ")])
+        } else {
+            let mut line = ide_core::audit::redact_command_line(&program, &inv.args).into_iter();
+            (line.next().unwrap_or_default(), line.collect())
+        };
+        HostAuditEvent::Run(RunAudit {
+            action: Phase::Started,
+            run: Some(id.0),
+            program: Some(program),
+            args,
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            pid,
+            code: None,
+            debug: false,
+        })
+    });
 }
 
 const SHELL_CHARS: &[char] = &[
@@ -611,6 +637,7 @@ impl ProcessManager {
             })
             .map_err(|e| IdeError::internal(format!("failed to start waiter thread: {e}")))?;
 
+        audit_started(id, &inv, &cwd, *entry.pid.lock());
         tracing::debug!(%id, config = %config.id, pid = ?entry.pid, "run started");
         Ok(entry.info())
     }
@@ -738,6 +765,7 @@ impl ProcessManager {
                 let _ = tx.send(Msg::Exited(Exit::Pty(status)));
             })
             .map_err(|e| IdeError::internal(format!("failed to start waiter thread: {e}")))?;
+        audit_started(id, inv, cwd, *entry.pid.lock());
         tracing::debug!(%id, config = %config.id, pid = ?entry.pid, "run started on a pty");
         Ok(entry.info())
     }
@@ -1519,6 +1547,18 @@ fn spawn_pump(
         entry.exited.store(true, Ordering::Release);
         tracing::debug!(id = %entry.id, ?code, "run exited");
         let target_sink = entry.sink.lock().clone();
+        ide_core::audit::emit(|| {
+            HostAuditEvent::Run(RunAudit {
+                action: Phase::Exited,
+                run: Some(entry.id.0),
+                program: None,
+                args: Vec::new(),
+                cwd: None,
+                pid: None,
+                code,
+                debug: false,
+            })
+        });
         target_sink.emit(IdeEvent::RunExited { run: entry.id, code });
     })?;
     Ok(())

@@ -4900,5 +4900,18 @@
   "#{n}: {cause}": "#{n}: {cause}",
   "Showing the newest {limit} records.": "Showing the newest {limit} records.",
   "Verify Remote Activity Log": "Verify Remote Activity Log",
-  "Refresh Remote Activity": "Refresh Remote Activity"
+  "Refresh Remote Activity": "Refresh Remote Activity",
+  "allowed": "allowed",
+  "blocked": "blocked",
+  "asked": "asked",
+  "answered yes": "answered yes",
+  "answered no": "answered no",
+  "cancelled": "cancelled",
+  "policy": "policy",
+  "bypass": "bypass",
+  "user": "user",
+  "agent": "agent",
+  "plugin": "plugin",
+  "exit {n}": "exit {n}",
+  "pid {n}": "pid {n}"
 }

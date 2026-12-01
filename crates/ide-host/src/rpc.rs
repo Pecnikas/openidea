@@ -312,6 +312,7 @@ where
     }
     p.closed().await;
     if slot.clear(generation) {
+        ide_core::audit::set_sink(None);
         // Reports belong to the disconnected desktop, even while the host shuts down.
         for window in host.projects.read().keys() {
             host.mcp_reports.forget_window(window);
@@ -444,6 +445,16 @@ impl Handler for ServerHandler {
             }
             "commands" => serde_json::to_value(self.dispatcher.commands()).map_err(internal),
             "shutdown" => Ok(Value::Null),
+            // Per connection, so it is a protocol method and not a command: the sink needs this peer.
+            "audit_subscribe" => {
+                let peer = self.peer.clone();
+                ide_core::audit::set_sink(Some(Box::new(move |event| {
+                    if let Some(peer) = peer.current() {
+                        let _ = peer.notify("audit", event);
+                    }
+                })));
+                Ok(Value::Null)
+            }
             "invoke" => {
                 let call: Invoke =
                     serde_json::from_value(params).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;

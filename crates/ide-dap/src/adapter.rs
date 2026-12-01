@@ -813,6 +813,19 @@ async fn spawn_adapter(
         .kill_on_drop(true);
     let mut child =
         cmd.spawn().map_err(|e| IdeError::unavailable(format!("failed to start {}: {e}", binary.display())))?;
+    ide_core::audit::emit(|| {
+        let mut line = ide_core::audit::redact_command_line(&binary.to_string_lossy(), args).into_iter();
+        ide_core::audit::HostAuditEvent::Run(ide_core::audit::RunAudit {
+            action: ide_core::audit::Phase::Started,
+            run: None,
+            program: line.next(),
+            args: line.collect(),
+            cwd: Some(spec.cwd.to_string_lossy().into_owned()),
+            pid: child.id(),
+            code: None,
+            debug: true,
+        })
+    });
     let (program_sink, program_output) = if SHARES_STDIO.contains(&spec.adapter.as_str()) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         (Some(tx), Some(rx))

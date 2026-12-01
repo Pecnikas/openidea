@@ -518,6 +518,15 @@ impl Handler for ClientHandler {
                     Err(e) => tracing::warn!("remote plugin event: {e}"),
                 }
             }
+            // What the host says it did; unknown kinds and malformed events are dropped.
+            "audit" => {
+                if let Some(audit) =
+                    self.connection.get().and_then(std::sync::Weak::upgrade).and_then(|c| c.audit.clone())
+                    && let Ok(event) = serde_json::from_value::<ide_core::audit::HostAuditEvent>(params)
+                {
+                    audit.append_host(event.into());
+                }
+            }
             "channel" => match serde_json::from_value::<ChannelMessage>(params) {
                 Ok(m) => {
                     let channel = self.channels.lock().get(&m.id).cloned();
@@ -1023,6 +1032,17 @@ pub async fn remote_connect(
         audit,
     });
     let _ = connection_slot.set(Arc::downgrade(&connection));
+    if connection.audit.is_some() {
+        // An older server answers "unknown method": it reports nothing, which the log shows as an error here.
+        let _ = audited(connection.audit.as_deref(), "audit_subscribe", &Value::Null, async {
+            connection
+                .peer
+                .request::<_, Value>("audit_subscribe", Value::Null, None)
+                .await
+                .map_err(ide_host::rpc::error_from_reply)
+        })
+        .await;
+    }
     if let RemoteTarget::DevContainer { folder, config } = &target {
         forward_configured_ports(&connection, folder, config).await;
     }

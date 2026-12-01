@@ -207,6 +207,49 @@ impl ToolRegistry for Registry {
         cancel: CancellationToken,
         client: &str,
     ) -> Result<String, ToolCallError> {
+        let result = self.dispatch(root, name, arguments, cancel, client);
+        ide_core::audit::emit(|| {
+            ide_core::audit::HostAuditEvent::Mcp(ide_core::audit::McpAudit {
+                tool: name.to_owned(),
+                client: client.to_owned(),
+                ok: result.is_ok(),
+                error: match &result {
+                    Ok(_) => None,
+                    Err(ToolCallError::UnknownTool(_)) => Some("unknownTool".into()),
+                    Err(ToolCallError::Failed(_)) => Some("failed".into()),
+                },
+                paths: audit_paths(arguments),
+            })
+        });
+        result
+    }
+}
+
+/// The values of the path-like arguments of a tool call, as strings.
+fn audit_paths(arguments: &str) -> Vec<String> {
+    let Ok(serde_json::Value::Object(args)) = serde_json::from_str(arguments) else { return Vec::new() };
+    let mut paths = Vec::new();
+    for key in ["path", "paths", "file", "cwd", "root"] {
+        match args.get(key) {
+            Some(serde_json::Value::String(s)) => paths.push(s.clone()),
+            Some(serde_json::Value::Array(list)) => {
+                paths.extend(list.iter().filter_map(|v| v.as_str().map(str::to_owned)));
+            }
+            _ => {}
+        }
+    }
+    paths
+}
+
+impl Registry {
+    fn dispatch(
+        &self,
+        root: &Path,
+        name: &str,
+        arguments: &str,
+        cancel: CancellationToken,
+        client: &str,
+    ) -> Result<String, ToolCallError> {
         let unknown = || ToolCallError::UnknownTool(format!("unknown tool: {name}"));
         // Before the project loads, so the refusal neither loads a background project nor
         // unloads an idle one at the limit to make room.

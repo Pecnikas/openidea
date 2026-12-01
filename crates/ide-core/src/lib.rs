@@ -4,6 +4,7 @@
 //! feature crates depend on `ide-core` and never on each other's internals.
 //! All IPC-facing types derive `specta::Type`, which generates `src/bindings.ts`.
 
+pub mod audit;
 pub mod build_jobs;
 pub mod cli_process;
 pub mod editor_settings;

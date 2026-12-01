@@ -11685,5 +11685,17 @@
   "#{n}: {cause}": "#{n}：{cause}",
   "Showing the newest {limit} records.": "显示最新的 {limit} 条记录。",
   "Verify Remote Activity Log": "校验远程活动日志",
-  "Refresh Remote Activity": "刷新远程活动"
+  "Refresh Remote Activity": "刷新远程活动",
+  "allowed": "已放行",
+  "blocked": "已拦截",
+  "asked": "已询问",
+  "answered yes": "已答复：是",
+  "answered no": "已答复：否",
+  "cancelled": "已取消",
+  "policy": "策略",
+  "bypass": "绕过审批",
+  "agent": "智能体",
+  "plugin": "插件",
+  "exit {n}": "退出码 {n}",
+  "pid {n}": "进程号 {n}"
 }

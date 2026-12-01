@@ -4,6 +4,7 @@
 mod integration;
 mod scrollback;
 
+use ide_core::audit::{HostAuditEvent, Phase, TerminalAudit};
 use ide_core::pty::native_pty_system;
 use ide_core::utf8::Utf8Decoder;
 use ide_core::{IdeError, IdeEvent, IdeResult, SharedSink, TerminalId};
@@ -399,6 +400,7 @@ impl TerminalManager {
             on_output,
         }));
         let sink = Arc::new(Mutex::new(sink));
+        let agent_login = key.starts_with("agent-login:");
         let session = Arc::new(Session {
             key,
             info: info.clone(),
@@ -443,6 +445,21 @@ impl TerminalManager {
         // Info level, with the first output and input below: a session that starts but never shows a
         // prompt can then be told apart in a user's log (no output, or no reply to the shell's query).
         tracing::info!(%id, shell, pid = ?info.pid, cols = size.cols, rows = size.rows, "terminal spawned");
+        ide_core::audit::emit(|| {
+            let by = match (exact, agent_login) {
+                (false, _) => ide_core::audit::Actor::User,
+                (true, true) => ide_core::audit::Actor::Agent,
+                (true, false) => ide_core::audit::Actor::Plugin,
+            };
+            HostAuditEvent::Terminal(TerminalAudit {
+                action: Phase::Opened,
+                terminal: id.0,
+                shell: Some(shell.clone()),
+                cwd: Some(cwd.to_string_lossy().into_owned()),
+                code: None,
+                by: Some(by),
+            })
+        });
         Ok(info)
     }
 
@@ -960,6 +977,16 @@ fn spawn_pump(
         if let Some(on_exit) = on_exit {
             on_exit(code);
         }
+        ide_core::audit::emit(|| {
+            HostAuditEvent::Terminal(TerminalAudit {
+                action: Phase::Exited,
+                terminal: id.0,
+                shell: None,
+                cwd: None,
+                code,
+                by: None,
+            })
+        });
         target_sink.emit(IdeEvent::TerminalExited { terminal: id, code });
     })?;
     Ok(())

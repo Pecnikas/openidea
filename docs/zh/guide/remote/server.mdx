@@ -76,10 +76,15 @@ OpenIDEA 可以在你的电脑上记录远程窗口在主机上做了什么。�
 每次请求已保存的密钥或登录，各写一条记录。命令在完成时记录，所以应用被强制结束时仍在运行的调用没有记录。
 
 会记录：命令名称、命令涉及的文件路径和简短的 id（文档、仓库、分支、终端、运行 id）、结果（`ok`，或错误类型，如
-`notFound`）以及耗时。不会记录：文件内容、你输入的文字、终端的输入和输出、命令行、环境变量、URL、密码、令牌、密钥的值，
+`notFound`）以及耗时。不会记录：文件内容、你输入的文字、终端的输入和输出、环境变量、URL、密码、令牌、密钥的值，
 以及错误信息（它们可能引用文件内容）。密钥按参数名排除：固定名单中的参数从不记录。按值只会丢弃这几类：URL、远程位置（`user@host:`）、控制字符，以及标识符字段下含空白的字符串。
 不做基于值的密钥识别，所以放在名单之外的参数名下的密钥可能被记录。少数携带凭据的命令只记录名称。
-主机自行启动的程序（终端、运行、智能体）不会被记录，除非是窗口发出的命令启动了它们。
+
+主机还会上报它自己启动和决定的事情：打开和关闭的终端、运行和调试启动、IDE 的 MCP 服务器的工具调用、智能体的权限决定，
+以及插件启动的操作系统进程。这些记录带有 `src: "host"`，包含程序、参数（密码、令牌、形似密钥的 `NAME=value`、凭据请求头和
+URL 凭据会被打码，尽力而为）、工作目录和退出码；从不包含环境变量、输入，或在终端中键入的命令。它们只是主机的一面之词：
+被入侵的主机可以漏报或编造事件，但不能改动此前已记录的内容。每个会话最多保留 16 MiB 这类记录，其余的数量记在 `seal`
+记录的 `dropped` 中。比此版本更旧的服务器不会上报这些事件。
 
 ### 文件在哪里
 
@@ -87,20 +92,23 @@ OpenIDEA 可以在你的电脑上记录远程窗口在主机上做了什么。�
 各系统上的位置见[数据目录和日志](/zh/reference/data-directories)。它是用户数据而不是缓存：**清除缓存**不会动它。
 每个会话一个文件，命名为 `<编号>-<UTC 开始时间>.jsonl`，例如 `000012-20261202T101500Z.jsonl`。每行是一条 JSON 记录。
 
-| 字段                                                                             | 含义                                                                                 |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `v`                                                                              | 格式版本，`1`。                                                                      |
-| `seq`                                                                            | 在会话中的位置，从 0 开始。                                                          |
-| `ts`                                                                             | Unix 时间（毫秒），来自桌面端时钟（可用 `jq '(.ts/1000)\|todate'` 转换）。           |
-| `kind`                                                                           | `start`、`invoke`、`forward`、`transfer`、`secret` 或 `seal`。                       |
-| `src`                                                                            | `desktop` 表示由桌面端观察到，`host` 表示以主机的请求为依据（`secret`）。            |
-| `prev`                                                                           | 上一行的 SHA-256；第一条记录为 64 个 0。                                             |
-| `cmd`、`paths`、`ids`、`ok`、`error`、`ms`                                       | `invoke`：命令、涉及的路径和 id、结果和耗时（毫秒）。                                |
-| `action`、`remoteHost`、`remotePort`、`localPort`、`cause`                       | `forward`：打开或关闭、两端地址，以及发起者（`user`、`devcontainer`、`webServer`）。 |
-| `local`                                                                          | `transfer`：导入或下载的本地路径；`paths` 为远程一侧。                               |
-| `op`、`plugin`、`name`、`granted`                                                | `secret`：远程插件请求了什么、是否被允许。从不保存密钥的值。                         |
-| `session`、`target`、`host`、`project`、`window`、`app`、`server`、`os`、`after` | `start`：会话连接的对象。`after` 指向文件夹中上一个已封存的会话及其封存哈希。        |
-| `records`、`reason`、`pending`                                                   | `seal`：它之前的记录数、会话结束的原因，以及应用退出时仍在运行的调用数。             |
+| 字段                                                                                         | 含义                                                                                                                                                         |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `v`                                                                                          | 格式版本，`1`。                                                                                                                                              |
+| `seq`                                                                                        | 在会话中的位置，从 0 开始。                                                                                                                                  |
+| `ts`                                                                                         | Unix 时间（毫秒），来自桌面端时钟（可用 `jq '(.ts/1000)\|todate'` 转换）。                                                                                   |
+| `kind`                                                                                       | `start`、`invoke`、`forward`、`transfer`、`secret`、`terminal`、`run`、`mcp`、`approval`、`plugin` 或 `seal`。                                               |
+| `src`                                                                                        | `desktop` 表示由桌面端观察到，`host` 表示由主机上报（`secret`、`terminal`、`run`、`mcp`、`approval`、`plugin`）。                                            |
+| `prev`                                                                                       | 上一行的 SHA-256；第一条记录为 64 个 0。                                                                                                                     |
+| `cmd`、`paths`、`ids`、`ok`、`error`、`ms`                                                   | `invoke`：命令、涉及的路径和 id、结果和耗时（毫秒）。                                                                                                        |
+| `action`、`remoteHost`、`remotePort`、`localPort`、`cause`                                   | `forward`：打开或关闭、两端地址，以及发起者（`user`、`devcontainer`、`webServer`）。                                                                         |
+| `local`                                                                                      | `transfer`：导入或下载的本地路径；`paths` 为远程一侧。                                                                                                       |
+| `op`、`plugin`、`name`、`granted`                                                            | `secret`：远程插件请求了什么、是否被允许。从不保存密钥的值。                                                                                                 |
+| `action`、`terminal`、`run`、`program`、`args`、`cwd`、`pid`、`code`、`debug`、`shell`、`by` | `terminal` 和 `run`（调试启动带 `debug: true`）：主机启动或结束了什么、由谁发起，以及退出码。                                                                |
+| `tool`、`client`、`ok`、`error`、`paths`、`command`、`decision`                              | `mcp`：一次工具调用。`approval`：智能体的权限请求及其 `decision`（`allowed`、`blocked`、`asked`、`answeredYes`、`answeredNo`），由 `policy` 或 `user` 决定。 |
+| `plugin`、`program`、`action`                                                                | `plugin`：插件在主机上启动的操作系统进程。                                                                                                                   |
+| `session`、`target`、`host`、`project`、`window`、`app`、`server`、`os`、`after`             | `start`：会话连接的对象。`after` 指向文件夹中上一个已封存的会话及其封存哈希。                                                                                |
+| `records`、`reason`、`pending`                                                               | `seal`：它之前的记录数、会话结束的原因，以及应用退出时仍在运行的调用数。                                                                                     |
 
 ### 哈希链、封存和校验
 

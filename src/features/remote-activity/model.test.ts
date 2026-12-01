@@ -44,6 +44,28 @@ describe("parseRecord", () => {
     const secret = parseRecord(1, '{"kind":"secret","src":"host","op":"read","plugin":"p","name":"n","granted":false}');
     expect(secret).toMatchObject({ what: "read p:n", result: "denied", failed: true, src: "host" });
   });
+  it("describes the records the host reports", () => {
+    const run = parseRecord(
+      1,
+      '{"kind":"run","src":"host","action":"started","program":"mysql","args":["-p***","db"],"pid":7,"debug":true}',
+    );
+    expect(run).toMatchObject({ what: "started debug mysql -p*** db", result: "pid 7", src: "host" });
+    const exited = parseRecord(1, '{"kind":"terminal","src":"host","action":"exited","code":1}');
+    expect(exited).toMatchObject({ what: "exited", result: "exit 1" });
+    const mcp = parseRecord(
+      1,
+      '{"kind":"mcp","tool":"run_command","client":"c","ok":false,"error":"failed","paths":["/p"]}',
+    );
+    expect(mcp).toMatchObject({ what: "run_command (c)", result: "failed", failed: true, paths: ["/p"] });
+    const approval = parseRecord(
+      1,
+      '{"kind":"approval","tool":"execute","command":["rm","-rf"],"decision":"blocked","by":"policy"}',
+    );
+    expect(approval).toMatchObject({ what: "execute rm -rf", result: "blocked (policy)", failed: true });
+    expect(parseRecord(1, '{"kind":"plugin","plugin":"p","program":"/bin/x","action":"processStarted"}')?.what).toBe(
+      "p: /bin/x",
+    );
+  });
   it("skips lines that are not records", () => {
     expect(parseRecord(1, "not json")).toBeNull();
     expect(parseRecord(1, "[1]")).toBeNull();
@@ -120,6 +142,9 @@ describe("causeText", () => {
     zh.forEach((t, i) => expect(t, CODES[i]).toMatch(/[\u4e00-\u9fff]/));
     expect(resultText("granted")).toBe("已允许");
     expect(resultText("notFound")).toBe("notFound");
+    expect(resultText("blocked (policy)")).toBe("已拦截 (策略)");
+    expect(resultText("exit 1")).toBe("退出码 1");
+    expect(resultText("pid 7")).toBe("进程号 7");
     await setLocale("en");
   });
 });

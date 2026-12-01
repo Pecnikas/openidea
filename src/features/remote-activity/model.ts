@@ -1,7 +1,19 @@
 import type { Problem, SessionSummary, VerifyReport } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
 
-export const KINDS = ["invoke", "forward", "transfer", "secret", "start", "seal"] as const;
+export const KINDS = [
+  "invoke",
+  "forward",
+  "transfer",
+  "secret",
+  "terminal",
+  "run",
+  "mcp",
+  "approval",
+  "plugin",
+  "start",
+  "seal",
+] as const;
 export const ALL = "all";
 /** The newest rows of the selection are kept; the backend also returns at most this many per session. */
 export const MAX_ROWS = 5000;
@@ -22,6 +34,8 @@ export interface AuditRow {
 }
 
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
+const words = (v: unknown): string => (Array.isArray(v) ? v.filter((p) => typeof p === "string").join(" ") : "");
+const exitCode = (r: Record<string, unknown>): string => (typeof r.code === "number" ? `exit ${r.code}` : "");
 
 function describe(r: Record<string, unknown>): { what: string; result: string; failed: boolean } {
   const ok = r.ok === true;
@@ -45,6 +59,32 @@ function describe(r: Record<string, unknown>): { what: string; result: string; f
         failed: !granted,
       };
     }
+    case "terminal":
+      return {
+        what: `${text(r.action)} ${text(r.shell)} ${text(r.cwd)}`.trim(),
+        result: exitCode(r) || text(r.by),
+        failed: false,
+      };
+    case "run": {
+      const program = [text(r.program), words(r.args)].filter(Boolean).join(" ");
+      return {
+        what: `${text(r.action)}${r.debug === true ? " debug" : ""} ${program}`.trim(),
+        result: exitCode(r) || (typeof r.pid === "number" ? `pid ${r.pid}` : ""),
+        failed: false,
+      };
+    }
+    case "mcp":
+      return { what: `${text(r.tool)} (${text(r.client)})`, ...outcome };
+    case "approval": {
+      const decision = text(r.decision);
+      return {
+        what: [text(r.tool), words(r.command)].filter(Boolean).join(" "),
+        result: `${decision} (${text(r.by)})`,
+        failed: decision === "blocked" || decision === "answeredNo",
+      };
+    }
+    case "plugin":
+      return { what: `${text(r.plugin)}: ${text(r.program)}`, result: text(r.action), failed: false };
     case "start":
       return { what: `${text(r.target)} ${text(r.host)}`, result: "", failed: false };
     case "seal":
@@ -109,20 +149,39 @@ export function sessionLabel(s: SessionSummary): string {
   return `#${s.session} · ${formatTime(s.start).slice(0, 19)} · ${s.host} · ${count} · ${end}`;
 }
 
+const RESULT_WORDS: Record<string, () => string> = {
+  ok: () => tx("ok"),
+  granted: () => tx("granted"),
+  denied: () => tx("denied"),
+  error: () => tx("error"),
+  allowed: () => tx("allowed"),
+  blocked: () => tx("blocked"),
+  asked: () => tx("asked"),
+  answeredYes: () => tx("answered yes"),
+  answeredNo: () => tx("answered no"),
+  cancelled: () => tx("cancelled"),
+  policy: () => tx("policy"),
+  bypass: () => tx("bypass"),
+  user: () => tx("user"),
+  agent: () => tx("agent"),
+  plugin: () => tx("plugin"),
+};
+
+const resultWord = (w: string): string => (Object.hasOwn(RESULT_WORDS, w) ? RESULT_WORDS[w]!() : w);
+
 /** The result column: the log's outcome words in the user's language, error codes as recorded. */
 export function resultText(result: string): string {
-  switch (result) {
-    case "ok":
-      return tx("ok");
-    case "granted":
-      return tx("granted");
-    case "denied":
-      return tx("denied");
-    case "error":
-      return tx("error");
-    default:
-      return result;
+  const count = /^(exit|pid) (-?\d+)$/.exec(result);
+  if (count) {
+    const n = count[2];
+    return count[1] === "exit" ? tx`exit ${n}` : tx`pid ${n}`;
   }
+  const decided = /^(\w+) \((\w+)\)$/.exec(result);
+  if (decided) {
+    const [, word, by] = decided;
+    return `${resultWord(word!)} (${resultWord(by!)})`;
+  }
+  return resultWord(result);
 }
 
 /** What Verify found wrong, in the user's language. */

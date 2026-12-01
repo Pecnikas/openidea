@@ -41,6 +41,7 @@ pub use skill_installer::{
 };
 
 use conversation::{Conversation, SavedSubagent, Session};
+use ide_core::audit::{Decider, Decision};
 use ide_core::{IdeError, IdeResult, IpcPath, error::ErrorKind};
 use ide_jsonrpc::{Framing, Handler, Peer, RpcError, codes};
 use ide_vcs::Repo;
@@ -5564,6 +5565,7 @@ impl Task {
         {
             match security::evaluate_command(command, &hook()) {
                 security::PolicyDecision::Blocked(pattern) => {
+                    audit_approval(params, Some(command), Decision::Blocked, Decider::Policy);
                     let reject = options.iter().find(|o| o.kind.starts_with("reject")).cloned();
                     let _ = self.push_entry(AgentEntry::Permission {
                         id,
@@ -5586,6 +5588,7 @@ impl Task {
                         .or_else(|| options.iter().find(|o| o.kind.starts_with("allow")))
                         .cloned()
                     {
+                        audit_approval(params, Some(command), Decision::Allowed, Decider::Policy);
                         let _ = self.push_entry(AgentEntry::Permission {
                             id,
                             title,
@@ -5601,6 +5604,7 @@ impl Task {
                 security::PolicyDecision::Allowed | security::PolicyDecision::AskUser => {}
             }
         }
+        audit_approval(params, command.as_deref(), Decision::Asked, Decider::Policy);
         let (tx, rx) = std::sync::mpsc::channel();
         let entry = {
             let mut file = self.file.lock();
@@ -5654,6 +5658,17 @@ impl Task {
                 .and_then(|reply| options.iter().find(|option| &option.id == reply))
                 .map_or_else(|| "Cancelled".to_owned(), |option| option.name.clone()),
         };
+        let allowed = answers.is_some()
+            || answer
+                .as_ref()
+                .and_then(|reply| options.iter().find(|o| &o.id == reply))
+                .is_some_and(|o| o.kind.starts_with("allow"));
+        audit_approval(
+            params,
+            command.as_deref(),
+            if allowed { Decision::AnsweredYes } else { Decision::AnsweredNo },
+            Decider::User,
+        );
         self.settle(entry, name, epoch);
         // An agent that answers by index reads the answers beside the outcome, keyed by
         // question index, with its Submit option chosen; anything less cancels the request.
@@ -5912,6 +5927,22 @@ impl Handler for Client {
 fn clean(mut prompt: AgentPrompt) -> Option<AgentPrompt> {
     prompt.text = prompt.text.trim().to_owned();
     (!prompt.text.is_empty() || !prompt.images.is_empty() || !prompt.files.is_empty()).then_some(prompt)
+}
+
+/// Reports what happened to a tool permission request: the tool kind and the command with its secrets masked.
+fn audit_approval(params: &Value, command: Option<&str>, decision: Decision, by: Decider) {
+    ide_core::audit::emit(|| {
+        let words: Vec<String> = command.map(|c| c.split_whitespace().map(str::to_owned).collect()).unwrap_or_default();
+        ide_core::audit::HostAuditEvent::Approval(ide_core::audit::ApprovalAudit {
+            tool: params.pointer("/toolCall/kind").and_then(Value::as_str).unwrap_or("tool").to_owned(),
+            command: words
+                .split_first()
+                .map(|(p, rest)| ide_core::audit::redact_command_line(p, rest))
+                .unwrap_or_default(),
+            decision,
+            by,
+        })
+    });
 }
 
 fn permission_title(params: &Value) -> String {

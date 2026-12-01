@@ -889,3 +889,27 @@ fn go_file_tests_use_build_selected_sources_and_only_the_selected_test_file() {
     assert!(!text(&out, stdout).contains("TestChosen"));
     assert!(!text(&out, stdout).contains("TestOutside"));
 }
+
+#[test]
+fn a_started_run_is_reported_with_its_command_line_redacted() {
+    use ide_core::audit::{HostAuditEvent, Phase};
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    ide_core::audit::set_sink(Some(Box::new(move |e| sink.lock().push(e))));
+    let h = harness();
+    let (id, _) = start(&h, &cfg("audited", "echo", &["--token=SECRET", "hi"]));
+    wait_exit(&h, id, Duration::from_secs(10));
+    ide_core::audit::set_sink(None);
+    let mine: Vec<_> = seen
+        .lock()
+        .iter()
+        .filter_map(|e| match e {
+            HostAuditEvent::Run(r) if r.run == Some(id.0) => Some(r.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(mine.iter().map(|r| r.action).collect::<Vec<_>>(), [Phase::Started, Phase::Exited]);
+    let line = format!("{:?}", mine[0]);
+    assert!(line.contains("--token=***") && !line.contains("SECRET"), "{line}");
+    assert_eq!(mine[1].code, Some(0));
+}

@@ -5,6 +5,7 @@
 //! seal come from the files on disk, so deleting the newest file(s) before the next launch is not
 //! detected.
 
+use ide_core::audit::{ApprovalAudit, HostAuditEvent, McpAudit, PluginAudit, RunAudit, TerminalAudit};
 use ide_core::{IdeError, IdeResult};
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -145,6 +146,23 @@ pub enum Body {
     Transfer(Transfer),
     Secret(Secret),
     Seal(Seal),
+    Terminal(TerminalAudit),
+    Run(RunAudit),
+    Mcp(McpAudit),
+    Approval(ApprovalAudit),
+    Plugin(PluginAudit),
+}
+
+impl From<HostAuditEvent> for Body {
+    fn from(event: HostAuditEvent) -> Self {
+        match event {
+            HostAuditEvent::Terminal(e) => Self::Terminal(e),
+            HostAuditEvent::Run(e) => Self::Run(e),
+            HostAuditEvent::Mcp(e) => Self::Mcp(e),
+            HostAuditEvent::Approval(e) => Self::Approval(e),
+            HostAuditEvent::Plugin(e) => Self::Plugin(e),
+        }
+    }
 }
 
 impl Body {
@@ -156,11 +174,20 @@ impl Body {
             Self::Transfer(_) => "transfer",
             Self::Secret(_) => "secret",
             Self::Seal(_) => "seal",
+            Self::Terminal(_) => "terminal",
+            Self::Run(_) => "run",
+            Self::Mcp(_) => "mcp",
+            Self::Approval(_) => "approval",
+            Self::Plugin(_) => "plugin",
         }
     }
 
     fn src(&self) -> &'static str {
-        if matches!(self, Self::Secret(_)) { "host" } else { "desktop" }
+        if matches!(self, Self::Start(_) | Self::Invoke(_) | Self::Forward(_) | Self::Transfer(_) | Self::Seal(_)) {
+            "desktop"
+        } else {
+            "host"
+        }
     }
 }
 
@@ -445,9 +472,38 @@ impl AuditSession {
     /// Appends a record whose content the remote host controls: strings are bounded and the host
     /// records of a session have a byte budget, beyond which they are only counted.
     pub fn append_host(&self, mut body: Body) {
-        if let Body::Secret(s) = &mut body {
-            s.plugin = host_text(&s.plugin);
-            s.name = s.name.as_deref().map(host_text);
+        match &mut body {
+            Body::Secret(s) => {
+                s.plugin = host_text(&s.plugin);
+                s.name = s.name.as_deref().map(host_text);
+            }
+            Body::Terminal(e) => {
+                e.shell = e.shell.as_deref().map(host_line);
+                e.cwd = e.cwd.as_deref().map(host_path);
+            }
+            Body::Run(e) => {
+                e.program = e.program.as_deref().map(host_line);
+                e.args = host_lines(&e.args);
+                e.cwd = e.cwd.as_deref().map(host_path);
+            }
+            Body::Mcp(e) => {
+                e.tool = host_text(&e.tool);
+                e.client = host_text(&e.client);
+                e.error = e.error.as_deref().map(host_text);
+                e.paths = e.paths.iter().take(MAX_PATHS).map(|p| host_path(p)).collect();
+            }
+            Body::Approval(e) => {
+                e.tool = host_text(&e.tool);
+                e.command = host_lines(&e.command);
+            }
+            Body::Plugin(e) => {
+                e.plugin = host_text(&e.plugin);
+                e.program = host_line(&e.program);
+            }
+            Body::Start(_) | Body::Invoke(_) | Body::Forward(_) | Body::Transfer(_) | Body::Seal(_) => {
+                debug_assert!(false, "not a host record");
+                return;
+            }
         }
         self.append(body);
     }
@@ -559,6 +615,31 @@ fn host_text(s: &str) -> String {
 
 fn identifier(s: &str) -> bool {
     s.chars().count() <= MAX_ID_CHARS && plain(s) && !s.chars().any(char::is_whitespace)
+}
+
+/// A command-line part the host chose: no control characters, cut at the path limit.
+fn host_line(s: &str) -> String {
+    if s.chars().any(char::is_control) {
+        "?".into()
+    } else if s.chars().count() > MAX_PATH_CHARS {
+        s.chars().take(MAX_PATH_CHARS).chain(['…']).collect()
+    } else {
+        s.to_owned()
+    }
+}
+
+/// [`host_line`] for a path: also not a URL or a `user@host:path`.
+fn host_path(s: &str) -> String {
+    if plain(s) && !scp_like(s) { host_line(s) } else { "?".into() }
+}
+
+/// At most [`MAX_PATHS`] parts, each through [`host_line`], with a `…+N` marker for the rest.
+fn host_lines(parts: &[String]) -> Vec<String> {
+    let mut out: Vec<_> = parts.iter().take(MAX_PATHS).map(|p| host_line(p)).collect();
+    if parts.len() > MAX_PATHS {
+        out.push(format!("…+{}", parts.len() - MAX_PATHS));
+    }
+    out
 }
 
 fn plain(s: &str) -> bool {
@@ -1568,6 +1649,52 @@ mod tests {
         let host_bytes: u64 =
             l.iter().filter(|line| line.contains("\"src\":\"host\"")).map(|line| line.len() as u64 + 1).sum();
         assert!(host_bytes <= MAX_HOST_BYTES && host_bytes + 200 > MAX_HOST_BYTES, "{host_bytes}");
+        assert!(verify_file(&s.path, false).ok);
+    }
+
+    #[test]
+    fn host_events_are_bounded_and_unknown_kinds_do_not_parse() {
+        use ide_core::audit::{Actor, Phase, RunAudit};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = AuditDir::new(tmp.path());
+        let s = dir.start(start_info()).unwrap();
+        let run = HostAuditEvent::Run(RunAudit {
+            action: Phase::Started,
+            run: Some(1),
+            program: Some("a\nb".into()),
+            args: (0..100).map(|i| if i == 0 { "x".repeat(5000) } else { "a".into() }).collect(),
+            cwd: Some("https://u:p@h/x".into()),
+            pid: Some(7),
+            code: None,
+            debug: false,
+        });
+        s.append_host(run.into());
+        let terminal = HostAuditEvent::Terminal(TerminalAudit {
+            action: Phase::Opened,
+            terminal: 2,
+            shell: Some("/bin/zsh".into()),
+            cwd: Some("/home/u".into()),
+            code: None,
+            by: Some(Actor::User),
+        });
+        s.append_host(terminal.into());
+        let l = lines(&s.path);
+        let run: Value = serde_json::from_str(&l[1]).unwrap();
+        assert_eq!((run["kind"].clone(), run["src"].clone()), (json!("run"), json!("host")));
+        assert_eq!((run["program"].clone(), run["cwd"].clone()), (json!("?"), json!("?")));
+        let args = run["args"].as_array().unwrap();
+        assert_eq!(
+            (args.len(), args[0].as_str().unwrap().chars().count(), args[64].clone()),
+            (65, 1025, json!("…+36"))
+        );
+        let terminal: Value = serde_json::from_str(&l[2]).unwrap();
+        assert_eq!((terminal["kind"].clone(), terminal["shell"].clone()), (json!("terminal"), json!("/bin/zsh")));
+        assert!(serde_json::from_str::<HostAuditEvent>(r#"{"kind":"shell","line":"x"}"#).is_err());
+        assert!(
+            serde_json::from_str::<HostAuditEvent>(r#"{"kind":"terminal","action":"opened","terminal":1,"by":"root"}"#)
+                .is_err()
+        );
+        s.seal(0);
         assert!(verify_file(&s.path, false).ok);
     }
 
