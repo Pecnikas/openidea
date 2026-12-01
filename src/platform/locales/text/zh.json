@@ -11696,6 +11696,15 @@
   "bypass": "绕过审批",
   "agent": "智能体",
   "plugin": "插件",
+  "opened": "已打开",
+  "exited": "已退出",
+  "started": "已启动",
+  "debug": "调试",
+  "build": "构建",
+  "run": "运行",
+  "process started": "已启动进程",
+  "unknown tool": "未知工具",
+  "failed": "失败",
   "exit {n}": "退出码 {n}",
   "pid {n}": "进程号 {n}"
 }

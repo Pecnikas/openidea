@@ -899,6 +899,9 @@ struct Live {
     init: acp::Negotiated,
 }
 
+/// The chosen option id (`None` cancels) and who chose it.
+type PermissionReply = (Option<String>, Decider);
+
 struct Task {
     id: String,
     shared: Arc<Shared>,
@@ -912,9 +915,7 @@ struct Task {
     /// Serializes replies from multiple windows to the same async question.
     answering_questions: tokio::sync::Mutex<()>,
     /// Unanswered permission requests: where to send the chosen option id.
-    permissions: Mutex<HashMap<u32, std::sync::mpsc::Sender<Option<String>>>>,
-    /// Permission requests a bypass answered, so their record names it and not the user.
-    bypassed: Mutex<HashSet<u32>>,
+    permissions: Mutex<HashMap<u32, std::sync::mpsc::Sender<PermissionReply>>>,
     next_permission: AtomicU32,
     /// Set while `session/load` replays the session's history.
     replaying: AtomicBool,
@@ -2705,7 +2706,7 @@ impl AgentManager {
         let pending = task.permissions.lock().remove(&permission);
         match pending {
             Some(reply) => {
-                let _ = reply.send(option);
+                let _ = reply.send((option, Decider::User));
                 Ok(())
             }
             None => Err(IdeError::not_found("the request was already answered")),
@@ -3466,7 +3467,6 @@ impl Task {
             connecting: tokio::sync::Mutex::new(()),
             answering_questions: tokio::sync::Mutex::new(()),
             permissions: Mutex::new(HashMap::new()),
-            bypassed: Mutex::new(HashSet::new()),
             next_permission: AtomicU32::new(1),
             replaying: AtomicBool::new(false),
             adopting_replay: AtomicBool::new(adopt),
@@ -4233,7 +4233,7 @@ impl Task {
     }
 
     fn settle_network_timeout(self: &Arc<Self>, epoch: u64) {
-        self.cancel_permissions();
+        self.cancel_permissions(Decider::System);
         if let Some(live) = self.live.lock().take() {
             live.peer.kill();
         }
@@ -4468,7 +4468,7 @@ impl Task {
         if self.shared.shut_down_since(epoch) {
             return;
         }
-        self.cancel_permissions();
+        self.cancel_permissions(Decider::System);
         let gone = self.live.lock().as_ref().is_none_or(|l| l.peer.is_closed());
         // The next message starts the agent again (loading the session): what failed may
         // be fixed outside it meanwhile (signed in, updated, another model chosen).
@@ -5568,7 +5568,7 @@ impl Task {
         {
             match security::evaluate_command(command, &hook()) {
                 security::PolicyDecision::Blocked(pattern) => {
-                    audit_approval(params, Some(command), Decision::Blocked, Decider::Policy);
+                    audit_approval(params, || (Decision::Blocked, Decider::Policy));
                     let reject = options.iter().find(|o| o.kind.starts_with("reject")).cloned();
                     let _ = self.push_entry(AgentEntry::Permission {
                         id,
@@ -5591,7 +5591,7 @@ impl Task {
                         .or_else(|| options.iter().find(|o| o.kind.starts_with("allow")))
                         .cloned()
                     {
-                        audit_approval(params, Some(command), Decision::Allowed, Decider::Policy);
+                        audit_approval(params, || (Decision::Allowed, Decider::Policy));
                         let _ = self.push_entry(AgentEntry::Permission {
                             id,
                             title,
@@ -5607,7 +5607,7 @@ impl Task {
                 security::PolicyDecision::Allowed | security::PolicyDecision::AskUser => {}
             }
         }
-        audit_approval(params, command.as_deref(), Decision::Asked, Decider::Policy);
+        audit_approval(params, || (Decision::Asked, Decider::Policy));
         let (tx, rx) = std::sync::mpsc::channel();
         let entry = {
             let mut file = self.file.lock();
@@ -5638,7 +5638,7 @@ impl Task {
         self.approve_pending();
         self.emit_attention_if_input_pending(epoch);
 
-        let answer = rx.recv().ok().flatten();
+        let (answer, decided_by) = rx.recv().unwrap_or((None, Decider::System));
         if self.shared.shut_down_since(epoch) {
             return json!({ "outcome": { "outcome": "cancelled" } });
         }
@@ -5661,21 +5661,19 @@ impl Task {
                 .and_then(|reply| options.iter().find(|option| &option.id == reply))
                 .map_or_else(|| "Cancelled".to_owned(), |option| option.name.clone()),
         };
-        let allowed = answers.is_some()
-            || answer
-                .as_ref()
-                .and_then(|reply| options.iter().find(|o| &o.id == reply))
-                .is_some_and(|o| o.kind.starts_with("allow"));
-        let (decision, by) = if self.bypassed.lock().remove(&id) {
-            (Decision::AnsweredYes, Decider::Bypass)
-        } else if answer.is_none() {
-            (Decision::Cancelled, Decider::User)
-        } else if allowed {
-            (Decision::AnsweredYes, Decider::User)
-        } else {
-            (Decision::AnsweredNo, Decider::User)
-        };
-        audit_approval(params, command.as_deref(), decision, by);
+        audit_approval(params, || {
+            let allowed = answers.is_some()
+                || answer
+                    .as_ref()
+                    .and_then(|reply| options.iter().find(|o| &o.id == reply))
+                    .is_some_and(|o| o.kind.starts_with("allow"));
+            let decision = match (&answer, allowed) {
+                (None, _) => Decision::Cancelled,
+                (_, true) => Decision::AnsweredYes,
+                _ => Decision::AnsweredNo,
+            };
+            (decision, decided_by)
+        });
         self.settle(entry, name, epoch);
         // An agent that answers by index reads the answers beside the outcome, keyed by
         // question index, with its Submit option chosen; anything less cancels the request.
@@ -5758,7 +5756,7 @@ impl Task {
         self.mark_dirty([(None, entry)]);
         self.emit_task();
         self.emit_attention_if_input_pending(epoch);
-        let reply = rx.recv().ok().flatten();
+        let reply = rx.recv().ok().and_then(|(reply, _)| reply);
         let (response, chosen) = elicitation::answer(&form, reply.as_deref());
         if self.shared.shut_down_since(epoch) {
             return Ok(response);
@@ -5810,15 +5808,14 @@ impl Task {
                 && let Some(option) = options.iter().find(|o| o.kind == "allow_once")
                 && let Some(reply) = pending.remove(id)
             {
-                self.bypassed.lock().insert(*id);
-                let _ = reply.send(Some(option.id.clone()));
+                let _ = reply.send((Some(option.id.clone()), Decider::Bypass));
             }
         }
     }
 
-    fn cancel_permissions(&self) {
+    fn cancel_permissions(&self, by: Decider) {
         for (_, reply) in self.permissions.lock().drain() {
-            let _ = reply.send(None);
+            let _ = reply.send((None, by));
         }
     }
 
@@ -5835,7 +5832,7 @@ impl Task {
             self.cancel_pending.store(true, Ordering::Release);
         }
         self.network_poke.notify_waiters();
-        self.cancel_permissions();
+        self.cancel_permissions(Decider::User);
         if let Some(live) = self.live.lock().clone() {
             let _ = live.peer.notify("session/cancel", json!({ "sessionId": live.session }));
         }
@@ -5843,7 +5840,7 @@ impl Task {
 
     /// Stops the agent; returns its connection, to wait for its process to exit.
     fn kill(&self) -> Option<acp::Conn> {
-        self.cancel_permissions();
+        self.cancel_permissions(Decider::System);
         if let Some(peer) = self.connecting_peer.lock().take() {
             peer.kill();
         }
@@ -5937,12 +5934,14 @@ fn clean(mut prompt: AgentPrompt) -> Option<AgentPrompt> {
     (!prompt.text.is_empty() || !prompt.images.is_empty() || !prompt.files.is_empty()).then_some(prompt)
 }
 
-/// Reports what happened to a tool permission request: the tool kind and the command with its secrets masked.
-fn audit_approval(params: &Value, command: Option<&str>, decision: Decision, by: Decider) {
+/// Reports what happened to a tool permission request: the tool kind and the command with only its
+/// program, option names and paths kept. `decided` runs only when something listens.
+fn audit_approval(params: &Value, decided: impl FnOnce() -> (Decision, Decider)) {
     ide_core::audit::emit(|| {
+        let (decision, by) = decided();
         ide_core::audit::HostAuditEvent::Approval(ide_core::audit::ApprovalAudit {
             tool: params.pointer("/toolCall/kind").and_then(Value::as_str).unwrap_or("tool").to_owned(),
-            command: command.map(ide_core::audit::redact_command_string).unwrap_or_default(),
+            command: security::redacted_command(params),
             decision,
             by,
         })

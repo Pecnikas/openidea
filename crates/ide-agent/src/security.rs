@@ -25,6 +25,25 @@ pub fn extract_command(params: &Value) -> Option<String> {
     raw_cmd.and_then(command_from_value)
 }
 
+/// The command of [`extract_command`] as the audit log records it. A command array is redacted as it
+/// is, never joined and split again.
+pub fn redacted_command(params: &Value) -> Vec<String> {
+    let Some(tool) = params.get("toolCall").or_else(|| params.pointer("/subject/toolCall")) else { return Vec::new() };
+    if tool.get("kind").and_then(Value::as_str) != Some("execute") {
+        return Vec::new();
+    }
+    match tool.pointer("/rawInput/command").or_else(|| tool.pointer("/rawInput/cmd")) {
+        Some(Value::Array(items)) => {
+            let words: Vec<String> = items.iter().filter_map(|w| w.as_str().map(str::to_owned)).collect();
+            words
+                .split_first()
+                .map_or_else(Vec::new, |(program, args)| ide_core::audit::redact_command_line(program, args))
+        }
+        Some(Value::String(line)) => ide_core::audit::redact_command_string(line),
+        _ => Vec::new(),
+    }
+}
+
 /// Whether allowing the request grants more than running its command, such as network access
 /// for it: the command policy may block such a request but never approves it.
 pub fn widens_access(params: &Value) -> bool {
@@ -380,6 +399,16 @@ pub fn evaluate_command(command: &str, settings: &AgentSecuritySettings) -> Poli
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn audited_commands_keep_the_argument_boundaries_of_an_array() {
+        let call = |command: Value| json!({ "toolCall": { "kind": "execute", "rawInput": { "command": command } } });
+        assert_eq!(redacted_command(&call(json!(["curl", "-H", "Authorization: Bearer abc"]))), ["curl", "-H", "***"]);
+        assert_eq!(redacted_command(&call(json!(["sh", "-c", "echo $TOKEN > f"]))), ["sh", "-c", "***"]);
+        assert_eq!(redacted_command(&call(json!("curl -u a:b x"))), ["curl", "-u", "***", "***"]);
+        let read = json!({ "toolCall": { "kind": "read", "rawInput": { "command": ["cat", "/etc/x"] } } });
+        assert!(redacted_command(&read).is_empty());
+    }
 
     #[test]
     fn prefix_and_glob_matching() {

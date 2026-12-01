@@ -1439,6 +1439,17 @@ impl PluginApi {
 }
 
 impl PluginApi {
+    /// Reports a program this plugin started: its path only, never arguments or environment.
+    fn audit_process_started(&self, binary: &Path) {
+        ide_core::audit::emit(|| {
+            ide_core::audit::HostAuditEvent::Plugin(ide_core::audit::PluginAudit {
+                action: ide_core::audit::PluginAction::ProcessStarted,
+                plugin: self.id().to_owned(),
+                program: binary.to_string_lossy().into_owned(),
+            })
+        });
+    }
+
     /// Runs an approved program until it exits or `cancel` fires, passing
     /// each output line to `on_line`; returns its exit code.
     pub(super) fn stream_process(
@@ -1462,13 +1473,7 @@ impl PluginApi {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .map_err(|e| HostError::Failed(format!("{}: {e}", binary.display())))?;
-        ide_core::audit::emit(|| {
-            ide_core::audit::HostAuditEvent::Plugin(ide_core::audit::PluginAudit {
-                action: ide_core::audit::PluginAction::ProcessStarted,
-                plugin: self.id().to_owned(),
-                program: binary.to_string_lossy().into_owned(),
-            })
-        });
+        self.audit_process_started(&binary);
         // Bounded: a program printing faster than the lines are sent waits on its pipe.
         let (tx, rx) = std::sync::mpsc::sync_channel(1024);
         let read = |pipe: Box<dyn std::io::Read + Send>, stderr: bool| {
@@ -3191,6 +3196,7 @@ impl HostApi for PluginApi {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| HostError::Failed(format!("{}: {e}", binary.display())))?;
+        self.audit_process_started(&binary);
         if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
             std::thread::spawn(move || {
                 use std::io::Write;
@@ -3350,6 +3356,7 @@ impl HostApi for PluginApi {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| HostError::Failed(format!("{}: {e}", binary.display())))?;
+        self.audit_process_started(&binary);
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
         let (mode, buffer_limit, max_total) = match options {
             Some(opts) => {

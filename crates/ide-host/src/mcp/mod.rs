@@ -207,38 +207,22 @@ impl ToolRegistry for Registry {
         cancel: CancellationToken,
         client: &str,
     ) -> Result<String, ToolCallError> {
+        let subscription = ide_core::audit::subscription();
         let result = self.dispatch(root, name, arguments, cancel, client);
-        ide_core::audit::emit(|| {
+        ide_core::audit::emit_to(subscription, || {
             ide_core::audit::HostAuditEvent::Mcp(ide_core::audit::McpAudit {
                 tool: name.to_owned(),
                 client: client.to_owned(),
                 ok: result.is_ok(),
                 error: match &result {
                     Ok(_) => None,
-                    Err(ToolCallError::UnknownTool(_)) => Some("unknownTool".into()),
-                    Err(ToolCallError::Failed(_)) => Some("failed".into()),
+                    Err(ToolCallError::UnknownTool(_)) => Some(ide_core::audit::McpError::UnknownTool),
+                    Err(ToolCallError::Failed(_)) => Some(ide_core::audit::McpError::Failed),
                 },
-                paths: audit_paths(arguments),
             })
         });
         result
     }
-}
-
-/// The values of the path-like arguments of a tool call, as strings.
-fn audit_paths(arguments: &str) -> Vec<String> {
-    let Ok(serde_json::Value::Object(args)) = serde_json::from_str(arguments) else { return Vec::new() };
-    let mut paths = Vec::new();
-    for key in ["path", "paths", "file", "cwd", "root"] {
-        match args.get(key) {
-            Some(serde_json::Value::String(s)) => paths.push(s.clone()),
-            Some(serde_json::Value::Array(list)) => {
-                paths.extend(list.iter().filter_map(|v| v.as_str().map(str::to_owned)));
-            }
-            _ => {}
-        }
-    }
-    paths
 }
 
 impl Registry {

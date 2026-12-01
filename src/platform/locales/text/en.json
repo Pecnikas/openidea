@@ -4912,6 +4912,15 @@
   "user": "user",
   "agent": "agent",
   "plugin": "plugin",
+  "opened": "opened",
+  "exited": "exited",
+  "started": "started",
+  "debug": "debug",
+  "build": "build",
+  "run": "run",
+  "process started": "process started",
+  "unknown tool": "unknown tool",
+  "failed": "failed",
   "exit {n}": "exit {n}",
   "pid {n}": "pid {n}"
 }

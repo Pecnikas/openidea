@@ -519,12 +519,18 @@ impl Handler for ClientHandler {
                 }
             }
             // What the host says it did; unknown kinds and malformed events are dropped.
+            // Past the session's budget an event is counted and dropped before it is decoded. The
+            // queue in front of this handler is the JSON-RPC one and stays unbounded: it carries
+            // responses too, so it is not cut here.
             "audit" => {
                 if let Some(audit) =
                     self.connection.get().and_then(std::sync::Weak::upgrade).and_then(|c| c.audit.clone())
-                    && let Ok(event) = serde_json::from_value::<ide_core::audit::HostAuditEvent>(params)
                 {
-                    audit.append_host(event.into());
+                    if audit.host_closed() {
+                        audit.count_dropped();
+                    } else if let Ok(event) = serde_json::from_value::<ide_core::audit::HostAuditEvent>(params) {
+                        audit.append_host(event.into());
+                    }
                 }
             }
             "channel" => match serde_json::from_value::<ChannelMessage>(params) {
@@ -1076,6 +1082,8 @@ pub async fn remote_connect(
                     .emit(ide_core::IdeEvent::RemoteConnectionLost { host: connection.host.clone(), taken_over });
                 // The window keeps this connection to offer a reconnect: the log ends with the transport.
                 if let Some(audit) = &connection.audit {
+                    // Events the host sent before it went are still queued behind the reader.
+                    let _ = tokio::time::timeout(Duration::from_secs(5), peer.notifications_handled()).await;
                     audit.seal_drained(Duration::from_secs(5)).await;
                 }
             }

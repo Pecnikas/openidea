@@ -271,6 +271,8 @@ struct Inner {
     /// Fired once the child process has exited and been reaped (after [`Peer::kill`],
     /// also what it started); at once when there is no child.
     exited: CancellationToken,
+    /// Fired when the notification thread has handled everything the reader queued before it stopped.
+    handled: CancellationToken,
 }
 
 impl Inner {
@@ -557,6 +559,7 @@ impl Peer {
             pid,
             reader_done: CancellationToken::new(),
             exited: CancellationToken::new(),
+            handled: CancellationToken::new(),
         });
         if pid.is_none() {
             inner.exited.cancel();
@@ -623,6 +626,7 @@ impl Peer {
                             }
                         }
                     }
+                    inner.handled.cancel();
                 })
                 .expect("spawn jsonrpc notification thread");
         }
@@ -768,6 +772,11 @@ impl Peer {
     pub fn kill(&self) {
         self.inner.close_transport();
         self.inner.kill.cancel();
+    }
+
+    /// Resolves once the reader has stopped and every notification it queued has been handled.
+    pub async fn notifications_handled(&self) {
+        self.inner.handled.cancelled().await;
     }
 
     /// Resolves once the child process is gone: exited on its own, or killed with what it

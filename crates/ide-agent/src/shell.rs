@@ -83,6 +83,7 @@ pub(crate) async fn run(command: &str, cwd: &Path, cancel: &CancellationToken) -
             pid: child.id(),
             code: None,
             debug: false,
+            stage: None,
         })
     });
     let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {

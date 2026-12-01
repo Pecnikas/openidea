@@ -4,7 +4,7 @@
 use crate::junit::{ReportSnapshot, TestCaseReport};
 use crate::utf8::OutputDecoder;
 use crate::{OutputChunk, RunAttach, RunConfig, RunInfo};
-use ide_core::audit::{HostAuditEvent, Phase, RunAudit};
+use ide_core::audit::{HostAuditEvent, Phase, RunAudit, RunStage};
 use ide_core::pty::native_pty_system;
 use ide_core::{IdeError, IdeEvent, IdeResult, RunId, SharedSink};
 use parking_lot::Mutex;
@@ -188,26 +188,21 @@ pub(crate) struct Invocation {
     pub display: String,
 }
 
-/// Reports a started run with its command line redacted; never its environment.
-fn audit_started(id: RunId, inv: &Invocation, cwd: &Path, pid: Option<u32>) {
+/// Reports a started process of run `id` with its command line reduced to program, options and paths; never
+/// its environment. `pid` runs only when something listens.
+fn audit_started(id: RunId, inv: &Invocation, cwd: &Path, pid: impl FnOnce() -> Option<u32>, stage: Option<RunStage>) {
     ide_core::audit::emit(|| {
-        let program = inv.program.to_string_lossy();
-        let (program, args) = if inv.shell {
-            // The shell runs one line: mask it word by word.
-            (program.into_owned(), vec![ide_core::audit::redact_command_string(&inv.display).join(" ")])
-        } else {
-            let mut line = ide_core::audit::redact_command_line(&program, &inv.args).into_iter();
-            (line.next().unwrap_or_default(), line.collect())
-        };
+        let mut line = ide_core::audit::redact_command_line(&inv.program.to_string_lossy(), &inv.args).into_iter();
         HostAuditEvent::Run(RunAudit {
             action: Phase::Started,
             run: Some(id.0),
-            program: Some(program),
-            args,
+            program: line.next(),
+            args: line.collect(),
             cwd: Some(cwd.to_string_lossy().into_owned()),
-            pid,
+            pid: pid(),
             code: None,
             debug: false,
+            stage,
         })
     });
 }
@@ -581,7 +576,7 @@ impl ProcessManager {
             stopping: AtomicBool::new(false),
         });
         self.register(entry.clone());
-        audit_started(id, &inv, &cwd, *entry.pid.lock());
+        audit_started(id, &inv, &cwd, || *entry.pid.lock(), followup.is_some().then_some(RunStage::Build));
 
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
 
@@ -610,7 +605,7 @@ impl ProcessManager {
                 )?;
             }
             let decoder = || OutputDecoder::for_pipes(options.encoding.as_deref());
-            spawn_pump(rx, entry.clone(), [decoder(), decoder()], notice)?;
+            spawn_pump(rx, entry.clone(), [decoder(), decoder()], notice, ide_core::audit::subscription())?;
             Ok(())
         })();
         if let Err(e) = result {
@@ -735,7 +730,7 @@ impl ProcessManager {
             stopping: AtomicBool::new(false),
         });
         self.register(entry.clone());
-        audit_started(id, inv, cwd, *entry.pid.lock());
+        audit_started(id, inv, cwd, || *entry.pid.lock(), None);
         entry.emit_output(OutputChunk::System { text: format!("{}\n", inv.display) });
 
         let (tx, rx) = output_queue();
@@ -749,7 +744,7 @@ impl ProcessManager {
         )
         .and_then(|_| {
             let decoder = || OutputDecoder::for_label(options.encoding.as_deref());
-            spawn_pump(rx, entry.clone(), [decoder(), decoder()], None)
+            spawn_pump(rx, entry.clone(), [decoder(), decoder()], None, ide_core::audit::subscription())
         });
         if let Err(e) = result {
             let _ = child.kill();
@@ -1082,7 +1077,8 @@ fn run_followup(
     if let Some(job) = entry.job.as_ref() {
         job.assign_pid(child.id());
     }
-    *pid = Some(child.id());
+    let child_pid = child.id();
+    *pid = Some(child_pid);
     *entry.stdin.lock() = (|| -> std::io::Result<_> {
         Ok(match child.stdin.take() {
             Some(pipe) => {
@@ -1106,6 +1102,7 @@ fn run_followup(
         let _ = child.wait();
     })?;
     drop(pid);
+    audit_started(entry.id, &inv, cwd, || Some(child_pid), Some(RunStage::Run));
     let readers = (|| {
         if let Some(out) = child.stdout.take() {
             spawn_reader(
@@ -1410,6 +1407,7 @@ fn spawn_pump(
     entry: Arc<Entry>,
     decoders: [OutputDecoder; 2],
     notice: Option<String>,
+    subscription: Option<u64>,
 ) -> std::io::Result<()> {
     std::thread::Builder::new().name(format!("openidea-run-pump-{}", entry.id.0)).spawn(move || {
         let [mut out_dec, mut err_dec] = decoders;
@@ -1546,7 +1544,7 @@ fn spawn_pump(
         entry.exited.store(true, Ordering::Release);
         tracing::debug!(id = %entry.id, ?code, "run exited");
         let target_sink = entry.sink.lock().clone();
-        ide_core::audit::emit(|| {
+        ide_core::audit::emit_to(subscription, || {
             HostAuditEvent::Run(RunAudit {
                 action: Phase::Exited,
                 run: Some(entry.id.0),
@@ -1556,6 +1554,7 @@ fn spawn_pump(
                 pid: None,
                 code,
                 debug: false,
+                stage: None,
             })
         });
         target_sink.emit(IdeEvent::RunExited { run: entry.id, code });

@@ -522,6 +522,33 @@ fn take_run_link(arguments: &mut Value) -> Option<RunId> {
     serde_json::from_value(run).ok()
 }
 
+/// A debug launch as the audit log records it: the target program with its command line reduced to
+/// program, options and paths.
+fn audit_target(arguments: &Value, cwd: &Path) -> ide_core::audit::RunAudit {
+    let args: Vec<String> = arguments
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+        .unwrap_or_default();
+    let mut line = arguments
+        .get("program")
+        .and_then(Value::as_str)
+        .map(|program| ide_core::audit::redact_command_line(program, &args))
+        .unwrap_or_default()
+        .into_iter();
+    ide_core::audit::RunAudit {
+        action: ide_core::audit::Phase::Started,
+        run: None,
+        program: line.next(),
+        args: line.collect(),
+        cwd: Some(cwd.to_string_lossy().into_owned()),
+        pid: None,
+        code: None,
+        debug: true,
+        stage: None,
+    }
+}
+
 /// Builds the `launch`/`attach` arguments: our fields first, then `extra_json` merged on top.
 pub fn launch_arguments(config: &LaunchConfig) -> IdeResult<Value> {
     // VS Code puts `type`, `request` and `name` in the arguments; js-debug picks launch
@@ -1297,6 +1324,8 @@ impl DebugManager {
         session.notebook_cells = notebook_cells;
         session.run = take_run_link(&mut arguments);
         let session = Arc::new(session);
+        let audit = (parent.is_none() && ide_core::audit::enabled())
+            .then(|| (ide_core::audit::subscription(), audit_target(&arguments, &session.spec.cwd)));
         if let Some(launch_type) = arguments.get("type").and_then(Value::as_str) {
             let _ = session.launch_type.set(launch_type.to_owned());
         }
@@ -1352,7 +1381,15 @@ impl DebugManager {
             result = self.configure(&session, arguments, launch_after_configuration) => ConfigOutcome::Done(result),
         };
         match configured {
-            ConfigOutcome::Done(Ok(())) => Ok(id),
+            ConfigOutcome::Done(Ok(())) => {
+                if let Some((subscription, run)) = audit {
+                    let pid = u32::try_from(session.debuggee_pid.load(Ordering::Acquire)).ok().filter(|p| *p > 0);
+                    ide_core::audit::emit_to(subscription, || {
+                        ide_core::audit::HostAuditEvent::Run(ide_core::audit::RunAudit { pid, ..run })
+                    });
+                }
+                Ok(id)
+            }
             ConfigOutcome::Stopped => Err(IdeError::cancelled()),
             ConfigOutcome::Cancelled => {
                 let _ = self.stop(id).await;

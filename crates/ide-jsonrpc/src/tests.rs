@@ -197,6 +197,32 @@ async fn line_framed_peers_talk() {
     assert_eq!(v, json!({"x": "line\nbreak"}));
 }
 
+struct SlowNotes(Mutex<u32>);
+
+impl Handler for SlowNotes {
+    fn on_notification(&self, _: &str, _: Value) {
+        std::thread::sleep(Duration::from_millis(40));
+        *self.0.lock() += 1;
+    }
+    fn on_request(&self, method: &str, _: Value) -> Result<Value, (i64, String)> {
+        Err((codes::METHOD_NOT_FOUND, method.to_owned()))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notifications_queued_before_a_disconnect_are_handled_before_it_is_reported_done() {
+    let slow = Arc::new(SlowNotes(Mutex::new(0)));
+    let (client, server) = pair(Arc::new(NoopHandler), slow.clone());
+    for _ in 0..5 {
+        client.notify("tick", ()).unwrap();
+    }
+    client.flush().await.unwrap();
+    client.kill();
+    server.closed().await;
+    tokio::time::timeout(Duration::from_secs(5), server.notifications_handled()).await.unwrap();
+    assert_eq!(*slow.0.lock(), 5);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn notifications_arrive_in_order() {
     let rec = Arc::new(Recorder::default());

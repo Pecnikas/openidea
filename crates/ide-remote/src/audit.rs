@@ -378,6 +378,7 @@ impl AuditDir {
             in_flight: AtomicUsize::new(0),
             sealed: AtomicBool::new(false),
             dropped: AtomicU64::new(0),
+            host_full: AtomicBool::new(false),
         });
         state.open.insert(number, Arc::downgrade(&session));
         Ok(session)
@@ -430,6 +431,8 @@ pub struct AuditSession {
     in_flight: AtomicUsize,
     sealed: AtomicBool,
     dropped: AtomicU64,
+    /// Set when a host record did not fit its budget: later ones are not worth decoding.
+    host_full: AtomicBool,
 }
 
 /// Counts a call in flight until dropped.
@@ -447,6 +450,16 @@ impl AuditSession {
         InFlight(&self.in_flight)
     }
 
+    /// Whether a host record would be dropped (sealed, or its budget used up): see [`Self::count_dropped`].
+    pub fn host_closed(&self) -> bool {
+        self.sealed.load(Ordering::Acquire) || self.host_full.load(Ordering::Relaxed)
+    }
+
+    /// Counts a record dropped without being decoded.
+    pub fn count_dropped(&self) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn in_flight(&self) -> usize {
         self.in_flight.load(Ordering::Relaxed)
     }
@@ -458,6 +471,7 @@ impl AuditSession {
                 Ok(Some(_)) => {}
                 Ok(None) => {
                     self.dropped.fetch_add(1, Ordering::Relaxed);
+                    self.host_full.store(true, Ordering::Relaxed);
                 }
                 Err(error) => {
                     // A partial line may be on disk: nothing is appended after it.
@@ -489,8 +503,6 @@ impl AuditSession {
             Body::Mcp(e) => {
                 e.tool = host_text(&e.tool);
                 e.client = host_text(&e.client);
-                e.error = e.error.as_deref().map(host_text);
-                e.paths = host_paths(&e.paths);
             }
             Body::Approval(e) => {
                 e.tool = host_text(&e.tool);
@@ -644,10 +656,6 @@ fn host_capped(parts: &[String], each: fn(&str) -> String) -> Vec<String> {
 
 fn host_lines(parts: &[String]) -> Vec<String> {
     host_capped(parts, host_line)
-}
-
-fn host_paths(parts: &[String]) -> Vec<String> {
-    host_capped(parts, host_path)
 }
 
 fn plain(s: &str) -> bool {
@@ -1654,6 +1662,7 @@ mod tests {
         for _ in 0..extra {
             s.append_host(secret("p"));
         }
+        assert!(s.host_closed());
         s.seal(0);
         let l = lines(&s.path);
         let seal: Value = serde_json::from_str(l.last().unwrap()).unwrap();
@@ -1686,6 +1695,7 @@ mod tests {
             pid: Some(7),
             code: None,
             debug: false,
+            stage: None,
         });
         s.append_host(run.into());
         let terminal = HostAuditEvent::Terminal(TerminalAudit {
@@ -1719,23 +1729,16 @@ mod tests {
     }
 
     #[test]
-    fn host_mcp_paths_are_capped_with_a_marker() {
+    fn host_mcp_records_carry_no_arguments_and_only_a_known_error_kind() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = AuditDir::new(tmp.path());
         let s = dir.start(start_info()).unwrap();
-        s.append_host(
-            HostAuditEvent::Mcp(ide_core::audit::McpAudit {
-                tool: "t".into(),
-                client: "c".into(),
-                ok: true,
-                error: None,
-                paths: (0..70).map(|i| format!("/p/{i}")).collect(),
-            })
-            .into(),
-        );
+        let event = r#"{"kind":"mcp","tool":"t","client":"c","ok":false,"error":"failed","paths":["/p/a"]}"#;
+        s.append_host(serde_json::from_str::<HostAuditEvent>(event).unwrap().into());
         let mcp: Value = serde_json::from_str(&lines(&s.path)[1]).unwrap();
-        let paths = mcp["paths"].as_array().unwrap();
-        assert_eq!((paths.len(), paths[64].clone()), (65, json!("…+6")));
+        assert_eq!((mcp["error"].clone(), mcp.get("paths")), (json!("failed"), None));
+        let leaked = r#"{"kind":"mcp","tool":"t","client":"c","ok":false,"error":"token abc in file"}"#;
+        assert!(serde_json::from_str::<HostAuditEvent>(leaked).is_err());
     }
 
     #[test]

@@ -448,6 +448,7 @@ impl TerminalManager {
                 self.sessions.clone(),
                 sink,
                 on_exit,
+                ide_core::audit::subscription(),
             )
         });
         if let Err(e) = spawned {
@@ -495,7 +496,9 @@ impl TerminalManager {
         self.sessions.lock().insert(id, session);
         let receiver = feed.into_parts();
         let budget = receiver.budget.clone();
-        if let Err(e) = spawn_pump(id, receiver, output, exited, self.sessions.clone(), sink, None) {
+        if let Err(e) =
+            spawn_pump(id, receiver, output, exited, self.sessions.clone(), sink, None, ide_core::audit::subscription())
+        {
             budget.close();
             if let Some(s) = self.sessions.lock().remove(&id) {
                 terminate(&s);
@@ -894,6 +897,7 @@ fn session_info(session: &Session) -> TerminalSessionInfo {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_pump(
     id: TerminalId,
     receiver: OutputReceiver,
@@ -902,6 +906,7 @@ fn spawn_pump(
     sessions: Sessions,
     sink: Arc<Mutex<SharedSink>>,
     on_exit: Option<TerminalExitHook>,
+    subscription: Option<u64>,
 ) -> std::io::Result<()> {
     let started = Instant::now();
     std::thread::Builder::new().name(format!("openidea-term-pump-{}", id.0)).spawn(move || {
@@ -977,7 +982,7 @@ fn spawn_pump(
         if let Some(on_exit) = on_exit {
             on_exit(code);
         }
-        ide_core::audit::emit(|| {
+        ide_core::audit::emit_to(subscription, || {
             HostAuditEvent::Terminal(TerminalAudit {
                 action: Phase::Exited,
                 terminal: id.0,

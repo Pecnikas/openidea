@@ -61,14 +61,14 @@ function describe(r: Record<string, unknown>): { what: string; result: string; f
     }
     case "terminal":
       return {
-        what: `${text(r.action)} ${text(r.shell)} ${text(r.cwd)}`.trim(),
+        what: `${resultWord(text(r.action))} ${text(r.shell)} ${text(r.cwd)}`.trim(),
         result: exitCode(r) || text(r.by),
         failed: false,
       };
     case "run": {
       const program = [text(r.program), words(r.args)].filter(Boolean).join(" ");
       return {
-        what: `${text(r.action)}${r.debug === true ? " debug" : ""} ${program}`.trim(),
+        what: `${resultWord(text(r.action))}${r.debug === true ? ` ${resultWord("debug")}` : ""} ${program}`.trim(),
         result: exitCode(r) || (typeof r.pid === "number" ? `pid ${r.pid}` : ""),
         failed: false,
       };
@@ -165,6 +165,15 @@ const RESULT_WORDS: Record<string, () => string> = {
   user: () => tx("user"),
   agent: () => tx("agent"),
   plugin: () => tx("plugin"),
+  opened: () => tx("opened"),
+  exited: () => tx("exited"),
+  started: () => tx("started"),
+  debug: () => tx("debug"),
+  build: () => tx("build"),
+  run: () => tx("run"),
+  processStarted: () => tx("process started"),
+  unknownTool: () => tx("unknown tool"),
+  failed: () => tx("failed"),
 };
 
 const resultWord = (w: string): string => (Object.hasOwn(RESULT_WORDS, w) ? RESULT_WORDS[w]!() : w);
