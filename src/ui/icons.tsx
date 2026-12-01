@@ -499,6 +499,7 @@ const ICONS = {
   "toolwindow-coverage": "toolwindows/coverage",
   "toolwindow-profiler": "toolwindows/profiler",
   "toolwindow-logcat": "openidea/fileTypes/log",
+  "toolwindow-remote-activity": "general/history",
   "toolwindow-flutter-inspector": "flutter/inspector",
   "toolwindow-flutter-devtools": "flutter/devTools",
   "toolwindow-flutter-deep-links": "flutter/deepLinks",

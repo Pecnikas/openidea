@@ -6,7 +6,7 @@ export function activate(): () => void {
   return registerToolWindow({
     id: "remoteActivity",
     title: "Remote Activity",
-    icon: "toolwindow-logcat",
+    icon: "toolwindow-remote-activity",
     anchor: "bottom",
     // Listed under the stripe's "…" until first opened: most users never record remote sessions.
     stripe: "onUse",
