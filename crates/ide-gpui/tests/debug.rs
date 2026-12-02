@@ -134,13 +134,14 @@ fn config(args: &[&str]) -> RunConfig {
 }
 
 fn select(rig: &mut Rig, config: RunConfig) {
+    let id = config.id.clone();
     let run: Entity<Run> = rig.ws.read_with(&rig.cx, |w, cx| w.run_bar().read(cx).run().clone());
     rig.cx.update(|_, cx| run.update(cx, |r, cx| r.save(config, cx)));
     // A reload that started before the save can finish after it and move the selection to another configuration.
     rig.until("the configuration", |cx| {
         run.update(cx, |r, cx| {
-            r.select("test:cargo", cx);
-            r.selected_config().is_some_and(|c| c.id == "test:cargo")
+            r.select(&id, cx);
+            r.selected_config().is_some_and(|c| c.id == id)
         })
     });
 }
@@ -333,6 +334,13 @@ fn several_sessions_keep_their_own_state_and_can_be_selected(cx: &mut TestAppCon
     let dbg = debugger(&mut rig);
     let mut pids = Vec::new();
     for n in 1..=2 {
+        // The same configuration would replace its session: the second one is another configuration.
+        if n == 2 {
+            let mut other = config(&["run", "--target-dir", "target"]);
+            other.id = "test:cargo-b".into();
+            other.name = "dbgtest-b".into();
+            select(&mut rig, other);
+        }
         let before = dbg.read_with(&rig.cx, |d, _| d.active());
         rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
         let d = dbg.clone();
