@@ -98,18 +98,25 @@ fn change_bars_compare_with_head_and_roll_back(cx: &mut TestAppContext) {
 }
 
 fn fake_diagnostic(rig: &mut Rig, path: &Path, start: Pos, end: Pos, severity: Severity) {
-    let item = Diagnostic {
-        range: Range::new(start, end),
-        severity,
-        message: "bad".into(),
-        source: None,
-        code: None,
-        unnecessary: false,
-        deprecated: false,
-        server: None,
-    };
+    fake_diagnostics(rig, path, &[(start, end, severity)]);
+}
+
+fn fake_diagnostics(rig: &mut Rig, path: &Path, found: &[(Pos, Pos, Severity)]) {
+    let items = found
+        .iter()
+        .map(|&(start, end, severity)| Diagnostic {
+            range: Range::new(start, end),
+            severity,
+            message: "bad".into(),
+            source: None,
+            code: None,
+            unnecessary: false,
+            deprecated: false,
+            server: None,
+        })
+        .collect();
     let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
-    let event = IdeEvent::Diagnostics { path: path.to_path_buf().into(), source: "test".into(), items: vec![item] };
+    let event = IdeEvent::Diagnostics { path: path.to_path_buf().into(), source: "test".into(), items };
     rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
     rig.cx.run_until_parked();
 }
@@ -213,4 +220,26 @@ fn the_status_bar_branch_opens_its_popup_and_the_theme_has_a_current_line(cx: &m
     assert!(branch.read_with(&rig.cx, |b, _| b.is_open()));
     let line = Palette::of(false).current_line;
     rig.cx.read(|cx| assert_eq!(cx.theme().highlight_theme.style.editor_active_line, Some(line)));
+}
+
+#[gpui_kit::test]
+fn f2_and_shift_f2_walk_the_problems(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\ntwo bad\nthree bad\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let view = open(&mut rig, "a.txt");
+    let file = rig.project().join("a.txt");
+    fake_diagnostics(
+        &mut rig,
+        &file,
+        &[(Pos::new(1, 4), Pos::new(1, 7), Severity::Error), (Pos::new(2, 6), Pos::new(2, 9), Severity::Warning)],
+    );
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
+    let line = |rig: &Rig| state.read_with(&rig.cx, |s, _| s.cursor_position().line);
+    rig.cx.simulate_keystrokes("f2");
+    assert_eq!(line(&rig), 1);
+    rig.cx.simulate_keystrokes("f2");
+    assert_eq!(line(&rig), 2);
+    rig.cx.simulate_keystrokes("shift-f2");
+    assert_eq!(line(&rig), 1);
 }

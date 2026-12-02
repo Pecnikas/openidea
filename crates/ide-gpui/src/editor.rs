@@ -11,7 +11,7 @@ use crate::icons;
 use crate::lens::{self, Lens};
 use crate::nav::{History, Place};
 use crate::lsp::{
-    self, Diag, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, ShowUsages, GotoTypeDeclaration, Intel, IntelEvent,
+    self, Diag, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, NextProblem, PrevProblem, ShowUsages, GotoTypeDeclaration, Intel, IntelEvent,
     ParameterInfo, Provider, RenameSymbol,
 };
 use crate::prompt::{Choice, Level, Overlay, Prompt};
@@ -71,6 +71,7 @@ pub struct DocView {
     pub(crate) chord: crate::carets::Chord,
     pub(crate) block: Option<crate::carets::Block>,
     pub tab_size: usize,
+    pub margin_column: u32,
     pub find: crate::find::Find,
     pub(crate) rename: Option<crate::rename::Session>,
     pub(crate) rename_old: Option<String>,
@@ -115,6 +116,7 @@ impl DocView {
         let Services { backend, intel, breakpoints, debugger, recovery } = services;
         let plain = info.too_large || info.large;
         let language = info.language.0.clone();
+        let language_id = language.clone();
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .line_number(true)
@@ -200,6 +202,7 @@ impl DocView {
             chord: Default::default(),
             block: None,
             tab_size: 4,
+            margin_column: Backend::hard_wrap_at(cx, &language_id),
             find,
             rename: None,
             rename_old: None,
@@ -1087,6 +1090,8 @@ impl Render for DocView {
             .flex_col()
             .on_action(cx.listener(|this, _: &FindReferences, window, cx| this.find_references(window, cx)))
             .on_action(cx.listener(|this, _: &ShowUsages, window, cx| this.show_usages_popup(window, cx)))
+            .on_action(cx.listener(|this, _: &NextProblem, window, cx| decor::goto_problem(this, true, window, cx)))
+            .on_action(cx.listener(|this, _: &PrevProblem, window, cx| decor::goto_problem(this, false, window, cx)))
             .on_action(cx.listener(|this, _: &GotoSuperMethod, window, cx| this.super_method(window, cx)))
             .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| crate::rename::start(this, window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))

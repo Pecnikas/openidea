@@ -45,14 +45,15 @@ pub fn symbol_icon(kind: SymbolKind) -> &'static str {
 }
 
 /// Where the margin line goes, `None` when it lies right of the text area.
-pub fn margin_x(column_zero: Pixels, advance: Pixels, right: Pixels) -> Option<Pixels> {
-    let x = column_zero + advance * MARGIN_COLUMN;
+pub fn margin_x(column_zero: Pixels, advance: Pixels, right: Pixels, column: u32) -> Option<Pixels> {
+    let x = column_zero + advance * column as f32;
     (x < right).then_some(x)
 }
 
 fn margin(view: &DocView, cx: &App) -> impl IntoElement {
     let state = view.state.clone();
     let color = theme::palette(cx).border;
+    let column = view.margin_column;
     canvas(
         |_, _, _| (),
         move |_, _, window, cx| {
@@ -64,7 +65,7 @@ fn margin(view: &DocView, cx: &App) -> impl IntoElement {
             let system = window.text_system();
             let id = system.resolve_font(&font(theme.mono_font_family.clone()));
             let Ok(advance) = system.advance(id, theme.mono_font_size, 'm') else { return };
-            if let Some(x) = margin_x(origin.left(), advance.width, text.right()) {
+            if let Some(x) = margin_x(origin.left(), advance.width, text.right(), column) {
                 window.paint_quad(fill(Bounds::new(point(x, text.top()), size(px(1.), text.size.height)), color));
             }
         },
@@ -446,7 +447,7 @@ mod tests {
 
     #[test]
     fn the_margin_sits_120_columns_in_and_hides_when_the_text_area_is_narrower() {
-        assert_eq!(margin_x(px(40.), px(8.), px(1200.)), Some(px(1000.)));
-        assert_eq!(margin_x(px(40.), px(8.), px(900.)), None);
+        assert_eq!(margin_x(px(40.), px(8.), px(1200.), 120), Some(px(1000.)));
+        assert_eq!(margin_x(px(40.), px(8.), px(900.), 120), None);
     }
 }

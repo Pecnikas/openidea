@@ -242,6 +242,13 @@ impl Backend {
         Some(ide_host::ops::project::settings_get_global(&shared.core.host).appearance)
     }
 
+    /// The hard wrap column of `language`: its Code Style override, else the general one.
+    pub fn hard_wrap_at(cx: &App, language: &str) -> u32 {
+        let Some(shared) = cx.try_global::<Shared>() else { return crate::deco_ui::MARGIN_COLUMN as u32 };
+        let style = ide_host::ops::project::settings_get_global(&shared.core.host).editor.code_style;
+        style.languages.get(language).and_then(|l| l.hard_wrap_at).filter(|n| *n > 0).unwrap_or(style.hard_wrap_at)
+    }
+
     /// Raises an event for this window the way the host's sink does.
     pub fn emit(&self, event: IdeEvent) {
         self.tx.unbounded_send((self.window.clone(), BackendEvent::Ide(event))).ok();
