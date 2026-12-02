@@ -191,6 +191,19 @@ impl Run {
         self.tabs.get(tab).and_then(|t| t.tests.as_ref()).map(|t| &t.1)
     }
 
+    /// The last test result of the gutter target at `path` (module path of a Rust test), over every test run.
+    pub fn test_state(&self, path: &[String], cx: &App) -> Option<testtree::Status> {
+        let mut state = None;
+        for panel in self.tabs.iter().filter_map(|t| t.tests.as_ref()).map(|t| t.1.read(cx)) {
+            match panel.state_of(path) {
+                Some(testtree::Status::Failed) => return Some(testtree::Status::Failed),
+                Some(s) => state = Some(s),
+                None => {}
+            }
+        }
+        state
+    }
+
     pub fn view(&self, tab: usize) -> Option<&Entity<TermView>> {
         self.tabs.get(tab).map(|t| &t.view)
     }

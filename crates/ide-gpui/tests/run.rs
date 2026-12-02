@@ -323,6 +323,11 @@ fn a_test_run_fills_the_tree_and_a_click_shows_the_output_of_one_test(cx: &mut T
     let names: Vec<String> = panel.read_with(&rig.cx, |p, _| p.row_names().into_iter().map(|r| r.0).collect());
     assert_eq!(names, ["src/lib.rs", "math", "fails"], "passed tests are hidden by default");
 
+    let fails = ["math".to_owned(), "fails".to_owned()];
+    let state = run.read_with(&rig.cx, |r, cx| r.test_state(&fails, cx));
+    assert_eq!(state, Some(ide_gpui::testtree::Status::Failed));
+    assert_eq!(run.read_with(&rig.cx, |r, cx| r.test_state(&["adds".to_owned()], cx)), Some(ide_gpui::testtree::Status::Passed));
+
     click(&mut rig, "test-row-fails");
     let out = panel.read_with(&rig.cx, |p, _| p.selected_output().unwrap());
     assert!(out.iter().any(|l| l == "boom text"), "{out:?}");

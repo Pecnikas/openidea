@@ -184,6 +184,19 @@ impl Results {
         })
     }
 
+    /// The last result of a gutter target: failed when any test whose path ends with `path` failed, else passed.
+    pub fn state_of(&self, path: &[String]) -> Option<Status> {
+        let mut passed = false;
+        for n in self.nodes.iter().filter(|n| n.children.is_empty() && n.path.ends_with(path)) {
+            match n.own {
+                Some(Status::Failed) => return Some(Status::Failed),
+                Some(Status::Passed) => passed = true,
+                _ => {}
+            }
+        }
+        passed.then_some(Status::Passed)
+    }
+
     pub fn failed_paths(&self) -> Vec<Vec<String>> {
         self.nodes.iter().filter(|n| n.children.is_empty() && n.own == Some(Status::Failed)).map(|n| n.path.clone()).collect()
     }
@@ -410,6 +423,10 @@ impl TestPanel {
 
     pub fn counts(&self) -> Counts {
         self.feed.lock().unwrap().results.counts()
+    }
+
+    pub fn state_of(&self, path: &[String]) -> Option<Status> {
+        self.feed.lock().unwrap().results.state_of(path)
     }
 
     pub fn failed(&self) -> Vec<Vec<String>> {
@@ -649,6 +666,16 @@ mod tests {
         let math = r.index[&vec!["src/lib.rs".to_owned(), "math".into()]];
         assert_eq!(r.status(math), Some(Status::Failed));
         assert_eq!(r.failed_paths(), [["src/lib.rs", "math", "fails"]]);
+    }
+
+    #[test]
+    fn a_gutter_target_takes_the_last_result_of_its_path() {
+        let r = run(OUTPUT);
+        let path = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(r.state_of(&path(&["math", "fails"])), Some(Status::Failed));
+        assert_eq!(r.state_of(&path(&["adds"])), Some(Status::Passed));
+        assert_eq!(r.state_of(&path(&["slow"])), None);
+        assert_eq!(r.state_of(&path(&["other"])), None);
     }
 
     #[test]
