@@ -130,7 +130,7 @@ fn window(cx: &mut TestAppContext, root: &Path) -> Win {
         })
         .unwrap()
     });
-    Win { handle: handle.into(), ws, cx: VisualTestContext::from_window(handle, cx), root: root.to_path_buf() }
+    Win { handle, ws, cx: VisualTestContext::from_window(handle, cx), root: root.to_path_buf() }
 }
 
 fn two(cx: &mut TestAppContext) -> Two {
@@ -309,12 +309,11 @@ fn closing_a_window_stops_its_project_and_keeps_the_other(cx: &mut TestAppContex
             (w.ws.downgrade(), w.backend())
         };
         let win = if b { &mut t.b } else { &mut t.a };
-        let panel = win.cx.update(|window, cx| {
+        win.cx.update(|window, cx| {
             let panel = cx.new(|cx| TermPanel::new(weak, backend, cx));
             panel.update(cx, |p, cx| p.new_tab(Some("/bin/sh".into()), window, cx));
             panel
-        });
-        panel
+        })
     };
     let (pa, pb) = (shell(&mut t, false), shell(&mut t, true));
     t.until("both shells", |t| {

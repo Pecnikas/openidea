@@ -40,13 +40,15 @@ pub struct Services {
     pub debugger: Entity<Debugger>,
 }
 
+type QuitHook = Rc<dyn Fn(&mut App)>;
+
 #[derive(Default)]
 struct Windows {
     list: Vec<(AnyWindowHandle, WeakEntity<Workspace>)>,
     opened: usize,
     /// A quit is asking window by window.
     quitting: bool,
-    quit: Option<Rc<dyn Fn(&mut App)>>,
+    quit: Option<QuitHook>,
 }
 
 impl Global for Windows {}
