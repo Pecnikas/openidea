@@ -1,0 +1,745 @@
+//! Code intelligence: the editor's completion, hover and definition providers backed by the host,
+//! the diagnostics store and the language server state.
+//!
+//! Editor positions are character columns, the host's are UTF-16 columns; every conversion goes
+//! through [`pos_at`] and [`offset_of`].
+
+use crate::backend::{Backend, BackendEvent};
+use crate::editor::DocView;
+use crate::workspace::ToolId;
+use futures::future::Future;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::{CompletionProvider, DefinitionProvider, HoverProvider, Rope, RopeExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_core::event::ServerStatus;
+use ide_core::{DocId, IdeEvent, Location, Pos, RequestId, Severity};
+use ide_host::Host;
+use ide_lsp::types::{CompletionItem, GotoKind, Hover};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+actions!(lsp, [FindReferences, RenameSymbol, FormatDocument]);
+
+pub fn bind_keys(cx: &mut App) {
+    crate::search::bind_keys(cx);
+    crate::quick::bind_keys(cx);
+    use gpui_kit::component::input::GoToDefinition;
+    cx.bind_keys([
+        KeyBinding::new("f12", GoToDefinition, Some("Workspace")),
+        KeyBinding::new("shift-f12", FindReferences, Some("Workspace")),
+        KeyBinding::new("f2", RenameSymbol, Some("Workspace")),
+        KeyBinding::new("cmd-alt-l", FormatDocument, Some("Workspace")),
+    ]);
+}
+
+/// The host column (UTF-16 units) of byte `offset`.
+pub fn pos_at(text: &Rope, offset: usize) -> Pos {
+    let offset = offset.min(text.len());
+    let row = text.offset_to_point(offset).row;
+    let start = text.line_start_offset(row);
+    Pos::new(row as u32, text.slice(start..offset).to_string().encode_utf16().count() as u32)
+}
+
+/// The byte offset of a host position; a position past the end of its line or of the text is clamped.
+pub fn offset_of(text: &Rope, pos: Pos) -> usize {
+    let row = (pos.line as usize).min(text.lines_len().saturating_sub(1));
+    let start = text.line_start_offset(row);
+    let line = text.slice(start..text.line_end_offset(row)).to_string();
+    start + utf16_to_byte(&line, pos.col)
+}
+
+/// The byte index in `line` of UTF-16 column `col`, rounded up to a character boundary.
+pub fn utf16_to_byte(line: &str, col: u32) -> usize {
+    let (mut units, mut byte) = (0, 0);
+    for c in line.chars() {
+        if units >= col {
+            break;
+        }
+        units += c.len_utf16() as u32;
+        byte += c.len_utf8();
+    }
+    byte
+}
+
+pub fn char_pos(text: &Rope, pos: Pos) -> lsp_types::Position {
+    text.offset_to_position(offset_of(text, pos))
+}
+
+fn char_range(text: &Rope, range: ide_core::Range) -> lsp_types::Range {
+    lsp_types::Range::new(char_pos(text, range.start), char_pos(text, range.end))
+}
+
+/// A snippet as plain text: tab stops disappear, placeholders keep their default, choices their first entry.
+pub fn snippet_text(snippet: &str) -> String {
+    let mut out = String::new();
+    expand(&mut snippet.chars().peekable(), &mut out, false);
+    out
+}
+
+type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
+
+fn expand(chars: &mut Chars, out: &mut String, nested: bool) {
+    while let Some(c) = chars.next() {
+        match c {
+            '}' if nested => return,
+            '\\' => match chars.peek() {
+                Some(&n) if matches!(n, '$' | '}' | '\\') => {
+                    out.push(n);
+                    chars.next();
+                }
+                _ => out.push('\\'),
+            },
+            '$' => dollar(chars, out),
+            c => out.push(c),
+        }
+    }
+}
+
+fn dollar(chars: &mut Chars, out: &mut String) {
+    let word = |chars: &mut Chars| {
+        while chars.next_if(|c| c.is_alphanumeric() || *c == '_').is_some() {}
+    };
+    match chars.peek() {
+        Some('{') => {
+            chars.next();
+            word(chars);
+            match chars.next() {
+                Some(':') => expand(chars, out, true),
+                Some('|') => {
+                    let mut first = String::new();
+                    let mut hit = None;
+                    for c in chars.by_ref() {
+                        if c == ',' || c == '|' {
+                            hit = Some(c);
+                            break;
+                        }
+                        first.push(c);
+                    }
+                    if hit == Some(',') {
+                        for c in chars.by_ref() {
+                            if c == '|' {
+                                break;
+                            }
+                        }
+                    }
+                    chars.next_if_eq(&'}');
+                    out.push_str(&first);
+                }
+                _ => {}
+            }
+        }
+        Some(c) if c.is_alphanumeric() || *c == '_' => word(chars),
+        _ => out.push('$'),
+    }
+}
+
+/// `file:` URI of an absolute path; the editor's definition API wants one.
+pub fn uri_of(path: &Path) -> Option<lsp_types::Uri> {
+    let mut uri = String::from("file://");
+    for b in path.to_str()?.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => uri.push(b as char),
+            b => uri.push_str(&format!("%{b:02X}")),
+        }
+    }
+    uri.parse().ok()
+}
+
+pub fn path_of(uri: &lsp_types::Uri) -> PathBuf {
+    let raw = uri.path().as_str().as_bytes();
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let hex = raw
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match (raw[i], hex) {
+            (b'%', Some(b)) => {
+                bytes.push(b);
+                i += 3;
+            }
+            (b, _) => {
+                bytes.push(b);
+                i += 1;
+            }
+        }
+    }
+    PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Where `range` ends up after the text `start..old_end` was replaced by `start..new_end`.
+pub fn shift(range: Range<usize>, start: usize, old_end: usize, new_end: usize) -> Range<usize> {
+    let map = |p: usize| match p {
+        p if p <= start => p,
+        p if p >= old_end => p - old_end + new_end,
+        _ => start,
+    };
+    map(range.start)..map(range.end)
+}
+
+/// A diagnostic as the editor shows it: byte range in the current text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diag {
+    pub range: Range<usize>,
+    pub severity: Severity,
+    pub message: String,
+}
+
+/// Converts host diagnostics to byte ranges in `text`, widening empty ones so they can be seen.
+pub fn diags_in(text: &Rope, items: &[ide_core::Diagnostic]) -> Vec<Diag> {
+    let mut diags: Vec<Diag> = items
+        .iter()
+        .map(|d| {
+            let start = offset_of(text, d.range.start);
+            let mut end = offset_of(text, d.range.end).max(start);
+            if end == start && start < text.len() {
+                end = text.slice(start..text.len()).to_string().chars().next().map_or(start, |c| start + c.len_utf8());
+            }
+            Diag { range: start..end, severity: d.severity, message: d.message.clone() }
+        })
+        .collect();
+    diags.sort_by_key(|d| d.range.start);
+    diags
+}
+
+struct Extra {
+    start: usize,
+    text: String,
+    edits: Vec<ide_core::TextEdit>,
+}
+
+/// Edits an accepted completion brings along (imports); the editor applies only the main one.
+#[derive(Default)]
+pub struct Extras(RefCell<Vec<Extra>>);
+
+impl Extras {
+    pub fn take(&self, start: usize, text: &str) -> Option<Vec<ide_core::TextEdit>> {
+        let mut all = self.0.borrow_mut();
+        let i = all.iter().position(|e| e.start == start && e.text == text)?;
+        Some(all.swap_remove(i).edits)
+    }
+}
+
+/// The last request of one kind; a newer one cancels it on the host.
+#[derive(Default)]
+pub struct Slot(Rc<Cell<Option<RequestId>>>);
+
+struct Guard {
+    host: Arc<Host>,
+    slot: Rc<Cell<Option<RequestId>>>,
+    id: RequestId,
+}
+
+impl Slot {
+    fn begin(&self, host: &Arc<Host>) -> Guard {
+        let id = RequestId::next();
+        if let Some(previous) = self.0.replace(Some(id)) {
+            host.cancel_request(previous);
+        }
+        Guard { host: host.clone(), slot: self.0.clone(), id }
+    }
+}
+
+impl Guard {
+    fn finish(&self) {
+        if self.slot.get() == Some(self.id) {
+            self.slot.set(None);
+        }
+    }
+}
+
+impl Drop for Guard {
+    /// A request dropped before it finished (the editor moved on) is cancelled on the host.
+    fn drop(&mut self) {
+        if self.slot.get() == Some(self.id) {
+            self.slot.set(None);
+            self.host.cancel_request(self.id);
+        }
+    }
+}
+
+pub struct Provider {
+    view: WeakEntity<DocView>,
+    doc: DocId,
+    backend: Backend,
+    intel: Entity<Intel>,
+    pub extras: Rc<Extras>,
+    completion: Slot,
+    hover: Slot,
+    definition: Slot,
+    pub action: Slot,
+    definitions: Rc<RefCell<Vec<Location>>>,
+}
+
+impl Provider {
+    pub fn new(view: WeakEntity<DocView>, doc: DocId, backend: Backend, intel: Entity<Intel>) -> Rc<Self> {
+        Rc::new(Self {
+            view,
+            doc,
+            backend,
+            intel,
+            extras: Rc::default(),
+            completion: Slot::default(),
+            hover: Slot::default(),
+            definition: Slot::default(),
+            action: Slot::default(),
+            definitions: Rc::default(),
+        })
+    }
+
+    /// Hands the providers to the editor. Cmd-click and F12 end in `show_document`.
+    pub fn install(self: &Rc<Self>, state: &mut gpui_kit::component::input::EditorState) {
+        let lsp = state.lsp_mut();
+        lsp.completion_provider = Some(self.clone());
+        lsp.hover_provider = Some(self.clone());
+        lsp.definition_provider = Some(self.clone());
+        let me = self.clone();
+        lsp.show_document = Some(Rc::new(move |params, _, cx| {
+            let target = path_of(&params.uri);
+            let at = params.selection.map(|r| Pos::new(r.start.line, r.start.character));
+            let several: Vec<Location> = me.definitions.borrow().clone();
+            let items: Vec<(String, PathBuf, Pos)> = several
+                .iter()
+                .map(|l| {
+                    (format!("{}:{}", l.path.display(), l.range.start.line + 1), l.path.to_path_buf(), l.range.start)
+                })
+                .collect();
+            me.intel.update(cx, |intel, cx| match (items.len() > 1, at) {
+                (true, _) => intel.pick("Definitions", items, cx),
+                (false, at) => intel.open(target, at, cx),
+            });
+            true
+        }));
+    }
+
+    /// Waits until the host holds exactly the text the request was made on.
+    async fn synced(view: &WeakEntity<DocView>, len: usize, cx: &mut AsyncApp) -> bool {
+        for _ in 0..200 {
+            match view.read_with(cx, |v, _| v.sync_state(len)) {
+                Ok(Some(true)) => return true,
+                Ok(Some(false)) => cx.background_executor().timer(Duration::from_millis(10)).await,
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Runs a host call on the text of `len` bytes once the host has it.
+    pub fn ask<T, F>(
+        &self,
+        slot: &Slot,
+        len: usize,
+        cx: &mut App,
+        call: impl FnOnce(Arc<Host>, RequestId, DocId) -> F + Send + 'static,
+    ) -> Task<Result<T>>
+    where
+        T: Send + 'static,
+        F: Future<Output = ide_core::IdeResult<T>> + Send + 'static,
+    {
+        let (view, backend, doc) = (self.view.clone(), self.backend.clone(), self.doc);
+        let guard = slot.begin(&backend.host);
+        cx.spawn(async move |cx| {
+            if !Self::synced(&view, len, cx).await {
+                return Err(ide_core::IdeError::cancelled().into());
+            }
+            let id = guard.id;
+            let task = cx.update(|cx| backend.call_trusted(cx, move |host| call(host, id, doc)));
+            let result = task.await;
+            guard.finish();
+            Ok(result?)
+        })
+    }
+}
+
+fn word_start(text: &Rope, offset: usize) -> usize {
+    let len: usize =
+        text.chars_at(offset).reversed().take_while(|c| c.is_alphanumeric() || *c == '_').map(char::len_utf8).sum();
+    offset - len
+}
+
+fn lsp_item(item: &CompletionItem, text: &Rope, offset: usize) -> lsp_types::CompletionItem {
+    let range = match item.replace_range {
+        Some(range) => char_range(text, range),
+        None => {
+            lsp_types::Range::new(text.offset_to_position(word_start(text, offset)), text.offset_to_position(offset))
+        }
+    };
+    let new_text = if item.is_snippet { snippet_text(&item.insert_text) } else { item.insert_text.clone() };
+    lsp_types::CompletionItem {
+        label: item.label.clone(),
+        label_details: Some(lsp_types::CompletionItemLabelDetails {
+            detail: item.label_detail.clone(),
+            description: item.label_description.clone().or_else(|| item.detail.clone()),
+        }),
+        detail: item.detail.clone(),
+        filter_text: item.filter_text.clone(),
+        sort_text: item.sort_text.clone(),
+        preselect: Some(item.preselect),
+        text_edit: Some(lsp_types::CompletionTextEdit::Edit(lsp_types::TextEdit { range, new_text })),
+        ..Default::default()
+    }
+}
+
+impl CompletionProvider for Provider {
+    fn completions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        trigger: lsp_types::CompletionContext,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<lsp_types::CompletionResponse>> {
+        let (text, pos) = (text.clone(), pos_at(text, offset));
+        let character = trigger
+            .trigger_character
+            .filter(|_| trigger.trigger_kind == lsp_types::CompletionTriggerKind::TRIGGER_CHARACTER)
+            .filter(|t| t.chars().count() == 1 && !t.chars().all(char::is_alphanumeric));
+        let ask = self.ask(&self.completion, text.len(), cx, move |host, id, doc| async move {
+            ide_host::ops::lsp::lsp_completion(&host, crate::backend::WINDOW, id, doc, pos, character).await
+        });
+        let extras_cell = self.extras.clone();
+        cx.spawn(async move |_| {
+            let mut list = ask.await?;
+            list.items
+                .sort_by(|a, b| a.sort_text.as_ref().unwrap_or(&a.label).cmp(b.sort_text.as_ref().unwrap_or(&b.label)));
+            let extras: Vec<Extra> = list
+                .items
+                .iter()
+                .filter(|i| !i.additional_edits.is_empty())
+                .map(|i| {
+                    let range = i.replace_range.map_or(word_start(&text, offset)..offset, |r| {
+                        offset_of(&text, r.start)..offset_of(&text, r.end)
+                    });
+                    let new_text = if i.is_snippet { snippet_text(&i.insert_text) } else { i.insert_text.clone() };
+                    Extra { start: range.start, text: new_text, edits: i.additional_edits.clone() }
+                })
+                .collect();
+            let items = list.items.iter().map(|i| lsp_item(i, &text, offset)).collect();
+            *extras_cell.0.borrow_mut() = extras;
+            Ok(lsp_types::CompletionResponse::Array(items))
+        })
+    }
+
+    fn is_completion_trigger(&self, _: usize, new_text: &str, _: &mut App) -> bool {
+        let mut chars = new_text.chars();
+        matches!((chars.next(), chars.next()), (Some(c), None) if c.is_alphanumeric() || matches!(c, '_' | '.' | ':'))
+    }
+}
+
+impl HoverProvider for Provider {
+    fn hover(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Option<lsp_types::Hover>>> {
+        let (text, pos) = (text.clone(), pos_at(text, offset));
+        let ask = self.ask(&self.hover, text.len(), cx, move |host, id, doc| async move {
+            ide_host::ops::lsp::lsp_hover(&host, crate::backend::WINDOW, id, doc, pos).await
+        });
+        cx.spawn(async move |_| Ok(ask.await?.map(|h| lsp_hover(h, &text))))
+    }
+}
+
+fn lsp_hover(hover: Hover, text: &Rope) -> lsp_types::Hover {
+    let kind = if hover.contents.kind == "markdown" {
+        lsp_types::MarkupKind::Markdown
+    } else {
+        lsp_types::MarkupKind::PlainText
+    };
+    lsp_types::Hover {
+        contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent { kind, value: hover.contents.value }),
+        range: hover.range.map(|r| char_range(text, r)),
+    }
+}
+
+impl DefinitionProvider for Provider {
+    fn definitions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<lsp_types::LocationLink>>> {
+        let (text, pos) = (text.clone(), pos_at(text, offset));
+        let ask = self.ask(&self.definition, text.len(), cx, move |host, _, doc| async move {
+            ide_host::ops::lsp::lsp_goto(&host, crate::backend::WINDOW, doc, pos, GotoKind::Definition).await
+        });
+        let cell = self.definitions.clone();
+        cx.spawn(async move |_| {
+            let found: Vec<Location> = ask.await?.into_iter().filter(|l| l.uri.is_none()).collect();
+            let word = text
+                .word_range(offset)
+                .map(|r| lsp_types::Range::new(text.offset_to_position(r.start), text.offset_to_position(r.end)));
+            let links = found
+                .iter()
+                .filter_map(|l| {
+                    let to_lsp = |p: Pos| lsp_types::Position::new(p.line, p.col);
+                    let range = lsp_types::Range::new(to_lsp(l.range.start), to_lsp(l.range.end));
+                    Some(lsp_types::LocationLink {
+                        origin_selection_range: word,
+                        target_uri: uri_of(&l.path)?,
+                        target_range: range,
+                        target_selection_range: range,
+                    })
+                })
+                .collect();
+            *cell.borrow_mut() = found;
+            Ok(links)
+        })
+    }
+}
+
+pub enum IntelEvent {
+    Open(PathBuf, Option<Pos>),
+    Show(ToolId),
+    /// A short list to choose from: label, file, position.
+    Pick(String, Vec<(String, PathBuf, Pos)>),
+    Diagnostics(PathBuf),
+    /// Where a symbol is used: shown in the Search window.
+    References(String, Vec<(PathBuf, ide_core::Range)>),
+    FocusSearch,
+    Changed,
+}
+
+impl EventEmitter<IntelEvent> for Intel {}
+
+struct Server {
+    name: String,
+    status: ServerStatus,
+    message: Option<String>,
+}
+
+/// What the host reports about code intelligence: diagnostics by file and producer, server state.
+#[derive(Default)]
+pub struct Intel {
+    diagnostics: BTreeMap<PathBuf, HashMap<String, Vec<ide_core::Diagnostic>>>,
+    servers: BTreeMap<u32, Server>,
+    warnings: Vec<String>,
+}
+
+struct Shared(Entity<Intel>);
+
+impl Global for Shared {}
+
+impl Intel {
+    /// The one store of the app, made on first use.
+    pub fn get(cx: &mut App) -> Entity<Intel> {
+        if let Some(shared) = cx.try_global::<Shared>() {
+            return shared.0.clone();
+        }
+        let intel = cx.new(Intel::subscribe);
+        cx.set_global(Shared(intel.clone()));
+        intel
+    }
+
+    fn subscribe(cx: &mut Context<Self>) -> Self {
+        let events = Backend::get(cx).events.clone();
+        cx.subscribe(&events, |this, _, event: &BackendEvent, cx| this.on_backend(event, cx)).detach();
+        Self::default()
+    }
+
+    fn on_backend(&mut self, event: &BackendEvent, cx: &mut Context<Self>) {
+        let BackendEvent::Ide(event) = event else { return };
+        match event {
+            IdeEvent::Diagnostics { path, source, items } => {
+                let path = path.to_path_buf();
+                let by_source = self.diagnostics.entry(path.clone()).or_default();
+                if items.is_empty() {
+                    by_source.remove(source);
+                } else {
+                    by_source.insert(source.clone(), items.clone());
+                }
+                if by_source.is_empty() {
+                    self.diagnostics.remove(&path);
+                }
+                cx.emit(IntelEvent::Diagnostics(path));
+            }
+            IdeEvent::LanguageServer { server, name, label, status, message } => {
+                let name = label.clone().unwrap_or_else(|| name.clone());
+                self.servers.insert(server.0, Server { name, status: *status, message: message.clone() });
+                cx.emit(IntelEvent::Changed);
+            }
+            IdeEvent::LanguageServerRemoved { server } => {
+                self.servers.remove(&server.0);
+                cx.emit(IntelEvent::Changed);
+            }
+            IdeEvent::LanguageServerWarning { name, message, .. } => {
+                self.warnings.push(format!("{name}: {message}"));
+                cx.emit(IntelEvent::Changed);
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    pub fn diagnostics_for(&self, path: &Path) -> Vec<ide_core::Diagnostic> {
+        self.diagnostics.get(path).map(|by| by.values().flatten().cloned().collect()).unwrap_or_default()
+    }
+
+    /// Every file with problems, in path order.
+    pub fn files(&self) -> Vec<(PathBuf, Vec<ide_core::Diagnostic>)> {
+        self.diagnostics.keys().map(|p| (p.clone(), self.diagnostics_for(p))).collect()
+    }
+
+    pub fn counts(&self) -> (usize, usize) {
+        let all = self.diagnostics.values().flat_map(|by| by.values().flatten());
+        all.fold((0, 0), |(e, w), d| match d.severity {
+            Severity::Error => (e + 1, w),
+            Severity::Warning => (e, w + 1),
+            _ => (e, w),
+        })
+    }
+
+    pub fn status_text(&self) -> String {
+        let (errors, warnings) = self.counts();
+        let servers: Vec<String> =
+            self.servers.values().map(|s| server_text(&s.name, s.status, s.message.as_deref())).collect();
+        let servers = if servers.is_empty() { "LSP: none".to_owned() } else { servers.join(", ") };
+        let warned = self.warnings.last().map(|w| format!(" ({w})")).unwrap_or_default();
+        format!("{errors} errors, {warnings} warnings | {servers}{warned}")
+    }
+
+    pub fn open(&mut self, path: PathBuf, pos: Option<Pos>, cx: &mut Context<Self>) {
+        cx.emit(IntelEvent::Open(path, pos));
+    }
+
+    pub fn show(&mut self, tool: ToolId, cx: &mut Context<Self>) {
+        cx.emit(IntelEvent::Show(tool));
+    }
+
+    pub fn references(&mut self, title: String, locations: Vec<(PathBuf, ide_core::Range)>, cx: &mut Context<Self>) {
+        cx.emit(IntelEvent::References(title, locations));
+        cx.emit(IntelEvent::Show(ToolId::Search));
+    }
+
+    pub fn focus_search(&mut self, cx: &mut Context<Self>) {
+        cx.emit(IntelEvent::FocusSearch);
+    }
+
+    pub fn pick(&mut self, title: &str, items: Vec<(String, PathBuf, Pos)>, cx: &mut Context<Self>) {
+        cx.emit(IntelEvent::Pick(title.to_owned(), items));
+    }
+}
+
+pub fn pick_item(label: &str, path: &Path, pos: Pos) -> crate::quick::Item {
+    crate::quick::Item { label: label.to_owned(), detail: String::new(), path: path.to_path_buf(), pos: Some(pos) }
+}
+
+pub fn server_text(name: &str, status: ServerStatus, message: Option<&str>) -> String {
+    let state = match status {
+        ServerStatus::Starting => "starting",
+        ServerStatus::Ready => "ready",
+        ServerStatus::Busy => "busy",
+        ServerStatus::Crashed => "crashed",
+        ServerStatus::Stopped => "stopped",
+        ServerStatus::Missing => "missing",
+        ServerStatus::Misconfigured => "misconfigured",
+    };
+    match message.filter(|m| !m.is_empty() && !matches!(status, ServerStatus::Ready | ServerStatus::Busy)) {
+        Some(message) => format!("{name}: {state} ({message})"),
+        None => format!("{name}: {state}"),
+    }
+}
+
+/// The status bar item: problem counts and server state; a click opens the Problems window.
+pub fn status_item(intel: &Entity<Intel>, cx: &App) -> impl IntoElement {
+    let text = intel.read(cx).status_text();
+    let intel = intel.clone();
+    let (errors, _) = intel.read(cx).counts();
+    div()
+        .id("lsp-status")
+        .cursor_pointer()
+        .max_w(px(520.))
+        .truncate()
+        .text_color(cx.theme().muted_foreground)
+        .when(errors > 0, |d| d.text_color(cx.theme().danger))
+        .child(text)
+        .on_click(move |_, _, cx| intel.update(cx, |i, cx| i.show(ToolId::Problems, cx)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        PathBuf, Pos, Rope, ServerStatus, Severity, diags_in, offset_of, path_of, pos_at, server_text, shift,
+        snippet_text, uri_of,
+    };
+
+    #[test]
+    fn positions_count_utf16_units() {
+        let text = Rope::from("a\u{1F600}b\n\u{1F600}x");
+        let b = "a\u{1F600}".len();
+        assert_eq!(pos_at(&text, b), Pos::new(0, 3));
+        assert_eq!(offset_of(&text, Pos::new(0, 3)), b);
+        let x = "a\u{1F600}b\n\u{1F600}".len();
+        assert_eq!(pos_at(&text, x), Pos::new(1, 2));
+        assert_eq!(offset_of(&text, Pos::new(1, 2)), x);
+        assert_eq!(offset_of(&text, Pos::new(1, 99)), text.len());
+        assert_eq!(offset_of(&text, Pos::new(9, 0)), "a\u{1F600}b\n".len());
+        // The middle of a surrogate pair rounds up to the end of the character.
+        assert_eq!(offset_of(&text, Pos::new(0, 2)), b);
+    }
+
+    #[test]
+    fn snippets_become_plain_text() {
+        assert_eq!(snippet_text("foo($1, ${2:bar})$0"), "foo(, bar)");
+        assert_eq!(snippet_text("${1|a,b|} and ${2:x ${3:y}}"), "a and x y");
+        assert_eq!(snippet_text("\\$x $TM_FILENAME end \\\\"), "$x  end \\");
+        assert_eq!(snippet_text("price: $"), "price: $");
+        assert_eq!(snippet_text("plain"), "plain");
+    }
+
+    #[test]
+    fn uris_round_trip() {
+        let path = PathBuf::from("/tmp/my dir/\u{43F}\u{440}#1.rs");
+        let uri = uri_of(&path).unwrap();
+        assert_eq!(uri.as_str(), "file:///tmp/my%20dir/%D0%BF%D1%80%231.rs");
+        assert_eq!(path_of(&uri), path);
+    }
+
+    #[test]
+    fn ranges_follow_edits() {
+        // "abc" -> "aXbc": an insert at 1
+        assert_eq!(shift(3..5, 1, 1, 2), 4..6);
+        assert_eq!(shift(0..1, 1, 1, 2), 0..1);
+        assert_eq!(shift(0..5, 1, 1, 2), 0..6);
+        // a deletion over the end of the range
+        assert_eq!(shift(2..6, 4, 8, 4), 2..4);
+        assert_eq!(shift(10..12, 4, 8, 4), 6..8);
+    }
+
+    #[test]
+    fn diagnostics_become_byte_ranges() {
+        let text = Rope::from("\u{1F600}x\ny");
+        let d = |l, c, l2, c2| ide_core::Diagnostic {
+            range: ide_core::Range::new(Pos::new(l, c), Pos::new(l2, c2)),
+            severity: Severity::Error,
+            message: "m".into(),
+            source: None,
+            code: None,
+            unnecessary: false,
+            deprecated: false,
+            server: None,
+        };
+        let got = diags_in(&text, &[d(1, 0, 1, 0), d(0, 2, 0, 3)]);
+        assert_eq!(got.iter().map(|d| d.range.clone()).collect::<Vec<_>>(), [4..5, 6..7]);
+    }
+
+    #[test]
+    fn server_state_is_spelled_out() {
+        assert_eq!(server_text("rust-analyzer", ServerStatus::Ready, Some("x")), "rust-analyzer: ready");
+        assert_eq!(
+            server_text("gopls", ServerStatus::Missing, Some("not installed")),
+            "gopls: missing (not installed)"
+        );
+        assert_eq!(server_text("a", ServerStatus::Starting, None), "a: starting");
+    }
+}

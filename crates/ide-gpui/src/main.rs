@@ -29,6 +29,7 @@ fn main() {
             KeyBinding::new("up", tree::Up, Some("Tree")),
             KeyBinding::new("down", tree::Down, Some("Tree")),
         ]);
+        ide_gpui::lsp::bind_keys(cx);
         cx.set_menus([
             Menu { name: "OpenIDEA".into(), items: vec![MenuItem::action("Quit", Quit)], disabled: false },
             Menu {
