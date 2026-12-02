@@ -196,6 +196,9 @@ pub struct Workspace {
     /// Widths and heights the user dragged; kept for the session even while a tool window is hidden.
     side_split: Entity<ResizableState>,
     bottom_split: Entity<ResizableState>,
+    /// Side width and bottom height of the session, still to be applied once the panels have a size.
+    sizes: (Option<f32>, Option<f32>),
+    sizes_pending: bool,
     quick: Entity<QuickOpen>,
     git_bar: Entity<GitBar>,
     sync_dialog: Entity<SyncDialog>,
@@ -355,6 +358,8 @@ impl Workspace {
             run_bar,
             side_split: cx.new(|_| ResizableState::default()),
             bottom_split: cx.new(|_| ResizableState::default()),
+            sizes: (None, None),
+            sizes_pending: false,
             quick,
             git_bar,
             sync_dialog,
@@ -553,10 +558,22 @@ impl Workspace {
         if self.editors.read(cx).restoring() {
             return;
         }
+        if !self.sizes_pending {
+            let read = |state: &Entity<ResizableState>, open: bool, ix: usize, cx: &App| {
+                state.read(cx).sizes().get(ix).map(|s| f32::from(*s)).filter(|s| open && *s > 0.)
+            };
+            self.sizes = (
+                read(&self.side_split, self.left.is_some(), 0, cx).or(self.sizes.0),
+                read(&self.bottom_split, self.bottom.is_some(), 1, cx).or(self.sizes.1),
+            );
+        }
+        let sizes = self.sizes;
         let session = self.editors.read(cx).snapshot(cx).map(|mut s| {
             s.tools = Some(crate::session::Tools {
                 left: self.left.map(|t| t.label().to_owned()),
                 bottom: self.bottom.map(|t| t.label().to_owned()),
+                left_size: sizes.0,
+                bottom_size: sizes.1,
             });
             s
         });
@@ -567,6 +584,8 @@ impl Workspace {
         let Some(session) = crate::session::load(&self.backend.dirs.data, root) else { return };
         if let Some(tools) = &session.tools {
             let find = |name: &Option<String>| ToolId::ALL.into_iter().find(|t| Some(t.label()) == name.as_deref());
+            self.sizes = (tools.left_size, tools.bottom_size);
+            self.sizes_pending = self.sizes != (None, None);
             (self.left, self.bottom) = (find(&tools.left).filter(|t| t.is_left()), find(&tools.bottom).filter(|t| !t.is_left()));
         }
         self.editors.update(cx, |a, cx| a.restore(&session, window, cx));
@@ -1307,7 +1326,22 @@ impl Render for Workspace {
                     .children(bottom),
             );
         let side = self.left.map(|t| div().size_full().pr(half).child(self.island(t, cx)));
-        let _ = window;
+        if self.sizes_pending {
+            let apply = |state: &Entity<ResizableState>, open: bool, ix: usize, size: &mut Option<f32>, window: &mut Window, cx: &mut Context<Self>| {
+                let ready = open && state.read(cx).sizes().get(ix).is_some_and(|s| *s > px(0.));
+                if let (true, Some(v)) = (ready, *size) {
+                    state.update(cx, |s, cx| s.resize_panel(ix, px(v), window, cx));
+                    *size = None;
+                }
+            };
+            let (mut side, mut bottom) = self.sizes;
+            apply(&self.side_split, self.left.is_some(), 0, &mut side, window, cx);
+            apply(&self.bottom_split, self.bottom.is_some(), 1, &mut bottom, window, cx);
+            if (side, bottom) != self.sizes {
+                self.sizes_pending = side.is_some() || bottom.is_some();
+                cx.notify();
+            }
+        }
         root.child(title)
             .children(banner)
             .child(

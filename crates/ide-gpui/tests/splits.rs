@@ -298,3 +298,23 @@ fn the_same_file_twice_comes_back_from_the_session_with_two_live_views(first: &m
     type_in(&mut b, 1, "Q");
     same(&mut b);
 }
+
+#[gpui_kit::test]
+fn tool_window_sizes_come_back_with_the_session(first: &mut TestAppContext, second: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [("a.txt", "one\n")];
+    let mut a = rig(first, dir.path(), &files);
+    a.open("a.txt");
+    a.cx.update(|_, cx| a.ws.update(cx, |w, cx| w.toggle_tool(ide_gpui::workspace::ToolId::Terminal, cx)));
+    a.cx.run_until_parked();
+    let (_, bottom) = a.ws.read_with(&a.cx, |w, _| (w.splits().0.clone(), w.splits().1.clone()));
+    a.cx.update(|window, cx| bottom.update(cx, |s, cx| s.resize_panel(1, gpui_kit::px(333.), window, cx)));
+    a.cx.run_until_parked();
+    a.cx.update(|_, cx| Workspace::flush_recovery(cx));
+    let height = |r: &Rig| r.ws.read_with(&r.cx, |w, cx| f32::from(w.splits().1.read(cx).sizes()[1]));
+    assert!((height(&a) - 333.).abs() < 2.);
+
+    let mut b = rig(second, dir.path(), &files);
+    b.until("the bottom tool", |r| r.ws.read_with(&r.cx, |w, _| w.open_tools().1).is_some());
+    b.until("the height", |r| (height(r) - 333.).abs() < 2.);
+}
