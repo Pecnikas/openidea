@@ -390,6 +390,11 @@ impl DocSync {
         true
     }
 
+    /// The editor is about to report this replace, which is already in the mirror.
+    pub fn expect_echo(&mut self, replace: Replace) {
+        self.echoes.push_back(replace);
+    }
+
     /// The editor's text is not what the edits reported: take it as it is.
     pub fn replace_local(&mut self, text: &str) {
         self.echoes.clear();

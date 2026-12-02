@@ -1,1 +1,13 @@
+pub mod backend;
+pub mod debug;
 pub mod docsync;
+pub mod editor;
+pub mod git;
+pub mod problems;
+pub mod prompt;
+pub mod run;
+pub mod search;
+pub mod term;
+pub mod tree;
+pub mod welcome;
+pub mod workspace;

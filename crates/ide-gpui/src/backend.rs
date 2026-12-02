@@ -113,7 +113,7 @@ impl Backend {
         cx.spawn(async move |cx| {
             while let Some(first) = rx.next().await {
                 let mut batch = vec![first];
-                while let Ok(Some(next)) = rx.try_next() {
+                while let Ok(next) = rx.try_recv() {
                     batch.push(next);
                 }
                 events.update(cx, |_, cx| batch.into_iter().for_each(|event| cx.emit(event)));

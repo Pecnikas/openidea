@@ -1,0 +1,248 @@
+//! The workspace in a headless window against a real host in a temp directory.
+
+use gpui_kit::component::input::InputState;
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, WindowOptions};
+use ide_gpui::backend::{Backend, Dirs};
+use ide_gpui::workspace::{CloseTab, NextTab, PrevTab, Save, Workspace};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+struct Rig {
+    dir: tempfile::TempDir,
+    ws: Entity<Workspace>,
+    cx: VisualTestContext,
+}
+
+impl Rig {
+    fn project(&self) -> PathBuf {
+        self.dir.path().join("project")
+    }
+
+    fn until(&mut self, what: &str, mut done: impl FnMut(&Entity<Workspace>, &mut VisualTestContext) -> bool) {
+        let ws = self.ws.clone();
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done(&ws, &mut self.cx) {
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            self.cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn open(&mut self, file: &Path) {
+        let file = file.to_path_buf();
+        self.cx.update(|window, cx| self.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+        self.until("the tab", |ws, cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    }
+
+    fn type_text(&mut self, text: &str) {
+        let view = self.ws.read_with(&self.cx, |w, cx| w.active_editor(cx)).expect("an open tab");
+        let state = view.read_with(&self.cx, |v, _| v.state.clone());
+        self.cx.update(|window, cx| state.update(cx, |s, cx| s.insert(text.to_owned(), window, cx)));
+        self.cx.run_until_parked();
+    }
+
+    fn tabs(&self) -> usize {
+        self.ws.read_with(&self.cx, |w, cx| w.editors().read(cx).tabs().len())
+    }
+
+    fn answer(&mut self, label: &'static str) {
+        let overlay = self.ws.read_with(&self.cx, |w, _| w.overlay().clone());
+        self.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose(label, window, cx)));
+        self.cx.run_until_parked();
+    }
+
+    fn prompt(&self) -> Option<(String, Vec<&'static str>)> {
+        let overlay = self.ws.read_with(&self.cx, |w, _| w.overlay().clone());
+        overlay.read_with(&self.cx, |o, _| o.title().map(|t| (t.to_owned(), o.labels())))
+    }
+}
+
+fn rig(cx: &mut TestAppContext, files: &[(&str, &str)]) -> Rig {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    for (name, text) in files {
+        std::fs::create_dir_all(project.join(name).parent().unwrap()).unwrap();
+        std::fs::write(project.join(name), text).unwrap();
+    }
+    let base = dir.path().to_path_buf();
+    let start = project.clone();
+    let (handle, ws) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        Backend::init(cx, Dirs::under(&base)).unwrap();
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workspace::new(Some(start), window, cx))
+        })
+        .unwrap()
+    });
+    let mut rig = Rig { dir, ws, cx: VisualTestContext::from_window(handle, cx) };
+    rig.until("the project", |ws, cx| ws.read_with(cx, |w, _| w.project().is_some()));
+    rig
+}
+
+#[gpui_kit::test]
+fn open_type_save_writes_the_bytes(cx: &mut TestAppContext) {
+    let mut rig = rig(cx, &[("a.txt", "hello\n")]);
+    let file = rig.project().join("a.txt");
+    rig.open(&file);
+    rig.type_text("Привет 😀 ");
+    rig.cx.dispatch_action(Save);
+    rig.until("the file on disk", |_, _| std::fs::read(&file).unwrap() == "Привет 😀 hello\n".as_bytes());
+    rig.until("a clean tab", |ws, cx| ws.read_with(cx, |w, cx| !w.active_editor(cx).unwrap().read(cx).is_dirty()));
+}
+
+#[gpui_kit::test]
+fn closing_a_dirty_tab_asks_first(cx: &mut TestAppContext) {
+    let mut rig = rig(cx, &[("a.txt", "hello\n")]);
+    let file = rig.project().join("a.txt");
+    rig.open(&file);
+    rig.type_text("X");
+    rig.cx.dispatch_action(CloseTab);
+    let (title, labels) = rig.prompt().expect("a prompt");
+    assert_eq!(title, "Save changes to a.txt?");
+    assert_eq!(labels, ["Save", "Don't Save", "Cancel"]);
+    assert_eq!(rig.tabs(), 1);
+
+    rig.answer("Cancel");
+    assert!(rig.prompt().is_none());
+    assert_eq!(rig.tabs(), 1);
+
+    rig.cx.dispatch_action(CloseTab);
+    rig.answer("Don't Save");
+    assert_eq!(rig.tabs(), 0);
+    assert_eq!(std::fs::read(&file).unwrap(), b"hello\n");
+}
+
+#[gpui_kit::test]
+fn save_from_the_close_prompt_writes_and_closes(cx: &mut TestAppContext) {
+    let mut rig = rig(cx, &[("a.txt", "hello\n")]);
+    let file = rig.project().join("a.txt");
+    rig.open(&file);
+    rig.type_text("X");
+    rig.cx.dispatch_action(CloseTab);
+    rig.answer("Save");
+    rig.until("the tab to close", |ws, cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().is_empty()));
+    assert_eq!(std::fs::read(&file).unwrap(), b"Xhello\n");
+}
+
+#[gpui_kit::test]
+fn an_untrusted_project_stays_restricted_until_asked(cx: &mut TestAppContext) {
+    let mut rig = rig(cx, &[("a.txt", "x")]);
+    assert!(!rig.ws.read_with(&rig.cx, |w, _| w.project().unwrap().trusted));
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.trust_project(cx)));
+    rig.until("trust", |ws, cx| ws.read_with(cx, |w, _| w.project().unwrap().trusted));
+}
+
+#[gpui_kit::test]
+fn the_tree_lists_the_project_lazily(cx: &mut TestAppContext) {
+    let mut rig = rig(cx, &[("a.txt", "x"), ("sub/b.txt", "y")]);
+    rig.until("the root listing", |ws, cx| ws.read_with(cx, |w, cx| w.tree().read(cx).visible() == ["sub", "a.txt"]));
+    assert!(!rig.ws.read_with(&rig.cx, |w, cx| w.tree().read(cx).is_loaded(&rig.project().join("sub"))));
+}
+
+impl Rig {
+    fn type_into_prompt(&mut self, text: &str) {
+        let overlay = self.ws.read_with(&self.cx, |w, _| w.overlay().clone());
+        let input: Entity<InputState> = overlay.read_with(&self.cx, |o, _| o.input().cloned().expect("a text field"));
+        self.cx.update(|window, cx| input.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx)));
+    }
+
+    fn visible(&self) -> Vec<String> {
+        self.ws.read_with(&self.cx, |w, cx| w.tree().read(cx).visible())
+    }
+
+    fn text(&self) -> String {
+        text_of(&self.ws, &self.cx)
+    }
+}
+
+fn text_of(ws: &Entity<Workspace>, cx: &impl gpui_kit::AppContext) -> String {
+    let view = ws.read_with(cx, |w, cx| w.active_editor(cx)).unwrap();
+    view.read_with(cx, |v, cx| v.text(cx))
+}
+
+#[gpui_kit::test]
+fn the_tree_creates_and_renames_items(cx: &mut TestAppContext) {
+    let mut rig = rig(cx, &[("a.txt", "x")]);
+    rig.until("the listing", |ws, cx| ws.read_with(cx, |w, cx| w.tree().read(cx).visible() == ["a.txt"]));
+
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.tree().update(cx, |t, cx| t.new_item(false, window, cx))));
+    rig.type_into_prompt("new.rs");
+    rig.answer("Create");
+    rig.until("the new file", |ws, cx| ws.read_with(cx, |w, cx| w.tree().read(cx).visible() == ["a.txt", "new.rs"]));
+    assert!(rig.project().join("new.rs").is_file());
+    rig.until("its tab", |ws, cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.tree().update(cx, |t, cx| t.new_item(true, window, cx))));
+    rig.type_into_prompt("src");
+    rig.answer("Create");
+    let src = rig.project().join("src");
+    rig.until("the folder", |_, _| src.is_dir());
+
+    let a = rig.project().join("a.txt");
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.tree().update(cx, |t, cx| t.select(a.clone(), cx))));
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.tree().update(cx, |t, cx| t.rename_selected(window, cx))));
+    rig.type_into_prompt("b.txt");
+    rig.answer("Rename");
+    let b = rig.project().join("b.txt");
+    rig.until("the rename", |_, _| b.is_file() && !a.exists());
+}
+
+#[gpui_kit::test]
+fn deleting_asks_for_confirmation(cx: &mut TestAppContext) {
+    let mut rig = rig(cx, &[("a.txt", "x")]);
+    rig.until("the listing", |ws, cx| ws.read_with(cx, |w, cx| w.tree().read(cx).visible() == ["a.txt"]));
+    let a = rig.project().join("a.txt");
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.tree().update(cx, |t, cx| t.select(a.clone(), cx))));
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.tree().update(cx, |t, cx| t.delete_selected(window, cx))));
+    assert_eq!(rig.prompt().unwrap(), ("Delete a.txt?".to_owned(), vec!["Delete", "Cancel"]));
+    rig.answer("Cancel");
+    assert!(a.exists());
+}
+
+#[gpui_kit::test]
+fn tabs_switch_and_close_others(cx: &mut TestAppContext) {
+    let mut rig = rig(cx, &[("a.txt", "A"), ("b.txt", "B")]);
+    for name in ["a.txt", "b.txt"] {
+        let file = rig.project().join(name);
+        rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    }
+    rig.until("two tabs", |ws, cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 2));
+    rig.until("b active", |ws, cx| text_of(ws, cx) == "B");
+    rig.cx.dispatch_action(PrevTab);
+    assert_eq!(rig.text(), "A");
+    rig.cx.dispatch_action(NextTab);
+    assert_eq!(rig.text(), "B");
+    let keep = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx).unwrap());
+    rig.cx.update(|window, cx| {
+        rig.ws.update(cx, |w, cx| w.editors().update(cx, |a, cx| a.close_others(&keep, window, cx)))
+    });
+    assert_eq!(rig.tabs(), 1);
+    assert_eq!(rig.text(), "B");
+    assert!(rig.visible().contains(&"a.txt".to_owned()));
+}
+
+#[gpui_kit::test]
+fn a_clean_tab_follows_the_file_on_disk(cx: &mut TestAppContext) {
+    let mut rig = rig(cx, &[("a.txt", "one\n")]);
+    let file = rig.project().join("a.txt");
+    rig.open(&file);
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    rig.until("the reloaded text", |ws, cx| text_of(ws, cx) == "one\ntwo\n");
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    assert!(!view.read_with(&rig.cx, |v, _| v.is_dirty()));
+}
+
+#[gpui_kit::test]
+fn a_dirty_tab_keeps_its_text_and_reports_the_conflict(cx: &mut TestAppContext) {
+    let mut rig = rig(cx, &[("a.txt", "one\n")]);
+    let file = rig.project().join("a.txt");
+    rig.open(&file);
+    rig.type_text("mine ");
+    std::fs::write(&file, "theirs\n").unwrap();
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    rig.until("the conflict", |_, cx| view.read_with(cx, |v, _| v.conflict.is_some()));
+    assert_eq!(rig.text(), "mine one\n");
+    assert!(view.read_with(&rig.cx, |v, _| v.is_dirty()));
+}
