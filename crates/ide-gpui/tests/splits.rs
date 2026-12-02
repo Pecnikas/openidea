@@ -178,3 +178,123 @@ fn a_broken_session_file_is_ignored(first: &mut TestAppContext, second: &mut Tes
     assert_eq!(b.tabs(), 0);
     assert!(b.ws.read_with(&b.cx, |w, _| w.project().is_some()));
 }
+
+fn views(rig: &Rig) -> Vec<Entity<ide_gpui::editor::DocView>> {
+    rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).shown())
+}
+
+fn texts(rig: &Rig) -> Vec<String> {
+    views(rig).iter().map(|v| v.read_with(&rig.cx, |v, cx| v.text(cx))).collect()
+}
+
+fn type_in(rig: &mut Rig, which: usize, text: &str) {
+    let state = views(rig)[which].read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.insert(text.to_owned(), window, cx)));
+    rig.cx.run_until_parked();
+}
+
+fn undo_in(rig: &mut Rig, which: usize) {
+    let state = views(rig)[which].read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| {
+        let handle = gpui_kit::Focusable::focus_handle(state.read(cx), cx);
+        window.focus(&handle, cx);
+    });
+    rig.cx.dispatch_action(gpui_kit::component::input::Undo);
+    rig.cx.run_until_parked();
+}
+
+fn split_open(rig: &mut Rig, name: &str) {
+    rig.open(name);
+    rig.cx.simulate_keystrokes("cmd-\\");
+    rig.until("two live views", |r| views(r).len() == 2 && views(r)[0] != views(r)[1]);
+}
+
+fn same(rig: &mut Rig) {
+    rig.until("equal texts", |r| {
+        let t = texts(r);
+        t[0] == t[1]
+    });
+}
+
+#[gpui_kit::test]
+fn a_file_in_two_groups_has_a_live_view_in_each(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = rig(cx, dir.path(), &[("a.txt", "hello\n")]);
+    split_open(&mut rig, "a.txt");
+    assert_eq!(rig.tabs(), 1);
+    type_in(&mut rig, 1, "X");
+    same(&mut rig);
+    type_in(&mut rig, 0, "Y");
+    same(&mut rig);
+    assert_eq!(texts(&rig)[1], "XYhello\n");
+    let area = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
+    rig.cx.update(|_, cx| area.update(cx, |a, cx| a.save_active(cx)));
+    rig.until("saved", |r| std::fs::read_to_string(r.project.join("a.txt")).is_ok_and(|t| t == "XYhello\n"));
+}
+
+#[gpui_kit::test]
+fn fast_typing_in_both_views_ends_in_equal_texts(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = rig(cx, dir.path(), &[("a.txt", "hello\n")]);
+    split_open(&mut rig, "a.txt");
+    for i in 0..20 {
+        type_in(&mut rig, i % 2, &i.to_string());
+    }
+    same(&mut rig);
+    rig.until("settled", |r| views(r).iter().all(|v| v.read_with(&r.cx, |v, cx| v.sync_state(v.state.read(cx).text().len()) == Some(true))));
+    let area = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
+    rig.cx.update(|_, cx| area.update(cx, |a, cx| a.save_active(cx)));
+    let want = texts(&rig)[0].clone();
+    rig.until("the host has the same text", |r| std::fs::read_to_string(r.project.join("a.txt")).is_ok_and(|t| t == want));
+}
+
+#[gpui_kit::test]
+fn undo_in_a_view_reverts_its_own_typing_in_both(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = rig(cx, dir.path(), &[("a.txt", "hello\n")]);
+    split_open(&mut rig, "a.txt");
+    type_in(&mut rig, 0, "A");
+    same(&mut rig);
+    undo_in(&mut rig, 0);
+    same(&mut rig);
+    assert_eq!(texts(&rig)[1], "hello\n");
+    type_in(&mut rig, 1, "B");
+    same(&mut rig);
+    undo_in(&mut rig, 1);
+    same(&mut rig);
+    assert_eq!(texts(&rig)[0], "hello\n");
+}
+
+#[gpui_kit::test]
+fn closing_either_view_with_unsaved_text_asks_once_and_the_other_keeps_the_text(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = rig(cx, dir.path(), &[("a.txt", "hello\n")]);
+    split_open(&mut rig, "a.txt");
+    type_in(&mut rig, 1, "X");
+    same(&mut rig);
+    rig.until("one recovery file", |r| r.recovery_files() == 1);
+    assert_eq!(rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).dirty(cx).len()), 1);
+    let area = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
+    rig.cx.update(|window, cx| area.update(cx, |a, cx| a.close_active(window, cx)));
+    assert_eq!(rig.prompt(), None);
+    assert_eq!(rig.groups(), [["a.txt"]]);
+    assert_eq!(texts(&rig), ["Xhello\n"]);
+    type_in(&mut rig, 0, "Z");
+    rig.cx.update(|window, cx| area.update(cx, |a, cx| a.close_active(window, cx)));
+    assert_eq!(rig.prompt().as_deref(), Some("Save changes to a.txt?"));
+    rig.answer("Cancel");
+}
+
+#[gpui_kit::test]
+fn the_same_file_twice_comes_back_from_the_session_with_two_live_views(first: &mut TestAppContext, second: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = rig(first, dir.path(), &[("a.txt", "one\ntwo\n")]);
+    split_open(&mut a, "a.txt");
+    a.cx.update(|_, cx| Workspace::flush_recovery(cx));
+    assert_eq!(a.groups(), [["a.txt"], ["a.txt"]]);
+    let mut b = rig(second, dir.path(), &[("a.txt", "one\ntwo\n")]);
+    b.until("two groups", |r| r.groups() == [["a.txt"], ["a.txt"]]);
+    b.until("two live views", |r| views(r).len() == 2 && views(r)[0] != views(r)[1]);
+    type_in(&mut b, 1, "Q");
+    same(&mut b);
+}

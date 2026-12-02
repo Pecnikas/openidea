@@ -309,6 +309,8 @@ pub struct DocSync {
     failed: Option<String>,
     /// Replaces applied to the editor for a patch whose edit events must not be sent back.
     echoes: VecDeque<Replace>,
+    /// What the backend accepted from this client last, for the other views of the document.
+    acked: Option<(u32, u32, ChangeSet)>,
 }
 
 impl DocSync {
@@ -325,6 +327,7 @@ impl DocSync {
             retried: false,
             failed: None,
             echoes: VecDeque::new(),
+            acked: None,
         }
     }
 
@@ -504,17 +507,21 @@ impl DocSync {
         out
     }
 
+    /// The edit the backend accepted last as `(base_version, version, changes)`.
+    pub fn take_acked(&mut self) -> Option<(u32, u32, ChangeSet)> {
+        self.acked.take()
+    }
+
     /// The backend applied the request in flight and is at `version` now.
     pub fn edit_ok(&mut self, version: u32) -> Vec<Replace> {
         self.awaiting = Awaiting::Nothing;
-        if self.inflight.take().is_none() {
-            return Vec::new();
-        }
+        let Some(sent) = self.inflight.take() else { return Vec::new() };
         if version != self.version.wrapping_add(1) {
             self.need_snapshot = true;
             self.held.clear();
             return Vec::new();
         }
+        self.acked = Some((self.version, version, sent.changes()));
         self.version = version;
         self.retried = false;
         let mut out = Vec::new();

@@ -47,6 +47,8 @@ pub enum DocEvent {
     Saved,
     SaveFailed(String),
     Refactoring { id: u32, redo: bool },
+    /// The host accepted an edit of this view: the other views of the document take it over.
+    Acked { base_version: u32, version: u32, changes: ide_core::ChangeSet },
 }
 
 impl EventEmitter<DocEvent> for DocView {}
@@ -105,6 +107,12 @@ pub struct DocView {
     pub(crate) intel: Entity<Intel>,
     breakpoints: Entity<Breakpoints>,
     backend_dirty: bool,
+    /// Names this view's requests among those of the other views of the same document.
+    client: u64,
+    /// Set on a second view of a document: the view that owns recovery, saving and closing.
+    owner: Option<WeakEntity<DocView>>,
+    /// Versions of patches that come from a sibling view; they stay out of the undo history.
+    quiet: Vec<u32>,
     save_wanted: bool,
     saving: bool,
     reload_wanted: bool,
@@ -259,6 +267,9 @@ impl DocView {
             intel,
             breakpoints: breakpoints.clone(),
             backend_dirty: info.dirty,
+            client: cx.entity_id().as_u64(),
+            owner: None,
+            quiet: Vec::new(),
             save_wanted: false,
             saving: false,
             reload_wanted: false,
@@ -277,6 +288,49 @@ impl DocView {
         this.refresh_diags(cx);
         decor::open(&mut this, cx);
         this
+    }
+
+    /// A second view of the document `owner` holds: its own caret, selection and scroll, edits shared through the host.
+    pub(crate) fn new_sibling(
+        info: DocumentInfo,
+        owner: &Entity<DocView>,
+        overlay: Entity<Overlay>,
+        services: Services,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::new(info, overlay, services, window, cx);
+        this.owner = Some(owner.downgrade());
+        this.focus_pending = false;
+        this
+    }
+
+    pub(crate) fn is_sibling(&self) -> bool {
+        self.owner.is_some()
+    }
+
+    /// An edit another view of the document got accepted: take it over without recording it in the undo history.
+    pub(crate) fn sibling_patch(
+        &mut self,
+        base_version: u32,
+        version: u32,
+        changes: ide_core::ChangeSet,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.quiet.push(version);
+        let event = BackendEvent::Ide(IdeEvent::DocPatched {
+            doc: self.doc,
+            base_version,
+            version,
+            changes: changes.changes,
+            workspace_edit: false,
+        });
+        if self.state.read(cx).is_composing() || !self.held.is_empty() {
+            self.held.push(event);
+            return self.watch_composition(window, cx);
+        }
+        self.apply_backend(&event, window, cx);
     }
 
     /// `Some(true)`: the host holds exactly the editor's `len` bytes; `Some(false)`: still on its way;
@@ -695,12 +749,18 @@ impl DocView {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
+        if let Some(owner) = self.owner.as_ref().and_then(|o| o.upgrade()) {
+            return owner.update(cx, |v, cx| v.save(cx));
+        }
         self.save_wanted = true;
         self.sync.retry();
         self.pump(cx);
     }
 
     fn recovery_touch(&mut self, cx: &mut Context<Self>) {
+        if self.owner.is_some() {
+            return;
+        }
         let now = Instant::now();
         self.discarded = false;
         self.rec_last = now;
@@ -775,6 +835,9 @@ impl DocView {
     }
 
     pub fn reload_from_disk(&mut self, cx: &mut Context<Self>) {
+        if let Some(owner) = self.owner.as_ref().and_then(|o| o.upgrade()) {
+            return owner.update(cx, |v, cx| v.reload_from_disk(cx));
+        }
         self.reload_wanted = true;
         self.pump(cx);
     }
@@ -957,9 +1020,10 @@ impl DocView {
         decor::backend_event(self, event, cx);
         self.refactoring_event(event, cx);
         let ours = match event {
-            BackendEvent::Ide(IdeEvent::DocPatched { doc, .. })
-            | BackendEvent::Edited { doc, .. }
-            | BackendEvent::Snapshot { doc, .. } => *doc == self.doc,
+            BackendEvent::Ide(IdeEvent::DocPatched { doc, .. }) => *doc == self.doc,
+            BackendEvent::Edited { doc, client, .. } | BackendEvent::Snapshot { doc, client, .. } => {
+                *doc == self.doc && *client == self.client
+            }
             _ => false,
         };
         if ours && (self.state.read(cx).is_composing() || !self.held.is_empty()) {
@@ -1053,9 +1117,20 @@ impl DocView {
     fn apply_backend(&mut self, event: &BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             BackendEvent::Ide(IdeEvent::DocPatched { doc, base_version, version, changes, .. }) if *doc == self.doc => {
+                let quiet = self.quiet.iter().position(|v| v == version).map(|i| self.quiet.remove(i)).is_some();
                 let replaces =
                     self.sync.patch(*base_version, *version, ide_core::ChangeSet { changes: changes.clone() });
-                self.show(replaces, window, cx);
+                if quiet && !replaces.is_empty() {
+                    // The editor cannot map its steps through a foreign edit, so they would undo at the wrong place.
+                    self.state.update(cx, |s, _| s.set_history_paused(true));
+                    self.show(replaces, window, cx);
+                    self.state.update(cx, |s, _| {
+                        s.set_history_paused(false);
+                        s.clear_history();
+                    });
+                } else {
+                    self.show(replaces, window, cx);
+                }
             }
             BackendEvent::Ide(IdeEvent::DocDirty { doc, dirty, .. }) if *doc == self.doc => {
                 self.backend_dirty = *dirty;
@@ -1079,9 +1154,15 @@ impl DocView {
                 self.encoding = encoding.clone();
                 self.line_ending = line_ending.clone();
             }
-            BackendEvent::Edited { doc, result } if *doc == self.doc => {
+            BackendEvent::Edited { doc, client, result } if *doc == self.doc && *client == self.client => {
                 let replaces = match result {
-                    Ok(version) => self.sync.edit_ok(*version),
+                    Ok(version) => {
+                        let replaces = self.sync.edit_ok(*version);
+                        if let Some((base_version, version, changes)) = self.sync.take_acked() {
+                            cx.emit(DocEvent::Acked { base_version, version, changes });
+                        }
+                        replaces
+                    }
                     Err(e) => {
                         self.sync.edit_failed(e.kind, e.message.clone());
                         Vec::new()
@@ -1089,14 +1170,14 @@ impl DocView {
                 };
                 self.show(replaces, window, cx);
             }
-            BackendEvent::Snapshot { doc, result } if *doc == self.doc => match &**result {
+            BackendEvent::Snapshot { doc, client, result } if *doc == self.doc && *client == self.client => match &**result {
                 Ok(info) => {
                     let replaces = self.sync.snapshot(&info.text, info.version);
                     self.show(replaces, window, cx);
                 }
                 Err(e) => self.sync.snapshot_failed(e.message.clone()),
             },
-            BackendEvent::Saved { doc, result } if *doc == self.doc => {
+            BackendEvent::Saved { doc, result } if *doc == self.doc && self.owner.is_none() => {
                 self.saving = false;
                 match result {
                     Ok(()) => {
@@ -1110,7 +1191,7 @@ impl DocView {
                     }
                 }
             }
-            BackendEvent::Reloaded { doc, result } if *doc == self.doc => match result {
+            BackendEvent::Reloaded { doc, result } if *doc == self.doc && self.owner.is_none() => match result {
                 Ok(()) => self.base = Some(recovery::hash(&self.text(cx))),
                 Err(e) => cx.emit(DocEvent::SaveFailed(e.message.clone())),
             },
@@ -1166,15 +1247,15 @@ impl DocView {
     /// Sends what is due: the next sync request, then a wanted reload or save once the backend has
     /// everything the editor has typed.
     fn pump(&mut self, cx: &mut Context<Self>) {
-        let doc = self.doc;
+        let (doc, client) = (self.doc, self.client);
         match self.sync.next_request() {
             Some(Request::Edit { base_version, changes }) => self.backend.call_ordered(move |host, w| async move {
                 let result = ops::doc::doc_edit(&host, &w, doc, base_version, changes).await;
-                BackendEvent::Edited { doc, result }
+                BackendEvent::Edited { doc, client, result }
             }),
             Some(Request::Snapshot) => self.backend.call_ordered(move |host, w| async move {
                 let result = Box::new(ops::doc::doc_snapshot(&host, &w, doc).await);
-                BackendEvent::Snapshot { doc, result }
+                BackendEvent::Snapshot { doc, client, result }
             }),
             None => {}
         }
@@ -1506,6 +1587,11 @@ pub struct EditorArea {
     /// The file Back or Forward is opening: the history waits until it is shown.
     nav_target: Option<PathBuf>,
     restoring: Restoring,
+    /// The second views of a file, by group and tab: only the first group that shows a file shows the tab's own view.
+    mirrors: HashMap<(usize, EntityId), Entity<DocView>>,
+    mirror_wait: std::collections::HashSet<(usize, EntityId)>,
+    /// The focused group waits for its second view and should take the keyboard when it is there.
+    focus_mirror: bool,
 }
 
 impl EditorArea {
@@ -1539,6 +1625,9 @@ impl EditorArea {
             nav: History::default(),
             nav_target: None,
             restoring: Restoring::default(),
+            mirrors: HashMap::new(),
+            mirror_wait: Default::default(),
+            focus_mirror: false,
         }
     }
 
@@ -1615,10 +1704,88 @@ impl EditorArea {
         tab.is_some_and(|tab| tab.left() + shift >= strip.left() && tab.right() + shift <= strip.right() + px(1.))
     }
 
-    /// The tab that has the keyboard: the active one of the active group.
+    /// The editor that has the keyboard: the one the active group shows for its active tab, which is a second
+    /// view when another group shows the same file in its first view.
     pub fn active(&self) -> Option<&Entity<DocView>> {
         let g = self.cur();
+        let tab = g.tabs.get(g.active)?;
+        Some(self.mirrors.get(&(g.id, tab.entity_id())).unwrap_or(tab))
+    }
+
+    /// The editor each group shows for its active tab, groups in visual order.
+    pub fn shown(&self) -> Vec<Entity<DocView>> {
+        let at = |id: &usize| self.at(*id).map(|i| &self.groups[i]);
+        let tab = |g: &Group| g.tabs.get(g.active).map(|t| self.mirrors.get(&(g.id, t.entity_id())).unwrap_or(t).clone());
+        self.layout.leaves().iter().filter_map(at).filter_map(tab).collect()
+    }
+
+    /// The tab a second view belongs to; a tab is its own.
+    fn tab_of(&self, view: &Entity<DocView>, cx: &App) -> Entity<DocView> {
+        view.read(cx).owner.as_ref().and_then(|o| o.upgrade()).unwrap_or_else(|| view.clone())
+    }
+
+    /// The tab of the active group that is active: the document, whichever view shows it.
+    pub fn active_tab(&self) -> Option<&Entity<DocView>> {
+        let g = self.cur();
         g.tabs.get(g.active)
+    }
+
+    /// Gives every group that shows a file already shown in a group before it a view of its own, drops the views
+    /// of groups that show something else now.
+    fn sync_mirrors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut homes = std::collections::HashSet::new();
+        let mut want = Vec::new();
+        for id in self.layout.leaves() {
+            let Some(g) = self.at(id).map(|i| &self.groups[i]) else { continue };
+            let Some(tab) = g.tabs.get(g.active) else { continue };
+            if !homes.insert(tab.entity_id()) {
+                want.push(((id, tab.entity_id()), tab.clone()));
+            }
+        }
+        self.mirrors.retain(|k, _| want.iter().any(|(w, _)| w == k));
+        self.mirror_wait.retain(|k| want.iter().any(|(w, _)| w == k));
+        for (key, tab) in want {
+            if self.mirrors.contains_key(&key) || !self.mirror_wait.insert(key) {
+                continue;
+            }
+            let doc = tab.read(cx).doc;
+            let task = self.services.backend.call(cx, move |host, w| async move { ops::doc::doc_snapshot(&host, &w, doc).await });
+            cx.spawn_in(window, async move |this, cx| {
+                let info = task.await;
+                this.update_in(cx, |this, window, cx| {
+                    if !this.mirror_wait.remove(&key) {
+                        return;
+                    }
+                    let Ok(info) = info else { return };
+                    let (overlay, services) = (this.overlay.clone(), this.services.clone());
+                    let view = cx.new(|cx| DocView::new_sibling(info, &tab, overlay, services, window, cx));
+                    cx.subscribe_in(&view, window, Self::on_doc_event).detach();
+                    cx.observe(&view, |_, _, cx| cx.notify()).detach();
+                    if std::mem::take(&mut this.focus_mirror) {
+                        view.update(cx, |v, cx| v.request_focus(cx));
+                    }
+                    this.mirrors.insert(key, view);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        let g = self.cur();
+        if let Some(tab) = g.tabs.get(g.active).cloned() {
+            let key = (g.id, tab.entity_id());
+            let wanted = tab.update(cx, |v, _| std::mem::take(&mut v.focus_pending));
+            if let Some(mirror) = self.mirrors.get(&key).cloned() {
+                if wanted {
+                    mirror.update(cx, |v, cx| v.request_focus(cx));
+                }
+            } else if self.mirror_wait.contains(&key) {
+                self.focus_mirror |= wanted;
+                tab.update(cx, |v, _| v.focus_pending = false);
+            } else {
+                tab.update(cx, |v, _| v.focus_pending = wanted);
+            }
+        }
     }
 
     /// Colours the tab labels of the files git reports as changed.
@@ -1946,6 +2113,14 @@ impl EditorArea {
                     BackendEvent::Refactored { id, redo, result }
                 });
             }
+            DocEvent::Acked { base_version, version, changes } => {
+                let doc = view.read(cx).doc;
+                let others: Vec<_> =
+                    self.tabs.iter().chain(self.mirrors.values()).filter(|v| *v != view && v.read(cx).doc == doc).cloned().collect();
+                for other in others {
+                    other.update(cx, |v, cx| v.sibling_patch(*base_version, *version, changes.clone(), window, cx));
+                }
+            }
             DocEvent::Saved => {
                 // Typed again while saving: what was asked for is not true any more.
                 if view.read(cx).is_dirty() {
@@ -1978,7 +2153,7 @@ impl EditorArea {
     }
 
     pub fn save_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(view) = self.active().cloned() {
+        if let Some(view) = self.active_tab().cloned() {
             view.update(cx, |v, cx| v.save(cx));
         }
     }
@@ -1990,7 +2165,7 @@ impl EditorArea {
     }
 
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.active().cloned() {
+        if let Some(view) = self.active_tab().cloned() {
             self.close(&view, window, cx);
         }
     }
@@ -2008,12 +2183,14 @@ impl EditorArea {
 
     /// Closes a tab in its group; a document that no other group shows is closed, and asks first when it has unsaved work.
     pub fn close(&mut self, view: &Entity<DocView>, window: &mut Window, cx: &mut Context<Self>) {
+        let view = &self.tab_of(view, cx);
         let gid = self.holder(view, self.focus);
         self.close_in(view, Some(gid), window, cx);
     }
 
     /// Closes the document in every group that shows it.
     pub fn close_everywhere(&mut self, view: &Entity<DocView>, window: &mut Window, cx: &mut Context<Self>) {
+        let view = &self.tab_of(view, cx);
         self.close_in(view, None, window, cx);
     }
 
@@ -2130,7 +2307,7 @@ impl EditorArea {
 
     /// Split Right / Down: a new group next to the active one shows the active tab; `move_tab` takes it out of the old group.
     pub fn split(&mut self, dir: Dir, move_tab: bool, cx: &mut Context<Self>) {
-        let Some(view) = self.active().cloned() else { return };
+        let Some(view) = self.active_tab().cloned() else { return };
         let (from, id) = (self.focus, self.next_group);
         if !self.layout.split(from, dir, id) {
             return;
@@ -2619,7 +2796,10 @@ impl EditorArea {
         let diff_body = self.groups[gi].diff.clone().filter(|_| self.groups[gi].diff_front);
         let body = match views.get(self.groups[gi].active) {
             _ if diff_body.is_some() => div().size_full().child(diff_body.unwrap()).into_any_element(),
-            Some(view) if live => div().size_full().child(view.clone()).into_any_element(),
+            Some(view) if live => {
+                let shown = self.mirrors.get(&(id, view.entity_id())).unwrap_or(view).clone();
+                div().size_full().child(shown).into_any_element()
+            }
             Some(view) => {
                 let name = view.read(cx).name();
                 div()
@@ -2630,8 +2810,7 @@ impl EditorArea {
                     .justify_center()
                     .cursor_pointer()
                     .text_color(p.fg_subtle)
-                    .child(format!("{name} is shown in the active group. Click to show it here."))
-                    .on_click(cx.listener(move |this, _, _, cx| this.focus_group(id, cx)))
+                    .child(format!("Opening {name}"))
                     .into_any_element()
             }
             None => {
@@ -2722,16 +2901,13 @@ impl EditorArea {
 }
 
 impl Render for EditorArea {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_mirrors(window, cx);
         self.nav_tick(cx);
-        let mut seen: Vec<Entity<DocView>> = Vec::new();
         let mut live = HashMap::new();
-        let leaves = self.layout.leaves();
-        let order = std::iter::once(self.focus).chain(leaves.iter().copied().filter(|id| *id != self.focus));
-        for id in order {
+        for id in self.layout.leaves() {
             let Some(view) = self.at(id).and_then(|i| self.groups[i].tabs.get(self.groups[i].active).cloned()) else { continue };
-            live.insert(id, !seen.contains(&view));
-            seen.push(view);
+            live.insert(id, !self.mirror_wait.contains(&(id, view.entity_id())));
         }
         let layout = if self.maximized { Node::Leaf(self.focus) } else { self.layout.clone() };
         let menu = self.menu_view(cx);

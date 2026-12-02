@@ -55,8 +55,8 @@ impl Dirs {
 #[derive(Clone, Debug)]
 pub enum BackendEvent {
     Ide(IdeEvent),
-    Edited { doc: DocId, result: IdeResult<u32> },
-    Snapshot { doc: DocId, result: Box<IdeResult<DocumentInfo>> },
+    Edited { doc: DocId, client: u64, result: IdeResult<u32> },
+    Snapshot { doc: DocId, client: u64, result: Box<IdeResult<DocumentInfo>> },
     Saved { doc: DocId, result: IdeResult<()> },
     Reloaded { doc: DocId, result: IdeResult<()> },
     /// The host undid (or redid) the refactoring `id` over all its files.
