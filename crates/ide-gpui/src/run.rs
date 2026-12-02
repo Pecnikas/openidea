@@ -12,6 +12,7 @@ use crate::links::{self, Link};
 use crate::serial::Serial;
 use crate::theme::{self, metrics};
 use crate::term::{Feed, TermView, pipe};
+use crate::testtree::{self, TestEvt, TestPanel};
 use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -37,6 +38,7 @@ struct RunTab {
     config: RunConfig,
     serial: usize,
     exit: Option<Option<i32>>,
+    tests: Option<(testtree::Feed, Entity<TestPanel>, Subscription)>,
 }
 
 pub struct Run {
@@ -180,6 +182,10 @@ impl Run {
 
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
+    }
+
+    pub fn tests(&self, tab: usize) -> Option<&Entity<TestPanel>> {
+        self.tabs.get(tab).and_then(|t| t.tests.as_ref()).map(|t| &t.1)
     }
 
     pub fn view(&self, tab: usize) -> Option<&Entity<TermView>> {
@@ -328,7 +334,27 @@ impl Run {
         let view = self.output_view(id.clone(), feed, pty, cwd, cx);
         self.serial += 1;
         let serial = self.serial;
-        let tab = RunTab { view: view.clone(), id: id.clone(), config: config.clone(), serial, exit: None };
+        let tests = testtree::recognised(&config).then(|| {
+            let (feed, wake) = testtree::Shared::new();
+            let panel = cx.new(|cx| TestPanel::new(feed.clone(), wake, cx));
+            let (rerun_of, cwd) = (config.clone(), config.cwd.clone().map(|p| p.0));
+            let sub = cx.subscribe(&panel, move |this, panel, event: &TestEvt, cx| match event {
+                TestEvt::Selected => cx.notify(),
+                TestEvt::Jump(target) => {
+                    let link = Link::File { start: 0, end: 0, target: target.clone() };
+                    open_link(link, &this.workspace, this.window.get(), &this.backend, cwd.clone(), cx);
+                }
+                TestEvt::RerunFailed => {
+                    let failed = panel.read(cx).failed();
+                    if let Some(config) = testtree::rerun_failed(&rerun_of, &failed) {
+                        this.start(config, cx);
+                    }
+                }
+            });
+            (feed, panel, sub)
+        });
+        let feed = tests.as_ref().map(|t| t.0.clone());
+        let tab = RunTab { view: view.clone(), id: id.clone(), config: config.clone(), serial, exit: None, tests };
         // A finished run of the same configuration is replaced; a running one is left alone.
         let reuse = self.tabs.iter().position(|t| t.config.id == config.id && t.exit.is_some());
         match reuse {
@@ -343,7 +369,12 @@ impl Run {
         }
         let output = sink.clone();
         let started = self.backend.call_trusted(cx, move |host, w| async move {
-            let channel = Channel::new(move |chunk: OutputChunk| output.send(render_chunk(chunk, pty)));
+            let channel = Channel::new(move |chunk: OutputChunk| {
+                if let (Some(feed), OutputChunk::Stdout { text } | OutputChunk::Stderr { text }) = (&feed, &chunk) {
+                    feed.lock().unwrap().push(text);
+                }
+                output.send(render_chunk(chunk, pty))
+            });
             ops::run::run_start(&host, &w, config, channel, None).await
         });
         cx.spawn(async move |this, cx| {
@@ -370,6 +401,9 @@ impl Run {
                     sink.try_send(format!("\x1b[31m{}\x1b[0m\r\n", e.message));
                     if let Some(tab) = this.tabs.iter_mut().find(|t| t.serial == serial) {
                         tab.exit = Some(None);
+                        if let Some((feed, ..)) = &tab.tests {
+                            feed.lock().unwrap().finish(None);
+                        }
                     }
                     this.tell(format!("Cannot run: {}", e.message), cx);
                     cx.notify();
@@ -426,6 +460,9 @@ impl Run {
             return;
         };
         tab.exit = Some(code);
+        if let Some((feed, ..)) = &tab.tests {
+            feed.lock().unwrap().finish(code);
+        }
         cx.emit(());
         cx.notify();
     }
@@ -562,6 +599,40 @@ impl Run {
             .tooltip(theme::tooltip(tip.to_owned()))
     }
 
+    fn test_output(&self, lines: Vec<String>, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let panel = self.tabs.get(self.active).and_then(|t| t.tests.as_ref()).map(|t| t.1.clone());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("tests-show-all")
+                    .debug_selector(|| "tests-show-all".into())
+                    .flex_none()
+                    .px_2()
+                    .cursor_pointer()
+                    .text_color(p.accent)
+                    .child("Show all output")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        if let Some(panel) = &panel {
+                            panel.update(cx, |p, cx| p.show_all_output(cx));
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .id("tests-output")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_2()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .children(lines.into_iter().map(|l| div().child(l))),
+            )
+    }
+
     fn find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         if self.find.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
@@ -594,6 +665,9 @@ impl Render for Run {
             tab.view.update(cx, |v, cx| v.set_soft_wrap(wrap, cx));
         }
         let find = if self.find_open { Some(self.find_bar(window, cx)) } else { None };
+        let panel = self.tabs.get(self.active).and_then(|t| t.tests.as_ref()).map(|t| t.1.clone());
+        let selected_output = panel.as_ref().and_then(|p| p.read(cx).selected_output());
+        let output_el = selected_output.map(|l| self.test_output(l, cx).into_any_element());
         let theme = cx.theme();
         let tabs: Vec<_> = self
             .tabs
@@ -721,6 +795,9 @@ impl Render for Run {
                     .flex()
                     .flex_row()
                     .child(toolbar)
+                    .when_some(panel, |d, panel| {
+                        d.child(div().flex_none().w(px(320.)).border_r_1().border_color(theme.border).child(panel))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -731,6 +808,7 @@ impl Render for Run {
                                 d.child(div().flex_none().p_1().border_b_1().border_color(theme.border).child(Input::new(&input)))
                             })
                             .child(div().flex_1().min_h_0().p_1().map(|d| match active {
+                                Some(_) if output_el.is_some() => d.child(output_el.unwrap()),
                                 Some(tab) => d.child(tab.view.clone()),
                                 None => d.text_color(theme.muted_foreground).child(empty),
                             })),

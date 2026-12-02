@@ -298,3 +298,61 @@ fn the_toolbar_clears_finds_wraps_and_the_tabs_reorder(cx: &mut TestAppContext) 
     click(&mut rig, "run-close-1");
     assert_eq!(run.read_with(&rig.cx, |r, _| r.tab_count()), 1);
 }
+
+#[gpui_kit::test]
+fn a_test_run_fills_the_tree_and_a_click_shows_the_output_of_one_test(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("src/math.rs", b"a\nb\n")]);
+    rig.trust();
+    let run = run(&rig);
+    let script = "echo '     Running unittests src/lib.rs (target/debug/deps/app-1)'; echo 'test math::adds ... ok'; \
+        echo 'test math::fails ... FAILED'; echo '---- math::fails stdout ----'; \
+        echo \"thread 'x' panicked at src/math.rs:2:5:\"; echo 'boom text'; echo 'failures:'; \
+        echo 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 101";
+    let mut config = sh("cargo test", script);
+    config.kind = "cargo".into();
+    config.args.push("test".into());
+    config.is_test = true;
+    start(&mut rig, config);
+    show_run(&mut rig);
+    wait_exit(&mut rig, &run, 0);
+    let panel = run.read_with(&rig.cx, |r, _| r.tests(0).cloned().expect("a test tree"));
+    let p = panel.clone();
+    rig.until("the failing test", |cx| p.read_with(cx, |p, _| p.counts().failed == 1 && p.counts().passed == 1));
+    rig.cx.run_until_parked();
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.failed()), [["src/lib.rs", "math", "fails"]]);
+    let names: Vec<String> = panel.read_with(&rig.cx, |p, _| p.row_names().into_iter().map(|r| r.0).collect());
+    assert_eq!(names, ["src/lib.rs", "math", "fails"], "passed tests are hidden by default");
+
+    click(&mut rig, "test-row-fails");
+    let out = panel.read_with(&rig.cx, |p, _| p.selected_output().unwrap());
+    assert!(out.iter().any(|l| l == "boom text"), "{out:?}");
+    assert!(rig.cx.debug_bounds("tests-show-all").is_some());
+    click(&mut rig, "tests-show-all");
+    assert!(panel.read_with(&rig.cx, |p, _| p.selected_output().is_none()));
+
+    click(&mut rig, "test-row-fails");
+    let at = rig.cx.debug_bounds("test-row-fails").unwrap().center();
+    for count in [1, 2] {
+        rig.cx.simulate_event(gpui_kit::MouseDownEvent {
+            position: at,
+            button: gpui_kit::MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: count,
+            first_mouse: false,
+        });
+        rig.cx.simulate_event(gpui_kit::MouseUpEvent {
+            position: at,
+            button: gpui_kit::MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: count,
+        });
+    }
+    let ws = rig.ws.clone();
+    rig.until("the panic location", |cx| {
+        ws.read_with(cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/math.rs")))
+    });
+
+    click(&mut rig, "tests-show-passed");
+    let names: Vec<String> = panel.read_with(&rig.cx, |p, _| p.row_names().into_iter().map(|r| r.0).collect());
+    assert!(names.contains(&"adds".to_owned()), "{names:?}");
+}

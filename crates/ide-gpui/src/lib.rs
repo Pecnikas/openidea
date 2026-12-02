@@ -43,6 +43,7 @@ pub mod statusbar;
 pub mod structure;
 pub mod targets;
 pub mod term;
+pub mod testtree;
 pub mod theme;
 pub mod titlebar;
 pub mod tree;
