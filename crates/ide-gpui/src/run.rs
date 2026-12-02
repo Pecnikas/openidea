@@ -56,6 +56,7 @@ pub struct Run {
     key: Option<(PathBuf, bool)>,
     templates: Vec<RunConfig>,
     soft_wrap: bool,
+    trace_at: Option<usize>,
     window: Rc<Cell<Option<AnyWindowHandle>>>,
     find: Option<(Entity<InputState>, Subscription)>,
     find_open: bool,
@@ -105,6 +106,7 @@ impl Run {
             key: None,
             templates: Vec::new(),
             soft_wrap: false,
+            trace_at: None,
             window: Rc::new(Cell::new(None)),
             find: None,
             find_open: false,
@@ -143,6 +145,45 @@ impl Run {
     pub fn clear(&mut self, tab: usize, cx: &mut Context<Self>) {
         if let Some(t) = self.tabs.get(tab) {
             t.view.update(cx, |v, cx| v.clear(cx));
+        }
+    }
+
+    /// Console lines of the active tab that hold a file place (a stack frame, a compiler message), with their links.
+    fn trace_lines(&self, cx: &App) -> Vec<Link> {
+        let Some(tab) = self.tabs.get(self.active) else { return Vec::new() };
+        let text = tab.view.read(cx).text();
+        text.lines()
+            .filter_map(|l| links::find_links(l).into_iter().find(|k| matches!(k, Link::File { .. })))
+            .collect()
+    }
+
+    /// Up (`-1`) or down (`1`) the stack trace: opens the previous or next place printed in the console.
+    pub fn step_trace(&mut self, dir: i32, cx: &mut Context<Self>) {
+        let found = self.trace_lines(cx);
+        if found.is_empty() {
+            return;
+        }
+        let last = found.len() - 1;
+        let at = match (self.trace_at, dir) {
+            (None, d) if d < 0 => last,
+            (None, _) => 0,
+            (Some(i), d) if d < 0 => i.saturating_sub(1),
+            (Some(i), _) => (i + 1).min(last),
+        };
+        self.trace_at = Some(at);
+        let cwd = self.tabs.get(self.active).and_then(|t| t.config.cwd.clone()).map(|p| p.0);
+        open_link(found[at].clone(), &self.workspace, self.window.get(), &self.backend, cwd, cx);
+    }
+
+    pub fn trace_position(&self) -> Option<usize> {
+        self.trace_at
+    }
+
+    /// Starts the active tab's configuration again under the debugger.
+    pub fn debug_active(&mut self, cx: &mut Context<Self>) {
+        let Some(config) = self.tabs.get(self.active).map(|t| t.config.clone()) else { return };
+        if let Ok(debugger) = self.workspace.read_with(cx, |w, _| w.debugger().clone()) {
+            cx.defer(move |cx| debugger.update(cx, |d, cx| d.start_with(Some(config), cx)));
         }
     }
 
@@ -759,10 +800,12 @@ impl Render for Run {
         let empty = self.message.clone().unwrap_or_else(|| "Pick a configuration and press Run.".into());
         let toolbar = div()
             .flex_none()
-            .w(px(32.))
+            .min_w(px(32.))
+            .h_full()
             .py(px(4.))
             .flex()
             .flex_col()
+            .flex_wrap()
             .items_center()
             .gap(px(1.))
             .overflow_hidden()
@@ -777,11 +820,20 @@ impl Render for Run {
                     }))
                 }),
             )
+            .child(self.tool("run-debug", "debug", "Debug", false, has, None, cx).when(has, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| this.debug_active(cx)))
+            }))
             .child(
                 self.tool("run-stop", "stop", "Stop", false, running, running.then_some(p.danger), cx)
                     .when(running, |d| d.on_click(cx.listener(|this, _, _, cx| this.stop(this.active, cx)))),
             )
             .child(div().w(px(16.)).h(px(1.)).my(px(3.)).bg(p.border))
+            .child(self.tool("run-trace-up", "arrow-up", "Up the Stack Trace", false, has, None, cx).when(has, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| this.step_trace(-1, cx)))
+            }))
+            .child(self.tool("run-trace-down", "arrow-down", "Down the Stack Trace", false, has, None, cx).when(has, |d| {
+                d.on_click(cx.listener(|this, _, _, cx| this.step_trace(1, cx)))
+            }))
             .child(
                 self.tool("run-find", "search", "Find\u{2026}", self.find_open, has, None, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_find(cx))),

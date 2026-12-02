@@ -485,3 +485,32 @@ fn the_form_shows_the_fields_of_its_type_and_says_what_is_missing(cx: &mut TestA
     });
     assert!(errors(&rig).is_empty());
 }
+
+#[gpui_kit::test]
+fn up_and_down_the_stack_trace_open_the_printed_places_and_debug_is_in_the_toolbar(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("src/a.rs", b"one\ntwo\nthree\n"), ("src/b.rs", b"x\ny\n")]);
+    rig.trust();
+    let run = run(&rig);
+    start(&mut rig, sh("trace", "echo src/a.rs:3:1: first; echo src/b.rs:2:1: second; sleep 300"));
+    show_run(&mut rig);
+    wait_text(&mut rig, &run, 0, "second");
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("run-debug").is_some());
+    click(&mut rig, "run-trace-down");
+    let ws = rig.ws.clone();
+    let open = |rig: &mut Rig, name: &'static str| {
+        rig.until(name, |cx| {
+            ws.read_with(cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with(name)))
+        })
+    };
+    open(&mut rig, "src/a.rs");
+    click(&mut rig, "run-trace-down");
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.trace_position()), Some(1));
+    open(&mut rig, "src/b.rs");
+    click(&mut rig, "run-trace-down");
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.trace_position()), Some(1), "stays on the last place");
+    click(&mut rig, "run-trace-up");
+    open(&mut rig, "src/a.rs");
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.trace_position()), Some(0));
+    click(&mut rig, "run-stop");
+}
