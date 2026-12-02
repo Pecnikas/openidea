@@ -1,15 +1,22 @@
 use gpui_kit::*;
-use ide_gpui::backend::{Backend, Dirs};
+use ide_gpui::backend::{Backend, Dirs, IDENTITY};
 use ide_gpui::tree;
 use ide_gpui::workspace::{CloseTab, NextTab, OpenFolder, PrevTab, Quit, Save, SaveAll, Workspace};
 use std::path::PathBuf;
 
 fn main() {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
+    // A Finder launch has no shell PATH. Both calls change the environment, so they run before any thread starts.
+    let dirs = Dirs::from_env();
+    let refresh_shell_path = ide_host::shell_env::inherit_login_shell_path(IDENTITY);
+    ide_tools::extend_process_path(&dirs.data);
+    if let Some(refresh) = refresh_shell_path {
+        refresh();
+    }
     let start = std::env::args_os().nth(1).map(PathBuf::from).map(|p| std::path::absolute(&p).unwrap_or(p));
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
-        if let Err(e) = Backend::init(cx, Dirs::from_env()) {
+        if let Err(e) = Backend::init(cx, dirs) {
             eprintln!("cannot start the backend: {e}");
             cx.quit();
             return;

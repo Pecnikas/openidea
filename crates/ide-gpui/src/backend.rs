@@ -99,7 +99,7 @@ impl Backend {
             sink_for: Box::new(move |_| sink.clone()),
             owner: |w| w,
             runtime: runtime.handle().clone(),
-            project_environment: true,
+            project_environment: false,
         }));
         let events = cx.new(|_| Events);
         let backend = Backend {
