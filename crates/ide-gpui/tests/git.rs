@@ -612,3 +612,52 @@ fn push_in_the_branch_menu_opens_the_push_dialog(cx: &mut TestAppContext) {
     rig.until("the plan", |cx| dialog.read_with(cx, |d, _| d.plan().is_some()));
     assert_eq!(dialog.read_with(&rig.cx, |d, _| d.mode()), Some(ide_gpui::git::SyncMode::Push));
 }
+
+fn commit_ticked(rig: &mut Rig, git: &Entity<Git>, ticked: Vec<std::path::PathBuf>) {
+    let request =
+        ide_gpui::git::CommitRequest { message: "ticked".into(), include: Some(ticked), ..Default::default() };
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.commit_with(request, cx)));
+}
+
+#[gpui_kit::test]
+fn an_unticked_staged_rename_is_left_out_whole(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    git_cli(&dir, &["mv", "a.txt", "b.txt"]);
+    std::fs::write(dir.join("c.txt"), "c\n").unwrap();
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "the rename and c", |g| g.changes.len() == 2);
+    let c = git.read_with(&rig.cx, |g, _| g.changes.iter().find(|c| c.rel_path == "c.txt").unwrap().path.0.clone());
+    commit_ticked(&mut rig, &git, vec![c]);
+    wait(&mut rig, &git, "the commit", |g| g.changes.len() == 1);
+    let tree = git_cli(&dir, &["ls-tree", "--name-only", "HEAD"]);
+    assert!(tree.contains("a.txt") && tree.contains("c.txt") && !tree.contains("b.txt"), "{tree}");
+}
+
+#[gpui_kit::test]
+fn a_ticked_file_is_committed_with_its_staged_and_its_unstaged_part(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("a.txt"), "staged part\n").unwrap();
+    git_cli(&dir, &["add", "a.txt"]);
+    std::fs::write(dir.join("a.txt"), "staged part\nlater edit\n").unwrap();
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "both halves", |g| g.changes.iter().any(|c| c.staged.is_some() && c.unstaged.is_some()));
+    let a = git.read_with(&rig.cx, |g, _| g.changes[0].path.0.clone());
+    commit_ticked(&mut rig, &git, vec![a.clone()]);
+    wait(&mut rig, &git, "the commit", |g| g.changes.is_empty());
+    assert_eq!(git_cli(&dir, &["show", "HEAD:a.txt"]), "staged part\nlater edit\n");
+
+    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    git_cli(&dir, &["add", "a.txt"]);
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "staged only", |g| g.changes.iter().any(|c| c.staged.is_some() && c.unstaged.is_none()));
+    std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+    commit_ticked(&mut rig, &git, vec![a]);
+    wait(&mut rig, &git, "the commit", |g| g.changes.is_empty());
+    assert_eq!(
+        git_cli(&dir, &["show", "HEAD:a.txt"]),
+        "one\ntwo\n",
+        "an edit made after the last refresh is taken too"
+    );
+}

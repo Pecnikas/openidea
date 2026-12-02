@@ -404,18 +404,13 @@ impl Git {
             run_hooks: !request.no_hooks,
             ..Default::default()
         };
-        if let Some(include) = &request.include {
-            for c in &self.changes {
-                let on = include.contains(&c.path.0);
-                if on && c.staged.is_none() && c.unstaged.is_some() {
-                    options.stage.push(c.path.clone());
-                } else if !on && c.staged.is_some() {
-                    options.exclude.push(c.path.clone());
-                }
-            }
-        }
         let (message, push) = (request.message.clone(), request.push);
+        let include = request.include.clone();
         let task = self.backend.call_trusted(cx, move |host, w| async move {
+            if let Some(include) = include {
+                let status = ops::vcs::vcs_status(&host, &w).await?;
+                plan_ticked(&status, &include, &mut options);
+            }
             vcs::vcs_commit(&host, &w, None, request.message, options).await
         });
         self.exec("Committing\u{2026}", task, cx, move |this, _, cx| {
@@ -969,6 +964,24 @@ fn push_notice(count: usize, to: &str) -> String {
         0 => format!("Pushed to {to}"),
         1 => format!("Pushed 1 commit to {to}"),
         n => format!("Pushed {n} commits to {to}"),
+    }
+}
+
+/// Stages every ticked file that has working tree changes and leaves the unticked staged ones out,
+/// with the old name of a staged rename: committing only its deletion would drop the file.
+fn plan_ticked(status: &[FileStatus], include: &[PathBuf], options: &mut CommitOptions) {
+    for c in status {
+        if include.contains(&c.path.0) {
+            if c.unstaged.is_some() {
+                options.stage.push(c.path.clone());
+            }
+        } else if c.staged.is_some() {
+            options.exclude.push(c.path.clone());
+            let root = c.path.0.ancestors().nth(Path::new(&c.rel_path).components().count());
+            if let (Some(root), Some(from)) = (root, &c.renamed_from) {
+                options.exclude.push(ide_core::IpcPath(root.join(from)));
+            }
+        }
     }
 }
 
