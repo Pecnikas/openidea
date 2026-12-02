@@ -20,3 +20,4 @@ marked with `OpenIDEA:` in the code and listed here, one line per purpose (file,
 | `src/input/editor/lsp/{completions,overlay}.rs`, `base/{kind,state}.rs`, `editor/mod.rs` | `CompletionMenuOptions::row_height`, `CompletionProvider::resolve_item`, selection and `focused` in `CompletionMenuState`, a typed commit character accepts the selected item when the user navigated (`before_text_typed`) | completion commit characters and resolve (B28) |
 | `src/input/editor/lsp/{hover,mod}.rs` | `Lsp::hover_delay` instead of the fixed 150 ms | hover delay 500 ms as web (B31) |
 
+| `src/input/base/state.rs` | `replace_text_in_range_silent` is public | snippet mirrors are written without opening the completion menu (B30) |

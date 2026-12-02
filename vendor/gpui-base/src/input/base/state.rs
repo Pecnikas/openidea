@@ -4685,7 +4685,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Replace text in range in silent.
     ///
     /// This will not trigger any UI interaction, such as auto-completion.
-    pub(crate) fn replace_text_in_range_silent(
+    // OpenIDEA: public, snippet mirrors are written without opening the completion menu.
+    pub fn replace_text_in_range_silent(
         &mut self,
         range_utf16: Option<Range<usize>>,
         new_text: &str,
