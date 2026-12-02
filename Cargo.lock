@@ -6775,6 +6775,7 @@ dependencies = [
  "ide-terminal",
  "ide-text",
  "ide-tools",
+ "ide-vcs",
  "ide-vfs",
  "ide-workspace",
  "lsp-types",
