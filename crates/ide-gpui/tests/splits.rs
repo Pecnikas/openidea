@@ -378,3 +378,26 @@ fn close_and_quit_right_after_typing_in_the_sibling_ask_first(cx: &mut TestAppCo
     rig.until("the question", |r| r.prompt().is_some());
     rig.answer("Cancel");
 }
+
+#[gpui_kit::test]
+fn closing_the_second_view_before_the_host_answers_keeps_its_typing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = rig(cx, dir.path(), &[("a.txt", "hello\n")]);
+    split_open(&mut rig, "a.txt");
+    let state = views(&rig)[1].read_with(&rig.cx, |v, _| v.state.clone());
+    let area = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
+    rig.cx.update(|window, cx| {
+        state.update(cx, |s, cx| s.insert("X".to_owned(), window, cx));
+        area.update(cx, |a, cx| a.close_active(window, cx));
+    });
+    rig.cx.run_until_parked();
+    rig.until("the owner has the text", |r| texts(r) == ["Xhello\n"]);
+    type_in(&mut rig, 0, "Y");
+    rig.until("settled", |r| {
+        views(r).iter().all(|v| v.read_with(&r.cx, |v, cx| v.sync_state(v.state.read(cx).text().len()) == Some(true)))
+    });
+    rig.cx.update(|_, cx| area.update(cx, |a, cx| a.save_active(cx)));
+    rig.until("the host has both", |r| {
+        std::fs::read_to_string(r.project.join("a.txt")).is_ok_and(|t| t == "XYhello\n")
+    });
+}

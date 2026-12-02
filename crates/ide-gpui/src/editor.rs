@@ -1873,7 +1873,7 @@ impl EditorArea {
                 want.push(((id, tab.entity_id()), tab.clone()));
             }
         }
-        self.mirrors.retain(|k, _| want.iter().any(|(w, _)| w == k));
+        self.mirrors.retain(|k, m| want.iter().any(|(w, _)| w == k) || m.read(cx).unsent.get());
         self.mirror_wait.retain(|k| want.iter().any(|(w, _)| w == k));
         for (key, tab) in want {
             if self.mirrors.contains_key(&key) || !self.mirror_wait.insert(key) {
