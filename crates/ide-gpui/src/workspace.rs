@@ -157,6 +157,7 @@ pub struct Workspace {
     bottom_split: Entity<ResizableState>,
     quick: Entity<QuickOpen>,
     git_bar: Entity<GitBar>,
+    project_widget: Entity<crate::titlebar::ProjectWidget>,
     status_branch: Entity<GitBar>,
     panels: Vec<(ToolId, AnyView)>,
     left: Option<ToolId>,
@@ -189,6 +190,7 @@ impl Workspace {
         let quick = cx.new(|cx| QuickOpen::new(backend.clone(), intel.clone(), window, cx));
         let git = cx.new(|cx| Git::new(weak.clone(), backend.clone(), cx));
         let git_bar = cx.new(|cx| GitBar::new(git.clone(), window, cx));
+        let project_widget = cx.new(|_| crate::titlebar::ProjectWidget::new(weak.clone(), backend.clone()));
         let status_branch = cx.new(|cx| GitBar::new_up(git.clone(), window, cx));
         let panels: Vec<(ToolId, AnyView)> = vec![
             (ToolId::Project, tree.clone().into()),
@@ -273,6 +275,7 @@ impl Workspace {
             bottom_split: cx.new(|_| ResizableState::default()),
             quick,
             git_bar,
+            project_widget,
             status_branch,
             panels,
             left: Some(ToolId::Project),
@@ -371,6 +374,10 @@ impl Workspace {
 
     pub fn status_branch(&self) -> &Entity<GitBar> {
         &self.status_branch
+    }
+
+    pub fn project_widget(&self) -> &Entity<crate::titlebar::ProjectWidget> {
+        &self.project_widget
     }
 
     pub fn git_bar(&self) -> &Entity<GitBar> {
@@ -670,6 +677,11 @@ impl Workspace {
             let (root, file) = resolve_start(file);
             self.open_project(root, file, window, cx);
         }
+    }
+
+    /// Closes this window after the unsaved work was dealt with.
+    pub fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.guard_unsaved(|window, _| window.remove_window(), window, cx);
     }
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1100,7 +1112,6 @@ impl Render for Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.stay_restricted(cx))),
                     )
             });
-        let badge = project.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
         let title = div()
             .flex()
             .flex_row()
@@ -1109,36 +1120,7 @@ impl Render for Workspace {
             .gap(px(4.))
             .h(metrics::TITLEBAR)
             .px(px(10.))
-            .child(
-                div()
-                    .id("project-widget")
-                    .h(metrics::TOOLBAR_WIDGET)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .rounded(metrics::TAB_RADIUS)
-                    .cursor_pointer()
-                    .hover(|d| d.bg(p.toolbar_hover))
-                    .child(
-                        div()
-                            .size(px(20.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(5.))
-                            .bg(p.accent)
-                            .text_color(p.on_accent)
-                            .text_size(metrics::FS_SMALL)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(badge),
-                    )
-                    .child(div().font_weight(FontWeight::MEDIUM).child(project.name.clone()))
-                    .child(icons::icon("chevron-down", px(12.), cx))
-                    .tooltip(theme::tooltip(project.root.display().to_string()))
-                    .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
-            )
+            .child(self.project_widget.clone())
             .child(self.git_bar.clone())
             .child(div().flex_1())
             .child(self.run_bar.clone())

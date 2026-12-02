@@ -7,14 +7,15 @@
 use crate::backend::{Backend, BackendEvent};
 use crate::debug::Debugger;
 use crate::prompt::{Choice, Prompt};
+use crate::icons;
 use crate::serial::Serial;
+use crate::theme::{self, metrics};
 use crate::term::{Feed, TermView, pipe};
 use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -472,31 +473,19 @@ impl Render for Run {
     }
 }
 
-#[derive(Clone)]
-struct Item {
-    id: String,
-    name: SharedString,
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    Chooser,
+    More,
 }
 
-impl SelectItem for Item {
-    type Value = String;
-
-    fn title(&self) -> SharedString {
-        self.name.clone()
-    }
-
-    fn value(&self) -> &String {
-        &self.id
-    }
-}
-
-/// The title bar widget: configuration picker, Run, Stop, Debug, and the editor dialog.
+/// The title bar widget: configuration chooser, Run, Debug and Stop icon buttons, and the "more" menu.
 pub struct RunBar {
     run: Entity<Run>,
-    select: Entity<SelectState<Vec<Item>>>,
     workspace: WeakEntity<Workspace>,
     debugger: Entity<Debugger>,
     form: Option<Entity<ConfigForm>>,
+    menu: Option<Menu>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -505,33 +494,26 @@ impl RunBar {
         run: Entity<Run>,
         workspace: WeakEntity<Workspace>,
         debugger: Entity<Debugger>,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let select = cx.new(|cx| SelectState::new(Vec::<Item>::new(), None, window, cx));
-        let subscriptions = vec![
-            cx.subscribe_in(&select, window, |this, _, event: &SelectEvent<Vec<Item>>, _, cx| {
-                if let SelectEvent::Confirm(Some(id)) = event {
-                    this.run.update(cx, |run, cx| run.select(id, cx));
-                }
-            }),
-            cx.observe_in(&run, window, |this, run, window, cx| {
-                let (items, selected) = {
-                    let run = run.read(cx);
-                    let items: Vec<Item> =
-                        run.configs().iter().map(|c| Item { id: c.id.clone(), name: c.name.clone().into() }).collect();
-                    (items, run.selected_config().map(|c| c.id.clone()))
-                };
-                this.select.update(cx, |s, cx| {
-                    s.set_items(items, window, cx);
-                    if let Some(id) = &selected {
-                        s.set_selected_value(id, window, cx);
-                    }
-                });
-                cx.notify();
-            }),
-        ];
-        Self { run, select, workspace, debugger, form: None, _subscriptions: subscriptions }
+        let subscriptions = vec![cx.observe(&run, |_, _, cx| cx.notify())];
+        Self { run, workspace, debugger, form: None, menu: None, _subscriptions: subscriptions }
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    pub fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        self.menu = if self.menu == Some(menu) { None } else { Some(menu) };
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
     }
 
     pub fn run(&self) -> &Entity<Run> {
@@ -599,65 +581,146 @@ impl RunBar {
     }
 }
 
+impl RunBar {
+    fn icon_button(&self, id: &'static str, icon: &str, tip: String, tint: Option<Hsla>, cx: &App) -> Stateful<Div> {
+        let p = theme::palette(cx);
+        div()
+            .id(id)
+            .size(metrics::TITLEBAR_BUTTON)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(metrics::TAB_RADIUS)
+            .cursor_pointer()
+            .hover(|d| d.bg(p.toolbar_hover))
+            .child(icons::icon_tinted(icon, metrics::ICON, tint, cx))
+            .tooltip(theme::tooltip(tip))
+    }
+}
+
 impl Render for RunBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.run.update(cx, |run, cx| run.sync(cx));
         self.debugger.update(cx, |d, cx| d.sync(cx));
+        let p = *theme::palette(cx);
         let run = self.run.read(cx);
-        let selected = run.selected_config().map(|c| c.id.clone());
-        let running = selected.as_deref().is_some_and(|id| run.is_running(id));
+        let selected = run.selected_config().cloned();
+        let running = selected.as_ref().is_some_and(|c| run.is_running(&c.id));
         let has_any = !run.configs().is_empty();
-        div()
+        let configs: Vec<(String, String)> = run.configs().iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+        let name = selected.as_ref().map(|c| c.name.clone());
+        let enabled = |on: bool, d: Stateful<Div>| if on { d } else { d.opacity(0.4).cursor_default() };
+        let chooser = div()
+            .id("run-chooser")
+            .debug_selector(|| "run-chooser".into())
+            .h(metrics::TOOLBAR_WIDGET)
+            .max_w(px(260.))
             .flex()
             .flex_row()
             .items_center()
-            .gap_1()
-            .child(div().w(px(180.)).child(Select::new(&self.select).placeholder("No configurations").small()))
-            .child(
-                Button::new("run-start")
-                    .primary()
-                    .small()
-                    .label("Run")
-                    .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
-            )
-            .child(div().debug_selector(|| "run-debug".into()).child(
+            .gap(px(6.))
+            .px(px(8.))
+            .rounded(metrics::TAB_RADIUS)
+            .cursor_pointer()
+            .when(self.menu == Some(Menu::Chooser), |d| d.bg(p.toolbar_hover))
+            .hover(|d| d.bg(p.toolbar_hover))
+            .children(name.is_some().then(|| icons::icon("run", metrics::ICON, cx)))
+            .child(div().truncate().child(name.clone().unwrap_or_else(|| "Select Configuration".into())))
+            .child(icons::icon_tinted("chevron-down", px(14.), Some(p.fg_muted), cx))
+            .tooltip(theme::tooltip("Run/Debug Configurations"))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Chooser, cx)));
+        let run_tip = name.as_ref().map_or("Run".to_string(), |n| format!("Run '{n}'"));
+        let debug_tip = name.as_ref().map_or("Debug".to_string(), |n| format!("Debug '{n}'"));
+        let go = selected.is_some();
+        let run_button = enabled(
+            go,
+            self.icon_button("run-start", "run", run_tip, Some(if go { p.success } else { p.fg_icon }), cx),
+        )
+        .when(go, |d| d.on_click(cx.listener(|this, _, _, cx| this.start(cx))));
+        let debug_button = div().debug_selector(|| "run-debug".into()).child(
+            enabled(go, self.icon_button("run-debug", "debug", debug_tip, None, cx)).when(go, |d| {
                 // Not a listener: the debugger reads this bar, which must not be in an update then.
-                Button::new("run-debug").ghost().small().label("Debug").on_click({
-                    let debugger = self.debugger.clone();
-                    move |_, _, cx| debugger.update(cx, |d, cx| d.start(cx))
-                }),
-            ))
-            .child(
-                Button::new("run-stop-bar")
-                    .ghost()
-                    .small()
-                    .label("Stop")
-                    .disabled(!running)
-                    .on_click(cx.listener(|this, _, _, cx| this.run.update(cx, |run, cx| run.stop_selected(cx)))),
-            )
-            .child(
-                Button::new("run-edit")
-                    .ghost()
-                    .small()
-                    .label("Edit\u{2026}")
-                    .disabled(!has_any)
-                    .on_click(cx.listener(|this, _, window, cx| this.edit(false, window, cx))),
-            )
-            .child(
-                Button::new("run-delete")
-                    .ghost()
-                    .small()
-                    .label("Delete")
-                    .disabled(!has_any)
-                    .on_click(cx.listener(|this, _, window, cx| this.ask_delete(window, cx))),
-            )
-            .child(
-                Button::new("run-new")
-                    .ghost()
-                    .small()
-                    .label("New\u{2026}")
-                    .on_click(cx.listener(|this, _, window, cx| this.edit(true, window, cx))),
-            )
+                let debugger = self.debugger.clone();
+                d.on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.start(cx)))
+            }),
+        );
+        let stop_button = running.then(|| {
+            div()
+                .id("run-stop-bar")
+                .size(metrics::TITLEBAR_BUTTON)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .mx(px(2.))
+                .rounded(metrics::TAB_RADIUS)
+                .bg(p.danger)
+                .cursor_pointer()
+                .child(icons::icon_tinted("stop", metrics::ICON, Some(p.on_accent), cx))
+                .tooltip(theme::tooltip(format!("Stop '{}'", name.clone().unwrap_or_default())))
+                .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+        });
+        let more = self
+            .icon_button("run-more", "more", "More Actions".into(), None, cx)
+            .debug_selector(|| "run-more".into())
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::More, cx)));
+        let popup = self.menu.map(|menu| {
+            let frame = crate::titlebar::popup_frame("run-popup", false, px(260.), cx)
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)))
+                .on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.close_menu(cx)));
+            let row = |id: &'static str, text: &str, on: bool, cx: &App| {
+                enabled(on, crate::titlebar::popup_row(id, None, text.into(), None, cx))
+            };
+            let frame = match menu {
+                Menu::Chooser => frame
+                    .children(configs.iter().enumerate().map(|(i, (id, label))| {
+                        let id = id.clone();
+                        crate::titlebar::popup_row(("run-config", i), Some("run"), label.clone(), None, cx)
+                            .when(Some(&id) == selected.as_ref().map(|c| &c.id), |d| {
+                                d.font_weight(FontWeight::SEMIBOLD)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.menu = None;
+                                this.run.update(cx, |run, cx| run.select(&id, cx));
+                                cx.notify();
+                            }))
+                    }))
+                    .when(configs.is_empty(), |d| d.child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("No configurations"))),
+                Menu::More => frame
+                    .child(row("run-new", "New Configuration\u{2026}", true, cx).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.menu = None;
+                            this.edit(true, window, cx)
+                        },
+                    )))
+                    .child(row("run-edit", "Edit Configuration\u{2026}", has_any, cx).when(has_any, |d| {
+                        d.on_click(cx.listener(|this, _, window, cx| {
+                            this.menu = None;
+                            this.edit(false, window, cx)
+                        }))
+                    }))
+                    .child(row("run-delete", "Delete Configuration\u{2026}", has_any, cx).when(has_any, |d| {
+                        d.on_click(cx.listener(|this, _, window, cx| {
+                            this.menu = None;
+                            this.ask_delete(window, cx)
+                        }))
+                    })),
+            };
+            deferred(frame)
+        });
+        div()
+            .relative()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.))
+            .child(chooser)
+            .child(run_button)
+            .child(debug_button)
+            .children(stop_button)
+            .child(more)
+            .children(popup)
     }
 }
 

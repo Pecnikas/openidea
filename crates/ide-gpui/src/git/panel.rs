@@ -511,50 +511,45 @@ impl Render for GitBar {
             .enumerate()
             .map(|(i, b)| {
                 let name = b.name.clone();
-                let text = if b.current { format!("\u{2713} {}", b.name) } else { b.name.clone() };
-                Button::new(("branch", i))
-                    .ghost()
-                    .small()
-                    .label(text)
-                    .disabled(b.current)
-                    .on_click(cx.listener(move |this, _, _, cx| this.checkout(name.clone(), cx)))
+                let icon = if b.current { "current-branch-label" } else { "branch-label" };
+                let row = crate::titlebar::popup_row(("branch", i), Some(icon), b.name.clone(), None, cx);
+                if b.current {
+                    row.cursor_default().font_weight(FontWeight::SEMIBOLD)
+                } else {
+                    row.on_click(cx.listener(move |this, _, _, cx| this.checkout(name.clone(), cx)))
+                }
             })
             .collect();
         let (local, remote): (Vec<_>, Vec<_>) =
             branches.into_iter().zip(git.branches.iter()).partition(|(_, b)| !b.remote);
-        let theme = cx.theme();
-        let section = |title: &'static str| div().px_2().text_sm().text_color(theme.muted_foreground).child(title);
+        let p = *crate::theme::palette(cx);
+        let section = |title: &'static str| div().px_2().pt_1().text_size(crate::theme::metrics::FS_SMALL).text_color(p.fg_muted).child(title);
         div()
             .relative()
             .child(
-                Button::new("git-branch")
-                    .ghost()
-                    .small()
-                    .label(label)
+                div()
+                    .id("git-branch")
+                    .h(crate::theme::metrics::TOOLBAR_WIDGET)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .rounded(crate::theme::metrics::TAB_RADIUS)
+                    .cursor_pointer()
+                    .when(self.open, |d| d.bg(p.toolbar_hover))
+                    .hover(|d| d.bg(p.toolbar_hover))
+                    .child(crate::icons::icon("branch", crate::theme::metrics::ICON, cx))
+                    .child(div().child(label))
+                    .child(crate::icons::icon_tinted("chevron-down", px(12.), Some(p.fg_muted), cx))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
             )
             .when(self.open, |d| {
                 d.child(deferred(
-                    div()
-                        .id("git-branch-popup")
+                    crate::titlebar::popup_frame("git-branch-popup", self.up, px(260.), cx)
                         .key_context("BranchPopup")
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
                         .on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.close(cx)))
-                        .absolute()
-                        .when(self.up, |d| d.bottom(px(30.)).right_0())
-                        .when(!self.up, |d| d.top(px(28.)).left_0())
-                        .w(px(260.))
-                        .max_h(px(360.))
-                        .overflow_y_scroll()
-                        .occlude()
-                        .flex()
-                        .flex_col()
-                        .p_1()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.popover)
-                        .text_color(theme.popover_foreground)
                         .child(
                             div()
                                 .flex()

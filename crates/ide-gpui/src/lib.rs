@@ -31,6 +31,7 @@ pub mod signals;
 pub mod targets;
 pub mod term;
 pub mod theme;
+pub mod titlebar;
 pub mod tree;
 pub mod welcome;
 pub mod workspace;
