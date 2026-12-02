@@ -1,22 +1,1302 @@
-//! The debug tool window; filled in by a later step.
+//! The debugger: sessions fed by `IdeEvent::Debug`, the stopped location, frames, variables, watches, the
+//! console, and the Debug tool window. One [`Debugger`] entity (a global, like `Intel`) holds the state; the
+//! editor draws its gutter from it and the title bar starts sessions through it.
+//!
+//! Stepping, resuming and the other session keys are global actions handled here, so the workspace needs
+//! no wiring of its own. Starting needs a trusted project; a failed start shows the host's message.
 
-use crate::workspace::Workspace;
+use crate::backend::{Backend, BackendEvent, WINDOW};
+use crate::breakpoints::{self, Breakpoints, Verified};
+use crate::launch;
+use crate::lsp::Intel;
+use crate::prompt::Level;
+use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState, LineDecoration, LineDecorationProvider};
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use ide_core::{DebugSessionId, IdeError, IdeEvent, IdeResult, Pos};
+use ide_dap::{StackFrame, StepKind, ThreadInfo, Variable};
+use ide_host::ops;
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+const RESTRICTED: &str = "Debugging is off in restricted mode. Trust the project to debug.";
+const MAX_CONSOLE: usize = 2000;
+const MAX_ROWS: usize = 400;
+
+actions!(
+    debug,
+    [ToggleBreakpoint, StartDebug, StepOver, StepInto, StepOut, Resume, PauseDebug, StopDebug, RunToCursor]
+);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Out,
+    Err,
+    Info,
+    Echo,
+}
+
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub text: String,
+    pub kind: Kind,
+    open: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub name: String,
+    pub value: String,
+    pub type_name: Option<String>,
+    pub reference: i64,
+    pub children: Option<Vec<Node>>,
+    pub open: bool,
+}
+
+impl Node {
+    fn from(v: Variable) -> Self {
+        Self {
+            name: v.name,
+            value: v.value,
+            type_name: v.type_name,
+            reference: v.variables_reference,
+            children: None,
+            open: false,
+        }
+    }
+
+    fn text(name: &str, value: String) -> Self {
+        Self { name: name.to_owned(), value, type_name: None, reference: 0, children: None, open: false }
+    }
+}
+
+fn node_at<'a>(nodes: &'a mut [Node], path: &[usize]) -> Option<&'a mut Node> {
+    let (first, rest) = path.split_first()?;
+    let node = nodes.get_mut(*first)?;
+    if rest.is_empty() { Some(node) } else { node_at(node.children.as_deref_mut()?, rest) }
+}
+
+/// The visible rows of a lazy tree: path, depth and node.
+pub fn flatten(nodes: &[Node]) -> Vec<(Vec<usize>, usize, &Node)> {
+    fn walk<'a>(nodes: &'a [Node], path: &mut Vec<usize>, out: &mut Vec<(Vec<usize>, usize, &'a Node)>) {
+        for (i, node) in nodes.iter().enumerate() {
+            if out.len() >= MAX_ROWS {
+                return;
+            }
+            path.push(i);
+            out.push((path.clone(), path.len() - 1, node));
+            if node.open
+                && let Some(children) = &node.children
+            {
+                walk(children, path, out);
+            }
+            path.pop();
+        }
+    }
+    let mut out = Vec::new();
+    walk(nodes, &mut Vec::new(), &mut out);
+    out
+}
+
+struct Session {
+    id: DebugSessionId,
+    name: String,
+    adapter: String,
+    running: bool,
+    reason: String,
+    thread: Option<i64>,
+    threads: Vec<ThreadInfo>,
+    frames: Vec<StackFrame>,
+    frame: usize,
+    scopes: Vec<Node>,
+    watches: Vec<Node>,
+    console: Vec<Line>,
+    exit: Option<i32>,
+    /// Answers that arrive for a stop or frame the user has moved on from are dropped.
+    epoch: u64,
+}
+
+impl Session {
+    fn new(id: DebugSessionId) -> Self {
+        Self {
+            id,
+            name: format!("Session {}", id.0),
+            adapter: String::new(),
+            running: true,
+            reason: String::new(),
+            thread: None,
+            threads: Vec::new(),
+            frames: Vec::new(),
+            frame: 0,
+            scopes: Vec::new(),
+            watches: Vec::new(),
+            console: Vec::new(),
+            exit: None,
+            epoch: 0,
+        }
+    }
+
+    fn say(&mut self, kind: Kind, text: &str) {
+        let mut pieces = text.split('\n').peekable();
+        let mut first = true;
+        while let Some(piece) = pieces.next() {
+            let last = pieces.peek().is_none();
+            if first && self.console.last().is_some_and(|l| l.open && l.kind == kind) {
+                self.console.last_mut().expect("checked").text.push_str(piece);
+            } else if !(last && piece.is_empty()) {
+                self.console.push(Line { text: piece.to_owned(), kind, open: true });
+            }
+            if !last && let Some(l) = self.console.last_mut() {
+                l.open = false;
+            }
+            first = false;
+        }
+        if self.console.len() > MAX_CONSOLE {
+            self.console.drain(..self.console.len() - MAX_CONSOLE);
+        }
+    }
+
+    fn clear_stop(&mut self) {
+        self.running = true;
+        self.frames.clear();
+        self.scopes.clear();
+        self.watches.clear();
+        self.epoch += 1;
+    }
+
+    fn frame(&self) -> Option<&StackFrame> {
+        self.frames.get(self.frame)
+    }
+}
+
+/// What is left of a session that ended: its console and how it exited.
+pub struct Finished {
+    pub name: String,
+    pub code: Option<i32>,
+    pub console: Vec<Line>,
+}
+
+struct Shared(Entity<Debugger>);
+
+impl Global for Shared {}
+
+pub struct Debugger {
+    backend: Backend,
+    workspace: Option<WeakEntity<Workspace>>,
+    breakpoints: Entity<Breakpoints>,
+    sessions: Vec<Session>,
+    active: Option<DebugSessionId>,
+    message: Option<String>,
+    finished: Option<Finished>,
+    watch_exprs: Vec<String>,
+    key: Option<(PathBuf, bool)>,
+    _events: Subscription,
+}
+
+impl Debugger {
+    pub fn get(cx: &mut App) -> Entity<Debugger> {
+        if let Some(shared) = cx.try_global::<Shared>() {
+            return shared.0.clone();
+        }
+        let breakpoints = Breakpoints::get(cx);
+        let this = cx.new(|cx: &mut Context<Debugger>| {
+            let backend = Backend::get(cx);
+            let events = cx.subscribe(&backend.events.clone(), |this: &mut Debugger, _, event: &BackendEvent, cx| {
+                if let BackendEvent::Ide(IdeEvent::Debug { session, event }) = event {
+                    this.on_event(*session, event, cx);
+                }
+            });
+            Debugger {
+                backend,
+                workspace: None,
+                breakpoints,
+                sessions: Vec::new(),
+                active: None,
+                message: None,
+                finished: None,
+                watch_exprs: Vec::new(),
+                key: None,
+                _events: events,
+            }
+        });
+        cx.set_global(Shared(this.clone()));
+        this
+    }
+
+    pub fn bind(cx: &mut App) {
+        struct Bound;
+        impl Global for Bound {}
+        if cx.try_global::<Bound>().is_some() {
+            return;
+        }
+        cx.set_global(Bound);
+        cx.bind_keys([
+            KeyBinding::new("cmd-f8", ToggleBreakpoint, None),
+            KeyBinding::new("shift-f9", StartDebug, None),
+            KeyBinding::new("f8", StepOver, None),
+            KeyBinding::new("f7", StepInto, None),
+            KeyBinding::new("shift-f8", StepOut, None),
+            KeyBinding::new("f9", Resume, None),
+            KeyBinding::new("cmd-f2", StopDebug, None),
+            KeyBinding::new("alt-f9", RunToCursor, None),
+        ]);
+        fn on<A: Action>(cx: &mut App, f: impl Fn(&mut Debugger, &mut Context<Debugger>) + 'static) {
+            cx.on_action(move |_: &A, cx| Debugger::get(cx).update(cx, |d, cx| f(d, cx)));
+        }
+        on::<ToggleBreakpoint>(cx, |d, cx| d.toggle_at_cursor(cx));
+        on::<StartDebug>(cx, |d, cx| d.start(cx));
+        on::<StepOver>(cx, |d, cx| d.step(StepKind::Over, cx));
+        on::<StepInto>(cx, |d, cx| d.step(StepKind::Into, cx));
+        on::<StepOut>(cx, |d, cx| d.step(StepKind::Out, cx));
+        on::<Resume>(cx, |d, cx| d.resume(cx));
+        on::<PauseDebug>(cx, |d, cx| d.pause(cx));
+        on::<StopDebug>(cx, |d, cx| d.stop(cx));
+        on::<RunToCursor>(cx, |d, cx| d.run_to_cursor(cx));
+    }
+
+    pub fn attach(&mut self, workspace: WeakEntity<Workspace>) {
+        self.workspace = Some(workspace);
+    }
+
+    /// Follows the project and its trust: breakpoints are loaded and given to the host when either changes.
+    pub fn sync(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = &self.workspace else { return };
+        let key = workspace.read_with(cx, |w, _| w.project().map(|p| (p.root.clone(), p.trusted))).ok().flatten();
+        if key == self.key {
+            return;
+        }
+        self.key = key.clone();
+        let (root, trusted) = key.map_or((None, false), |(r, t)| (Some(r), t));
+        self.breakpoints.update(cx, |b, cx| b.set_project(root, trusted, cx));
+    }
+
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
+    pub fn finished(&self) -> Option<&Finished> {
+        self.finished.as_ref()
+    }
+
+    pub fn is_live(&self) -> bool {
+        !self.sessions.is_empty()
+    }
+
+    pub fn sessions(&self) -> Vec<(DebugSessionId, String)> {
+        self.sessions.iter().map(|s| (s.id, s.name.clone())).collect()
+    }
+
+    pub fn active(&self) -> Option<DebugSessionId> {
+        self.active
+    }
+
+    fn current(&self) -> Option<&Session> {
+        self.sessions.iter().find(|s| Some(s.id) == self.active)
+    }
+
+    fn session_mut(&mut self, id: DebugSessionId) -> &mut Session {
+        let i = match self.sessions.iter().position(|s| s.id == id) {
+            Some(i) => i,
+            None => {
+                self.sessions.push(Session::new(id));
+                self.sessions.len() - 1
+            }
+        };
+        &mut self.sessions[i]
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.current().is_some_and(|s| !s.running)
+    }
+
+    /// Where the active session stands: the file and the 0-based line of the selected frame.
+    pub fn location(&self) -> Option<(PathBuf, u32)> {
+        let s = self.current().filter(|s| !s.running)?;
+        let frame = s.frame()?;
+        Some((frame.path.as_ref()?.to_path_buf(), frame.line))
+    }
+
+    pub fn frames(&self) -> Vec<(String, Option<PathBuf>, u32)> {
+        self.current().map_or_else(Vec::new, |s| {
+            s.frames.iter().map(|f| (f.name.clone(), f.path.as_ref().map(|p| p.to_path_buf()), f.line)).collect()
+        })
+    }
+
+    pub fn frame_index(&self) -> usize {
+        self.current().map_or(0, |s| s.frame)
+    }
+
+    pub fn threads(&self) -> Vec<(i64, String)> {
+        self.current().map_or_else(Vec::new, |s| s.threads.iter().map(|t| (t.id, t.name.clone())).collect())
+    }
+
+    /// The variables tree as `(depth, name, value)` rows.
+    pub fn variable_rows(&self) -> Vec<(usize, String, String)> {
+        self.current().map_or_else(Vec::new, |s| {
+            flatten(&s.scopes).into_iter().map(|(_, d, n)| (d, n.name.clone(), n.value.clone())).collect()
+        })
+    }
+
+    pub fn watch_rows(&self) -> Vec<(String, String)> {
+        self.current().map_or_else(Vec::new, |s| s.watches.iter().map(|n| (n.name.clone(), n.value.clone())).collect())
+    }
+
+    pub fn console(&self) -> Vec<Line> {
+        match (self.current(), &self.finished) {
+            (Some(s), _) => s.console.clone(),
+            (None, Some(f)) => f.console.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn console_text(&self) -> String {
+        self.console().iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")
+    }
+
+    fn tell(&self, level: Level, text: String, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.clone() else { return };
+        cx.spawn(async move |_, cx| {
+            workspace.update(cx, |w, cx| w.notify(level, text, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn fail(&mut self, text: String, cx: &mut Context<Self>) {
+        self.tell(Level::Error, text.clone(), cx);
+        self.message = Some(text);
+        cx.notify();
+    }
+
+    fn show(&self, cx: &mut Context<Self>) {
+        Intel::get(cx).update(cx, |i, cx| i.show(ToolId::Debug, cx));
+    }
+
+    // --- events -------------------------------------------------------------------------------
+
+    fn on_event(&mut self, id: DebugSessionId, event: &ide_core::event::DebugEvent, cx: &mut Context<Self>) {
+        use ide_core::event::DebugEvent as E;
+        match event {
+            E::Started { name, adapter, .. } => {
+                let s = self.session_mut(id);
+                s.name.clone_from(name);
+                s.adapter.clone_from(adapter);
+                self.finished = None;
+                if self.active.is_none() {
+                    self.active = Some(id);
+                }
+                self.breakpoints.update(cx, |b, cx| b.set_live(true, cx));
+                self.show(cx);
+            }
+            E::Stopped { thread_id, reason, description, .. } => {
+                let s = self.session_mut(id);
+                s.clear_stop();
+                s.running = false;
+                s.thread = Some(*thread_id);
+                s.reason = description.clone().unwrap_or_else(|| reason.clone());
+                self.active = Some(id);
+                self.show(cx);
+                self.fetch_stack(id, *thread_id, cx);
+            }
+            E::Continued { .. } => self.session_mut(id).clear_stop(),
+            E::Output { category, output } => {
+                let kind = match category.as_str() {
+                    "stderr" => Kind::Err,
+                    "console" | "important" => Kind::Info,
+                    "telemetry" => return,
+                    _ => Kind::Out,
+                };
+                self.session_mut(id).say(kind, output);
+            }
+            E::BreakpointsChanged { path } => {
+                let path = path.to_path_buf();
+                self.breakpoints.update(cx, |b, cx| b.refresh_states(path, cx));
+            }
+            E::Exited { code } => {
+                let s = self.session_mut(id);
+                s.exit = Some(*code);
+                s.say(Kind::Info, &format!("Process finished with exit code {code}\n"));
+            }
+            E::Terminated => self.end(id, cx),
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    fn end(&mut self, id: DebugSessionId, cx: &mut Context<Self>) {
+        let Some(i) = self.sessions.iter().position(|s| s.id == id) else { return };
+        let s = self.sessions.remove(i);
+        self.finished = Some(Finished { name: s.name, code: s.exit, console: s.console });
+        if self.active == Some(id) {
+            self.active = self.sessions.first().map(|s| s.id);
+        }
+        let live = self.is_live();
+        self.breakpoints.update(cx, |b, cx| b.set_live(live, cx));
+    }
+
+    // --- stop: frames, scopes, variables ----------------------------------------------------
+
+    fn fetch_stack(&mut self, id: DebugSessionId, thread: i64, cx: &mut Context<Self>) {
+        let epoch = self.session_mut(id).epoch;
+        let task = self.backend.call_trusted(cx, move |host| async move {
+            let threads = ops::debug::debug_threads(&host, id).await.unwrap_or_default();
+            let frames = ops::debug::debug_stack_trace(&host, id, thread).await?;
+            Ok((threads, frames))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok((threads, frames)) => this.got_stack(id, epoch, threads, frames, cx),
+                Err(e) => this.session_mut(id).say(Kind::Err, &format!("{}\n", e.message)),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn got_stack(
+        &mut self,
+        id: DebugSessionId,
+        epoch: u64,
+        threads: Vec<ThreadInfo>,
+        frames: Vec<StackFrame>,
+        cx: &mut Context<Self>,
+    ) {
+        let s = self.session_mut(id);
+        if s.epoch != epoch {
+            return;
+        }
+        s.threads = threads;
+        // The top frame can be library code without a source: start at the first one that has a file.
+        let first = frames.iter().position(|f| f.path.is_some()).unwrap_or(0);
+        s.frames = frames;
+        self.select_frame(first, cx);
+    }
+
+    pub fn select_frame(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(id) = self.active else { return };
+        let s = self.session_mut(id);
+        let Some(frame) = s.frames.get(index).cloned() else { return };
+        s.frame = index;
+        s.scopes.clear();
+        s.watches.clear();
+        s.epoch += 1;
+        let epoch = s.epoch;
+        if let Some(path) = &frame.path {
+            Intel::get(cx).update(cx, |i, cx| i.open(path.to_path_buf(), Some(Pos::new(frame.line, 0)), cx));
+        }
+        let scopes = self
+            .backend
+            .call_trusted(cx, move |host| async move { ops::debug::debug_scopes(&host, id, frame.id).await });
+        let exprs = self.watch_exprs.clone();
+        let frame_id = frame.id;
+        let watches = self.backend.call_trusted(cx, move |host| async move {
+            let mut out = Vec::new();
+            for expr in exprs {
+                let node = match ops::debug::debug_evaluate(&host, id, Some(frame_id), expr.clone()).await {
+                    Ok(v) => Node { name: expr, ..Node::from(v) },
+                    Err(e) => Node::text(&expr, e.message),
+                };
+                out.push(node);
+            }
+            Ok(out)
+        });
+        cx.spawn(async move |this, cx| {
+            let (scopes, watches) = (scopes.await, watches.await);
+            this.update(cx, |this, cx| {
+                let s = this.session_mut(id);
+                if s.epoch != epoch {
+                    return;
+                }
+                match scopes {
+                    Ok(scopes) => {
+                        s.scopes = scopes
+                            .into_iter()
+                            .map(|sc| Node { reference: sc.variables_reference, ..Node::text(&sc.name, String::new()) })
+                            .collect();
+                    }
+                    Err(e) => s.say(Kind::Err, &format!("{}\n", e.message)),
+                }
+                s.watches = watches.unwrap_or_default();
+                if !s.scopes.is_empty() {
+                    this.toggle_node(vec![0], cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn select_thread(&mut self, thread: i64, cx: &mut Context<Self>) {
+        let Some(id) = self.active else { return };
+        let s = self.session_mut(id);
+        s.thread = Some(thread);
+        s.epoch += 1;
+        self.fetch_stack(id, thread, cx);
+    }
+
+    pub fn select_session(&mut self, id: DebugSessionId, cx: &mut Context<Self>) {
+        if self.sessions.iter().any(|s| s.id == id) {
+            self.active = Some(id);
+            cx.notify();
+        }
+    }
+
+    /// Opens or closes a node of the variables tree; its children are asked for the first time it opens.
+    pub fn toggle_node(&mut self, path: Vec<usize>, cx: &mut Context<Self>) {
+        let Some(id) = self.active else { return };
+        let s = self.session_mut(id);
+        let epoch = s.epoch;
+        let Some(node) = node_at(&mut s.scopes, &path) else { return };
+        node.open = !node.open;
+        if node.open && node.children.is_none() && node.reference > 0 {
+            let reference = node.reference;
+            let task = self
+                .backend
+                .call_trusted(cx, move |host| async move { ops::debug::debug_variables(&host, id, reference).await });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                this.update(cx, |this, cx| {
+                    let s = this.session_mut(id);
+                    if s.epoch != epoch {
+                        return;
+                    }
+                    if let Some(node) = node_at(&mut s.scopes, &path) {
+                        node.children = Some(match result {
+                            Ok(vars) => vars.into_iter().map(Node::from).collect(),
+                            Err(e) => vec![Node::text("error", e.message)],
+                        });
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    // --- evaluate and watches ---------------------------------------------------------------
+
+    fn frame_id(&self) -> Option<i64> {
+        self.current().and_then(|s| s.frame()).map(|f| f.id)
+    }
+
+    /// Evaluates in the selected frame; the console shows the expression and its value.
+    pub fn evaluate(&mut self, expr: String, cx: &mut Context<Self>) {
+        let (Some(id), expr) = (self.active, expr.trim().to_owned()) else { return };
+        if expr.is_empty() {
+            return;
+        }
+        self.session_mut(id).say(Kind::Echo, &format!("> {expr}\n"));
+        let frame = self.frame_id();
+        let asked = expr.clone();
+        let task = self
+            .backend
+            .call_trusted(cx, move |host| async move { ops::debug::debug_evaluate(&host, id, frame, asked).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                let (kind, text) = match result {
+                    Ok(v) => (Kind::Info, v.value),
+                    Err(e) => (Kind::Err, e.message),
+                };
+                this.session_mut(id).say(kind, &format!("{text}\n"));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn add_watch(&mut self, expr: String, cx: &mut Context<Self>) {
+        let expr = expr.trim().to_owned();
+        if expr.is_empty() || self.watch_exprs.contains(&expr) {
+            return;
+        }
+        self.watch_exprs.push(expr);
+        self.refresh_frame(cx);
+    }
+
+    pub fn remove_watch(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.watch_exprs.len() {
+            self.watch_exprs.remove(index);
+            self.refresh_frame(cx);
+        }
+    }
+
+    fn refresh_frame(&mut self, cx: &mut Context<Self>) {
+        match self.current().filter(|s| !s.running).map(|s| s.frame) {
+            Some(frame) => self.select_frame(frame, cx),
+            None => cx.notify(),
+        }
+    }
+
+    /// Evaluates the identifier under the mouse for a hover; `None` unless a session stands at a frame.
+    pub fn hover_value(&self, expr: String, cx: &mut Context<Self>) -> Option<Task<Option<String>>> {
+        let id = self.active.filter(|_| self.is_stopped())?;
+        let frame = self.frame_id();
+        let task = self.backend.call_trusted(cx, move |host| async move {
+            ops::debug::debug_evaluate(&host, id, frame, expr.clone()).await
+        });
+        Some(cx.spawn(async move |_, _| task.await.ok().map(|v| v.value)))
+    }
+
+    // --- control ----------------------------------------------------------------------------
+
+    fn report(&self, task: Task<IdeResult<()>>, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = task.await {
+                this.update(cx, |this, cx| this.fail(e.message, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn stopped(&self) -> Option<(DebugSessionId, i64)> {
+        let s = self.current().filter(|s| !s.running)?;
+        Some((s.id, s.thread?))
+    }
+
+    pub fn step(&mut self, kind: StepKind, cx: &mut Context<Self>) {
+        if let Some((id, thread)) = self.stopped() {
+            let task = self
+                .backend
+                .call_trusted(cx, move |host| async move { ops::debug::debug_step(&host, id, thread, kind).await });
+            self.report(task, cx);
+        }
+    }
+
+    pub fn resume(&mut self, cx: &mut Context<Self>) {
+        if let Some((id, thread)) = self.stopped() {
+            let task = self
+                .backend
+                .call_trusted(cx, move |host| async move { ops::debug::debug_resume(&host, id, thread).await });
+            self.report(task, cx);
+        }
+    }
+
+    pub fn pause(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.current().filter(|s| s.running) else { return };
+        let (id, thread) = (s.id, s.thread);
+        let task = self.backend.call_trusted(cx, move |host| async move {
+            let thread = match thread {
+                Some(t) => t,
+                None => ops::debug::debug_threads(&host, id).await?.first().map_or(1, |t| t.id),
+            };
+            ops::debug::debug_pause(&host, id, thread).await
+        });
+        self.report(task, cx);
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.active {
+            let task = self.backend.call(cx, move |host| async move { ops::debug::debug_stop(&host, id).await });
+            self.report(task, cx);
+        }
+    }
+
+    pub fn run_to_cursor(&mut self, cx: &mut Context<Self>) {
+        let (Some((id, thread)), Some((path, line))) = (self.stopped(), self.cursor_line(cx)) else { return };
+        let task = self.backend.call_trusted(cx, move |host| async move {
+            ops::debug::debug_run_to(&host, id, thread, path, line, false).await
+        });
+        self.report(task, cx);
+    }
+
+    fn cursor_line(&self, cx: &App) -> Option<(PathBuf, u32)> {
+        let view = self.workspace.as_ref()?.read_with(cx, |w, cx| w.active_editor(cx)).ok().flatten()?;
+        let view = view.read(cx);
+        Some((view.path.clone(), view.cursor(cx).line))
+    }
+
+    pub fn toggle_at_cursor(&mut self, cx: &mut Context<Self>) {
+        if let Some((path, line)) = self.cursor_line(cx) {
+            self.breakpoints.update(cx, |b, cx| b.toggle(&path, line, cx));
+        }
+    }
+
+    /// Debugs the configuration the Run picker shows.
+    pub fn start(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.clone() else { return };
+        self.message = None;
+        let Ok(Some((root, trusted, run))) = workspace.read_with(cx, |w, cx| {
+            w.project().map(|p| (p.root.clone(), p.trusted, w.run_bar().read(cx).run().clone()))
+        }) else {
+            return;
+        };
+        if !trusted {
+            return self.fail(RESTRICTED.into(), cx);
+        }
+        let Some(config) = run.read(cx).selected_config().cloned() else {
+            return self.fail("No run configuration selected.".into(), cx);
+        };
+        let files = self.breakpoints.read(cx).for_host();
+        self.show(cx);
+        let task = self.backend.call_trusted(cx, move |host| async move {
+            let mut config = config;
+            let env_files: Vec<PathBuf> =
+                config.extras.env_files.iter().filter(|f| !f.trim().is_empty()).map(|f| root.join(f)).collect();
+            if !env_files.is_empty() {
+                let mut env = ops::run::run_env_files(env_files).await?;
+                env.extend(std::mem::take(&mut config.env));
+                config.env = env;
+            }
+            let launch = launch::launch_config(&config, &root.to_string_lossy()).map_err(IdeError::unavailable)?;
+            // The session starts with exactly this window's list, even if a push is still on its way.
+            ops::debug::debug_replace_breakpoints(&host, WINDOW, files).await?;
+            ops::debug::debug_start(&host, WINDOW, launch).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(id) => {
+                    this.session_mut(id);
+                    this.active = Some(id);
+                    this.finished = None;
+                    cx.notify();
+                }
+                Err(e) => this.fail(format!("Cannot debug: {}", e.message), cx),
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+// --- the editor's gutter -------------------------------------------------------------------------
+
+/// Breakpoint dots and the band of the line the session stands at, for one file.
+struct Gutter {
+    path: PathBuf,
+    breakpoints: Entity<Breakpoints>,
+    debugger: Entity<Debugger>,
+}
+
+impl LineDecorationProvider for Gutter {
+    fn line_decorations(&self, rows: Range<usize>, cx: &App) -> Vec<LineDecoration> {
+        let theme = cx.theme();
+        let breakpoints = self.breakpoints.read(cx);
+        let live = breakpoints.is_live();
+        let mut by_row: BTreeMap<usize, LineDecoration> = BTreeMap::new();
+        for bp in breakpoints.in_file(&self.path).iter().filter(|b| rows.contains(&(b.line as usize))) {
+            let (icon, color) = match &bp.state {
+                _ if !bp.enabled => ("icons/circle.svg", theme.muted_foreground),
+                Some(Verified { ok: false, .. }) if live => ("icons/circle-dashed.svg", theme.warning),
+                _ => (breakpoints::DOT, theme.danger),
+            };
+            by_row.insert(bp.line as usize, LineDecoration::new(bp.line as usize).with_gutter_icon(icon, color));
+        }
+        if let Some((path, line)) = self.debugger.read(cx).location()
+            && path == self.path
+            && rows.contains(&(line as usize))
+        {
+            let row = line as usize;
+            let deco = by_row.remove(&row).unwrap_or_else(|| LineDecoration::new(row));
+            by_row.insert(row, deco.with_background(theme.primary.opacity(0.25)));
+        }
+        by_row.into_values().collect()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
+    }
+}
+
+/// Paints breakpoints and the current-line band in `state`'s gutter.
+pub fn install_gutter(state: &mut EditorState, path: PathBuf, cx: &mut Context<EditorState>) {
+    let provider = Rc::new(Gutter { path, breakpoints: Breakpoints::get(cx), debugger: Debugger::get(cx) });
+    state.create_line_decorations_collection(provider, cx);
+}
+
+/// The popup of a gutter right click: condition, hit count, log message, enable and remove.
+pub fn edit_breakpoint(path: PathBuf, line: u32, window: &mut Window, cx: &mut App) {
+    let breakpoints = Breakpoints::get(cx);
+    if !breakpoints.read(cx).in_file(&path).iter().any(|b| b.line == line) {
+        breakpoints.update(cx, |b, cx| b.toggle(&path, line, cx));
+    }
+    let Some(bp) = breakpoints.read(cx).in_file(&path).iter().find(|b| b.line == line).cloned() else { return };
+    let field = |value: &Option<String>, placeholder: &'static str, window: &mut Window, cx: &mut App| {
+        let value = value.clone().unwrap_or_default();
+        cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
+    };
+    let condition = field(&bp.condition, "Condition, e.g. i == 3", window, cx);
+    let hits = field(&bp.hit_condition, "Hit count, e.g. 5", window, cx);
+    let log = field(&bp.log_message, "Log message instead of stopping", window, cx);
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let (save, toggle, remove) = (
+            (breakpoints.clone(), path.clone(), [condition.clone(), hits.clone(), log.clone()]),
+            (breakpoints.clone(), path.clone()),
+            (breakpoints.clone(), path.clone()),
+        );
+        let row = |label: &'static str, input: &Entity<InputState>| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(div().w(px(90.)).text_color(cx.theme().muted_foreground).child(label))
+                .child(div().flex_1().child(Input::new(input)))
+        };
+        dialog
+            .title(format!("Breakpoint at line {}", line + 1))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(row("Condition", &condition))
+                    .child(row("Hit count", &hits))
+                    .child(row("Log message", &log)),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(Button::new("bp-remove").label("Remove").on_click(move |_, window, cx| {
+                        remove.0.update(cx, |b, cx| b.remove(&remove.1, line, cx));
+                        window.close_dialog(cx);
+                    }))
+                    .child(Button::new("bp-toggle").label(if bp.enabled { "Disable" } else { "Enable" }).on_click(
+                        move |_, window, cx| {
+                            toggle.0.update(cx, |b, cx| b.update(&toggle.1, line, |bp| bp.enabled = !bp.enabled, cx));
+                            window.close_dialog(cx);
+                        },
+                    ))
+                    .child(Button::new("bp-save").primary().label("Save").on_click(move |_, window, cx| {
+                        let [c, h, l] = save.2.each_ref().map(|s| {
+                            Some(s.read(cx).value().to_string()).map(|t| t.trim().to_owned()).filter(|t| !t.is_empty())
+                        });
+                        save.0.update(cx, |b, cx| {
+                            b.update(
+                                &save.1,
+                                line,
+                                |bp| {
+                                    bp.condition = c;
+                                    bp.hit_condition = h;
+                                    bp.log_message = l;
+                                },
+                                cx,
+                            )
+                        });
+                        window.close_dialog(cx);
+                    })),
+            )
+    });
+}
+
+// --- the tool window -------------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Console,
+    Breakpoints,
+}
 
 pub struct DebugPanel {
-    #[allow(dead_code)]
-    workspace: WeakEntity<Workspace>,
+    debugger: Entity<Debugger>,
+    breakpoints: Entity<Breakpoints>,
+    expr: Entity<InputState>,
+    tab: Tab,
+    console_scroll: ScrollHandle,
+    console_len: usize,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl DebugPanel {
-    pub fn new(workspace: WeakEntity<Workspace>) -> Self {
-        Self { workspace }
+    pub fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Debugger::bind(cx);
+        let debugger = Debugger::get(cx);
+        debugger.update(cx, |d, _| d.attach(workspace));
+        let breakpoints = Breakpoints::get(cx);
+        let expr = cx.new(|cx| InputState::new(window, cx).placeholder("Evaluate an expression, Enter to run"));
+        let subscriptions = vec![
+            cx.observe(&debugger, |_, _, cx| cx.notify()),
+            cx.observe(&breakpoints, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&expr, window, |this, expr, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    let text = expr.read(cx).value().to_string();
+                    expr.update(cx, |s, cx| s.set_value("", window, cx));
+                    this.debugger.update(cx, |d, cx| d.evaluate(text, cx));
+                }
+            }),
+        ];
+        Self {
+            debugger,
+            breakpoints,
+            expr,
+            tab: Tab::Console,
+            console_scroll: ScrollHandle::new(),
+            console_len: 0,
+            _subscriptions: subscriptions,
+        }
     }
+
+    fn control(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        enabled: bool,
+        cx: &mut Context<Self>,
+        f: impl Fn(&mut Debugger, &mut Context<Debugger>) + 'static,
+    ) -> Button {
+        let debugger = self.debugger.clone();
+        Button::new(id)
+            .ghost()
+            .small()
+            .label(label)
+            .disabled(!enabled)
+            .on_click(cx.listener(move |_, _, _, cx| debugger.update(cx, |d, cx| f(d, cx))))
+    }
+
+    fn pane(&self, title: &'static str, cx: &Context<Self>) -> Div {
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .child(div().px_2().text_color(cx.theme().muted_foreground).text_sm().child(title))
+    }
+}
+
+fn short(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 impl Render for DebugPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().p_3().text_color(cx.theme().muted_foreground).child("Not implemented yet")
+        let theme = cx.theme().clone();
+        let (live, stopped, sessions, active, message) = {
+            let d = self.debugger.read(cx);
+            (d.is_live(), d.is_stopped(), d.sessions(), d.active(), d.message().map(str::to_owned))
+        };
+        let running = live && !stopped;
+        let (frames, frame_index, threads, variables, watches, console, finished_name) = {
+            let d = self.debugger.read(cx);
+            let finished = d.finished().map(|f| format!("{} finished", f.name));
+            (d.frames(), d.frame_index(), d.threads(), d.current_rows(), d.watch_rows(), d.console(), finished)
+        };
+        if console.len() != self.console_len {
+            self.console_len = console.len();
+            self.console_scroll.scroll_to_bottom();
+        }
+        let status = match (live, stopped) {
+            (false, _) => {
+                finished_name.unwrap_or_else(|| "No debug session. Press Debug in the title bar (shift-F9).".into())
+            }
+            (true, true) => self.debugger.read(cx).reason().unwrap_or_default(),
+            (true, false) => "Running".into(),
+        };
+        let toolbar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(self.control("dbg-resume", "Resume", stopped, cx, |d, cx| d.resume(cx)))
+            .child(self.control("dbg-pause", "Pause", running, cx, |d, cx| d.pause(cx)))
+            .child(self.control("dbg-over", "Over", stopped, cx, |d, cx| d.step(StepKind::Over, cx)))
+            .child(self.control("dbg-into", "Into", stopped, cx, |d, cx| d.step(StepKind::Into, cx)))
+            .child(self.control("dbg-out", "Out", stopped, cx, |d, cx| d.step(StepKind::Out, cx)))
+            .child(self.control("dbg-to", "To cursor", stopped, cx, |d, cx| d.run_to_cursor(cx)))
+            .child(self.control("dbg-stop", "Stop", live, cx, |d, cx| d.stop(cx)))
+            .children(sessions.iter().filter(|_| sessions.len() > 1).map(|(id, name)| {
+                let (debugger, id) = (self.debugger.clone(), *id);
+                Button::new(("dbg-session", id.0 as usize))
+                    .ghost()
+                    .small()
+                    .selected(active == Some(id))
+                    .label(name.clone())
+                    .on_click(cx.listener(move |_, _, _, cx| debugger.update(cx, |d, cx| d.select_session(id, cx))))
+            }))
+            .child(div().flex_1().truncate().text_sm().text_color(theme.muted_foreground).child(status))
+            .children(message.map(|m| div().max_w(px(520.)).truncate().text_sm().text_color(theme.danger).child(m)));
+
+        let thread_buttons = threads.iter().filter(|_| threads.len() > 1).map(|(id, name)| {
+            let (debugger, id) = (self.debugger.clone(), *id);
+            Button::new(("dbg-thread", id as usize))
+                .ghost()
+                .small()
+                .label(name.clone())
+                .on_click(cx.listener(move |_, _, _, cx| debugger.update(cx, |d, cx| d.select_thread(id, cx))))
+        });
+        let frame_rows = frames.iter().enumerate().map(|(i, (name, path, line))| {
+            let debugger = self.debugger.clone();
+            let place = path.as_deref().map(|p| format!("{}:{}", short(p), line + 1)).unwrap_or_default();
+            div()
+                .id(("dbg-frame", i))
+                .px_2()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .cursor_pointer()
+                .when(i == frame_index, |d| d.bg(theme.list_active))
+                .hover(|s| s.bg(theme.list_hover))
+                .child(div().flex_1().truncate().child(name.clone()))
+                .child(div().text_color(theme.muted_foreground).child(place))
+                .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.select_frame(i, cx)))
+        });
+        let frames_pane = self
+            .pane("Frames", cx)
+            .child(div().flex().flex_row().flex_wrap().children(thread_buttons))
+            .child(div().id("dbg-frames").flex_1().overflow_y_scroll().children(frame_rows));
+
+        let var_rows = variables.into_iter().enumerate().map(|(i, row)| {
+            let debugger = self.debugger.clone();
+            let (path, depth, name, value, expandable, open) = row;
+            div()
+                .id(("dbg-var", i))
+                .pl(px(8. + 12. * depth as f32))
+                .flex()
+                .flex_row()
+                .gap_2()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.list_hover))
+                .child(div().w(px(10.)).child(if !expandable {
+                    ""
+                } else if open {
+                    "\u{25be}"
+                } else {
+                    "\u{25b8}"
+                }))
+                .child(div().child(name))
+                .child(div().flex_1().truncate().text_color(theme.muted_foreground).child(value))
+                .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.toggle_node(path.clone(), cx)))
+        });
+        let watch_rows = watches.into_iter().enumerate().map(|(i, (name, value))| {
+            let debugger = self.debugger.clone();
+            div()
+                .id(("dbg-watch", i))
+                .px_2()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .child(div().child(name))
+                .child(div().flex_1().truncate().text_color(theme.muted_foreground).child(value))
+                .child(
+                    div()
+                        .id(("dbg-unwatch", i))
+                        .cursor_pointer()
+                        .child("\u{00d7}")
+                        .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.remove_watch(i, cx))),
+                )
+        });
+        let vars_pane = self.pane("Variables and watches", cx).child(
+            div()
+                .id("dbg-vars")
+                .flex_1()
+                .overflow_y_scroll()
+                .children(var_rows)
+                .child(div().px_2().text_color(theme.muted_foreground).text_sm().child("Watches"))
+                .children(watch_rows),
+        );
+
+        let tab = |id: &'static str, label: &'static str, which: Tab| {
+            Button::new(id).ghost().small().selected(self.tab == which).label(label).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.tab = which;
+                    cx.notify();
+                },
+            ))
+        };
+        let body = match self.tab {
+            Tab::Console => {
+                let lines = console.iter().rev().take(MAX_ROWS).rev().enumerate().map(|(i, l)| {
+                    let color = match l.kind {
+                        Kind::Err => theme.danger,
+                        Kind::Info => theme.muted_foreground,
+                        Kind::Echo => theme.primary,
+                        Kind::Out => theme.foreground,
+                    };
+                    div().id(("dbg-line", i)).px_2().text_color(color).child(l.text.clone())
+                });
+                let (debugger, expr) = (self.debugger.clone(), self.expr.clone());
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("dbg-console")
+                            .flex_1()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.console_scroll)
+                            .children(lines),
+                    )
+                    .child(div().flex().flex_row().gap_1().child(div().flex_1().child(Input::new(&self.expr))).child(
+                        Button::new("dbg-watch-add").ghost().small().label("Watch").on_click(cx.listener(
+                            move |_, _, window, cx| {
+                                let text = expr.read(cx).value().to_string();
+                                expr.update(cx, |s, cx| s.set_value("", window, cx));
+                                debugger.update(cx, |d, cx| d.add_watch(text, cx));
+                            },
+                        )),
+                    ))
+                    .into_any_element()
+            }
+            Tab::Breakpoints => {
+                let rows: Vec<_> = self.breakpoints.read(cx).all().map(|(p, b)| (p.to_path_buf(), b.clone())).collect();
+                let live = self.breakpoints.read(cx).is_live();
+                let list = rows.into_iter().enumerate().map(|(i, (path, bp))| {
+                    let (goto_path, remove_path, toggle_path) = (path.clone(), path.clone(), path.clone());
+                    let (breakpoints, toggle_bps, line) = (self.breakpoints.clone(), self.breakpoints.clone(), bp.line);
+                    let note = match &bp.state {
+                        Some(Verified { ok: false, message }) if live => {
+                            Some(message.clone().unwrap_or_else(|| "not verified".into()))
+                        }
+                        _ => bp.condition.clone().map(|c| format!("if {c}")),
+                    };
+                    div()
+                        .id(("dbg-bp", i))
+                        .px_2()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .hover(|s| s.bg(theme.list_hover))
+                        .child(
+                            div()
+                                .id(("dbg-bp-on", i))
+                                .cursor_pointer()
+                                .text_color(if bp.enabled { theme.danger } else { theme.muted_foreground })
+                                .child(if bp.enabled { "\u{25cf}" } else { "\u{25cb}" })
+                                .on_click(move |_, _, cx| {
+                                    toggle_bps.update(cx, |b, cx| {
+                                        b.update(&toggle_path, line, |b| b.enabled = !b.enabled, cx)
+                                    })
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id(("dbg-bp-go", i))
+                                .flex_1()
+                                .truncate()
+                                .cursor_pointer()
+                                .child(format!("{}:{}", short(&path), line + 1))
+                                .on_click(move |_, _, cx| {
+                                    let (p, pos) = (goto_path.clone(), Pos::new(line, 0));
+                                    Intel::get(cx).update(cx, |i, cx| i.open(p, Some(pos), cx))
+                                }),
+                        )
+                        .children(note.map(|n| div().text_color(theme.warning).truncate().child(n)))
+                        .child(
+                            div().id(("dbg-bp-rm", i)).cursor_pointer().child("\u{00d7}").on_click(move |_, _, cx| {
+                                breakpoints.update(cx, |b, cx| b.remove(&remove_path, line, cx))
+                            }),
+                        )
+                });
+                let empty = self.breakpoints.read(cx).all().next().is_none();
+                div()
+                    .id("dbg-bps")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .when(empty, |d| {
+                        d.child(div().px_2().child("No breakpoints. Click a line number gutter or press cmd-F8."))
+                    })
+                    .children(list)
+                    .into_any_element()
+            }
+        };
+        let right = self
+            .pane("", cx)
+            .child(div().flex().flex_row().child(tab("dbg-tab-console", "Console", Tab::Console)).child(tab(
+                "dbg-tab-bps",
+                "Breakpoints",
+                Tab::Breakpoints,
+            )))
+            .child(body);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_sm()
+            .child(toolbar)
+            .child(div().flex_1().min_h_0().flex().flex_row().child(frames_pane).child(vars_pane).child(right))
+    }
+}
+
+impl Debugger {
+    /// The variables tree rows with what the panel needs to expand them.
+    fn current_rows(&self) -> Vec<(Vec<usize>, usize, String, String, bool, bool)> {
+        self.current().map_or_else(Vec::new, |s| {
+            flatten(&s.scopes)
+                .into_iter()
+                .map(|(p, d, n)| {
+                    let value = match &n.type_name {
+                        Some(t) if !n.value.is_empty() => format!("{}  ({t})", n.value),
+                        _ => n.value.clone(),
+                    };
+                    (p, d, n.name.clone(), value, n.reference > 0, n.open)
+                })
+                .collect()
+        })
+    }
+
+    fn reason(&self) -> Option<String> {
+        self.current().map(|s| format!("Paused: {}", s.reason))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DebugSessionId, Kind, MAX_CONSOLE, Node, Session, flatten, node_at};
+
+    fn lines(s: &Session) -> Vec<(String, Kind)> {
+        s.console.iter().map(|l| (l.text.clone(), l.kind)).collect()
+    }
+
+    #[test]
+    fn output_chunks_are_joined_into_lines() {
+        let mut s = Session::new(DebugSessionId(1));
+        s.say(Kind::Out, "par");
+        s.say(Kind::Out, "tial\nnext\n\nlast");
+        s.say(Kind::Err, "oops\n");
+        s.say(Kind::Out, "more");
+        assert_eq!(
+            lines(&s),
+            [
+                ("partial".to_owned(), Kind::Out),
+                ("next".to_owned(), Kind::Out),
+                (String::new(), Kind::Out),
+                ("last".to_owned(), Kind::Out),
+                ("oops".to_owned(), Kind::Err),
+                ("more".to_owned(), Kind::Out),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_console_keeps_its_last_lines() {
+        let mut s = Session::new(DebugSessionId(1));
+        for i in 0..MAX_CONSOLE + 10 {
+            s.say(Kind::Out, &format!("{i}\n"));
+        }
+        assert_eq!((s.console.len(), s.console[0].text.as_str()), (MAX_CONSOLE, "10"));
+    }
+
+    #[test]
+    fn the_variables_tree_lists_only_what_is_open() {
+        let leaf = |name: &str| Node::text(name, String::new());
+        let mut root = leaf("a");
+        root.children = Some(vec![leaf("b"), leaf("c")]);
+        let mut tree = vec![root, leaf("d")];
+        let names = |t: &[Node]| flatten(t).into_iter().map(|(p, d, n)| (p, d, n.name.clone())).collect::<Vec<_>>();
+        assert_eq!(names(&tree), [(vec![0], 0, "a".into()), (vec![1], 0, "d".into())]);
+        node_at(&mut tree, &[0]).unwrap().open = true;
+        assert_eq!(names(&tree)[2], (vec![0, 1], 1, "c".into()));
+        assert!(node_at(&mut tree, &[0, 5]).is_none());
     }
 }

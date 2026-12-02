@@ -1,0 +1,367 @@
+//! Breakpoints in the editor gutter, and a real debug session of a tiny cargo project through the host and lldb-dap.
+
+mod common;
+
+use common::{Rig, rig};
+use gpui_kit::{Entity, Modifiers, MouseButton, TestAppContext, point, px};
+use ide_gpui::breakpoints::{self, Breakpoints};
+use ide_gpui::debug::Debugger;
+use ide_gpui::run::Run;
+use ide_run::RunConfig;
+use std::path::{Path, PathBuf};
+
+const PROGRAM: &str = "fn main() {
+    let pid = std::process::id();
+    let mut total = 0;
+    for i in 0..5 {
+        total += i * 2;
+    }
+    println!(\"total={total} pid={pid}\");
+    std::process::exit(7);
+}
+";
+
+/// 0-based line of `total += i * 2;`
+const LOOP_LINE: u32 = 4;
+
+fn write_project(rig: &Rig) -> PathBuf {
+    let dir = rig.project();
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"dbgtest\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")
+        .unwrap();
+    std::fs::write(dir.join("src/main.rs"), PROGRAM).unwrap();
+    dir.canonicalize().unwrap().join("src/main.rs")
+}
+
+fn open(rig: &mut Rig, file: &Path) {
+    let file = file.to_path_buf();
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+}
+
+fn breakpoints(rig: &mut Rig) -> Entity<Breakpoints> {
+    rig.cx.update(|_, cx| Breakpoints::get(cx))
+}
+
+fn debugger(rig: &mut Rig) -> Entity<Debugger> {
+    rig.cx.update(|_, cx| Debugger::get(cx))
+}
+
+fn lines(rig: &mut Rig, file: &Path) -> Vec<u32> {
+    breakpoints(rig).read_with(&rig.cx, |b, _| b.in_file(file).iter().map(|bp| bp.line).collect())
+}
+
+/// The window position of the line-number gutter beside `row`.
+fn gutter_at(rig: &mut Rig, row: usize) -> gpui_kit::Point<gpui_kit::Pixels> {
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).expect("an open tab");
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.run_until_parked();
+    let bounds = state.read_with(&rig.cx, |s, _| s.row_bounds(row)).expect("the row is laid out");
+    point(bounds.origin.x + px(6.), bounds.origin.y + bounds.size.height / 2.)
+}
+
+#[gpui_kit::test]
+fn the_gutter_toggles_breakpoints_and_they_follow_edits_and_restarts(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    open(&mut rig, &file);
+
+    let at = gutter_at(&mut rig, 4);
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    assert_eq!(lines(&mut rig, &file), [4]);
+    let at = gutter_at(&mut rig, 6);
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    assert_eq!(lines(&mut rig, &file), [4, 6]);
+    let at = gutter_at(&mut rig, 6);
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    assert_eq!(lines(&mut rig, &file), [4], "a second click removes it");
+
+    // Text typed at the start of the file pushes the breakpoint down with its line.
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.insert("// one\n// two\n".to_owned(), window, cx)));
+    rig.cx.run_until_parked();
+    assert_eq!(lines(&mut rig, &file), [6]);
+
+    // A right click on the gutter creates one (and opens its popup).
+    let at = gutter_at(&mut rig, 1);
+    rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    assert_eq!(lines(&mut rig, &file), [1, 6]);
+
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.update(&file, 6, |bp| bp.condition = Some("i == 3".into()), cx)));
+    let root = rig.ws.read_with(&rig.cx, |w, _| w.project().unwrap().root.clone());
+    let store = rig.dir.path().join("config/breakpoints.json");
+    let saved = breakpoints::load(&store, &root);
+    assert_eq!(
+        saved[&file].iter().map(|b| (b.line, b.condition.clone())).collect::<Vec<_>>(),
+        [(1, None), (6, Some("i == 3".into()))]
+    );
+
+    // Closing and opening the project again brings them back.
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.set_project(None, true, cx)));
+    assert!(lines(&mut rig, &file).is_empty());
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.set_project(Some(root.clone()), true, cx)));
+    assert_eq!(lines(&mut rig, &file), [1, 6]);
+
+    // The host got them too.
+    let host = rig.cx.update(|_, cx| ide_gpui::backend::Backend::get(cx).host);
+    let at = file.clone();
+    rig.until("the host's list", |_| {
+        ide_host::ops::debug::debug_breakpoint_states(&host, at.clone())
+            .is_ok_and(|s| s.iter().map(|s| s.line).eq([1, 6]))
+    });
+}
+
+fn config(args: &[&str]) -> RunConfig {
+    RunConfig {
+        id: "test:cargo".into(),
+        name: "dbgtest".into(),
+        kind: "cargo".into(),
+        command: "cargo".into(),
+        args: args.iter().map(|a| (*a).to_owned()).collect(),
+        cwd: None,
+        env: Default::default(),
+        detected: false,
+        is_test: false,
+        debug_adapter: Some("lldb-dap".into()),
+        allow_parallel: false,
+        extras: Default::default(),
+    }
+}
+
+fn select(rig: &mut Rig, config: RunConfig) {
+    let run: Entity<Run> = rig.ws.read_with(&rig.cx, |w, cx| w.run_bar().read(cx).run().clone());
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.save(config, cx)));
+    // A reload that started before the save can finish after it and move the selection to another configuration.
+    rig.until("the configuration", |cx| {
+        run.update(cx, |r, cx| {
+            r.select("test:cargo", cx);
+            r.selected_config().is_some_and(|c| c.id == "test:cargo")
+        })
+    });
+}
+
+fn has_var(d: &Debugger, name: &str) -> bool {
+    d.variable_rows().iter().any(|v| v.1 == name)
+}
+
+/// A killed program can linger as a zombie until its parent is reaped; that is dead.
+fn alive(pid: &str) -> bool {
+    let out = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+    let stat = String::from_utf8_lossy(&out.stdout);
+    !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+}
+
+#[gpui_kit::test]
+fn a_real_session_stops_steps_evaluates_and_ends(cx: &mut TestAppContext) {
+    if ide_dap::adapter::resolve_binary("lldb-dap", Path::new("/")).is_none() {
+        println!("SKIPPED: lldb-dap is not installed on this machine");
+        return;
+    }
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    open(&mut rig, &file);
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| {
+        bps.update(cx, |b, cx| {
+            b.toggle(&file, LOOP_LINE, cx);
+            b.update(&file, LOOP_LINE, |bp| bp.condition = Some("i == 3".into()), cx);
+        })
+    });
+    select(&mut rig, config(&["run", "--target-dir", "target"]));
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+
+    let d = dbg.clone();
+    rig.until("a stop or a start failure", |cx| d.read_with(cx, |d, _| d.is_stopped() || d.message().is_some()));
+    if let Some(message) = dbg.read_with(&rig.cx, |d, _| d.message().map(str::to_owned)) {
+        // macOS refuses debugging until developer-tools access is on; the message has to say why.
+        println!("DEBUGGING REFUSED BY THE HOST: {message}");
+        assert!(!message.trim().is_empty());
+        return;
+    }
+    let d = dbg.clone();
+    rig.until("the frames and variables", |cx| d.read_with(cx, |d, _| !d.frames().is_empty() && has_var(d, "pid")));
+
+    // Stopped at the breakpoint on the iteration the condition names.
+    let (frames, location, vars) = dbg.read_with(&rig.cx, |d, _| (d.frames(), d.location(), d.variable_rows()));
+    assert_eq!(location, Some((file.clone(), LOOP_LINE)), "{frames:?}");
+    assert!(frames[0].0.contains("main"), "{frames:?}");
+    let value = |name: &str| vars.iter().find(|v| v.1 == name).map(|v| v.2.clone());
+    assert_eq!(value("i").as_deref(), Some("3"), "{vars:?}");
+    assert_eq!(value("total").as_deref(), Some("6"), "{vars:?}");
+    let pid = value("pid").expect("pid");
+    assert!(alive(&pid));
+
+    // The band follows the stop in the editor.
+    let tab = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    assert_eq!(tab.read_with(&rig.cx, |v, _| v.path.clone()), file);
+
+    // Selecting another frame moves the location and the variables; selecting the first brings them back.
+    if frames.len() > 1 && frames[1].1.is_some() {
+        rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.select_frame(1, cx)));
+        let d = dbg.clone();
+        rig.until("the second frame", |cx| {
+            d.read_with(cx, |d, _| d.location().is_some_and(|l| l.0 != file) && !has_var(d, "pid"))
+        });
+        rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.select_frame(0, cx)));
+        let d = dbg.clone();
+        rig.until("the first frame", |cx| {
+            d.read_with(cx, |d, _| d.location() == Some((file.clone(), LOOP_LINE)) && has_var(d, "pid"))
+        });
+    } else {
+        println!("only one frame with a source: frame selection not checked");
+    }
+
+    // The hover of an identifier shows its value.
+    let hover = dbg.update(&mut rig.cx, |d, cx| d.hover_value("total".into(), cx)).expect("a stopped session answers");
+    let hovered = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = hovered.clone();
+    rig.cx.update(|_, cx| cx.spawn(async move |_| *slot.borrow_mut() = Some(hover.await)).detach());
+    rig.until("the hover value", |_| hovered.borrow().is_some());
+    assert!(hovered.borrow().clone().flatten().is_some_and(|v| v.contains("= 6")));
+
+    // Step over moves to another line.
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.step(ide_dap::StepKind::Over, cx)));
+    let d = dbg.clone();
+    rig.until("the step", |cx| {
+        d.read_with(cx, |d, _| d.is_stopped() && d.location().is_some_and(|l| l.1 != LOOP_LINE) && has_var(d, "total"))
+    });
+    let moved = dbg.read_with(&rig.cx, |d, _| d.location().unwrap());
+    assert!(moved.1 == 3 || moved.1 == 5, "{moved:?}");
+    let vars = dbg.read_with(&rig.cx, |d, _| d.variable_rows());
+    assert_eq!(vars.iter().find(|v| v.1 == "total").map(|v| v.2.as_str()), Some("12"), "{vars:?}");
+
+    // Evaluate and a watch.
+    rig.cx.update(|_, cx| {
+        dbg.update(cx, |d, cx| {
+            d.evaluate("total + 1".into(), cx);
+            d.add_watch("total".into(), cx);
+        })
+    });
+    let d = dbg.clone();
+    rig.until("the evaluation", |cx| {
+        d.read_with(cx, |d, _| {
+            d.console_text().contains("13") && d.watch_rows().iter().any(|w| w.0 == "total" && w.1.contains("= 12"))
+        })
+    });
+
+    // Remove the breakpoint and let it run to the end: the exit code arrives and everything clears.
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.remove(&file, LOOP_LINE, cx)));
+    let host = rig.cx.update(|_, cx| ide_gpui::backend::Backend::get(cx).host);
+    let at = file.clone();
+    rig.until("the removal to reach the host", |_| {
+        ide_host::ops::debug::debug_breakpoint_states(&host, at.clone()).is_ok_and(|s| s.is_empty())
+    });
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.resume(cx)));
+    let d = dbg.clone();
+    rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live() && d.finished().is_some()));
+    dbg.read_with(&rig.cx, |d, _| {
+        let finished = d.finished().unwrap();
+        assert_eq!(finished.code, Some(7));
+        let out: Vec<_> = finished.console.iter().map(|l| l.text.as_str()).collect();
+        assert!(out.iter().any(|l| l.contains("total=20")), "{out:?}");
+        assert!(d.location().is_none() && d.frames().is_empty() && d.variable_rows().is_empty());
+    });
+    rig.until("the process to be gone", |_| !alive(&pid));
+
+    // A second session, stopped on purpose: stop kills the program.
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&file, LOOP_LINE, cx)));
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+    let d = dbg.clone();
+    rig.until("the second stop", |cx| d.read_with(cx, |d, _| d.is_stopped() && has_var(d, "pid")));
+    let pid = dbg
+        .read_with(&rig.cx, |d, _| d.variable_rows().iter().find(|v| v.1 == "pid").map(|v| v.2.clone()))
+        .expect("pid");
+    assert!(alive(&pid));
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+    let d = dbg.clone();
+    rig.until("the session to end", |cx| d.read_with(cx, |d, _| !d.is_live()));
+    rig.until("the program to be killed", |_| !alive(&pid));
+}
+
+#[gpui_kit::test]
+fn a_session_that_cannot_start_shows_the_reason(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    write_project(&rig);
+    let mut broken = config(&["run"]);
+    broken.debug_adapter = Some("php-debug".into());
+    select(&mut rig, broken);
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+    let d = dbg.clone();
+    rig.until("the message", |cx| d.read_with(cx, |d, _| d.message().is_some()));
+    let message = dbg.read_with(&rig.cx, |d, _| d.message().unwrap().to_owned());
+    assert!(message.contains("not supported yet"), "{message}");
+    assert!(!dbg.read_with(&rig.cx, |d, _| d.is_live()));
+}
+
+#[gpui_kit::test]
+fn a_restricted_project_does_not_debug(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    write_project(&rig);
+    let dbg = debugger(&mut rig);
+    rig.cx.run_until_parked();
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+    rig.cx.run_until_parked();
+    let message = dbg.read_with(&rig.cx, |d, _| d.message().map(str::to_owned));
+    assert!(message.is_some_and(|m| m.contains("restricted mode")));
+    assert!(!dbg.read_with(&rig.cx, |d, _| d.is_live()));
+}
+
+#[gpui_kit::test]
+fn several_sessions_keep_their_own_state_and_can_be_selected(cx: &mut TestAppContext) {
+    if ide_dap::adapter::resolve_binary("lldb-dap", Path::new("/")).is_none() {
+        println!("SKIPPED: lldb-dap is not installed on this machine");
+        return;
+    }
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&file, LOOP_LINE, cx)));
+    select(&mut rig, config(&["run", "--target-dir", "target"]));
+    let dbg = debugger(&mut rig);
+    let mut pids = Vec::new();
+    for n in 1..=2 {
+        let before = dbg.read_with(&rig.cx, |d, _| d.active());
+        rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+        let d = dbg.clone();
+        rig.until("a stop", |cx| {
+            d.read_with(cx, |d, _| {
+                d.sessions().len() == n && d.active() != before && d.is_stopped() && has_var(d, "pid")
+            })
+        });
+        let pid = dbg.read_with(&rig.cx, |d, _| d.variable_rows().iter().find(|v| v.1 == "pid").map(|v| v.2.clone()));
+        pids.push(pid.expect("pid"));
+    }
+    assert_ne!(pids[0], pids[1]);
+    let ids: Vec<_> = dbg.read_with(&rig.cx, |d, _| d.sessions().into_iter().map(|s| s.0).collect());
+    assert_eq!(dbg.read_with(&rig.cx, |d, _| d.active()), Some(ids[1]), "the one that stopped last is shown");
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.select_session(ids[0], cx)));
+    let (first, second) = (pids[0].clone(), pids[1].clone());
+    let d = dbg.clone();
+    rig.until("the first session's variables", |cx| {
+        d.read_with(cx, |d, _| {
+            d.active() == Some(ids[0]) && d.variable_rows().iter().any(|v| v.1 == "pid" && v.2 == first)
+        })
+    });
+    assert!(alive(&second));
+    for id in &ids {
+        rig.cx.update(|_, cx| {
+            dbg.update(cx, |d, cx| {
+                d.select_session(*id, cx);
+                d.stop(cx)
+            })
+        });
+    }
+    let d = dbg.clone();
+    rig.until("both sessions to end", |cx| d.read_with(cx, |d, _| !d.is_live()));
+    rig.until("both programs to die", |_| !alive(&pids[0]) && !alive(&pids[1]));
+}

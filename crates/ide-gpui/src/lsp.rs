@@ -445,7 +445,28 @@ impl HoverProvider for Provider {
         let ask = self.ask(&self.hover, text.len(), cx, move |host, id, doc| async move {
             ide_host::ops::lsp::lsp_hover(&host, crate::backend::WINDOW, id, doc, pos).await
         });
-        cx.spawn(async move |_| Ok(ask.await?.map(|h| lsp_hover(h, &text))))
+        // A stopped debug session answers first with the value of the word; any failure falls back to the server.
+        let word = text.word_range(offset).filter(|r| !r.is_empty());
+        let value = word.clone().and_then(|r| {
+            let name = text.slice(r.clone()).to_string();
+            crate::debug::Debugger::get(cx).update(cx, |d, cx| d.hover_value(name.clone(), cx)).map(|t| (name, r, t))
+        });
+        cx.spawn(async move |_| {
+            if let Some((name, range, task)) = value
+                && let Some(value) = task.await
+            {
+                let range =
+                    lsp_types::Range::new(text.offset_to_position(range.start), text.offset_to_position(range.end));
+                return Ok(Some(lsp_types::Hover {
+                    contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                        kind: lsp_types::MarkupKind::PlainText,
+                        value: format!("{name} = {value}"),
+                    }),
+                    range: Some(range),
+                }));
+            }
+            Ok(ask.await?.map(|h| lsp_hover(h, &text)))
+        })
     }
 }
 
