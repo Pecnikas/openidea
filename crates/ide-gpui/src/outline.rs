@@ -27,7 +27,18 @@ fn scope(kind: SymbolKind) -> bool {
     use SymbolKind::*;
     matches!(
         kind,
-        Class | Interface | Struct | Enum | Trait | Function | Method | Constructor | Module | Namespace | Package | Macro
+        Class
+            | Interface
+            | Struct
+            | Enum
+            | Trait
+            | Function
+            | Method
+            | Constructor
+            | Module
+            | Namespace
+            | Package
+            | Macro
     )
 }
 
@@ -292,7 +303,13 @@ mod tests {
     #[test]
     fn siblings_share_a_parent() {
         let outline = Outline::new(&[
-            item("a", SymbolKind::Struct, 0, 9, vec![item("x", SymbolKind::Method, 1, 3, vec![]), item("y", SymbolKind::Method, 4, 8, vec![])]),
+            item(
+                "a",
+                SymbolKind::Struct,
+                0,
+                9,
+                vec![item("x", SymbolKind::Method, 1, 3, vec![]), item("y", SymbolKind::Method, 4, 8, vec![])],
+            ),
             item("b", SymbolKind::Function, 10, 12, vec![]),
         ]);
         assert_eq!(outline.siblings(1), [1, 2]);

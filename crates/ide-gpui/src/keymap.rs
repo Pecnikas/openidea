@@ -4,14 +4,22 @@
 //! (`term.rs`, "Tree") stay with their views.
 
 use crate::actions::*;
-use crate::debug::{EvaluateDialog, RerunDebug, Resume, ShowExecutionPoint, ViewBreakpoints, RunToCursor, StartDebug, StepInto, StepOut, StepOver, StopDebug, ToggleBreakpoint};
-use crate::lsp::{FindReferences, FormatDocument, GotoImplementation, GotoTypeDeclaration, NavBack, NavForward, GotoSuperMethod, NextProblem, ParameterInfo, PrevProblem, ShowUsages, RenameSymbol};
+use crate::debug::{
+    EvaluateDialog, RerunDebug, Resume, RunToCursor, ShowExecutionPoint, StartDebug, StepInto, StepOut, StepOver,
+    StopDebug, ToggleBreakpoint, ViewBreakpoints,
+};
+use crate::find::{FindInFile, ReplaceInFile};
+use crate::lsp::{
+    FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, NavBack, NavForward,
+    NextProblem, ParameterInfo, PrevProblem, RenameSymbol, ShowUsages,
+};
 use crate::menus::*;
 use crate::quick::{GoToLine, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
 use crate::tree;
-use crate::workspace::{CloseTab, NextSplitter, ReopenClosedTab, NextTab, OpenFolder, PrevSplitter, PrevTab, Quit, Save, SplitRight};
-use crate::find::{FindInFile, ReplaceInFile};
+use crate::workspace::{
+    CloseTab, NextSplitter, NextTab, OpenFolder, PrevSplitter, PrevTab, Quit, ReopenClosedTab, Save, SplitRight,
+};
 use gpui_kit::component::input::{GoToDefinition, ShowHover, ToggleCodeActions};
 use gpui_kit::*;
 

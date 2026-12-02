@@ -2,12 +2,12 @@
 
 use super::{Git, RepoState};
 use crate::ctxpop;
-use ide_vcs::Branch;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::Sizable as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use ide_vcs::Branch;
 
 /// The branch button of the title bar with its popup.
 pub struct GitBar {
@@ -169,7 +169,9 @@ impl Render for GitBar {
             };
             ctxpop::menu("git-popup-branch-menu", *at, &rows, pick, close, cx).into_any_element()
         });
-        let section = |title: &'static str| div().px_2().pt_1().text_size(crate::theme::metrics::FS_SMALL).text_color(p.fg_muted).child(title);
+        let section = |title: &'static str| {
+            div().px_2().pt_1().text_size(crate::theme::metrics::FS_SMALL).text_color(p.fg_muted).child(title)
+        };
         div()
             .relative()
             .child(

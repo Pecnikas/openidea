@@ -1,6 +1,8 @@
 //! The project tree: header buttons, follow the editor, multiple selection, keys and speed search, context menu, new item.
 
-use gpui_kit::{AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, WindowOptions};
+use gpui_kit::{
+    AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, WindowOptions,
+};
 use ide_gpui::backend::{Backend, Dirs};
 use ide_gpui::tree::Tree;
 use ide_gpui::workspace::Workspace;
@@ -114,7 +116,9 @@ fn the_header_collapses_and_the_tree_follows_the_editor(cx: &mut TestAppContext)
     assert!(rig.cx.debug_bounds("tree-locate").is_none(), "Select Opened File hides while the tree follows");
     let file = rig.project.join("sub/c.txt");
     rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
-    rig.until("the file selected in the tree", |r| r.selection() == ["c.txt"] && r.visible().contains(&"c.txt".to_owned()));
+    rig.until("the file selected in the tree", |r| {
+        r.selection() == ["c.txt"] && r.visible().contains(&"c.txt".to_owned())
+    });
 }
 
 #[gpui_kit::test]

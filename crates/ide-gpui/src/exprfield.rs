@@ -130,7 +130,9 @@ impl ExprField {
             let Ok(Some(task)) = this.update(cx, |this, cx| {
                 let (text, caret) = this.state(cx);
                 let wanted = !dbgdata::prefix(&text, caret).is_empty() || text[..caret].ends_with('.');
-                (this.seq == seq && wanted).then(|| this.debugger.update(cx, |d, cx| d.complete(text, caret, cx))).flatten()
+                (this.seq == seq && wanted)
+                    .then(|| this.debugger.update(cx, |d, cx| d.complete(text, caret, cx)))
+                    .flatten()
             }) else {
                 return;
             };
@@ -162,7 +164,11 @@ impl ExprField {
         self.close();
         self.input.update(cx, |s, cx| {
             s.set_value(next.as_str(), window, cx);
-            s.set_cursor_position(Position { line: 0, character: next[..at].encode_utf16().count() as u32 }, window, cx);
+            s.set_cursor_position(
+                Position { line: 0, character: next[..at].encode_utf16().count() as u32 },
+                window,
+                cx,
+            );
         });
         cx.notify();
     }
@@ -241,15 +247,21 @@ impl Render for ExprField {
         });
         div()
             .key_context("ExprField")
-            .on_action(cx.listener(|this, _: &ExprDown, _, cx| {
-                if this.shown.is_empty() { cx.propagate() } else { this.step(1, cx) }
-            }))
-            .on_action(cx.listener(|this, _: &ExprUp, _, cx| {
-                if this.shown.is_empty() { cx.propagate() } else { this.step(-1, cx) }
-            }))
-            .on_action(cx.listener(|this, _: &ExprAccept, window, cx| {
-                if this.shown.is_empty() { cx.propagate() } else { this.accept(window, cx) }
-            }))
+            .on_action(cx.listener(
+                |this, _: &ExprDown, _, cx| {
+                    if this.shown.is_empty() { cx.propagate() } else { this.step(1, cx) }
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &ExprUp, _, cx| {
+                    if this.shown.is_empty() { cx.propagate() } else { this.step(-1, cx) }
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &ExprAccept, window, cx| {
+                    if this.shown.is_empty() { cx.propagate() } else { this.accept(window, cx) }
+                },
+            ))
             .on_action(cx.listener(|this, _: &ExprClose, _, cx| {
                 if this.shown.is_empty() && !this.history {
                     cx.propagate()
@@ -268,9 +280,10 @@ impl Render for ExprField {
                     .gap_1()
                     .child(div().flex_1().min_w_0().child(Input::new(&self.input)))
                     .when(self.watch, |d| {
-                        d.child(button("expr-watch", "plus", "Add to Watches").on_click(cx.listener(
-                            |this, _, window, cx| this.submit(true, window, cx),
-                        )))
+                        d.child(
+                            button("expr-watch", "plus", "Add to Watches")
+                                .on_click(cx.listener(|this, _, window, cx| this.submit(true, window, cx))),
+                        )
                     })
                     .child(button("expr-history-toggle", "chevron-down", "History").on_click(cx.listener(
                         |this, _, _, cx| {
@@ -283,7 +296,14 @@ impl Render for ExprField {
                 d.child(div().id("expr-popup").max_h(px(180.)).overflow_y_scroll().bg(p.popup).children(rows))
             })
             .when(self.history, |d| {
-                d.child(div().id("expr-history-list").max_h(px(180.)).overflow_y_scroll().bg(p.popup).children(history_rows))
+                d.child(
+                    div()
+                        .id("expr-history-list")
+                        .max_h(px(180.))
+                        .overflow_y_scroll()
+                        .bg(p.popup)
+                        .children(history_rows),
+                )
             })
     }
 }

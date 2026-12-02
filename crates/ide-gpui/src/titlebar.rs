@@ -27,11 +27,8 @@ const RECENT_SHOWN: usize = 8;
 pub fn initials(name: &str) -> String {
     let text = name.trim();
     let camel = {
-        let word: String = text
-            .chars()
-            .skip_while(|c| !c.is_alphabetic())
-            .take_while(|c| c.is_alphanumeric())
-            .collect();
+        let word: String =
+            text.chars().skip_while(|c| !c.is_alphabetic()).take_while(|c| c.is_alphanumeric()).collect();
         let mut chars = word.chars();
         match chars.next() {
             None => String::new(),
@@ -87,7 +84,13 @@ pub fn popup_frame(id: &'static str, up: bool, width: Pixels, cx: &App) -> State
 }
 
 /// A row of a popup: icon, text, optional detail.
-pub fn popup_row(id: impl Into<ElementId>, icon: Option<&str>, text: String, detail: Option<String>, cx: &App) -> Stateful<Div> {
+pub fn popup_row(
+    id: impl Into<ElementId>,
+    icon: Option<&str>,
+    text: String,
+    detail: Option<String>,
+    cx: &App,
+) -> Stateful<Div> {
     let p = theme::palette(cx);
     div()
         .id(id)
@@ -158,7 +161,12 @@ impl ProjectWidget {
         }
     }
 
-    fn act(&mut self, window: &mut Window, cx: &mut Context<Self>, run: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static) {
+    fn act(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) {
         self.open = false;
         cx.notify();
         let ws = self.workspace.clone();
@@ -226,29 +234,28 @@ impl Render for ProjectWidget {
                         .on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.close(cx)))
                         .children(rows)
                         .when(has_recent, |d| d.child(popup_rule(cx)))
-                        .child(
-                            popup_row("project-open", Some("folder"), "Open\u{2026}".into(), None, cx)
-                                .on_click(cx.listener(|this, _, window, cx| this.act(window, cx, |w, window, cx| w.browse(window, cx)))),
-                        )
+                        .child(popup_row("project-open", Some("folder"), "Open\u{2026}".into(), None, cx).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.act(window, cx, |w, window, cx| w.browse(window, cx))
+                            }),
+                        ))
                         .child(
                             popup_row("project-new-window", Some("plus"), "New Window".into(), None, cx)
                                 .debug_selector(|| "project-new-window".into())
-                                .on_click(
-                                cx.listener(|this, _, window, cx| {
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.act(window, cx, |_, window, cx| {
                                         window.defer(cx, |_, cx| {
                                             Workspace::open_new(None, cx);
                                         })
                                     })
-                                }),
-                            ),
+                                })),
                         )
                         .child(popup_rule(cx))
-                        .child(
-                            popup_row("project-close", Some("close"), "Close Project".into(), None, cx).on_click(
-                                cx.listener(|this, _, window, cx| this.act(window, cx, |w, window, cx| w.close_window(window, cx))),
-                            ),
-                        ),
+                        .child(popup_row("project-close", Some("close"), "Close Project".into(), None, cx).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.act(window, cx, |w, window, cx| w.close_window(window, cx))
+                            }),
+                        )),
                 ))
             })
             .into_any_element()

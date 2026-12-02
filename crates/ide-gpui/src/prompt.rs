@@ -134,7 +134,15 @@ impl Overlay {
         self.notice = Some((level, text.clone()));
         let left = if level == Level::Error { STICKY_MS } else { BALLOON_MS };
         self.next_id += 1;
-        self.log.push(Entry { id: self.next_id, level, text, read: self.log_open, actions, left: Some(left), hover: false });
+        self.log.push(Entry {
+            id: self.next_id,
+            level,
+            text,
+            read: self.log_open,
+            actions,
+            left: Some(left),
+            hover: false,
+        });
         if self.log.len() > MAX_LOG {
             self.log.remove(0);
         }
@@ -304,18 +312,13 @@ impl Render for Overlay {
                 .text_color(p.fg)
                 .on_hover(cx.listener(move |this, hover: &bool, _, cx| this.hover_balloon(id, *hover, cx)))
                 .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().child(e.text.clone()))
-                        .child(
-                            div()
-                                .id(("balloon-close", id as usize))
-                                .cursor_pointer()
-                                .child("\u{00d7}")
-                                .on_click(cx.listener(move |this, _, _, cx| this.dismiss_balloon(id, cx))),
-                        ),
+                    div().flex().flex_row().gap_2().child(div().flex_1().min_w_0().child(e.text.clone())).child(
+                        div()
+                            .id(("balloon-close", id as usize))
+                            .cursor_pointer()
+                            .child("\u{00d7}")
+                            .on_click(cx.listener(move |this, _, _, cx| this.dismiss_balloon(id, cx))),
+                    ),
                 )
                 .when(!e.actions.is_empty(), |d| d.child(div().flex().flex_row().gap_1().children(actions)))
         };
@@ -325,11 +328,15 @@ impl Render for Overlay {
         };
         let log = self.log_open.then(|| {
             let rows = self.log.iter().rev().map(|e| {
-                div().px_2().py_1().text_color(match e.level {
-                    Level::Error => p.danger,
-                    Level::Warning => p.warning,
-                    Level::Info => p.fg,
-                }).child(e.text.clone())
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_color(match e.level {
+                        Level::Error => p.danger,
+                        Level::Warning => p.warning,
+                        Level::Info => p.fg,
+                    })
+                    .child(e.text.clone())
             });
             div()
                 .id("notification-log")
@@ -345,7 +352,9 @@ impl Render for Overlay {
                 .bg(p.popup)
                 .child(div().px_2().py_1().font_weight(FontWeight::SEMIBOLD).child("Notifications"))
                 .children(rows)
-                .when(self.log.is_empty(), |d| d.child(div().px_2().py_1().text_color(p.fg_muted).child("No notifications")))
+                .when(self.log.is_empty(), |d| {
+                    d.child(div().px_2().py_1().text_color(p.fg_muted).child("No notifications"))
+                })
         });
         let Some(prompt) = &self.prompt else {
             return div().child(stack).children(log).into_any_element();
@@ -361,39 +370,49 @@ impl Render for Overlay {
             }
             b.on_click(cx.listener(move |this, _, window, cx| this.choose(label, window, cx)))
         });
-        div().child(stack).children(log).child(div()
-            .id("prompt-scrim")
-            .absolute()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(p.scrim)
-            .track_focus(&self.focus)
-            .occlude()
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    this.dismiss(window, cx);
-                }
-            }))
+        div()
+            .child(stack)
+            .children(log)
             .child(
                 div()
-                    .w(px(420.))
-                    .p_4()
-                    .gap_3()
+                    .id("prompt-scrim")
+                    .absolute()
+                    .size_full()
                     .flex()
-                    .flex_col()
-                    .rounded(metrics::DIALOG_RADIUS)
-                    .border_1()
-                    .border_color(p.border_popup)
-                    .bg(p.dialog)
-                    .text_color(p.fg)
-                    .shadow_lg()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.fg_strong).child(prompt.title.clone()))
-                    .child(div().text_color(p.fg_secondary).child(prompt.body.clone()))
-                    .children(self.input.as_ref().map(Input::new))
-                    .child(div().flex().flex_row().justify_end().gap_2().children(buttons)),
-            ))
+                    .items_center()
+                    .justify_center()
+                    .bg(p.scrim)
+                    .track_focus(&self.focus)
+                    .occlude()
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.dismiss(window, cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .w(px(420.))
+                            .p_4()
+                            .gap_3()
+                            .flex()
+                            .flex_col()
+                            .rounded(metrics::DIALOG_RADIUS)
+                            .border_1()
+                            .border_color(p.border_popup)
+                            .bg(p.dialog)
+                            .text_color(p.fg)
+                            .shadow_lg()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.fg_strong)
+                                    .child(prompt.title.clone()),
+                            )
+                            .child(div().text_color(p.fg_secondary).child(prompt.body.clone()))
+                            .children(self.input.as_ref().map(Input::new))
+                            .child(div().flex().flex_row().justify_end().gap_2().children(buttons)),
+                    ),
+            )
             .into_any_element()
     }
 }

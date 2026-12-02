@@ -68,7 +68,11 @@ impl Rig {
     }
 
     fn session_file(&self) -> Option<PathBuf> {
-        std::fs::read_dir(self.base.join("data/sessions")).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "json"))
+        std::fs::read_dir(self.base.join("data/sessions"))
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x == "json"))
     }
 }
 
@@ -151,7 +155,10 @@ fn the_session_brings_back_groups_tabs_caret_and_tool_windows(first: &mut TestAp
     a.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(5..5, cx)));
     a.cx.update(|_, cx| a.ws.update(cx, |w, cx| w.toggle_tool(ide_gpui::workspace::ToolId::Terminal, cx)));
     a.cx.update(|_, cx| Workspace::flush_recovery(cx));
-    assert_eq!(a.groups(), [vec!["a.txt", "b.txt"], vec!["c.txt"]].map(|g| g.into_iter().map(String::from).collect::<Vec<_>>()));
+    assert_eq!(
+        a.groups(),
+        [vec!["a.txt", "b.txt"], vec!["c.txt"]].map(|g| g.into_iter().map(String::from).collect::<Vec<_>>())
+    );
     let saved = a.session_file().expect("a session file");
 
     let mut b = rig(second, dir.path(), &files);
@@ -243,11 +250,15 @@ fn fast_typing_in_both_views_ends_in_equal_texts(cx: &mut TestAppContext) {
         type_in(&mut rig, i % 2, &i.to_string());
     }
     same(&mut rig);
-    rig.until("settled", |r| views(r).iter().all(|v| v.read_with(&r.cx, |v, cx| v.sync_state(v.state.read(cx).text().len()) == Some(true))));
+    rig.until("settled", |r| {
+        views(r).iter().all(|v| v.read_with(&r.cx, |v, cx| v.sync_state(v.state.read(cx).text().len()) == Some(true)))
+    });
     let area = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
     rig.cx.update(|_, cx| area.update(cx, |a, cx| a.save_active(cx)));
     let want = texts(&rig)[0].clone();
-    rig.until("the host has the same text", |r| std::fs::read_to_string(r.project.join("a.txt")).is_ok_and(|t| t == want));
+    rig.until("the host has the same text", |r| {
+        std::fs::read_to_string(r.project.join("a.txt")).is_ok_and(|t| t == want)
+    });
 }
 
 #[gpui_kit::test]
@@ -288,7 +299,10 @@ fn closing_either_view_with_unsaved_text_asks_once_and_the_other_keeps_the_text(
 }
 
 #[gpui_kit::test]
-fn the_same_file_twice_comes_back_from_the_session_with_two_live_views(first: &mut TestAppContext, second: &mut TestAppContext) {
+fn the_same_file_twice_comes_back_from_the_session_with_two_live_views(
+    first: &mut TestAppContext,
+    second: &mut TestAppContext,
+) {
     let dir = tempfile::tempdir().unwrap();
     let mut a = rig(first, dir.path(), &[("a.txt", "one\ntwo\n")]);
     split_open(&mut a, "a.txt");
@@ -340,7 +354,9 @@ fn save_right_after_typing_in_the_sibling_keeps_the_last_keystroke(cx: &mut Test
     assert_eq!(dirty_count(&rig), 1, "the owner is dirty while the sibling has unsent edits");
     let area = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
     rig.cx.update(|_, cx| area.update(cx, |a, cx| a.save_all(cx)));
-    rig.until("both keystrokes saved", |r| std::fs::read_to_string(r.project.join("a.txt")).is_ok_and(|t| t == "ABhello\n"));
+    rig.until("both keystrokes saved", |r| {
+        std::fs::read_to_string(r.project.join("a.txt")).is_ok_and(|t| t == "ABhello\n")
+    });
 }
 
 #[gpui_kit::test]

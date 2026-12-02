@@ -99,7 +99,8 @@ pub fn load(data: &Path, root: &Path) -> Option<Session> {
 pub fn store(data: &Path, root: &Path, session: Option<&Session>) {
     let file = file(data, root);
     let result = match session {
-        None => std::fs::remove_file(&file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
+        None => std::fs::remove_file(&file)
+            .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
         Some(s) => serde_json::to_vec(s).map_err(std::io::Error::other).and_then(|bytes| {
             std::fs::create_dir_all(file.parent().unwrap_or(data))?;
             let temp = file.with_extension("tmp");
@@ -145,7 +146,8 @@ mod tests {
         s.version = 2;
         assert!(parse(&serde_json::to_vec(&s).unwrap(), root).is_none());
         assert!(parse(&serde_json::to_vec(&session(pane(&["/q/a"], 0))).unwrap(), root).is_none());
-        let bad = br#"{"version":1,"layout":{"kind":"split","dir":"diagonal","children":[]},"active_pane":0,"files":{}}"#;
+        let bad =
+            br#"{"version":1,"layout":{"kind":"split","dir":"diagonal","children":[]},"active_pane":0,"files":{}}"#;
         assert!(parse(bad, root).is_none());
     }
 }

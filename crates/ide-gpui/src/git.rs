@@ -13,8 +13,8 @@ mod mutate;
 mod panel;
 mod sync;
 
-pub use commit::{CommitAndPush, CommitPanel, ShowHistory, ToggleAmend, TreeRow, build as build_tree};
 pub use branchmenu::rows as branch_menu_rows;
+pub use commit::{CommitAndPush, CommitPanel, ShowHistory, ToggleAmend, TreeRow, build as build_tree};
 pub use graph::{GraphRow, RefKind, lane_color};
 pub use log::LogPanel;
 pub use merge::{ConflictsDialog, How};
@@ -440,9 +440,8 @@ impl Git {
         }
         edit(&mut self.lists);
         let state = self.lists.clone();
-        let task = self.backend.call_trusted(cx, move |host, w| async move {
-            vcs::vcs_changelists_save(&host, &w, state)
-        });
+        let task =
+            self.backend.call_trusted(cx, move |host, w| async move { vcs::vcs_changelists_save(&host, &w, state) });
         cx.spawn(async move |this, cx| {
             if let Err(e) = task.await {
                 this.update(cx, |this, cx| this.fail(e.message, cx)).ok();
@@ -515,7 +514,12 @@ impl Git {
     }
 
     fn do_pull(&mut self, cx: &mut Context<Self>) {
-        self.remote("Pulling\u{2026}", RemoteOp::Pull { rebase: false, expected_branch: None }, "Updated by merge".into(), cx);
+        self.remote(
+            "Pulling\u{2026}",
+            RemoteOp::Pull { rebase: false, expected_branch: None },
+            "Updated by merge".into(),
+            cx,
+        );
     }
 
     /// Update Project: pull by merge or by rebase.
@@ -559,7 +563,8 @@ impl Git {
 
     pub fn push_with(&mut self, plan: PushPlan, options: PushOptions, cx: &mut Context<Self>) {
         let tags = options.tags.then_some(PushTags::CurrentBranch);
-        let (count, to) = (plan.commits.len(), format!("{}/{}", plan.remote, options.target.as_deref().unwrap_or(&plan.target)));
+        let (count, to) =
+            (plan.commits.len(), format!("{}/{}", plan.remote, options.target.as_deref().unwrap_or(&plan.target)));
         let op = match options.target {
             None => RemoteOp::Push {
                 force_with_lease: options.force_with_lease,
@@ -569,7 +574,13 @@ impl Git {
                 no_verify: options.no_verify,
             },
             Some(target) => RemoteOp::PushSelected {
-                selection: PushSelection { branch: plan.branch, revision: None, remote: plan.remote, target, special_ref: false },
+                selection: PushSelection {
+                    branch: plan.branch,
+                    revision: None,
+                    remote: plan.remote,
+                    target,
+                    special_ref: false,
+                },
                 force_with_lease: options.force_with_lease,
                 set_upstream: plan.set_upstream,
                 tags,
@@ -622,10 +633,9 @@ impl Git {
 
     /// The committed text and the working tree text of `path`, read off the UI thread.
     pub fn read_sides(&self, path: PathBuf, cx: &App) -> Task<IdeResult<(String, String)>> {
-        let is_new = self
-            .changes
-            .iter()
-            .any(|c| c.path.0 == path && matches!(c.unstaged.or(c.staged), Some(ChangeKind::Untracked | ChangeKind::Added)));
+        let is_new = self.changes.iter().any(|c| {
+            c.path.0 == path && matches!(c.unstaged.or(c.staged), Some(ChangeKind::Untracked | ChangeKind::Added))
+        });
         self.backend.call(cx, move |host, w| async move {
             let old = match vcs::vcs_file_at(&host, &w, path.clone(), Some("HEAD".into())).await {
                 Ok(text) => text.unwrap_or_default(),
@@ -633,8 +643,9 @@ impl Git {
                 Err(e) => return Err(e),
             };
             let new = match std::fs::read(&path) {
-                Ok(bytes) => String::from_utf8(bytes)
-                    .map_err(|_| ide_core::IdeError::new(ErrorKind::Unavailable, "Binary file: there is no text diff"))?,
+                Ok(bytes) => String::from_utf8(bytes).map_err(|_| {
+                    ide_core::IdeError::new(ErrorKind::Unavailable, "Binary file: there is no text diff")
+                })?,
                 Err(_) => String::new(),
             };
             Ok((old, new))
@@ -773,7 +784,11 @@ impl Git {
     }
 
     /// Runs a read-only host call on the backend; for the views of this module.
-    fn call<T, Fut>(&self, cx: &App, f: impl FnOnce(std::sync::Arc<ide_host::Host>, std::sync::Arc<str>) -> Fut + Send + 'static) -> Task<IdeResult<T>>
+    fn call<T, Fut>(
+        &self,
+        cx: &App,
+        f: impl FnOnce(std::sync::Arc<ide_host::Host>, std::sync::Arc<str>) -> Fut + Send + 'static,
+    ) -> Task<IdeResult<T>>
     where
         T: Send + 'static,
         Fut: std::future::Future<Output = IdeResult<T>> + Send + 'static,
@@ -791,7 +806,9 @@ impl Git {
         let state = self.graph_state.clone();
         let tail: Vec<(String, Vec<String>, Vec<bool>)> = self.log[self.graph.len()..]
             .iter()
-            .map(|c| (c.id.clone(), c.graph_parents.clone().unwrap_or_else(|| c.parents.clone()), c.graph_dashed.clone()))
+            .map(|c| {
+                (c.id.clone(), c.graph_parents.clone().unwrap_or_else(|| c.parents.clone()), c.graph_dashed.clone())
+            })
             .collect();
         let work = cx.background_spawn(async move {
             let nodes: Vec<graph::Node> =
@@ -1000,7 +1017,10 @@ pub fn remove_list(state: &mut ChangelistState, id: &str) -> bool {
 }
 
 fn history_file(backend: &Backend, root: &Path) -> PathBuf {
-    let hash = root.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    let hash = root
+        .to_string_lossy()
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
     backend.dirs.data.join("commit-messages").join(format!("{hash:016x}.json"))
 }
 

@@ -191,6 +191,9 @@ fn in_selection_limits_the_matches_and_a_multiline_query_matches(cx: &mut TestAp
     rig.cx.update(|window, _| window.refresh());
     rig.cx.run_until_parked();
     assert_eq!(matches(&rig), vec![3..5], "only the match inside the selection");
-    let (found, bad, _) = ide_gpui::find::find_matches("ab\nab\n", &ide_gpui::find::Options { search: "b\na".into(), ..Default::default() });
+    let (found, bad, _) = ide_gpui::find::find_matches(
+        "ab\nab\n",
+        &ide_gpui::find::Options { search: "b\na".into(), ..Default::default() },
+    );
     assert_eq!((found, bad), (vec![1..4], false));
 }

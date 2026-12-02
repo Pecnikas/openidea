@@ -3,8 +3,8 @@
 mod common;
 
 use common::rig_fake;
-use gpui_kit::component::input::Position;
 use gpui_kit::TestAppContext;
+use gpui_kit::component::input::Position;
 use std::time::Duration;
 
 #[gpui_kit::test]
@@ -18,7 +18,11 @@ fn semantic_colours_move_with_the_keys(cx: &mut TestAppContext) {
     let state = view.read_with(&rig.cx, |v, _| v.state.clone());
     let columns = |rig: &common::Rig| -> Vec<(u32, u32, u32)> {
         state.read_with(&rig.cx, |s, _| {
-            s.lsp().semantic_tokens_cache().iter().map(|(r, _)| (r.start.line, r.start.character, r.end.character)).collect()
+            s.lsp()
+                .semantic_tokens_cache()
+                .iter()
+                .map(|(r, _)| (r.start.line, r.start.character, r.end.character))
+                .collect()
         })
     };
     let s = state.clone();

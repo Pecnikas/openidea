@@ -47,7 +47,11 @@ pub fn branch_rows(branches: &[Branch], collapsed: &HashSet<String>) -> Vec<BRow
             open.truncate(common);
             for (i, f) in folders.iter().enumerate().skip(common) {
                 open.push(f);
-                rows.push(BRow::Folder { key: format!("{key}/{}", folders[..=i].join("/")), name: (*f).into(), depth: i + 1 });
+                rows.push(BRow::Folder {
+                    key: format!("{key}/{}", folders[..=i].join("/")),
+                    name: (*f).into(),
+                    depth: i + 1,
+                });
             }
             rows.push(BRow::Branch { index, name: parts[parts.len() - 1].into(), depth: folders.len() + 1 });
         }
@@ -99,7 +103,8 @@ impl Render for Ghost {
     }
 }
 
-const DATE_PRESETS: [(&str, u32); 4] = [("Last 24 Hours", 1), ("Last 7 Days", 7), ("Last 30 Days", 30), ("Last Year", 365)];
+const DATE_PRESETS: [(&str, u32); 4] =
+    [("Last 24 Hours", 1), ("Last 7 Days", 7), ("Last 30 Days", 30), ("Last Year", 365)];
 
 pub struct LogPanel {
     git: Entity<Git>,
@@ -119,7 +124,12 @@ pub struct LogPanel {
 }
 
 impl LogPanel {
-    pub fn new(git: Entity<Git>, workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        git: Entity<Git>,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let text = cx.new(|cx| InputState::new(window, cx).placeholder("Text or hash"));
         let paths = cx.new(|cx| InputState::new(window, cx).placeholder("Paths, relative to the repository"));
         let subscriptions = vec![
@@ -274,7 +284,10 @@ impl LogPanel {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0., |d| d.as_millis() as f64);
-                    f.since_ms = id.checked_sub(1).and_then(|i| DATE_PRESETS.get(i)).map(|(_, days)| now - f64::from(*days) * 86_400_000.);
+                    f.since_ms = id
+                        .checked_sub(1)
+                        .and_then(|i| DATE_PRESETS.get(i))
+                        .map(|(_, days)| now - f64::from(*days) * 86_400_000.);
                 }
             },
             cx,
@@ -286,11 +299,15 @@ impl LogPanel {
         let commit = git.log.iter().find(|c| c.id == id);
         let on_head = git.branch_name();
         let heads: Vec<&String> = commit
-            .map(|c| c.refs.iter().filter(|r| git.branches.iter().any(|b| !b.remote && !b.current && &b.name == *r)).collect())
+            .map(|c| {
+                c.refs
+                    .iter()
+                    .filter(|r| git.branches.iter().any(|b| !b.remote && !b.current && &b.name == *r))
+                    .collect()
+            })
             .unwrap_or_default();
         let short: String = id.chars().take(8).collect();
-        let mut checkout: Vec<Row> =
-            heads.iter().enumerate().map(|(i, b)| Row::item(100 + i, (*b).clone())).collect();
+        let mut checkout: Vec<Row> = heads.iter().enumerate().map(|(i, b)| Row::item(100 + i, (*b).clone())).collect();
         checkout.push(Row::item(8, format!("Revision '{short}'")));
         vec![
             Row::item(0, "Copy Revision Number"),
@@ -301,7 +318,8 @@ impl LogPanel {
             Row::Sep,
             Row::item(3, "Reset Current Branch to Here\u{2026}"),
             Row::item(4, "Revert Commit"),
-            Row::item(5, format!("Rebase '{}' onto Selected Commit\u{2026}", on_head.unwrap_or("HEAD"))).when(on_head.is_some()),
+            Row::item(5, format!("Rebase '{}' onto Selected Commit\u{2026}", on_head.unwrap_or("HEAD")))
+                .when(on_head.is_some()),
             Row::Sep,
             Row::item(6, "Go to Parent Commit").when(commit.is_some_and(|c| !c.parents.is_empty())),
             Row::item(7, "Go to Child Commit"),
@@ -316,7 +334,13 @@ impl LogPanel {
             g.log
                 .iter()
                 .find(|c| c.id == id)
-                .map(|c| c.refs.iter().filter(|r| g.branches.iter().any(|b| !b.remote && !b.current && &b.name == *r)).cloned().collect())
+                .map(|c| {
+                    c.refs
+                        .iter()
+                        .filter(|r| g.branches.iter().any(|b| !b.remote && !b.current && &b.name == *r))
+                        .cloned()
+                        .collect()
+                })
                 .unwrap_or_default()
         };
         match action {
@@ -361,7 +385,8 @@ impl LogPanel {
                 move |bounds, _, window, _| {
                     let Some(row) = &row else { return };
                     let x = |lane: usize| bounds.origin.x + px(LANE / 2. + lane as f32 * LANE);
-                    let (top, mid, bottom) = (bounds.origin.y, bounds.origin.y + px(ROW / 2.), bounds.origin.y + px(ROW));
+                    let (top, mid, bottom) =
+                        (bounds.origin.y, bounds.origin.y + px(ROW / 2.), bounds.origin.y + px(ROW));
                     let mut line = |from: (Pixels, Pixels), to: (Pixels, Pixels), color: usize| {
                         let mut path = PathBuilder::stroke(px(1.4));
                         path.move_to(point(from.0, from.1));
@@ -379,7 +404,9 @@ impl LogPanel {
                     let color = graph::lane_color(row.color, &p);
                     let circle = |r: f32, color: Hsla, window: &mut Window| {
                         let at = point(x(row.lane), mid);
-                        window.paint_quad(fill(Bounds::centered_at(at, size(px(2. * r), px(2. * r))), color).corner_radii(px(r)));
+                        window.paint_quad(
+                            fill(Bounds::centered_at(at, size(px(2. * r), px(2. * r))), color).corner_radii(px(r)),
+                        );
                     };
                     circle(if head { 5. } else { 3.8 }, color, window);
                     if head {
@@ -417,7 +444,13 @@ impl LogPanel {
             .collect()
     }
 
-    fn commit_row(&self, i: usize, graph_width: f32, remotes: &HashSet<String>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn commit_row(
+        &self,
+        i: usize,
+        graph_width: f32,
+        remotes: &HashSet<String>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let p = *theme::palette(cx);
         let git = self.git.read(cx);
         let c = git.log.get(i)?;
@@ -440,7 +473,17 @@ impl LogPanel {
                 .when(selected, |d| d.bg(p.selected))
                 .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
                 .child(cell)
-                .child(div().flex_1().min_w_0().flex().flex_row().items_center().gap(px(4.)).children(chips).child(div().truncate().child(summary)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.))
+                        .children(chips)
+                        .child(div().truncate().child(summary)),
+                )
                 .child(div().w(px(self.author_width)).flex_none().truncate().child(author))
                 .child(div().w(px(self.date_width)).flex_none().truncate().text_color(p.fg_muted).child(when))
                 .on_click(cx.listener(move |this, _, _, cx| this.git.update(cx, |g, cx| g.show_commit(id.clone(), cx))))
@@ -504,11 +547,25 @@ impl LogPanel {
             }))
             .child(div().w(px(graph_width)).flex_none())
             .child(div().flex_1().child("Commit"))
-            .child(div().relative().w(px(self.author_width)).flex_none().child("Author").child(self.handle(Col::Author, cx)))
+            .child(
+                div()
+                    .relative()
+                    .w(px(self.author_width))
+                    .flex_none()
+                    .child("Author")
+                    .child(self.handle(Col::Author, cx)),
+            )
             .child(div().relative().w(px(self.date_width)).flex_none().child("Date").child(self.handle(Col::Date, cx)))
     }
 
-    fn filter_button(&self, id: &'static str, label: &'static str, value: Option<String>, kind: FilterKind, cx: &mut Context<Self>) -> impl IntoElement {
+    fn filter_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        value: Option<String>,
+        kind: FilterKind,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let on = value.is_some();
         Button::new(id)
             .ghost()
@@ -556,20 +613,15 @@ impl LogPanel {
             .child(self.filter_button("git-filter-branch", "Branch", f.branch.clone(), FilterKind::Branch, cx))
             .child(self.filter_button("git-filter-user", "User", f.author.clone(), FilterKind::User, cx))
             .child(self.filter_button("git-filter-date", "Date", since, FilterKind::Date, cx))
-            .child(
-                Button::new("git-filter-paths")
-                    .ghost()
-                    .small()
-                    .selected(f.path.is_some())
-                    .label("Paths")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.paths_open = !this.paths_open;
-                        if this.paths_open {
-                            this.paths.update(cx, |i, cx| i.focus(window, cx));
-                        }
-                        cx.notify();
-                    })),
-            )
+            .child(Button::new("git-filter-paths").ghost().small().selected(f.path.is_some()).label("Paths").on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.paths_open = !this.paths_open;
+                    if this.paths_open {
+                        this.paths.update(cx, |i, cx| i.focus(window, cx));
+                    }
+                    cx.notify();
+                }),
+            ))
             .when(self.paths_open, |d| d.child(div().w(px(160.)).child(Input::new(&self.paths))))
     }
 
@@ -634,7 +686,8 @@ impl LogPanel {
             .into_iter()
             .enumerate()
             .map(|(n, row)| {
-                let base = div().id(("git-bpane", n)).h(px(24.)).flex().flex_row().items_center().gap(px(4.)).cursor_pointer();
+                let base =
+                    div().id(("git-bpane", n)).h(px(24.)).flex().flex_row().items_center().gap(px(4.)).cursor_pointer();
                 match row {
                     BRow::Head => {
                         let on = active.as_deref() == Some("HEAD");
@@ -660,7 +713,11 @@ impl LogPanel {
                             .when(on, |d| d.bg(p.selected))
                             .hover(|d| d.bg(p.hover))
                             .when(current, |d| d.font_weight(FontWeight::SEMIBOLD))
-                            .child(crate::icons::icon(if current { "current-branch-label" } else { "branch-label" }, px(14.), cx))
+                            .child(crate::icons::icon(
+                                if current { "current-branch-label" } else { "branch-label" },
+                                px(14.),
+                                cx,
+                            ))
                             .child(div().truncate().child(name))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let full = full.clone();
@@ -691,7 +748,14 @@ impl LogPanel {
             .children(rows)
     }
 
-    fn group_row(&self, base: Stateful<Div>, key: String, name: String, depth: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn group_row(
+        &self,
+        base: Stateful<Div>,
+        key: String,
+        name: String,
+        depth: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let open = !self.collapsed.contains(&key);
         let p = *theme::palette(cx);
         base.pl(px(4. + 14. * depth as f32))
@@ -734,7 +798,8 @@ impl LogPanel {
             if parent != dir || file_rows.is_empty() && !parent.is_empty() {
                 dir = parent.to_owned();
                 if !parent.is_empty() {
-                    file_rows.push(div().mt_1().text_color(p.fg_secondary).child(format!("{parent}/")).into_any_element());
+                    file_rows
+                        .push(div().mt_1().text_color(p.fg_secondary).child(format!("{parent}/")).into_any_element());
                 }
             }
             let color = match f.kind {
@@ -770,7 +835,11 @@ impl LogPanel {
                     .text_color(p.fg_muted)
                     .text_size(metrics::FS_SMALL)
                     .child(format!("{} <{}> {}", c.author, c.email, date(c.time_ms)))
-                    .child(div().child(format!("{} {}", c.short_id, c.parents.iter().map(|p| p.chars().take(8).collect::<String>()).collect::<Vec<_>>().join(", "))))
+                    .child(div().child(format!(
+                        "{} {}",
+                        c.short_id,
+                        c.parents.iter().map(|p| p.chars().take(8).collect::<String>()).collect::<Vec<_>>().join(", ")
+                    )))
                     .children(committed.map(|t| div().child(t))),
             )
             .child(div().mt_2().text_color(p.fg_secondary).child(format!("{} files", files.len())))
@@ -867,13 +936,19 @@ impl Render for LogPanel {
                 .into_any_element();
         }
         let git = self.git.clone();
-        let fetch = Button::new("git-fetch").ghost().small().label("Fetch").disabled(busy).on_click(move |_, _, cx| git.update(cx, Git::fetch));
+        let fetch = Button::new("git-fetch")
+            .ghost()
+            .small()
+            .label("Fetch")
+            .disabled(busy)
+            .on_click(move |_, _, cx| git.update(cx, Git::fetch));
         let dialog = |id: &'static str, label: &'static str, push: bool| {
             let workspace = self.workspace.clone();
             Button::new(id).ghost().small().label(label).disabled(busy).on_click(move |_, window, cx| {
                 workspace
                     .update(cx, |w, cx| {
-                        w.sync_dialog().update(cx, |d, cx| if push { d.open_push(window, cx) } else { d.open_update(window, cx) })
+                        w.sync_dialog()
+                            .update(cx, |d, cx| if push { d.open_push(window, cx) } else { d.open_update(window, cx) })
                     })
                     .ok();
             })
@@ -915,7 +990,9 @@ impl Render for LogPanel {
                 .child(self.branches(cx))
                 .child(div().flex_1().min_w_0().h_full().child(self.commit_list(cx)))
                 .child(self.details(cx))
-                .when(has_diff, |d| d.child(div().w(relative(0.35)).flex_none().h_full().flex().child(self.diff_view(cx)))),
+                .when(has_diff, |d| {
+                    d.child(div().w(relative(0.35)).flex_none().h_full().flex().child(self.diff_view(cx)))
+                }),
         )
         .children(menu)
         .into_any_element()
@@ -945,7 +1022,12 @@ mod tests {
 
     #[test]
     fn branches_group_into_folders_and_collapse() {
-        let list = [branch("main", false), branch("feature/a", false), branch("feature/b", false), branch("origin/main", true)];
+        let list = [
+            branch("main", false),
+            branch("feature/a", false),
+            branch("feature/b", false),
+            branch("origin/main", true),
+        ];
         let rows = branch_rows(&list, &HashSet::new());
         let names: Vec<String> = rows
             .iter()

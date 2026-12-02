@@ -7,8 +7,8 @@ use crate::backend::{Backend, BackendEvent};
 use crate::breakpoints::Breakpoints;
 use crate::debug::{DebugPanel, Debugger};
 use crate::editor::{AreaEvent, DocView, EditorArea};
-use crate::groups::Dir;
 use crate::git::{CommitPanel, ConflictsDialog, Git, GitBar, LogPanel, SyncDialog};
+use crate::groups::Dir;
 use crate::icons;
 use crate::lsp::{self, Intel, IntelEvent};
 use crate::problems::ProblemsPanel;
@@ -597,7 +597,8 @@ impl Workspace {
             let find = |name: &Option<String>| ToolId::ALL.into_iter().find(|t| Some(t.label()) == name.as_deref());
             self.sizes = (tools.left_size, tools.bottom_size);
             self.sizes_pending = self.sizes != (None, None);
-            (self.left, self.bottom) = (find(&tools.left).filter(|t| t.is_left()), find(&tools.bottom).filter(|t| !t.is_left()));
+            (self.left, self.bottom) =
+                (find(&tools.left).filter(|t| t.is_left()), find(&tools.bottom).filter(|t| !t.is_left()));
         }
         self.editors.update(cx, |a, cx| a.restore(&session, window, cx));
     }
@@ -1190,66 +1191,85 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
-        let root =
-            div()
-                .key_context("Workspace")
-                .track_focus(&self.focus)
-                .size_full()
-                .relative()
-                .flex()
-                .flex_col()
-                .bg(p.frame)
-                .text_color(p.fg)
-                .text_size(metrics::FS_UI)
-                .on_action(cx.listener(|this, _: &Save, _, cx| this.editors.update(cx, |a, cx| a.save_active(cx))))
-                .on_action(cx.listener(|this, _: &SaveAll, _, cx| this.editors.update(cx, |a, cx| a.save_all(cx))))
-                .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+        let root = div()
+            .key_context("Workspace")
+            .track_focus(&self.focus)
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(p.frame)
+            .text_color(p.fg)
+            .text_size(metrics::FS_UI)
+            .on_action(cx.listener(|this, _: &Save, _, cx| this.editors.update(cx, |a, cx| a.save_active(cx))))
+            .on_action(cx.listener(|this, _: &SaveAll, _, cx| this.editors.update(cx, |a, cx| a.save_all(cx))))
+            .on_action(
+                cx.listener(|this, _: &CloseTab, window, cx| {
                     this.editors.update(cx, |a, cx| a.close_active(window, cx))
-                }))
-                .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
-                    this.editors.update(cx, |a, cx| a.reopen_closed(window, cx))
-                }))
-                .on_action(cx.listener(|this, _: &SplitRight, _, cx| this.editors.update(cx, |a, cx| a.split(Dir::Row, false, cx))))
-                .on_action(cx.listener(|this, _: &SplitDown, _, cx| this.editors.update(cx, |a, cx| a.split(Dir::Column, false, cx))))
-                .on_action(cx.listener(|this, _: &SplitAndMoveRight, _, cx| this.editors.update(cx, |a, cx| a.split(Dir::Row, true, cx))))
-                .on_action(cx.listener(|this, _: &SplitAndMoveDown, _, cx| this.editors.update(cx, |a, cx| a.split(Dir::Column, true, cx))))
-                .on_action(cx.listener(|this, _: &NextSplitter, _, cx| this.editors.update(cx, |a, cx| a.next_group_by(1, cx))))
-                .on_action(cx.listener(|this, _: &PrevSplitter, _, cx| this.editors.update(cx, |a, cx| a.next_group_by(-1, cx))))
-                .on_action(cx.listener(|this, _: &Unsplit, _, cx| {
-                    this.editors.update(cx, |a, cx| {
-                        let id = a.focused_id();
-                        a.unsplit(id, cx)
-                    })
-                }))
-                .on_action(cx.listener(|this, _: &UnsplitAll, _, cx| this.editors.update(cx, |a, cx| a.unsplit_all(cx))))
-                .on_action(cx.listener(|this, _: &ChangeSplitterOrientation, _, cx| this.editors.update(cx, |a, cx| a.flip_split(cx))))
-                .on_action(cx.listener(|this, _: &MaximizeEditor, _, cx| this.editors.update(cx, |a, cx| a.toggle_maximized(cx))))
-                .on_action(cx.listener(|this, _: &NextTab, _, cx| this.editors.update(cx, |a, cx| a.next(1, cx))))
-                .on_action(cx.listener(|this, _: &PrevTab, _, cx| this.editors.update(cx, |a, cx| a.next(-1, cx))))
-                .on_action(cx.listener(|this, _: &lsp::NavBack, window, cx| {
-                    this.editors.update(cx, |a, cx| a.navigate(false, window, cx))
-                }))
-                .on_action(cx.listener(|this, _: &lsp::NavForward, window, cx| {
-                    this.editors.update(cx, |a, cx| a.navigate(true, window, cx))
-                }))
-                .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.quick_open(Mode::Files, window, cx)))
-                .on_action(cx.listener(|this, _: &OpenSymbol, window, cx| this.quick_open(Mode::Symbols, window, cx)))
-                .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.quick_open(Mode::Line, window, cx)))
-                .on_action(cx.listener(|this, _: &crate::actions::FileStructure, window, cx| {
-                    crate::actions::file_structure(this, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &FindInFiles, _, cx| {
-                    this.show_tool(ToolId::Search, cx);
-                    this.intel.update(cx, |i, cx| i.focus_search(cx));
-                }))
-                .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.browse(window, cx)))
-                .on_action(cx.listener(|this, _: &OpenInNewWindow, window, cx| this.browse_new_window(window, cx)))
-                .on_action(cx.listener(|_, _: &NewWindow, window, cx| {
-                    window.defer(cx, |_, cx| {
-                        Workspace::open_new(None, cx);
-                    })
-                }))
-                .on_action(cx.listener(|this, _: &Quit, window, cx| this.request_quit(window, cx)));
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
+                this.editors.update(cx, |a, cx| a.reopen_closed(window, cx))
+            }))
+            .on_action(
+                cx.listener(|this, _: &SplitRight, _, cx| {
+                    this.editors.update(cx, |a, cx| a.split(Dir::Row, false, cx))
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SplitDown, _, cx| {
+                this.editors.update(cx, |a, cx| a.split(Dir::Column, false, cx))
+            }))
+            .on_action(cx.listener(|this, _: &SplitAndMoveRight, _, cx| {
+                this.editors.update(cx, |a, cx| a.split(Dir::Row, true, cx))
+            }))
+            .on_action(cx.listener(|this, _: &SplitAndMoveDown, _, cx| {
+                this.editors.update(cx, |a, cx| a.split(Dir::Column, true, cx))
+            }))
+            .on_action(
+                cx.listener(|this, _: &NextSplitter, _, cx| this.editors.update(cx, |a, cx| a.next_group_by(1, cx))),
+            )
+            .on_action(
+                cx.listener(|this, _: &PrevSplitter, _, cx| this.editors.update(cx, |a, cx| a.next_group_by(-1, cx))),
+            )
+            .on_action(cx.listener(|this, _: &Unsplit, _, cx| {
+                this.editors.update(cx, |a, cx| {
+                    let id = a.focused_id();
+                    a.unsplit(id, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &UnsplitAll, _, cx| this.editors.update(cx, |a, cx| a.unsplit_all(cx))))
+            .on_action(cx.listener(|this, _: &ChangeSplitterOrientation, _, cx| {
+                this.editors.update(cx, |a, cx| a.flip_split(cx))
+            }))
+            .on_action(
+                cx.listener(|this, _: &MaximizeEditor, _, cx| this.editors.update(cx, |a, cx| a.toggle_maximized(cx))),
+            )
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.editors.update(cx, |a, cx| a.next(1, cx))))
+            .on_action(cx.listener(|this, _: &PrevTab, _, cx| this.editors.update(cx, |a, cx| a.next(-1, cx))))
+            .on_action(cx.listener(|this, _: &lsp::NavBack, window, cx| {
+                this.editors.update(cx, |a, cx| a.navigate(false, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &lsp::NavForward, window, cx| {
+                this.editors.update(cx, |a, cx| a.navigate(true, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.quick_open(Mode::Files, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSymbol, window, cx| this.quick_open(Mode::Symbols, window, cx)))
+            .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.quick_open(Mode::Line, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::FileStructure, window, cx| {
+                crate::actions::file_structure(this, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FindInFiles, _, cx| {
+                this.show_tool(ToolId::Search, cx);
+                this.intel.update(cx, |i, cx| i.focus_search(cx));
+            }))
+            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.browse(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenInNewWindow, window, cx| this.browse_new_window(window, cx)))
+            .on_action(cx.listener(|_, _: &NewWindow, window, cx| {
+                window.defer(cx, |_, cx| {
+                    Workspace::open_new(None, cx);
+                })
+            }))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| this.request_quit(window, cx)));
         let root = crate::menus::attach(root, self, cx);
         let Some(project) = &self.project else {
             return root.child(self.welcome.clone()).child(self.overlay.clone());
@@ -1338,7 +1358,12 @@ impl Render for Workspace {
             );
         let side = self.left.map(|t| div().size_full().pr(half).child(self.island(t, cx)));
         if self.sizes_pending {
-            let apply = |state: &Entity<ResizableState>, open: bool, ix: usize, size: &mut Option<f32>, window: &mut Window, cx: &mut Context<Self>| {
+            let apply = |state: &Entity<ResizableState>,
+                         open: bool,
+                         ix: usize,
+                         size: &mut Option<f32>,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
                 let ready = open && state.read(cx).sizes().get(ix).is_some_and(|s| *s > px(0.));
                 if let (true, Some(v)) = (ready, *size) {
                     state.update(cx, |s, cx| s.resize_panel(ix, px(v), window, cx));

@@ -41,7 +41,8 @@ pub fn patch(rel: &str, old: &str, new: &str, ignore_whitespace: bool) -> String
     };
     for group in group_diff_ops(ops, usize::MAX / 2) {
         let (first, last) = (group.first().unwrap(), group.last().unwrap());
-        let (old_range, new_range) = (first.old_range().start..last.old_range().end, first.new_range().start..last.new_range().end);
+        let (old_range, new_range) =
+            (first.old_range().start..last.old_range().end, first.new_range().start..last.new_range().end);
         let start = |range: &std::ops::Range<usize>| if range.is_empty() { range.start } else { range.start + 1 };
         out.push_str(&format!(
             "@@ -{},{} +{},{} @@\n",
@@ -52,9 +53,15 @@ pub fn patch(rel: &str, old: &str, new: &str, ignore_whitespace: bool) -> String
         ));
         for op in group {
             match op {
-                DiffOp::Equal { new_index, len, .. } => (new_index..new_index + len).for_each(|i| line(&mut out, ' ', b[i])),
-                DiffOp::Delete { old_index, old_len, .. } => (old_index..old_index + old_len).for_each(|i| line(&mut out, '-', a[i])),
-                DiffOp::Insert { new_index, new_len, .. } => (new_index..new_index + new_len).for_each(|i| line(&mut out, '+', b[i])),
+                DiffOp::Equal { new_index, len, .. } => {
+                    (new_index..new_index + len).for_each(|i| line(&mut out, ' ', b[i]))
+                }
+                DiffOp::Delete { old_index, old_len, .. } => {
+                    (old_index..old_index + old_len).for_each(|i| line(&mut out, '-', a[i]))
+                }
+                DiffOp::Insert { new_index, new_len, .. } => {
+                    (new_index..new_index + new_len).for_each(|i| line(&mut out, '+', b[i]))
+                }
                 DiffOp::Replace { old_index, old_len, new_index, new_len } => {
                     (old_index..old_index + old_len).for_each(|i| line(&mut out, '-', a[i]));
                     (new_index..new_index + new_len).for_each(|i| line(&mut out, '+', b[i]));
@@ -91,14 +98,15 @@ pub struct DiffTab {
 impl DiffTab {
     pub fn new(git: Entity<Git>, workspace: WeakEntity<Workspace>, path: PathBuf, cx: &mut Context<Self>) -> Self {
         let mode = git.read(cx).mode;
-        let rel = git
-            .read(cx)
-            .changes
-            .iter()
-            .find(|c| c.path.0 == path)
-            .map_or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), |c| c.rel_path.clone());
+        let rel = git.read(cx).changes.iter().find(|c| c.path.0 == path).map_or_else(
+            || path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            |c| c.rel_path.clone(),
+        );
         let state = cx.new(|cx| {
-            DiffState::new(Vec::new(), cx).with_mode(mode).with_context_lines(Some(CONTEXT)).with_inline_unit(Some(DiffInlineUnit::Word))
+            DiffState::new(Vec::new(), cx)
+                .with_mode(mode)
+                .with_context_lines(Some(CONTEXT))
+                .with_inline_unit(Some(DiffInlineUnit::Word))
         });
         let subscriptions = vec![cx.observe(&git, |this, git, cx| {
             if git.read(cx).revision != this.loaded {
@@ -192,7 +200,8 @@ impl DiffTab {
         self.loading = true;
         let work = cx.background_spawn(async move {
             let text = patch(&rel, &old, &new, ignore);
-            let files = if text.is_empty() { Ok(Vec::new()) } else { DiffFile::parse(&text).map_err(|e| e.to_string()) };
+            let files =
+                if text.is_empty() { Ok(Vec::new()) } else { DiffFile::parse(&text).map_err(|e| e.to_string()) };
             files
         });
         self.task = Some(cx.spawn(async move |this, cx| {
@@ -248,19 +257,43 @@ impl DiffTab {
         self.state.update(cx, |s, cx| s.previous_change(cx));
     }
 
-    fn toggle(&self, id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>, run: fn(&mut Self, bool, &mut Context<Self>)) -> impl IntoElement {
+    fn toggle(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        on: bool,
+        cx: &mut Context<Self>,
+        run: fn(&mut Self, bool, &mut Context<Self>),
+    ) -> impl IntoElement {
         div().debug_selector(move || id.to_owned()).child(
-            Button::new(id).ghost().small().selected(on).label(label).on_click(cx.listener(move |this, _, _, cx| run(this, !on, cx))),
+            Button::new(id)
+                .ghost()
+                .small()
+                .selected(on)
+                .label(label)
+                .on_click(cx.listener(move |this, _, _, cx| run(this, !on, cx))),
         )
     }
 
-    fn action(&self, id: &'static str, label: &'static str, cx: &mut Context<Self>, run: fn(&mut Self, &mut Context<Self>)) -> impl IntoElement {
-        div()
-            .debug_selector(move || id.to_owned())
-            .child(Button::new(id).ghost().small().label(label).on_click(cx.listener(move |this, _, _, cx| run(this, cx))))
+    fn action(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        cx: &mut Context<Self>,
+        run: fn(&mut Self, &mut Context<Self>),
+    ) -> impl IntoElement {
+        div().debug_selector(move || id.to_owned()).child(
+            Button::new(id).ghost().small().label(label).on_click(cx.listener(move |this, _, _, cx| run(this, cx))),
+        )
     }
 
-    fn mode_button(&self, id: &'static str, label: &'static str, mode: DiffMode, cx: &mut Context<Self>) -> impl IntoElement {
+    fn mode_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        mode: DiffMode,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div().debug_selector(move || id.to_owned()).child(
             Button::new(id)
                 .ghost()
@@ -310,15 +343,23 @@ impl Render for DiffTab {
                     .child(self.mode_button("diff-split", "Side by side", DiffMode::Split, cx))
                     .child(self.action("diff-previous", "Previous change", cx, Self::previous_change))
                     .child(self.action("diff-next", "Next change", cx, Self::next_change))
-                    .child(self.toggle("diff-ignore-whitespace", "Ignore whitespace", self.ignore_whitespace, cx, Self::set_ignore_whitespace))
+                    .child(self.toggle(
+                        "diff-ignore-whitespace",
+                        "Ignore whitespace",
+                        self.ignore_whitespace,
+                        cx,
+                        Self::set_ignore_whitespace,
+                    ))
                     .child(self.toggle("diff-words", "Highlight words", self.words, cx, Self::set_words))
                     .child(self.toggle("diff-fold", "Collapse unchanged", self.folded, cx, Self::set_folded))
                     .child(div().flex_1())
                     .child(div().debug_selector(|| "diff-open-file".to_owned()).child(
-                        Button::new("diff-open-file").ghost().small().label("Open file").on_click(move |_, window, cx| {
-                            let path = path.clone();
-                            workspace.update(cx, |w, cx| w.open_file(path, None, window, cx)).ok();
-                        }),
+                        Button::new("diff-open-file").ghost().small().label("Open file").on_click(
+                            move |_, window, cx| {
+                                let path = path.clone();
+                                workspace.update(cx, |w, cx| w.open_file(path, None, window, cx)).ok();
+                            },
+                        ),
                     )),
             )
             .child(match message {

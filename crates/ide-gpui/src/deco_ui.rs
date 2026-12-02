@@ -7,9 +7,9 @@ use crate::icons;
 use crate::theme::{self, metrics};
 use crate::workspace::ToolId;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{GutterColumn, RopeExt as _};
+use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::{Pos, Severity, SymbolKind};
@@ -142,7 +142,15 @@ fn sticky(view: &mut DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                         this.goto(Pos::new(row, 0), window, cx)
                     }),
                 )
-                .child(div().w(pad).flex_none().pr(px(8.)).text_right().text_color(p.line_number).child((row + 1).to_string()))
+                .child(
+                    div()
+                        .w(pad)
+                        .flex_none()
+                        .pr(px(8.))
+                        .text_right()
+                        .text_color(p.line_number)
+                        .child((row + 1).to_string()),
+                )
                 .child(div().flex_1().overflow_hidden().whitespace_nowrap().child(line))
                 .into_any_element()
         })
@@ -264,7 +272,11 @@ fn run_menu(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.decor.run_menu = None;
                 let config = Box::new(config.clone());
-                cx.emit(if debug { crate::editor::DocEvent::Debug(config) } else { crate::editor::DocEvent::Run(config) });
+                cx.emit(if debug {
+                    crate::editor::DocEvent::Debug(config)
+                } else {
+                    crate::editor::DocEvent::Run(config)
+                });
                 cx.notify();
             }))
     };
@@ -366,21 +378,13 @@ fn popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                             .on_click(cx.listener(move |this, _, window, cx| decor::rollback(this, index, window, cx))),
                     )
                     .child(
-                        Button::new("hunk-previous")
-                            .small()
-                            .ghost()
-                            .label("Previous")
-                            .disabled(index == 0)
-                            .on_click(cx.listener(move |this, _, window, cx| decor::goto_hunk(this, index - 1, window, cx))),
+                        Button::new("hunk-previous").small().ghost().label("Previous").disabled(index == 0).on_click(
+                            cx.listener(move |this, _, window, cx| decor::goto_hunk(this, index - 1, window, cx)),
+                        ),
                     )
-                    .child(
-                        Button::new("hunk-next")
-                            .small()
-                            .ghost()
-                            .label("Next")
-                            .disabled(index >= last)
-                            .on_click(cx.listener(move |this, _, window, cx| decor::goto_hunk(this, index + 1, window, cx))),
-                    ),
+                    .child(Button::new("hunk-next").small().ghost().label("Next").disabled(index >= last).on_click(
+                        cx.listener(move |this, _, window, cx| decor::goto_hunk(this, index + 1, window, cx)),
+                    )),
             )
             .into_any_element(),
     )
@@ -517,13 +521,14 @@ pub fn crumbs(view: &DocView, root: Option<&Path>, cx: &App) -> Vec<Crumb> {
     let mut out = Vec::new();
     let relative = root.and_then(|r| view.path.strip_prefix(r).ok());
     if let (Some(root), Some(_)) = (root, relative) {
-        out.push(Crumb { label: root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()), icon: "folder", at: None });
+        out.push(Crumb {
+            label: root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            icon: "folder",
+            at: None,
+        });
     }
-    let parts: Vec<String> = relative
-        .unwrap_or(&view.path)
-        .components()
-        .map(|c| c.as_os_str().to_string_lossy().into_owned())
-        .collect();
+    let parts: Vec<String> =
+        relative.unwrap_or(&view.path).components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
     let last = parts.len().saturating_sub(1);
     for (i, label) in parts.into_iter().enumerate() {
         let icon = if i == last { icons::file_icon_name(&label) } else { "folder" };
@@ -532,7 +537,11 @@ pub fn crumbs(view: &DocView, root: Option<&Path>, cx: &App) -> Vec<Crumb> {
     let row = view.cursor(cx).line;
     for i in view.decor.outline.chain(row) {
         let node = view.decor.outline.node(i);
-        out.push(Crumb { label: node.name.clone(), icon: symbol_icon(node.kind), at: Some(Pos::new(node.at.0, node.at.1)) });
+        out.push(Crumb {
+            label: node.name.clone(),
+            icon: symbol_icon(node.kind),
+            at: Some(Pos::new(node.at.0, node.at.1)),
+        });
     }
     out
 }

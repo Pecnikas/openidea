@@ -38,10 +38,10 @@ impl Lane {
         state.set_scrollbar_renderer(Some(Rc::new(move |context: EditorScrollbarContext, _, cx| {
             let p = *theme::palette(cx);
             let height = f32::from(context.viewport_bounds().size.height);
-            seen.set(thumb(-context.scroll_y_f64(), context.content_height_f64(), height as f64).map(|t| Geometry {
-                content: context.content_height_f64() as f32,
-                thumb: (t.start, t.end),
-            }));
+            seen.set(
+                thumb(-context.scroll_y_f64(), context.content_height_f64(), height as f64)
+                    .map(|t| Geometry { content: context.content_height_f64() as f32, thumb: (t.start, t.end) }),
+            );
             Scrollbar::vertical(&context)
                 .mode(ScrollbarMode::Always)
                 .styles(|s| {
@@ -76,9 +76,11 @@ pub fn thumb(scroll_top: f64, content: f64, view: f64) -> Option<Range<f32>> {
 /// The mark (top, bottom) nearest to `y` within the tolerance.
 pub fn nearest(marks: &[Range<f32>], y: f32) -> Option<usize> {
     let hit = |m: &Range<f32>| y >= m.start - TOLERANCE && y <= m.end + TOLERANCE;
-    let (best, _) = marks.iter().enumerate().filter(|(_, m)| hit(m)).min_by(|a, b| {
-        (a.1.start - y).abs().total_cmp(&(b.1.start - y).abs())
-    })?;
+    let (best, _) = marks
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| hit(m))
+        .min_by(|a, b| (a.1.start - y).abs().total_cmp(&(b.1.start - y).abs()))?;
     Some(best)
 }
 
@@ -96,7 +98,9 @@ pub fn click(view: &mut DocView, position: Point<Pixels>, window: &mut Window, c
     let state = view.state.read(cx);
     let text = state.text().clone();
     let height = f32::from(bounds.size.height);
-    let row_y = |offset: usize| height * f32::from(crate::theme::metrics::LH_CODE) * text.offset_to_position(offset).line as f32 / seen.content;
+    let row_y = |offset: usize| {
+        height * f32::from(crate::theme::metrics::LH_CODE) * text.offset_to_position(offset).line as f32 / seen.content
+    };
     let starts = decor::lane_marks(view, cx);
     let marks: Vec<Range<f32>> = starts.iter().map(|r| row_y(r.start)..row_y(r.end)).collect();
     let Some(at) = nearest(&marks, y).map(|i| starts[i].start) else { return false };

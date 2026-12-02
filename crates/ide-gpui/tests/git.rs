@@ -517,5 +517,7 @@ fn the_tree_git_menu_adds_a_file(cx: &mut TestAppContext) {
             t.run_command(13, window, cx);
         })
     });
-    wait(&mut rig, &git, "the file staged", |_| git_cli(&dir, &["diff", "--cached", "--name-only"]).contains("new.txt"));
+    wait(&mut rig, &git, "the file staged", |_| {
+        git_cli(&dir, &["diff", "--cached", "--name-only"]).contains("new.txt")
+    });
 }

@@ -1,6 +1,8 @@
 //! The tab strip: right-click menu, groups through the menu, and the overflow list.
 
-use gpui_kit::{AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, WindowOptions};
+use gpui_kit::{
+    AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, WindowOptions,
+};
 use ide_gpui::backend::{Backend, Dirs};
 use ide_gpui::workspace::Workspace;
 use std::path::PathBuf;

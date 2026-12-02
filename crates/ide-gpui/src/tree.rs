@@ -11,9 +11,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::IdeEvent;
 use ide_host::ops;
-use ide_workspace::roots::SourceFolder;
 use ide_vcs::{ChangeKind, FileStatus};
 use ide_vfs::{EntryKind, FileEntry};
+use ide_workspace::roots::SourceFolder;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -124,7 +124,8 @@ pub(crate) fn status_colour(kind: ChangeKind, p: &theme::Palette) -> Hsla {
 /// excluded one, a folder holding a build file (module, Maven root), else plain.
 pub fn folder_kind(rel: &str, roots: &[SourceFolder], excluded: bool) -> icons::FolderKind {
     use ide_workspace::roots::RootKind;
-    let inside = |root: &str| root.is_empty() || rel == root || rel.strip_prefix(root).is_some_and(|r| r.starts_with('/'));
+    let inside =
+        |root: &str| root.is_empty() || rel == root || rel.strip_prefix(root).is_some_and(|r| r.starts_with('/'));
     if let Some(exact) = roots.iter().find(|r| r.path == rel && !r.path.is_empty()) {
         return match exact.kind {
             RootKind::Source => icons::FolderKind::Source,
@@ -453,7 +454,11 @@ impl Tree {
                 dir: is_dir,
                 dimmed: entry.ignored || entry.excluded || entry.hidden,
                 kind: if is_dir {
-                    let rel = self.root.as_deref().and_then(|r| path.strip_prefix(r).ok()).map_or_else(String::new, |r| r.to_string_lossy().replace('\\', "/"));
+                    let rel = self
+                        .root
+                        .as_deref()
+                        .and_then(|r| path.strip_prefix(r).ok())
+                        .map_or_else(String::new, |r| r.to_string_lossy().replace('\\', "/"));
                     folder_kind(&rel, &self.roots, entry.excluded)
                 } else {
                     icons::FolderKind::Plain
@@ -503,7 +508,8 @@ impl Tree {
         let Some(path) = self.rows.get(to).filter(|r| !r.new).map(|r| r.path.clone()) else { return };
         if extend {
             let from = self.anchor.as_deref().and_then(|a| self.index_of(a)).or_else(|| self.current()).unwrap_or(to);
-            self.multi = self.rows[from.min(to)..=from.max(to)].iter().filter(|r| !r.new).map(|r| r.path.clone()).collect();
+            self.multi =
+                self.rows[from.min(to)..=from.max(to)].iter().filter(|r| !r.new).map(|r| r.path.clone()).collect();
             self.selected = Some(path);
         } else {
             self.select(path, cx);
@@ -604,7 +610,9 @@ impl Tree {
         let q = self.query.to_lowercase();
         let n = self.rows.len();
         let from = self.current().unwrap_or(0);
-        let hit = (0..n).map(|k| (from + k) % n.max(1)).find(|i| !self.rows[*i].new && self.rows[*i].name.to_lowercase().contains(&q));
+        let hit = (0..n)
+            .map(|k| (from + k) % n.max(1))
+            .find(|i| !self.rows[*i].new && self.rows[*i].name.to_lowercase().contains(&q));
         if let Some(i) = hit {
             self.go(i, false, cx);
         }
@@ -791,7 +799,9 @@ impl Tree {
         }
         let this = cx.entity();
         let title = match paths.as_slice() {
-            [one] => format!("Delete {}?", one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            [one] => {
+                format!("Delete {}?", one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            }
             many => format!("Delete {} items?", many.len()),
         };
         let prompt = Prompt {
@@ -833,7 +843,10 @@ impl Tree {
         let inside = self.root.is_some();
         let _ = cx;
         vec![
-            MenuRow::Sub { label: "New".into(), rows: vec![MenuRow::item(NEW_FILE, "File"), MenuRow::item(NEW_DIR, "Directory")] },
+            MenuRow::Sub {
+                label: "New".into(),
+                rows: vec![MenuRow::item(NEW_FILE, "File"), MenuRow::item(NEW_DIR, "Directory")],
+            },
             MenuRow::Sep,
             MenuRow::item(CUT, "Cut").when(!sel.is_empty()),
             MenuRow::item(COPY, "Copy").when(!sel.is_empty()),
@@ -889,7 +902,9 @@ impl Tree {
         let (at, rows, prefix) = match self.menu.as_ref()? {
             Pop::Item(at) => (*at, self.item_rows(cx), "tree-menu"),
             Pop::Options(at) => (*at, self.option_rows(), "tree-options"),
-            Pop::New(at) => (*at, vec![MenuRow::item(cmd::NEW_FILE, "File"), MenuRow::item(cmd::NEW_DIR, "Directory")], "tree-new"),
+            Pop::New(at) => {
+                (*at, vec![MenuRow::item(cmd::NEW_FILE, "File"), MenuRow::item(cmd::NEW_DIR, "Directory")], "tree-new")
+            }
         };
         let (pick, close) = (cx.entity(), cx.entity());
         Some(
@@ -918,7 +933,8 @@ impl Tree {
         use cmd::*;
         self.menu = None;
         let paths = self.selection();
-        let relative = |p: &PathBuf| self.root.as_deref().and_then(|r| p.strip_prefix(r).ok()).map(|r| r.display().to_string());
+        let relative =
+            |p: &PathBuf| self.root.as_deref().and_then(|r| p.strip_prefix(r).ok()).map(|r| r.display().to_string());
         let joined = |list: Vec<String>| ClipboardItem::new_string(list.join("\n"));
         match command {
             NEW_FILE | NEW_DIR => self.new_item(command == NEW_DIR, window, cx),
@@ -986,7 +1002,11 @@ impl Tree {
             let task = self.backend.call(cx, {
                 let (from, to) = (from.clone(), to.clone());
                 move |host, w| async move {
-                    if cut { ops::fs::fs_rename(&host, &w, from, to).await } else { ops::fs::fs_copy(&host, &w, from, to).await }
+                    if cut {
+                        ops::fs::fs_rename(&host, &w, from, to).await
+                    } else {
+                        ops::fs::fs_copy(&host, &w, from, to).await
+                    }
                 }
             });
             let (editors, reload) = (self.editors.clone(), from.parent().map(Path::to_path_buf));
@@ -1055,10 +1075,13 @@ impl Render for Tree {
                 header_button("tree-expand", "expand-all", cx)
                     .on_click(cx.listener(|this, _, window, cx| this.expand_selected(window, cx))),
             )
-            .child(header_button("tree-collapse", "collapse-all", cx).on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))))
-            .child(header_button("tree-options-button", "settings", cx).on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                this.open_menu(Pop::Options(event.position()), cx)
-            })));
+            .child(
+                header_button("tree-collapse", "collapse-all", cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
+            )
+            .child(header_button("tree-options-button", "settings", cx).on_click(
+                cx.listener(|this, event: &ClickEvent, _, cx| this.open_menu(Pop::Options(event.position()), cx)),
+            ));
         let query = (!self.query.is_empty()).then(|| {
             div().px(px(12.)).h(px(22.)).text_size(metrics::FS_SMALL).text_color(p.fg_muted).child(self.query.clone())
         });
@@ -1092,9 +1115,16 @@ impl Render for Tree {
                         }
                         let selected = this.is_selected(&row.path);
                         let open = this.expanded.contains(&row.path);
-                        let colour = this.status.get(&row.path).or_else(|| this.dirs.get(&row.path)).map(|k| status_colour(*k, &p));
+                        let colour = this
+                            .status
+                            .get(&row.path)
+                            .or_else(|| this.dirs.get(&row.path))
+                            .map(|k| status_colour(*k, &p));
                         let lower = row.name.to_lowercase();
-                        let hit = (!q.is_empty()).then(|| lower.find(&q)).flatten().filter(|at| row.name.is_char_boundary(*at) && row.name.is_char_boundary(at + q.len()));
+                        let hit = (!q.is_empty())
+                            .then(|| lower.find(&q))
+                            .flatten()
+                            .filter(|at| row.name.is_char_boundary(*at) && row.name.is_char_boundary(at + q.len()));
                         let name = match hit {
                             Some(at) => div()
                                 .min_w_0()
@@ -1187,9 +1217,9 @@ impl Render for Tree {
             .on_action(cx.listener(|this, _: &Right, window, cx| this.sideways(true, window, cx)))
             .on_action(cx.listener(|this, _: &CollapseAll, _, cx| this.collapse_all(cx)))
             .on_action(cx.listener(|this, _: &ExpandSelected, window, cx| this.expand_selected(window, cx)))
-            .on_action(cx.listener(|this, _: &NewPopup, window, cx| {
-                this.open_menu(Pop::New(window.mouse_position()), cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &NewPopup, window, cx| this.open_menu(Pop::New(window.mouse_position()), cx)),
+            )
             .on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel(window, cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let m = event.keystroke.modifiers;

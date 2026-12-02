@@ -80,7 +80,11 @@ fn undo_after_a_refactoring_reverts_every_file_in_one_step(cx: &mut TestAppConte
     open(&mut rig, "b.txt", 2);
     let p = rig.project();
     let workspace_edit = WorkspaceEdit {
-        files: vec![edit(p.join("a.txt"), vec![(0, 0), (1, 0)]), edit(p.join("b.txt"), vec![(0, 0)]), edit(p.join("c.txt"), vec![(0, 0)])],
+        files: vec![
+            edit(p.join("a.txt"), vec![(0, 0), (1, 0)]),
+            edit(p.join("b.txt"), vec![(0, 0)]),
+            edit(p.join("c.txt"), vec![(0, 0)]),
+        ],
         preconditions: Vec::new(),
     };
     let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());

@@ -64,7 +64,8 @@ struct Spacers(Rc<RefCell<Vec<Row>>>);
 
 impl SpacerProvider for Spacers {
     fn spacers(&self, lines: Range<usize>, _: &App) -> Vec<Spacer> {
-        let mut rows: Vec<usize> = self.0.borrow().iter().map(|r| r.anchor as usize).filter(|r| lines.contains(r)).collect();
+        let mut rows: Vec<usize> =
+            self.0.borrow().iter().map(|r| r.anchor as usize).filter(|r| lines.contains(r)).collect();
         rows.dedup();
         rows.into_iter().map(|r| Spacer::above(r, 1)).collect()
     }
@@ -215,97 +216,103 @@ pub fn later(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>) {
     if !view.has_provider() {
         return;
     }
-    let task = fetch(
-        cx,
-        delay,
-        false,
-        |v, cx| {
-            let rev = v.decor.rev;
-            let rows = visible(v.state.read(cx));
-            let mut targets = targets(v, rows);
-            if v.lens.counts_rev == rev {
-                for t in &mut targets {
-                    t.known = v.lens.counts.get(&key(t)).copied();
+    let task =
+        fetch(
+            cx,
+            delay,
+            false,
+            |v, cx| {
+                let rev = v.decor.rev;
+                let rows = visible(v.state.read(cx));
+                let mut targets = targets(v, rows);
+                if v.lens.counts_rev == rev {
+                    for t in &mut targets {
+                        t.known = v.lens.counts.get(&key(t)).copied();
+                    }
                 }
-            }
-            let blame = v.lens.blame.as_ref().is_none_or(|(r, _)| *r != rev);
-            Ask { targets, path: v.path.clone(), blame, rev }
-        },
-        |host, w, doc, ask: Ask| async move {
-            let Ask { targets, path, blame, rev } = ask;
-            let counts = async {
-                let mut out = Vec::new();
-                for chunk in targets.chunks(CONCURRENCY) {
-                    out.extend(
-                        futures::future::join_all(chunk.iter().map(|t| async {
-                            if t.known.is_some() {
-                                return t.known;
-                            }
-                            let sink = ide_host::ops::Channel::new(|_| {});
-                            let found = ide_host::ops::lsp::lsp_references(
-                                &host,
-                                &w,
-                                RequestId::next(),
-                                doc,
-                                t.at,
-                                false,
-                                false,
-                                false,
-                                sink,
-                            )
-                            .await
-                            .ok()?;
-                            found.incomplete.is_none().then_some(found.locations.len())
-                        }))
-                        .await,
-                    );
+                let blame = v.lens.blame.as_ref().is_none_or(|(r, _)| *r != rev);
+                Ask { targets, path: v.path.clone(), blame, rev }
+            },
+            |host, w, doc, ask: Ask| async move {
+                let Ask { targets, path, blame, rev } = ask;
+                let counts = async {
+                    let mut out = Vec::new();
+                    for chunk in targets.chunks(CONCURRENCY) {
+                        out.extend(
+                            futures::future::join_all(chunk.iter().map(|t| async {
+                                if t.known.is_some() {
+                                    return t.known;
+                                }
+                                let sink = ide_host::ops::Channel::new(|_| {});
+                                let found = ide_host::ops::lsp::lsp_references(
+                                    &host,
+                                    &w,
+                                    RequestId::next(),
+                                    doc,
+                                    t.at,
+                                    false,
+                                    false,
+                                    false,
+                                    sink,
+                                )
+                                .await
+                                .ok()?;
+                                found.incomplete.is_none().then_some(found.locations.len())
+                            }))
+                            .await,
+                        );
+                    }
+                    out
+                };
+                let blamed = async {
+                    if blame {
+                        Some(ide_host::ops::vcs::commands::vcs_blame(&host, &w, path, None, None).await.ok())
+                    } else {
+                        None
+                    }
+                };
+                let (counts, blame) = futures::future::join(counts, blamed).await;
+                Ok(Answer { targets, counts, blame, rev })
+            },
+            |v, answer, cx| {
+                let Some(answer) = answer else { return };
+                let lens = &mut v.lens;
+                if lens.counts_rev != answer.rev {
+                    lens.counts.clear();
+                    lens.counts_rev = answer.rev;
                 }
-                out
-            };
-            let blamed = async {
-                if blame { Some(ide_host::ops::vcs::commands::vcs_blame(&host, &w, path, None, None).await.ok()) } else { None }
-            };
-            let (counts, blame) = futures::future::join(counts, blamed).await;
-            Ok(Answer { targets, counts, blame, rev })
-        },
-        |v, answer, cx| {
-            let Some(answer) = answer else { return };
-            let lens = &mut v.lens;
-            if lens.counts_rev != answer.rev {
-                lens.counts.clear();
-                lens.counts_rev = answer.rev;
-            }
-            for (t, n) in answer.targets.iter().zip(&answer.counts) {
-                if let Some(n) = n {
-                    lens.counts.insert(key(t), *n);
+                for (t, n) in answer.targets.iter().zip(&answer.counts) {
+                    if let Some(n) = n {
+                        lens.counts.insert(key(t), *n);
+                    }
                 }
-            }
-            if let Some(blame) = answer.blame {
-                lens.blame = Some((answer.rev, blame.map(Rc::new)));
-            }
-            let blame = lens.blame.as_ref().and_then(|(_, b)| b.clone());
-            let text = v.state.read(cx).text().clone();
-            let line = |n: usize| text.slice(text.line_start_offset(n)..text.line_end_offset(n)).to_string();
-            let last = text.lines_len().saturating_sub(1);
-            let before = v.lens.rows.borrow().clone();
-            let mut rows = Vec::new();
-            for t in &answer.targets {
-                let usages = v.lens.counts.get(&key(t)).copied().or_else(|| {
-                    before.iter().find(|r| r.at == t.at && r.name == t.name).and_then(|r| r.usages)
-                });
-                let author = blame.as_ref().and_then(|b| author_label(b, t.start as usize, t.end as usize));
-                if usages.is_none() && author.is_none() {
-                    continue;
+                if let Some(blame) = answer.blame {
+                    lens.blame = Some((answer.rev, blame.map(Rc::new)));
                 }
-                let anchor = declaration_start(&line, (t.at.line as usize).min(last)) as u32;
-                rows.push(Row { anchor, at: t.at, name: t.name.clone(), usages, author });
-            }
-            if *v.lens.rows.borrow() != rows {
-                *v.lens.rows.borrow_mut() = rows;
-                v.state.update(cx, |s, cx| s.refresh_spacers(cx));
-            }
-        },
-    );
+                let blame = lens.blame.as_ref().and_then(|(_, b)| b.clone());
+                let text = v.state.read(cx).text().clone();
+                let line = |n: usize| text.slice(text.line_start_offset(n)..text.line_end_offset(n)).to_string();
+                let last = text.lines_len().saturating_sub(1);
+                let before = v.lens.rows.borrow().clone();
+                let mut rows = Vec::new();
+                for t in &answer.targets {
+                    let usages =
+                        v.lens.counts.get(&key(t)).copied().or_else(|| {
+                            before.iter().find(|r| r.at == t.at && r.name == t.name).and_then(|r| r.usages)
+                        });
+                    let author = blame.as_ref().and_then(|b| author_label(b, t.start as usize, t.end as usize));
+                    if usages.is_none() && author.is_none() {
+                        continue;
+                    }
+                    let anchor = declaration_start(&line, (t.at.line as usize).min(last)) as u32;
+                    rows.push(Row { anchor, at: t.at, name: t.name.clone(), usages, author });
+                }
+                if *v.lens.rows.borrow() != rows {
+                    *v.lens.rows.borrow_mut() = rows;
+                    v.state.update(cx, |s, cx| s.refresh_spacers(cx));
+                }
+            },
+        );
     view.lens.task = Some(task);
 }
 
@@ -368,7 +375,11 @@ pub fn paint(view: &DocView, cx: &App) -> impl IntoElement {
                     let line = window.text_system().shape_line(label.into(), metrics::FS_SMALL, &[run], None);
                     let width = line.width;
                     line.paint(point(x, origin.y), lh, TextAlign::Left, None, window, cx).ok();
-                    hits.borrow_mut().push(Hit { bounds: Bounds::new(point(x, origin.y), size(width, lh)), row: i, part });
+                    hits.borrow_mut().push(Hit {
+                        bounds: Bounds::new(point(x, origin.y), size(width, lh)),
+                        row: i,
+                        part,
+                    });
                     x += width + GAP;
                 }
             }

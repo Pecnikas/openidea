@@ -68,7 +68,10 @@ fn strip<'a>(line: &'a str, words: &[&str]) -> &'a str {
 
 fn rust(text: &str, rel: &str) -> Vec<Target> {
     let mut out = Vec::new();
-    let binary = rel.ends_with("src/main.rs") || rel.contains("src/bin/") || rel.starts_with("examples/") || rel.contains("/examples/");
+    let binary = rel.ends_with("src/main.rs")
+        || rel.contains("src/bin/")
+        || rel.starts_with("examples/")
+        || rel.contains("/examples/");
     let prefix: Vec<String> = rel
         .strip_prefix("src/")
         .or_else(|| rel.split_once("/src/").map(|(_, r)| r))
@@ -99,7 +102,8 @@ fn rust(text: &str, rel: &str) -> Vec<Target> {
             cfg_test = true;
         }
         let body = strip(t, &["pub", "async", "unsafe"]);
-        let body = if body.starts_with('(') { body.split_once(')').map_or(body, |(_, r)| r.trim_start()) } else { body };
+        let body =
+            if body.starts_with('(') { body.split_once(')').map_or(body, |(_, r)| r.trim_start()) } else { body };
         let body = strip(body, &["async", "unsafe"]);
         if let Some(name) = body.strip_prefix("fn ").and_then(ident) {
             let mut path = prefix.clone();
@@ -179,7 +183,6 @@ fn python(text: &str) -> Vec<Target> {
     out
 }
 
-
 fn indent_of(line: &str) -> usize {
     line.chars().take_while(|c| c.is_whitespace()).map(|c| if c == '\t' { 4 } else { 1 }).sum()
 }
@@ -187,7 +190,8 @@ fn indent_of(line: &str) -> usize {
 fn js_is_test_file(rel: &str) -> bool {
     let name = rel.rsplit('/').next().unwrap_or(rel);
     let stem = ["test", "spec", "cy"].iter().any(|k| {
-        name.split('.').rev().nth(1) == Some(*k) && matches!(name.rsplit('.').next(), Some("js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts"))
+        name.split('.').rev().nth(1) == Some(*k)
+            && matches!(name.rsplit('.').next(), Some("js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts"))
     });
     stem || rel.starts_with("__tests__/") || rel.contains("/__tests__/")
 }
@@ -217,7 +221,19 @@ fn js_call(t: &str) -> Option<(bool, String)> {
             rest = rest.trim_start();
             continue;
         }
-        if !matches!(m, "only" | "skip" | "todo" | "concurrent" | "failing" | "sequential" | "fixme" | "fail" | "serial" | "parallel") {
+        if !matches!(
+            m,
+            "only"
+                | "skip"
+                | "todo"
+                | "concurrent"
+                | "failing"
+                | "sequential"
+                | "fixme"
+                | "fail"
+                | "serial"
+                | "parallel"
+        ) {
             return None;
         }
     }
@@ -262,7 +278,8 @@ fn php(text: &str) -> Vec<Target> {
         let t = strip(line.trim(), &["final", "abstract", "readonly"]);
         if let Some(name) = t.strip_prefix("class ").and_then(ident) {
             let parent = t.split_once(" extends ").and_then(|(_, p)| ident(p.trim_start_matches('\\')));
-            let test = name.ends_with("Test") || name.ends_with("TestCase") || parent.is_some_and(|p| p.ends_with("TestCase"));
+            let test =
+                name.ends_with("Test") || name.ends_with("TestCase") || parent.is_some_and(|p| p.ends_with("TestCase"));
             class = (test && !line.trim_start().starts_with("abstract")).then(|| name.to_owned());
             if let Some(c) = &class {
                 out.push(Target { row, kind: Kind::Suite, name: c.clone(), path: vec![c.clone()] });
@@ -271,11 +288,15 @@ fn php(text: &str) -> Vec<Target> {
             continue;
         }
         let Some(c) = &class else { continue };
-        if line.contains("#[Test") || line.contains("#[PHPUnit\\Framework\\Attributes\\Test") || line.contains("@test") {
+        if line.contains("#[Test") || line.contains("#[PHPUnit\\Framework\\Attributes\\Test") || line.contains("@test")
+        {
             marked = true;
             continue;
         }
-        let method = line.trim_start().strip_prefix("public ").map(|r| r.trim_start().strip_prefix("static ").unwrap_or(r.trim_start()));
+        let method = line
+            .trim_start()
+            .strip_prefix("public ")
+            .map(|r| r.trim_start().strip_prefix("static ").unwrap_or(r.trim_start()));
         let name = method.and_then(|m| m.strip_prefix("function ")).and_then(ident);
         if let Some(n) = name.filter(|n| marked || n.starts_with("test")) {
             out.push(Target { row, kind: Kind::Test, name: format!("{c}::{n}"), path: vec![c.clone(), n.into()] });
@@ -288,7 +309,13 @@ fn php(text: &str) -> Vec<Target> {
 }
 
 fn ruby(text: &str) -> Vec<Target> {
-    struct Frame { indent: usize, name: String, test: bool, at: usize, has: bool }
+    struct Frame {
+        indent: usize,
+        name: String,
+        test: bool,
+        at: usize,
+        has: bool,
+    }
     let (mut frames, mut out): (Vec<Frame>, Vec<(Target, Option<usize>)>) = (Vec::new(), Vec::new());
     for (row, line) in text.lines().enumerate() {
         let t = line.trim();
@@ -299,26 +326,43 @@ fn ruby(text: &str) -> Vec<Target> {
         while frames.last().is_some_and(|f| f.indent >= indent) {
             frames.pop();
         }
-        let decl = t.strip_prefix("class ").map(|r| (true, r)).or_else(|| t.strip_prefix("module ").map(|r| (false, r)));
+        let decl =
+            t.strip_prefix("class ").map(|r| (true, r)).or_else(|| t.strip_prefix("module ").map(|r| (false, r)));
         if let Some((is_class, rest)) = decl.filter(|(_, r)| r.starts_with(|c: char| c.is_ascii_uppercase())) {
             let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').collect();
             let sup = rest.split_once('<').map(|(_, s)| s.trim().trim_end_matches(';').to_owned()).unwrap_or_default();
             let last = name.rsplit("::").next().unwrap_or(&name);
             let test = is_class
-                && (sup.ends_with("Test") || sup.ends_with("TestCase") || sup.ends_with("Spec") || last.ends_with("Test") || last.ends_with("Tests") || last.ends_with("TestCase"));
+                && (sup.ends_with("Test")
+                    || sup.ends_with("TestCase")
+                    || sup.ends_with("Spec")
+                    || last.ends_with("Test")
+                    || last.ends_with("Tests")
+                    || last.ends_with("TestCase"));
             frames.push(Frame { indent, name, test, at: row, has: false });
             let full = frames.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join("::");
-            out.push((Target { row: row as u32, kind: Kind::Suite, name: full.clone(), path: vec![full] }, Some(frames.len() - 1)));
+            out.push((
+                Target { row: row as u32, kind: Kind::Suite, name: full.clone(), path: vec![full] },
+                Some(frames.len() - 1),
+            ));
             continue;
         }
         if !frames.last().is_some_and(|f| f.test) {
             continue;
         }
-        let method = t.strip_prefix("def test_").map(|r| format!("test_{}", r.chars().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '?' | '!')).collect::<String>()));
+        let method = t.strip_prefix("def test_").map(|r| {
+            format!(
+                "test_{}",
+                r.chars().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '?' | '!')).collect::<String>()
+            )
+        });
         if let Some(m) = method {
             frames.iter_mut().for_each(|f| f.has = true);
             let full = frames.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join("::");
-            out.push((Target { row: row as u32, kind: Kind::Test, name: format!("{full}#{m}"), path: vec![full, m] }, None));
+            out.push((
+                Target { row: row as u32, kind: Kind::Test, name: format!("{full}#{m}"), path: vec![full, m] },
+                None,
+            ));
         }
     }
     let _ = frames.iter().map(|f| f.at).count();
@@ -336,7 +380,8 @@ fn ruby(text: &str) -> Vec<Target> {
 
 /// Java and Kotlin: `@Test` methods, `main`, and their class as the suite; the class name carries the package.
 fn jvm(text: &str, kotlin: bool) -> Vec<Target> {
-    let package = text.lines().find_map(|l| l.trim().strip_prefix("package ")).map(|p| p.trim_end_matches(';').trim().to_owned());
+    let package =
+        text.lines().find_map(|l| l.trim().strip_prefix("package ")).map(|p| p.trim_end_matches(';').trim().to_owned());
     let qualify = |c: &str| package.as_ref().map_or_else(|| c.to_owned(), |p| format!("{p}.{c}"));
     let (mut out, mut class, mut pending) = (Vec::new(), None::<(String, u32)>, false);
     let mut suite_at = None;
@@ -344,20 +389,30 @@ fn jvm(text: &str, kotlin: bool) -> Vec<Target> {
         let line = code_only(raw);
         let t = line.trim();
         let row = row as u32;
-        if ["@Test", "@ParameterizedTest", "@RepeatedTest", "@TestFactory", "@org.junit.Test"].iter().any(|a| t.starts_with(a)) {
+        if ["@Test", "@ParameterizedTest", "@RepeatedTest", "@TestFactory", "@org.junit.Test"]
+            .iter()
+            .any(|a| t.starts_with(a))
+        {
             pending = true;
             if !(t.contains("void ") || t.contains("fun ")) {
                 continue;
             }
         }
-        let decl = strip(t, &["public", "private", "protected", "internal", "abstract", "final", "open", "static", "data", "sealed"]);
+        let decl = strip(
+            t,
+            &["public", "private", "protected", "internal", "abstract", "final", "open", "static", "data", "sealed"],
+        );
         if let Some(name) = decl.strip_prefix("class ").or_else(|| decl.strip_prefix("object ")).and_then(ident) {
             if class.is_none() {
                 class = Some((qualify(name), row));
             }
             continue;
         }
-        let method = if kotlin { t.split_once("fun ").and_then(|(_, r)| ident(r.trim_start_matches('`'))) } else { t.split_once("void ").and_then(|(_, r)| ident(r)) };
+        let method = if kotlin {
+            t.split_once("fun ").and_then(|(_, r)| ident(r.trim_start_matches('`')))
+        } else {
+            t.split_once("void ").and_then(|(_, r)| ident(r))
+        };
         if let Some(m) = method {
             if pending {
                 let (c, at) = class.clone().unwrap_or_default();
@@ -382,26 +437,40 @@ fn jvm(text: &str, kotlin: bool) -> Vec<Target> {
 }
 
 fn csharp(text: &str) -> Vec<Target> {
-    let ns = text.lines().find_map(|l| l.trim().strip_prefix("namespace ")).map(|n| n.trim_end_matches([';', '{', ' ']).to_owned());
+    let ns = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("namespace "))
+        .map(|n| n.trim_end_matches([';', '{', ' ']).to_owned());
     let (mut out, mut class, mut test) = (Vec::new(), None::<String>, false);
     for (row, raw) in text.lines().enumerate() {
         let line = code_only(raw);
         let t = line.trim();
         let row = row as u32;
-        let words = strip(t, &["public", "internal", "private", "protected", "static", "sealed", "abstract", "partial"]);
-        if let Some(name) = ["class ", "record ", "struct "].iter().find_map(|k| words.strip_prefix(k)).and_then(ident) {
+        let words =
+            strip(t, &["public", "internal", "private", "protected", "static", "sealed", "abstract", "partial"]);
+        if let Some(name) = ["class ", "record ", "struct "].iter().find_map(|k| words.strip_prefix(k)).and_then(ident)
+        {
             class = Some(ns.iter().cloned().chain([name.to_owned()]).collect::<Vec<_>>().join("."));
             test = false;
             continue;
         }
         if t.starts_with('[') {
-            test |= ["Fact", "Theory", "Test", "TestCase", "TestCaseSource", "TestMethod", "DataTestMethod"].iter().any(|a| t.trim_start_matches('[').starts_with(a));
+            test |= ["Fact", "Theory", "Test", "TestCase", "TestCaseSource", "TestMethod", "DataTestMethod"]
+                .iter()
+                .any(|a| t.trim_start_matches('[').starts_with(a));
             continue;
         }
         let Some(c) = &class else { continue };
-        if let Some(m) = words.find('(').and_then(|i| words[..i].split_whitespace().last()).filter(|_| test && !t.is_empty()) {
+        if let Some(m) =
+            words.find('(').and_then(|i| words[..i].split_whitespace().last()).filter(|_| test && !t.is_empty())
+        {
             if !out.iter().any(|x: &Target| x.kind == Kind::Suite && x.path[0] == *c) {
-                out.push(Target { row, kind: Kind::Suite, name: c.rsplit('.').next().unwrap_or(c).into(), path: vec![c.clone()] });
+                out.push(Target {
+                    row,
+                    kind: Kind::Suite,
+                    name: c.rsplit('.').next().unwrap_or(c).into(),
+                    path: vec![c.clone()],
+                });
             }
             out.push(Target { row, kind: Kind::Test, name: m.into(), path: vec![c.clone(), m.into()] });
             test = false;
@@ -416,7 +485,24 @@ fn csharp(text: &str) -> Vec<Target> {
 pub fn has_language(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()),
-        Some("rs" | "go" | "py" | "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" | "php" | "rb" | "java" | "kt" | "kts" | "cs")
+        Some(
+            "rs" | "go"
+                | "py"
+                | "js"
+                | "jsx"
+                | "ts"
+                | "tsx"
+                | "mjs"
+                | "cjs"
+                | "mts"
+                | "cts"
+                | "php"
+                | "rb"
+                | "java"
+                | "kt"
+                | "kts"
+                | "cs"
+        )
     )
 }
 
@@ -431,7 +517,14 @@ pub fn find(rel: &str, text: &str) -> Vec<Target> {
         Some("py") => python(text),
         Some("js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts") if js_is_test_file(rel) => js(text),
         Some("php") if rel.ends_with("Test.php") || rel.starts_with("test") || rel.contains("/test") => php(text),
-        Some("rb") if rel.ends_with("_test.rb") || rel.contains("test_") || rel.starts_with("test") || rel.contains("/test") => ruby(text),
+        Some("rb")
+            if rel.ends_with("_test.rb")
+                || rel.contains("test_")
+                || rel.starts_with("test")
+                || rel.contains("/test") =>
+        {
+            ruby(text)
+        }
         Some("java") => jvm(text, false),
         Some("kt" | "kts") => jvm(text, true),
         Some("cs") => csharp(text),
@@ -478,7 +571,13 @@ pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
                 _ => (
                     "pytest",
                     "python3",
-                    vec!["-m".into(), "pytest".into(), file.to_string_lossy().into_owned(), "-k".into(), target.name.clone()],
+                    vec![
+                        "-m".into(),
+                        "pytest".into(),
+                        file.to_string_lossy().into_owned(),
+                        "-k".into(),
+                        target.name.clone(),
+                    ],
                     true,
                     Some(dir),
                 ),
@@ -508,7 +607,9 @@ pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
                 ("ruby", "ruby", args, true, None)
             }
             "java" | "kt" | "kts" => {
-                let root = file.ancestors().find(|d| d.join("pom.xml").exists() || d.join("build.gradle").exists() || d.join("build.gradle.kts").exists())?;
+                let root = file.ancestors().find(|d| {
+                    d.join("pom.xml").exists() || d.join("build.gradle").exists() || d.join("build.gradle.kts").exists()
+                })?;
                 let class = target.path.first()?;
                 let selector = match target.kind {
                     Kind::Test => format!("{class}#{}", target.path[1]),
@@ -520,7 +621,13 @@ pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
                 if root.join("pom.xml").exists() {
                     ("maven", "mvn", vec!["test".into(), format!("-Dtest={selector}")], true, Some(root))
                 } else {
-                    ("gradle", "gradle", vec!["test".into(), "--tests".into(), selector.replace('#', ".")], true, Some(root))
+                    (
+                        "gradle",
+                        "gradle",
+                        vec!["test".into(), "--tests".into(), selector.replace('#', ".")],
+                        true,
+                        Some(root),
+                    )
                 }
             }
             "cs" => {
@@ -573,24 +680,53 @@ mod tests {
     fn go_and_python_targets() {
         let go = find("a_test.go", "package main\n\nfunc TestAdd(t *testing.T) {\n}\nfunc main() {\n}\n");
         assert_eq!(summary(&go), [(2, Kind::Test, "".into()), (4, Kind::Main, "".into())]);
-        let py = find("t.py", "class TestX:\n    def test_a(self):\n        pass\n\nif __name__ == \"__main__\":\n    pass\n");
+        let py = find(
+            "t.py",
+            "class TestX:\n    def test_a(self):\n        pass\n\nif __name__ == \"__main__\":\n    pass\n",
+        );
         assert_eq!(summary(&py), [(0, Kind::Suite, "".into()), (1, Kind::Test, "".into()), (4, Kind::Main, "".into())]);
         assert!(find("a.txt", "fn main() {}").is_empty());
     }
 
     #[test]
     fn other_languages_find_their_tests_the_way_web_does() {
-        let js = find("src/a.test.ts", "describe('math', () => {\n  it.only(\"adds\", () => {});\n  test.each([1])('x %d', () => {});\n});\nconst it = 1;\n");
-        assert_eq!(js.iter().map(|t| (t.row, t.kind, t.name.as_str())).collect::<Vec<_>>(), [(0, Kind::Suite, "math"), (1, Kind::Test, "math > adds"), (2, Kind::Test, "math > x %d")]);
+        let js = find(
+            "src/a.test.ts",
+            "describe('math', () => {\n  it.only(\"adds\", () => {});\n  test.each([1])('x %d', () => {});\n});\nconst it = 1;\n",
+        );
+        assert_eq!(
+            js.iter().map(|t| (t.row, t.kind, t.name.as_str())).collect::<Vec<_>>(),
+            [(0, Kind::Suite, "math"), (1, Kind::Test, "math > adds"), (2, Kind::Test, "math > x %d")]
+        );
         assert!(find("src/a.ts", "it('a', f)").is_empty());
-        let php = find("tests/FooTest.php", "<?php\nclass FooTest extends TestCase {\n    public function testA() {}\n    #[Test]\n    public function other() {}\n    public function helper() {}\n}\n");
-        assert_eq!(summary(&php), [(1, Kind::Suite, "FooTest".into()), (2, Kind::Test, "FooTest::testA".into()), (4, Kind::Test, "FooTest::other".into())]);
-        let rb = find("test/a_test.rb", "class AddTest < Minitest::Test\n  def test_adds\n  end\nend\nclass Plain\nend\n");
+        let php = find(
+            "tests/FooTest.php",
+            "<?php\nclass FooTest extends TestCase {\n    public function testA() {}\n    #[Test]\n    public function other() {}\n    public function helper() {}\n}\n",
+        );
+        assert_eq!(
+            summary(&php),
+            [
+                (1, Kind::Suite, "FooTest".into()),
+                (2, Kind::Test, "FooTest::testA".into()),
+                (4, Kind::Test, "FooTest::other".into())
+            ]
+        );
+        let rb =
+            find("test/a_test.rb", "class AddTest < Minitest::Test\n  def test_adds\n  end\nend\nclass Plain\nend\n");
         assert_eq!(summary(&rb), [(0, Kind::Suite, "AddTest".into()), (1, Kind::Test, "AddTest::test_adds".into())]);
-        let java = find("src/test/A.java", "package p;\nclass A {\n  @Test\n  void adds() {}\n  public static void main(String[] a) {}\n}\n");
-        assert_eq!(summary(&java), [(1, Kind::Suite, "p.A".into()), (3, Kind::Test, "p.A::adds".into()), (4, Kind::Main, "p.A".into())]);
+        let java = find(
+            "src/test/A.java",
+            "package p;\nclass A {\n  @Test\n  void adds() {}\n  public static void main(String[] a) {}\n}\n",
+        );
+        assert_eq!(
+            summary(&java),
+            [(1, Kind::Suite, "p.A".into()), (3, Kind::Test, "p.A::adds".into()), (4, Kind::Main, "p.A".into())]
+        );
         let kt = find("A.kt", "class B {\n  @Test fun works() {}\n}\nfun main() {}\n");
-        assert_eq!(kt.iter().map(|t| (t.row, t.kind)).collect::<Vec<_>>(), [(0, Kind::Suite), (1, Kind::Test), (3, Kind::Main)]);
+        assert_eq!(
+            kt.iter().map(|t| (t.row, t.kind)).collect::<Vec<_>>(),
+            [(0, Kind::Suite), (1, Kind::Test), (3, Kind::Main)]
+        );
         let cs = find("A.cs", "namespace N;\nclass T {\n  [Fact]\n  public void Adds() {}\n}\n");
         assert_eq!(summary(&cs), [(3, Kind::Suite, "N.T".into()), (3, Kind::Test, "N.T::Adds".into())]);
     }
@@ -599,6 +735,9 @@ mod tests {
     fn a_test_runs_through_cargo_with_its_module_path() {
         let t = find("src/lib.rs", "mod tests {\n    #[test]\n    fn adds() {}\n}\n");
         let c = config(&t[1], Path::new("/p/src/lib.rs"), "src/lib.rs").unwrap();
-        assert_eq!((c.command.as_str(), c.args.clone(), c.is_test), ("cargo", vec!["test".into(), "tests::adds".into()], true));
+        assert_eq!(
+            (c.command.as_str(), c.args.clone(), c.is_test),
+            ("cargo", vec!["test".into(), "tests::adds".into()], true)
+        );
     }
 }

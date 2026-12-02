@@ -32,9 +32,7 @@ fn selected_item_is_resolved_and_a_commit_character_accepts_it(cx: &mut TestAppC
     let s = state.clone();
     rig.until("the resolve of beta", move |cx| {
         cx.executor().advance_clock(Duration::from_millis(30));
-        s.read_with(cx, |s, _| {
-            docs(s, 1)
-        })
+        s.read_with(cx, |s, _| docs(s, 1))
     });
     rig.cx.simulate_keystrokes("up");
     let s = state.clone();

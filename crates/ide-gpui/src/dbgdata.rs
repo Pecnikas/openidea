@@ -151,7 +151,12 @@ pub fn links(text: &str) -> Vec<Link> {
         {
             (col, end) = (c, end + 1 + m);
         }
-        out.push(Link { range: start..end, path: path.to_owned(), line: line.saturating_sub(1), col: col.saturating_sub(1) });
+        out.push(Link {
+            range: start..end,
+            path: path.to_owned(),
+            line: line.saturating_sub(1),
+            col: col.saturating_sub(1),
+        });
         from = end;
     }
     out
@@ -164,7 +169,11 @@ const INLINE_WIDTH: usize = 40;
 /// A value on one line, at most `max` characters (`values.ts` `inlineValue`).
 pub fn one_line(value: &str, max: usize) -> String {
     let flat = value.split('\n').map(str::trim).collect::<Vec<_>>().join(" ");
-    if flat.chars().count() > max { flat.chars().take(max - 1).chain(std::iter::once('\u{2026}')).collect() } else { flat }
+    if flat.chars().count() > max {
+        flat.chars().take(max - 1).chain(std::iter::once('\u{2026}')).collect()
+    } else {
+        flat
+    }
 }
 
 /// Identifiers of a line of code, outside string literals, once each.
@@ -276,9 +285,16 @@ mod tests {
     #[test]
     fn library_frames_collapse_except_the_first_the_selected_and_single_ones() {
         let lib = |i| frame(i, Some("/x/node_modules/a.js"), true);
-        let frames = [frame(0, Some("/p/a.rs"), false), lib(1), lib(2), lib(3), frame(4, Some("/p/b.rs"), false), lib(5)];
+        let frames =
+            [frame(0, Some("/p/a.rs"), false), lib(1), lib(2), lib(3), frame(4, Some("/p/b.rs"), false), lib(5)];
         let out = group(&frames, 4, false);
-        let shape: Vec<_> = out.iter().map(|i| match i { Item::Frame(n) => *n as i32, Item::Hidden(n) => -(*n as i32) }).collect();
+        let shape: Vec<_> = out
+            .iter()
+            .map(|i| match i {
+                Item::Frame(n) => *n as i32,
+                Item::Hidden(n) => -(*n as i32),
+            })
+            .collect();
         assert_eq!(shape, [0, -3, 4, 5]);
         assert!(group(&frames, 2, false).iter().all(|i| matches!(i, Item::Frame(_))));
         assert_eq!(group(&frames, 4, true).len(), 6);

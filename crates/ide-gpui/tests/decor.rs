@@ -70,7 +70,9 @@ fn change_bars_compare_with_head_and_roll_back(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("a.txt", text.as_bytes())]);
     let dir = rig.project();
     git_cli(&dir, &["init", "-q"]);
-    for args in [["config", "user.name", "T"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]] {
+    for args in
+        [["config", "user.name", "T"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]]
+    {
         git_cli(&dir, &args);
     }
     git_cli(&dir, &["add", "-A"]);
@@ -103,7 +105,9 @@ fn deleted_lines_leave_a_triangle_row_and_the_margin_follows_the_settings(cx: &m
     let mut rig = rig_with(cx, &[("a.txt", text.as_bytes())]);
     let dir = rig.project();
     git_cli(&dir, &["init", "-q"]);
-    for args in [["config", "user.name", "T"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]] {
+    for args in
+        [["config", "user.name", "T"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]]
+    {
         git_cli(&dir, &args);
     }
     git_cli(&dir, &["add", "-A"]);
@@ -251,18 +255,26 @@ fn a_play_icon_opens_a_menu_and_the_breakpoint_beside_it_stays_clickable(cx: &mu
     let view = open(&mut rig, "src/main.rs");
     wait(&mut rig, "the run target", |cx| view.read_with(cx, |v, _| v.decor.marks.nth(13, 0).is_some()));
     let state = view.read_with(&rig.cx, |v, _| v.state.clone());
-    let (rb, ib, lh) = state.read_with(&rig.cx, |s, _| (s.row_bounds(13).unwrap(), s.input_bounds(), s.line_height().unwrap()));
+    let (rb, ib, lh) =
+        state.read_with(&rig.cx, |s, _| (s.row_bounds(13).unwrap(), s.input_bounds(), s.line_height().unwrap()));
     let y = rb.origin.y + rb.size.height / 2.;
     let slot = |n: f32| point(ib.origin.x + px(6.) + lh * (0.8 * n), y);
 
     rig.cx.simulate_mouse_down(slot(1.), MouseButton::Left, Modifiers::none());
     let bps = rig.ws.read_with(&rig.cx, |w, _| w.breakpoints().clone());
     let file = view.read_with(&rig.cx, |v, _| v.path.clone());
-    assert_eq!(bps.read_with(&rig.cx, |b, _| b.in_file(&file).iter().map(|b| b.line).collect::<Vec<_>>()), [13], "slot 1 is the breakpoint");
+    assert_eq!(
+        bps.read_with(&rig.cx, |b, _| b.in_file(&file).iter().map(|b| b.line).collect::<Vec<_>>()),
+        [13],
+        "slot 1 is the breakpoint"
+    );
     assert!(view.read_with(&rig.cx, |v, _| v.decor.run_menu.is_none()));
 
     rig.cx.simulate_mouse_down(slot(0.), MouseButton::Left, Modifiers::none());
-    assert!(view.read_with(&rig.cx, |v, _| v.decor.run_menu.is_some()), "slot 0 is the play icon, on the row of a breakpoint");
+    assert!(
+        view.read_with(&rig.cx, |v, _| v.decor.run_menu.is_some()),
+        "slot 0 is the play icon, on the row of a breakpoint"
+    );
     rig.cx.run_until_parked();
     rig.cx.simulate_click(point(ib.origin.x + px(40.), rb.origin.y + lh + px(16.)), Modifiers::none());
     let run = rig.ws.read_with(&rig.cx, |w, cx| w.run_bar().read(cx).run().clone());

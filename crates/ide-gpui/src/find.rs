@@ -4,12 +4,12 @@
 //! The last search outlives the bar: cmd-G works without it and a new bar starts from it.
 
 use crate::editor::DocView;
+use crate::icons;
 use crate::lsp;
 use crate::theme;
-use crate::icons;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{
     Input, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane,
@@ -79,7 +79,10 @@ impl Find {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
         let replace = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
         let (painted, ruler) = state.update(cx, |s, cx| {
-            (s.create_range_decorations_collection(Vec::new(), cx), s.create_overview_ruler_decorations_collection(Vec::new(), cx))
+            (
+                s.create_range_decorations_collection(Vec::new(), cx),
+                s.create_overview_ruler_decorations_collection(Vec::new(), cx),
+            )
         });
         let subscriptions = vec![
             cx.subscribe_in(&query, window, |this: &mut DocView, input, event: &InputEvent, _, cx| {
@@ -226,10 +229,7 @@ pub fn find_matches(text: &str, o: &Options) -> (Vec<Range<usize>>, bool, bool) 
 
 /// The index of the match to go to from the selection `sel`: the first one at or after its end (not the selected one), else the first.
 pub fn next_index(matches: &[Range<usize>], sel: &Range<usize>) -> Option<usize> {
-    matches
-        .iter()
-        .position(|m| m.start >= sel.end && m != sel)
-        .or_else(|| (!matches.is_empty()).then_some(0))
+    matches.iter().position(|m| m.start >= sel.end && m != sel).or_else(|| (!matches.is_empty()).then_some(0))
 }
 
 /// The last match ending at or before the start of `sel`, else the last.
@@ -261,7 +261,12 @@ fn search(view: &mut DocView, forget_excluded: bool, cx: &mut Context<DocView>) 
     apply(view, found, forget_excluded, cx);
 }
 
-fn apply(view: &mut DocView, (mut matches, bad, capped): (Vec<Range<usize>>, bool, bool), forget_excluded: bool, cx: &mut Context<DocView>) {
+fn apply(
+    view: &mut DocView,
+    (mut matches, bad, capped): (Vec<Range<usize>>, bool, bool),
+    forget_excluded: bool,
+    cx: &mut Context<DocView>,
+) {
     // shortcut: the scope is not moved by edits, toggle it again after editing
     if let Some(scope) = &view.find.opts.scope {
         matches.retain(|m| m.start >= scope.start && m.end <= scope.end);
@@ -280,7 +285,8 @@ fn search_later(view: &mut DocView, cx: &mut Context<DocView>) {
     view.find.serial += 1;
     // the kit moves every ruler mark through each edit (about 5 ms for 10 000): the marks come back with the answer
     view.find.ruler.set(Vec::new(), cx);
-    let (serial, text, opts, rev) = (view.find.serial, view.state.read(cx).text().clone(), view.find.opts.clone(), view.decor.rev);
+    let (serial, text, opts, rev) =
+        (view.find.serial, view.state.read(cx).text().clone(), view.find.opts.clone(), view.decor.rev);
     view.find.seen = Some((rev, opts.clone(), view.find.open));
     view.find.later = Some(cx.spawn(async move |this, cx| {
         cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
@@ -418,7 +424,8 @@ fn edit_for(view: &DocView, only: Option<&Range<usize>>, cx: &App) -> Vec<(Range
     let text = rope.to_string();
     let only: Option<Vec<ide_core::Pos>> = only.map(|r| vec![lsp::pos_at(&rope, r.start)]);
     let o = &view.find.opts;
-    let edits = ide_search::replacement_edits(&text, &search_query(o), &o.replace, o.preserve, only.as_deref()).unwrap_or_default();
+    let edits = ide_search::replacement_edits(&text, &search_query(o), &o.replace, o.preserve, only.as_deref())
+        .unwrap_or_default();
     edits
         .into_iter()
         .map(|e| (lsp::offset_of(&rope, e.range.start)..lsp::offset_of(&rope, e.range.end), e.new_text))

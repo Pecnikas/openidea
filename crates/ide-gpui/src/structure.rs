@@ -167,30 +167,26 @@ impl Render for StructurePanel {
                 .cursor_pointer()
                 .when(selected, |d| d.bg(p.selected))
                 .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
-                .child(
-                    div()
-                        .id(("structure-fold", i))
-                        .size(px(14.))
-                        .flex_none()
-                        .when(has_children, |d| {
-                            d.child(icons::icon_tinted(
-                                if collapsed { "chevron-right" } else { "chevron-down" },
-                                px(12.),
-                                Some(p.fg_muted),
-                                cx,
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.collapsed.remove(&i) {
-                                    this.collapsed.insert(i);
-                                }
-                                cx.notify();
-                                cx.stop_propagation();
-                            }))
-                        }),
-                )
+                .child(div().id(("structure-fold", i)).size(px(14.)).flex_none().when(has_children, |d| {
+                    d.child(icons::icon_tinted(
+                        if collapsed { "chevron-right" } else { "chevron-down" },
+                        px(12.),
+                        Some(p.fg_muted),
+                        cx,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.collapsed.remove(&i) {
+                            this.collapsed.insert(i);
+                        }
+                        cx.notify();
+                        cx.stop_propagation();
+                    }))
+                }))
                 .child(icons::icon(symbol_icon(node.kind), metrics::ICON, cx))
                 .child(div().truncate().child(node.name.clone()))
-                .children(node.detail.map(|d| div().truncate().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(d)))
+                .children(
+                    node.detail.map(|d| div().truncate().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(d)),
+                )
                 .on_click(move |_, window, cx| target.update(cx, |v, cx| v.goto(at, window, cx)))
         });
         div()
@@ -237,7 +233,8 @@ mod tests {
 
     #[test]
     fn collapsing_hides_children_and_a_query_keeps_ancestors() {
-        let outline = Outline::new(&[item("Outer", vec![item("inner_fn", vec![]), item("other", vec![])]), item("Last", vec![])]);
+        let outline =
+            Outline::new(&[item("Outer", vec![item("inner_fn", vec![]), item("other", vec![])]), item("Last", vec![])]);
         assert_eq!(visible(&outline, "", &HashSet::new()), vec![0, 1, 2, 3]);
         assert_eq!(visible(&outline, "", &HashSet::from([0])), vec![0, 3]);
         assert_eq!(visible(&outline, "inf", &HashSet::from([0])), vec![0, 1]);

@@ -169,7 +169,9 @@ impl Render for SyncDialog {
                             .flex()
                             .flex_row()
                             .gap_2()
-                            .child(div().w(px(64.)).text_color(p.fg_muted).child(c.id.chars().take(7).collect::<String>()))
+                            .child(
+                                div().w(px(64.)).text_color(p.fg_muted).child(c.id.chars().take(7).collect::<String>()),
+                            )
                             .child(div().flex_1().truncate().child(c.summary.clone()))
                             .child(div().text_color(p.fg_muted).child(c.author.clone()))
                     })
@@ -195,10 +197,20 @@ impl Render for SyncDialog {
                             .p_1()
                             .children(commits),
                     )
-                    .child(div().flex().flex_row().items_center().gap_2().child("Target branch").child(div().flex_1().child(Input::new(&self.target))))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child("Target branch")
+                            .child(div().flex_1().child(Input::new(&self.target))),
+                    )
                     .child(self.check("push-dialog-tags", "Push tags", self.tags, cx, |d, v| d.tags = v))
                     .child(self.check("push-dialog-hooks", "Run Git hooks", self.hooks, cx, |d, v| d.hooks = v))
-                    .child(self.check("push-dialog-force", "Force push (with lease)", self.force, cx, |d, v| d.force = v))
+                    .child(
+                        self.check("push-dialog-force", "Force push (with lease)", self.force, cx, |d, v| d.force = v),
+                    )
                     .child(
                         div()
                             .flex()
@@ -206,15 +218,19 @@ impl Render for SyncDialog {
                             .justify_end()
                             .gap_2()
                             .child(
-                                Button::new("push-dialog-cancel").label("Cancel").on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                                Button::new("push-dialog-cancel")
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                             )
-                            .child(div().debug_selector(|| "push-dialog-run".to_owned()).child(
-                                Button::new("push-dialog-run")
-                                    .primary()
-                                    .label("Push")
-                                    .disabled(busy || self.plan.is_none())
-                                    .on_click(cx.listener(|this, _, _, cx| this.run_push(cx))),
-                            )),
+                            .child(
+                                div().debug_selector(|| "push-dialog-run".to_owned()).child(
+                                    Button::new("push-dialog-run")
+                                        .primary()
+                                        .label("Push")
+                                        .disabled(busy || self.plan.is_none())
+                                        .on_click(cx.listener(|this, _, _, cx| this.run_push(cx))),
+                                ),
+                            ),
                     )
             }
             Mode::Update => div()
@@ -222,27 +238,37 @@ impl Render for SyncDialog {
                 .flex_col()
                 .gap_2()
                 .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.fg_strong).child("Update Project"))
-                .child(self.check("update-dialog-rebase", "Rebase instead of merge", self.rebase, cx, |d, v| d.rebase = v))
+                .child(
+                    self.check("update-dialog-rebase", "Rebase instead of merge", self.rebase, cx, |d, v| d.rebase = v),
+                )
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .justify_end()
                         .gap_2()
-                        .child(Button::new("update-dialog-cancel").label("Cancel").on_click(cx.listener(|this, _, _, cx| this.close(cx))))
+                        .child(
+                            Button::new("update-dialog-cancel")
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                        )
                         .child(div().debug_selector(|| "update-dialog-fetch".to_owned()).child(
-                            Button::new("update-dialog-fetch").label("Fetch only").disabled(busy).on_click(cx.listener(|this, _, _, cx| {
-                                this.git.update(cx, |g, cx| g.fetch(cx));
-                                this.close(cx);
-                            })),
+                            Button::new("update-dialog-fetch").label("Fetch only").disabled(busy).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.git.update(cx, |g, cx| g.fetch(cx));
+                                    this.close(cx);
+                                }),
+                            ),
                         ))
-                        .child(div().debug_selector(|| "update-dialog-run".to_owned()).child(
-                            Button::new("update-dialog-run")
-                                .primary()
-                                .label("Update")
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.run_update(cx))),
-                        )),
+                        .child(
+                            div().debug_selector(|| "update-dialog-run".to_owned()).child(
+                                Button::new("update-dialog-run")
+                                    .primary()
+                                    .label("Update")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|this, _, _, cx| this.run_update(cx))),
+                            ),
+                        ),
                 ),
         };
         div()
