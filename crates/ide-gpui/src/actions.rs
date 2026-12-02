@@ -828,12 +828,10 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
             let sels: Vec<Sel> = line_end_carets(&text, main).into_iter().map(Sel::caret).collect();
             state.update(cx, |s, cx| set_selections(s, &sels, cx));
         }))
-        .on_action(cx.listener(|this, _: &FindNext, _, cx| {
-            this.state.update(cx, |s, cx| s.next_search_match(cx).map(|_| ()).unwrap_or(()))
-        }))
-        .on_action(cx.listener(|this, _: &FindPrevious, _, cx| {
-            this.state.update(cx, |s, cx| s.previous_search_match(cx).map(|_| ()).unwrap_or(()))
-        }))
+        .on_action(cx.listener(|this, _: &FindNext, _, cx| crate::find::step(this, true, cx)))
+        .on_action(cx.listener(|this, _: &FindPrevious, _, cx| crate::find::step(this, false, cx)))
+        .on_action(cx.listener(|this, _: &crate::find::FindInFile, w, cx| crate::find::open(this, false, w, cx)))
+        .on_action(cx.listener(|this, _: &crate::find::ReplaceInFile, w, cx| crate::find::open(this, true, w, cx)))
         .on_action(cx.listener(|this, _: &OptimizeImports, w, cx| optimize_imports(this, w, cx)))
         .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
             let m = ev.keystroke.modifiers;

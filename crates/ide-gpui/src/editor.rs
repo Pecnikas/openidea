@@ -62,6 +62,7 @@ pub struct DocView {
     pub(crate) chord: crate::carets::Chord,
     pub(crate) block: Option<crate::carets::Block>,
     pub tab_size: usize,
+    pub find: crate::find::Find,
     /// The import block folds once, when the parser has found the folds.
     fold_open: bool,
     pub decor: Decor,
@@ -105,7 +106,7 @@ impl DocView {
                 .line_number(true)
                 .gutter_order([GutterColumn::FoldIcons, GutterColumn::Decorations, GutterColumn::LineNumbers, GutterColumn::Icons])
                 .folding(!plain)
-                .searchable(true)
+                .searchable(false)
                 .default_value(info.text.clone());
             if !plain {
                 state = state.language(language.clone());
@@ -131,6 +132,7 @@ impl DocView {
             });
         }
         let hints = Hints::new();
+        let find = crate::find::Find::new(&state, window, cx);
         let path = info.path.to_path_buf();
         let decor = state.update(cx, |state, cx| Decor::new(state, cx));
         state.update(cx, |state, cx| {
@@ -177,6 +179,7 @@ impl DocView {
             chord: Default::default(),
             block: None,
             tab_size: 4,
+            find,
             fold_open: !plain,
             decor,
             focus_pending: true,
@@ -905,6 +908,8 @@ impl Render for DocView {
             self.state.update(cx, |s, cx| crate::actions::fold_imports(s, cx));
         }
         decor::tick(self, cx);
+        crate::find::tick(self, cx);
+        let find_bar = crate::find::bar(self, cx);
         let crumbs = deco_ui::breadcrumbs(self, cx);
         div()
             .size_full()
@@ -932,6 +937,7 @@ impl Render for DocView {
             }))
             .children(note)
             .children(bar)
+            .children(find_bar)
             .map(|d| crate::actions::attach(d, cx))
             .child(
                 div()

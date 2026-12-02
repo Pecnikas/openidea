@@ -11,7 +11,8 @@ use crate::quick::{GoToLine, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickU
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
 use crate::tree;
 use crate::workspace::{CloseTab, NextTab, OpenFolder, PrevTab, Quit, Save};
-use gpui_kit::component::input::{GoToDefinition, Replace, ShowHover, ToggleCodeActions};
+use crate::find::{FindInFile, ReplaceInFile};
+use gpui_kit::component::input::{GoToDefinition, ShowHover, ToggleCodeActions};
 use gpui_kit::*;
 
 /// The editor text field, without the single-line fields of dialogs and search boxes.
@@ -47,7 +48,8 @@ pub fn bind(cx: &mut App) {
         // navigate.fileStructure
         KeyBinding::new("cmd-f12", FileStructure, ws),
         // find.inFile (kit), find.replaceInFile, find.next / previous, find.inPath, find.usages
-        KeyBinding::new("cmd-r", Replace, Some("Input")),
+        KeyBinding::new("cmd-f", FindInFile, ed),
+        KeyBinding::new("cmd-r", ReplaceInFile, ed),
         KeyBinding::new("cmd-g", FindNext, ed),
         KeyBinding::new("cmd-shift-g", FindPrevious, ed),
         KeyBinding::new("cmd-shift-f", FindInFiles, Some("Input")),
