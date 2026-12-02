@@ -413,6 +413,7 @@ impl DocView {
         {
             self.sync.replace_local(&after.to_string());
         }
+        self.settle_echoes(window, cx);
         self.push_diags(cx);
         self.pump(cx);
         self.release_held(window, cx);
@@ -548,6 +549,26 @@ impl DocView {
         cx.notify();
     }
 
+    /// An echo the editor never reported (it normalised the text, or a replace changed nothing) would
+    /// switch the length check off and swallow a later equal edit: once the events are in, take the
+    /// editor's text as it is.
+    fn settle_echoes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sync.has_echoes() {
+            return;
+        }
+        let view = cx.entity();
+        window.defer(cx, move |_, cx| {
+            view.update(cx, |this, cx| {
+                if this.sync.has_echoes() {
+                    let text = this.state.read(cx).text().to_string();
+                    this.sync.replace_local(&text);
+                    this.pump(cx);
+                    cx.notify();
+                }
+            })
+        });
+    }
+
     /// Puts what the backend changed into the editor, keeping the selection where it was.
     fn show(&mut self, replaces: Vec<Replace>, window: &mut Window, cx: &mut Context<Self>) {
         if replaces.is_empty() {
@@ -568,6 +589,7 @@ impl DocView {
             }
             state.set_selected_range(start..end, cx);
         });
+        self.settle_echoes(window, cx);
     }
 
     /// Sends what is due: the next sync request, then a wanted reload or save once the backend has

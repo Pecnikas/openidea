@@ -927,4 +927,14 @@ mod tests {
         assert_eq!(s.next_request(), None);
         assert!(s.local_edit(1, 1, "X"));
     }
+
+    #[test]
+    fn replace_local_drops_an_echo_that_never_came_back() {
+        let mut s = DocSync::new("ab", 0);
+        s.expect_echo(Replace { start: 1, end: 1, text: "X".into() });
+        assert!(s.has_echoes());
+        s.replace_local("ab");
+        assert!(!s.has_echoes());
+        assert!(s.local_edit(1, 1, "X"), "an equal edit after the stale echo is the user's");
+    }
 }
