@@ -16,6 +16,7 @@ use crate::testtree::{self, TestEvt, TestPanel};
 use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _};
@@ -53,6 +54,7 @@ pub struct Run {
     /// Exits that arrived before `run_start` returned the id.
     early: Vec<(RunId, Option<i32>)>,
     key: Option<(PathBuf, bool)>,
+    templates: Vec<RunConfig>,
     soft_wrap: bool,
     window: Rc<Cell<Option<AnyWindowHandle>>>,
     find: Option<(Entity<InputState>, Subscription)>,
@@ -101,6 +103,7 @@ impl Run {
             serial: 0,
             early: Vec::new(),
             key: None,
+            templates: Vec::new(),
             soft_wrap: false,
             window: Rc::new(Cell::new(None)),
             find: None,
@@ -262,10 +265,21 @@ impl Run {
                     }
                     Err(e) => this.message = Some(e.message),
                 }
+                this.load_templates(cx);
                 cx.emit(());
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    fn load_templates(&mut self, cx: &mut Context<Self>) {
+        let task = self.backend.call_trusted(cx, |host, w| async move { ops::run::run_templates(&host, &w).await });
+        cx.spawn(async move |this, cx| {
+            if let Ok(templates) = task.await {
+                this.update(cx, |this, _| this.templates = templates).ok();
+            }
         })
         .detach();
     }
@@ -905,7 +919,8 @@ impl RunBar {
     /// Opens the editor dialog on the selected configuration, or on a blank one.
     pub fn edit(&mut self, blank: bool, window: &mut Window, cx: &mut Context<Self>) {
         let base = if blank { None } else { self.run.read(cx).selected_config().cloned() };
-        let form = cx.new(|cx| ConfigForm::new(base, window, cx));
+        let templates = self.run.read(cx).templates.clone();
+        let form = cx.new(|cx| ConfigForm::new(base, templates, window, cx));
         self.form = Some(form.clone());
         let run = self.run.clone();
         window.open_dialog(cx, move |dialog, _, _| {
@@ -915,7 +930,7 @@ impl RunBar {
                     .child(Button::new("cfg-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(Button::new("cfg-save").primary().label("Save").on_click(move |_, window, cx| {
                         let config = save_form.read(cx).config(cx);
-                        if !config.name.trim().is_empty() && !config.command.trim().is_empty() {
+                        if save_form.read(cx).is_complete(cx) {
                             save_run.update(cx, |run, cx| run.save(config, cx));
                             window.close_dialog(cx);
                         }
@@ -1068,17 +1083,32 @@ impl Render for RunBar {
     }
 }
 
+const KINDS: [&str; 6] = ["shell", "program", "cargo", "npm", "python", "compound"];
+const LAUNCH_KINDS: [&str; 6] = ["build", "run", "command", "tool", "maven", "gradle"];
+
 pub struct ConfigForm {
     base: Option<RunConfig>,
+    kind: String,
+    templates: Vec<RunConfig>,
     pub name: Entity<InputState>,
     pub command: Entity<InputState>,
     pub args: Entity<InputState>,
     pub cwd: Entity<InputState>,
     pub env: Entity<InputState>,
+    pub env_files: Entity<InputState>,
+    pub stdin_file: Entity<InputState>,
+    pub output_file: Entity<InputState>,
+    pub compound: Entity<InputState>,
+    pub launch_target: Entity<InputState>,
+    launch_kind: &'static str,
+    before_launch: Vec<ide_run::BeforeLaunchTask>,
+    allow_parallel: bool,
+    emulate_terminal: bool,
+    include_system_env: bool,
 }
 
 impl ConfigForm {
-    fn new(base: Option<RunConfig>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(base: Option<RunConfig>, templates: Vec<RunConfig>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let text = |value: String, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
@@ -1098,60 +1128,225 @@ impl ConfigForm {
             window,
             cx,
         );
+        let x = b.map(|c| &c.extras);
+        let env_files = text(x.map(|x| x.env_files.join(";")).unwrap_or_default(), "Paths to .env files, separated by ;", window, cx);
+        let stdin_file = text(x.and_then(|x| x.stdin_file.clone()).unwrap_or_default(), "File to redirect input from", window, cx);
+        let output_file = text(x.and_then(|x| x.output_file.clone()).unwrap_or_default(), "File to save console output to", window, cx);
+        let compound = text(x.map(|x| x.compound.join(" ")).unwrap_or_default(), "Configuration ids, separated by spaces", window, cx);
+        let launch_target = text(String::new(), "Target of the new step", window, cx);
         name.update(cx, |s, cx| s.focus(window, cx));
-        Self { base, name, command, args, cwd, env }
+        Self {
+            kind: b.map_or_else(|| "shell".to_owned(), |c| c.kind.clone()),
+            before_launch: x.map(|x| x.before_launch.clone()).unwrap_or_default(),
+            allow_parallel: b.is_some_and(|c| c.allow_parallel),
+            emulate_terminal: x.is_some_and(|x| x.emulate_terminal),
+            include_system_env: x.is_none_or(|x| x.include_system_env),
+            launch_kind: LAUNCH_KINDS[0],
+            base,
+            templates,
+            name,
+            command,
+            args,
+            cwd,
+            env,
+            env_files,
+            stdin_file,
+            output_file,
+            compound,
+            launch_target,
+        }
+    }
+
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    pub fn before_launch(&self) -> &[ide_run::BeforeLaunchTask] {
+        &self.before_launch
+    }
+
+    /// Picks the configuration type of a new configuration; a stored template of that type fills the fields in.
+    pub fn set_kind(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.kind = kind.to_owned();
+        if let Some(t) = self.templates.iter().find(|t| t.kind == kind).cloned() {
+            let set = |state: &Entity<InputState>, text: String, window: &mut Window, cx: &mut Context<Self>| {
+                state.update(cx, |s, cx| s.set_value(text, window, cx))
+            };
+            set(&self.command, t.command.clone(), window, cx);
+            set(&self.args, join_args(&t.args), window, cx);
+            set(&self.env, format_env(&t.env), window, cx);
+            self.before_launch = t.extras.before_launch.clone();
+            self.allow_parallel = t.allow_parallel;
+            self.emulate_terminal = t.extras.emulate_terminal;
+            self.include_system_env = t.extras.include_system_env;
+        }
+        cx.notify();
+    }
+
+    pub fn add_step(&mut self, cx: &mut Context<Self>) {
+        let target = self.launch_target.read(cx).value().trim().to_owned();
+        if target.is_empty() && self.launch_kind != "build" {
+            return;
+        }
+        self.before_launch.push(ide_run::BeforeLaunchTask { kind: self.launch_kind.to_owned(), target, project_dir: None });
+        cx.notify();
+    }
+
+    pub fn remove_step(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.before_launch.len() {
+            self.before_launch.remove(index);
+            cx.notify();
+        }
+    }
+
+    pub fn is_complete(&self, cx: &App) -> bool {
+        let value = |s: &Entity<InputState>| s.read(cx).value().trim().is_empty();
+        !value(&self.name) && (self.kind == "compound" || !value(&self.command))
     }
 
     /// The configuration the fields describe; everything the form does not show stays as it was.
     pub fn config(&self, cx: &App) -> RunConfig {
         let value = |s: &Entity<InputState>| s.read(cx).value().to_string();
+        let optional = |s: &Entity<InputState>| Some(value(s).trim().to_owned()).filter(|t| !t.is_empty());
         let env = parse_env(&value(&self.env));
-        let cwd = Some(value(&self.cwd).trim().to_owned()).filter(|c| !c.is_empty()).map(Into::into);
+        let cwd = optional(&self.cwd).map(Into::into);
         let args = split_args(&value(&self.args));
         let (name, command) = (value(&self.name).trim().to_owned(), value(&self.command).trim().to_owned());
-        match &self.base {
-            Some(base) => RunConfig { name, command, args, cwd, env, ..base.clone() },
-            None => RunConfig {
-                id: format!(
-                    "user:{:x}",
-                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
-                ),
-                name,
-                kind: "shell".into(),
-                command,
-                args,
-                cwd,
-                env,
-                detected: false,
-                is_test: false,
-                debug_adapter: None,
-                allow_parallel: false,
-                extras: Default::default(),
-            },
-        }
+        let blank = RunConfig {
+            id: format!(
+                "user:{:x}",
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+            ),
+            name: String::new(),
+            kind: self.kind.clone(),
+            command: String::new(),
+            args: Vec::new(),
+            cwd: None,
+            env: Default::default(),
+            detected: false,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        let mut config = RunConfig { name, command, args, cwd, env, allow_parallel: self.allow_parallel, ..self.base.clone().unwrap_or(blank) };
+        config.kind = self.kind.clone();
+        let x = &mut config.extras;
+        x.env_files = value(&self.env_files).split(';').map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned).collect();
+        x.stdin_file = optional(&self.stdin_file);
+        x.output_file = optional(&self.output_file);
+        x.compound = value(&self.compound).split_whitespace().map(str::to_owned).collect();
+        x.before_launch = self.before_launch.clone();
+        x.emulate_terminal = self.emulate_terminal;
+        x.include_system_env = self.include_system_env;
+        config
     }
 }
 
 impl Render for ConfigForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let muted = cx.theme().muted_foreground;
         let row = |label: &'static str, state: &Entity<InputState>| {
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(div().w(px(110.)).text_color(cx.theme().muted_foreground).child(label))
+                .child(div().w(px(130.)).flex_none().text_color(muted).child(label))
                 .child(div().flex_1().child(Input::new(state)))
         };
+        let chip = |id: String, label: &str, on: bool| {
+            div()
+                .id(SharedString::from(id.clone()))
+                .debug_selector(move || id.clone())
+                .px(px(8.))
+                .py(px(2.))
+                .rounded(metrics::CONTROL_RADIUS)
+                .cursor_pointer()
+                .when(on, |d| d.bg(p.tab_selected))
+                .when(!on, |d| d.hover(|d| d.bg(p.toolbar_hover)))
+                .child(label.to_owned())
+        };
+        let check = |id: &'static str, label: &'static str, on: bool| {
+            div().debug_selector(move || id.to_owned()).child(Checkbox::new(id).label(label).checked(on))
+        };
+        let compound = self.kind == "compound";
+        let kinds = KINDS.iter().map(|&k| {
+            chip(format!("cfg-kind-{k}"), k, self.kind == k).when(self.base.is_none(), |d| {
+                d.on_click(cx.listener(move |this, _, window, cx| this.set_kind(k, window, cx)))
+            })
+        });
+        let steps = self.before_launch.iter().enumerate().map(|(i, t)| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().child(format!("{}  {}", t.kind, t.target)))
+                .child(
+                    chip(format!("cfg-step-remove-{i}"), "\u{00d7}", false)
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove_step(i, cx))),
+                )
+        });
+        let launch_kinds = LAUNCH_KINDS.iter().map(|&k| {
+            chip(format!("cfg-launch-{k}"), k, self.launch_kind == k).on_click(cx.listener(move |this, _, _, cx| {
+                this.launch_kind = k;
+                cx.notify();
+            }))
+        });
         div()
             .flex()
             .flex_col()
             .gap_2()
+            .child(div().flex().flex_row().items_center().gap_1().child(div().w(px(130.)).text_color(muted).child("Type")).children(kinds))
             .child(row("Name", &self.name))
-            .child(row("Command", &self.command))
-            .child(row("Arguments", &self.args))
+            .when(!compound, |d| d.child(row("Command", &self.command)).child(row("Arguments", &self.args)))
+            .when(compound, |d| d.child(row("Configurations", &self.compound)))
             .child(row("Working dir", &self.cwd))
             .child(row("Environment", &self.env))
+            .child(row(".env files", &self.env_files))
+            .child(row("Redirect input", &self.stdin_file))
+            .child(row("Save output to", &self.output_file))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_3()
+                    .child(check("cfg-parallel", "Allow multiple instances", self.allow_parallel).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.allow_parallel = !this.allow_parallel;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(check("cfg-terminal", "Emulate terminal", self.emulate_terminal).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.emulate_terminal = !this.emulate_terminal;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(check("cfg-sysenv", "Include system environment", self.include_system_env).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.include_system_env = !this.include_system_env;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(div().text_color(muted).child("Before launch"))
+            .children(steps)
+            .child(div().flex().flex_row().items_center().gap_1().children(launch_kinds))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.launch_target)))
+                    .child(chip("cfg-step-add".into(), "Add", false).on_click(cx.listener(|this, _, _, cx| this.add_step(cx)))),
+            )
     }
 }
 

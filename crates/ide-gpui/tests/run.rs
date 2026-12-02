@@ -356,3 +356,34 @@ fn a_test_run_fills_the_tree_and_a_click_shows_the_output_of_one_test(cx: &mut T
     let names: Vec<String> = panel.read_with(&rig.cx, |p, _| p.row_names().into_iter().map(|r| r.0).collect());
     assert!(names.contains(&"adds".to_owned()), "{names:?}");
 }
+
+#[gpui_kit::test]
+fn the_form_picks_a_type_and_edits_the_before_launch_steps(cx: &mut TestAppContext) {
+    let mut rig = common::rig(cx);
+    rig.trust();
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.edit(true, window, cx)));
+    rig.cx.run_until_parked();
+    let form = bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone());
+    click(&mut rig, "cfg-kind-compound");
+    assert_eq!(form.read_with(&rig.cx, |f, _| f.kind().to_owned()), "compound");
+    assert!(rig.cx.debug_bounds("cfg-parallel").is_some());
+    click(&mut rig, "cfg-launch-command");
+    rig.cx.update(|window, cx| {
+        let f = form.read(cx);
+        let (name, target, compound) = (f.name.clone(), f.launch_target.clone(), f.compound.clone());
+        name.update(cx, |s, cx| s.set_value("Both".to_owned(), window, cx));
+        target.update(cx, |s, cx| s.set_value("echo before".to_owned(), window, cx));
+        compound.update(cx, |s, cx| s.set_value("a b".to_owned(), window, cx));
+    });
+    click(&mut rig, "cfg-step-add");
+    let config = form.read_with(&rig.cx, |f, cx| {
+        assert!(f.is_complete(cx), "a compound needs no command");
+        f.config(cx)
+    });
+    assert_eq!((config.kind.as_str(), config.extras.compound.clone()), ("compound", vec!["a".to_owned(), "b".into()]));
+    assert_eq!(config.extras.before_launch.len(), 1);
+    assert_eq!(config.extras.before_launch[0].kind, "command");
+    click(&mut rig, "cfg-step-remove-0");
+    assert!(form.read_with(&rig.cx, |f, _| f.before_launch().is_empty()));
+}
