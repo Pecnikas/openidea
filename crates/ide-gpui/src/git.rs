@@ -110,6 +110,7 @@ pub struct Git {
     /// What the last failed or blocked operation said, in full.
     pub output: String,
     refreshing: bool,
+    lists_edits: u64,
     again: bool,
     _events: Subscription,
 }
@@ -152,6 +153,7 @@ impl Git {
             progress: String::new(),
             output: String::new(),
             refreshing: false,
+            lists_edits: 0,
             again: false,
             _events: events,
         }
@@ -232,6 +234,7 @@ impl Git {
             return;
         }
         self.refreshing = true;
+        let edits = self.lists_edits;
         let task = self.backend.call(cx, |host, w| async move {
             let status = ops::vcs::vcs_status(&host, &w).await?;
             let info = vcs::vcs_branch_info(&host, &w, None).await?;
@@ -247,7 +250,10 @@ impl Git {
                     Ok((changes, info, branches, lists)) => {
                         this.repo = RepoState::Repo;
                         this.revision += 1;
-                        (this.changes, this.info, this.branches, this.lists) = (changes, Some(info), branches, lists);
+                        (this.changes, this.info, this.branches) = (changes, Some(info), branches);
+                        if edits == this.lists_edits {
+                            this.lists = lists;
+                        }
                         this.reload_diff(cx);
                         if this.log_wanted {
                             this.load_log(true, cx);
@@ -440,6 +446,7 @@ impl Git {
             self.lists.files.insert(rel, id);
         }
         edit(&mut self.lists);
+        self.lists_edits += 1;
         let state = self.lists.clone();
         let task =
             self.backend.call_trusted(cx, move |host, w| async move { vcs::vcs_changelists_save(&host, &w, state) });

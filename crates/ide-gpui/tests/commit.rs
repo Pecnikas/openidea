@@ -469,3 +469,18 @@ fn a_forced_push_asks_first_and_a_new_push_dialog_starts_without_force(cx: &mut 
     rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.open_push(window, cx)));
     assert!(!dialog.read_with(&rig.cx, |d, _| d.force()), "force is off again in a new dialog");
 }
+
+#[gpui_kit::test]
+fn a_refresh_that_started_before_a_list_edit_does_not_undo_it(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, _dir, _panel) = changed(&mut rig);
+    let before = git.read_with(&rig.cx, |g, _| g.revision);
+    rig.cx.update(|_, cx| {
+        git.update(cx, |g, cx| {
+            g.refresh(cx);
+            g.edit_lists(|s| drop(ide_gpui::git::add_list(s, "Late")), cx);
+        })
+    });
+    wait(&mut rig, &git, "the refresh", |g| g.revision > before);
+    assert!(git.read_with(&rig.cx, |g, _| g.lists.lists.iter().any(|l| l.name == "Late")));
+}
