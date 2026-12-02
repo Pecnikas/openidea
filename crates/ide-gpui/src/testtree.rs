@@ -1,7 +1,7 @@
 //! The test results tree of a run. The web version has no host events for tests: each framework parser turns output
 //! lines into events (`src/features/run/testing/*.ts`) and `TestResults` folds them into a tree. This is the same
 //! model, fed from the host thread that delivers the output, plus the tool window part ([`TestPanel`]).
-//! Parsed here: `cargo test` (libtest) and `cargo nextest`.
+//! Parsed here: `cargo test` (libtest) and `cargo nextest`, `go test` (plain), pytest, Gradle and Maven, Jest and Vitest.
 
 use crate::icons;
 use crate::links::FileTarget;
@@ -327,15 +327,793 @@ impl CargoParser {
     }
 }
 
-/// Whether a run's output has tests this module can read.
-pub fn recognised(config: &RunConfig) -> bool {
-    let cmd = std::iter::once(config.command.as_str()).chain(config.args.iter().map(String::as_str)).collect::<Vec<_>>();
-    let cargo = config.kind == "cargo" || cmd.iter().any(|a| a.contains("cargo"));
-    cargo && cmd.iter().any(|a| matches!(*a, "test" | "nextest" | "t"))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Framework {
+    Cargo,
+    Go,
+    Pytest,
+    Jvm,
+    Js,
 }
 
-/// The configuration that runs only `failed` tests again (`cargo test -- <names> --exact`).
+static GO_TEST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bgo\s+test\b").unwrap());
+static JS_TOOL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(jest|vitest|npm|pnpm|yarn|bun|npx|deno)\b").unwrap());
+static JVM_TOOL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(gradlew?|mvnw?)\b").unwrap());
+static PYTEST_TOOL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bpytest\b").unwrap());
+
+/// The test framework of a run (`frameworkFor` of the web, for the parsers that exist here).
+pub fn framework_of(config: &RunConfig) -> Option<Framework> {
+    let cmd = std::iter::once(config.command.as_str()).chain(config.args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+    match config.kind.as_str() {
+        "cargo" => return Some(Framework::Cargo),
+        "npm" | "deno" | "bun" => return Some(Framework::Js),
+        "pytest" => return Some(Framework::Pytest),
+        "go" => return Some(Framework::Go),
+        "gradle" | "maven" => return Some(Framework::Jvm),
+        "python" if !cmd.contains("-m unittest") && !cmd.contains("-m doctest") && !cmd.contains("manage.py test") => {
+            return Some(Framework::Pytest);
+        }
+        _ => {}
+    }
+    if cmd.contains("cargo") && cmd.split_whitespace().any(|a| matches!(a, "test" | "nextest" | "t")) {
+        Some(Framework::Cargo)
+    } else if JS_TOOL.is_match(&cmd) {
+        Some(Framework::Js)
+    } else if PYTEST_TOOL.is_match(&cmd) {
+        Some(Framework::Pytest)
+    } else if GO_TEST.is_match(&cmd) {
+        Some(Framework::Go)
+    } else if JVM_TOOL.is_match(&cmd) {
+        Some(Framework::Jvm)
+    } else {
+        None
+    }
+}
+
+/// Whether a run's output has tests this module can read.
+pub fn recognised(config: &RunConfig) -> bool {
+    match framework_of(config) {
+        Some(Framework::Cargo) => {
+            let cmd = std::iter::once(config.command.as_str()).chain(config.args.iter().map(String::as_str));
+            cmd.into_iter().any(|a| matches!(a, "test" | "nextest" | "t"))
+        }
+        other => other.is_some(),
+    }
+}
+
+pub trait LineParser: Send {
+    fn feed(&mut self, line: &str) -> Vec<Event>;
+    fn end(&mut self) -> Vec<Event> {
+        Vec::new()
+    }
+}
+
+impl LineParser for CargoParser {
+    fn feed(&mut self, line: &str) -> Vec<Event> {
+        CargoParser::feed(self, line)
+    }
+}
+
+pub fn parser_for(config: &RunConfig) -> Box<dyn LineParser> {
+    match framework_of(config) {
+        Some(Framework::Go) => Box::<GoParser>::default(),
+        Some(Framework::Pytest) => Box::<PytestParser>::default(),
+        Some(Framework::Jvm) => Box::<JvmParser>::default(),
+        Some(Framework::Js) => Box::<JsParser>::default(),
+        _ => Box::<CargoParser>::default(),
+    }
+}
+
+/// `1.2 s`, `(5 ms)`, `0.00s`, `1m 3s` in milliseconds.
+pub fn duration_ms(text: &str) -> Option<f64> {
+    static PART: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+(?:\.\d+)?)\s*(ms|s|sec|m|min)\b").unwrap());
+    let mut total = None;
+    for m in PART.captures_iter(text.trim_matches(['(', ')', ' '])) {
+        let v: f64 = m[1].parse().ok()?;
+        *total.get_or_insert(0.) += match &m[2] {
+            "ms" => v,
+            "m" | "min" => v * 60_000.,
+            _ => v * 1000.,
+        };
+    }
+    total.map(|t: f64| (t * 1000.).round() / 1000.)
+}
+
+fn target(path: &str, line: &str, col: Option<&str>, by_name: bool) -> FileTarget {
+    FileTarget { path: path.to_owned(), line: line.parse().ok(), col: col.and_then(|c| c.parse().ok()), by_name }
+}
+
+fn result(path: Vec<String>, status: Status, ms: Option<f64>) -> Event {
+    Event::Result { path, status, ms }
+}
+
+// --- go test (plain and -v) ---
+
+static GO_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^=== (?:RUN|CONT|PAUSE)\s+(\S+)").unwrap());
+static GO_RESULT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*--- (PASS|FAIL|SKIP): (\S+) \(([\d.]+s)\)").unwrap());
+static GO_PKG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(ok|FAIL)\s+(\S+)\s+(?:\(cached\)|([\d.]+s)|\[[^\]]+\])").unwrap());
+static GO_LOCATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s+([\w.-]+\.go):(\d+):").unwrap());
+
+/// Results come per package and the package name is only in the closing `ok` / `FAIL` line: events wait for it.
+#[derive(Default)]
+pub struct GoParser {
+    buffer: Vec<Event>,
+    current: Option<Vec<String>>,
+    totals: (u32, u32, u32),
+    located: HashSet<String>,
+}
+
+impl GoParser {
+    fn flush(&mut self, pkg: Option<&str>) -> Vec<Event> {
+        self.current = None;
+        self.located.clear();
+        std::mem::take(&mut self.buffer)
+            .into_iter()
+            .map(|mut e| {
+                if let (Some(pkg), Event::Result { path, .. } | Event::Location { path, .. } | Event::Output { path, .. }) = (pkg, &mut e) {
+                    path.insert(0, pkg.to_owned());
+                }
+                e
+            })
+            .collect()
+    }
+}
+
+impl LineParser for GoParser {
+    fn feed(&mut self, line: &str) -> Vec<Event> {
+        if let Some(m) = GO_RUN.captures(line) {
+            self.current = Some(m[1].split('/').map(str::to_owned).collect());
+        } else if let Some(m) = GO_RESULT.captures(line) {
+            let status = match &m[1] {
+                "PASS" => Status::Passed,
+                "FAIL" => Status::Failed,
+                _ => Status::Skipped,
+            };
+            let path: Vec<String> = m[2].split('/').map(str::to_owned).collect();
+            self.buffer.push(result(path.clone(), status, duration_ms(&m[3])));
+            if path.len() == 1 {
+                match status {
+                    Status::Passed => self.totals.0 += 1,
+                    Status::Failed => self.totals.1 += 1,
+                    _ => self.totals.2 += 1,
+                }
+            }
+            self.current = Some(path);
+        } else if let Some(m) = GO_PKG.captures(line) {
+            let pkg = m[2].to_owned();
+            let mut events = self.flush(Some(&pkg));
+            if !events.iter().any(|e| matches!(e, Event::Result { .. })) {
+                let status = if &m[1] == "ok" { Status::Passed } else { Status::Failed };
+                events.push(result(vec![pkg], status, m.get(3).and_then(|d| duration_ms(d.as_str()))));
+            }
+            events.push(Event::Summary { passed: self.totals.0, failed: self.totals.1, skipped: self.totals.2, ms: None });
+            return events;
+        } else if let Some(path) = self.current.clone().filter(|_| line.starts_with([' ', '\t'])) {
+            self.buffer.push(Event::Output { path: path.clone(), line: line.to_owned() });
+            if let Some(l) = GO_LOCATION.captures(line)
+                && self.located.insert(path.join("/"))
+            {
+                self.buffer.push(Event::Location { path, target: target(&l[1], &l[2], None, true) });
+            }
+        }
+        Vec::new()
+    }
+
+    fn end(&mut self) -> Vec<Event> {
+        self.flush(None)
+    }
+}
+
+// --- pytest ---
+
+const OUTCOME: &str = r"(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)";
+static PY_VERBOSE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^(\S+\.py::.+?)\s+{OUTCOME}(?:\s|$)")).unwrap());
+static PY_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"^(?:\[gw\d+\]\s+(?:\[\s*\d+%\]\s+)?)?{OUTCOME}\s+(\S+\.py::.+?)(?:\s+-\s+.*)?$")).unwrap()
+});
+static PY_PROGRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\S+\.py) ([.FEsxX]+)\s*(?:\[\s*\d+%\])?$").unwrap());
+static PY_SECTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^_{3,} (.+?) _{3,}$").unwrap());
+static PY_LOCATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\S+\.py):(\d+): ").unwrap());
+static PY_SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^=+ (.*\b(?:passed|failed|error|errors|skipped|deselected|xfailed|xpassed|no tests ran)\b.*?) =+$").unwrap()
+});
+static PY_BANNER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^=+ .* =+$").unwrap());
+static PY_COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed)").unwrap());
+static PY_IN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" in ([\d.]+s)").unwrap());
+
+fn py_status(outcome: &str) -> Status {
+    match outcome {
+        "PASSED" | "XFAIL" => Status::Passed,
+        "SKIPPED" => Status::Skipped,
+        _ => Status::Failed,
+    }
+}
+
+/// `file.py::Class::test[id]` is `[file.py, Class, test, [id]]`: a case is a child of its test.
+fn py_split(nodeid: &str) -> Vec<String> {
+    let file = nodeid.find("::").unwrap_or(0);
+    let open = nodeid[file + 2.min(nodeid.len() - file)..].find('[').map(|i| i + file + 2);
+    let head = open.map_or(nodeid, |o| &nodeid[..o]);
+    let mut parts: Vec<String> = head.split("::").filter(|p| !p.is_empty()).map(str::to_owned).collect();
+    if let Some(o) = open.filter(|_| parts.len() > 1) {
+        parts.push(nodeid[o..].to_owned());
+    }
+    parts
+}
+
+/// The pytest node id of a test path: a case's `[id]` follows its test without `::`.
+pub fn pytest_node_id(path: &[String]) -> String {
+    match path.last() {
+        Some(last) if last.starts_with('[') && path.len() > 2 => format!("{}{last}", path[..path.len() - 1].join("::")),
+        _ => path.join("::"),
+    }
+}
+
+#[derive(Default)]
+pub struct PytestParser {
+    known: Vec<Vec<String>>,
+    failure: Option<Vec<String>>,
+    located: bool,
+    /// Failure sections that came before their node id (non-verbose runs name tests in the summary at the end).
+    unresolved: Vec<(usize, Vec<String>, Vec<Event>)>,
+    pending: Option<usize>,
+    ids: usize,
+}
+
+fn ends_with(path: &[String], parts: &[String]) -> bool {
+    path.len() >= parts.len() && path[path.len() - parts.len()..] == *parts
+}
+
+impl PytestParser {
+    fn remember(&mut self, path: &[String]) -> Vec<Event> {
+        if !self.known.iter().any(|k| k == path) {
+            self.known.push(path.to_vec());
+        }
+        let mut out = Vec::new();
+        for i in (0..self.unresolved.len()).rev() {
+            if !ends_with(path, &self.unresolved[i].1) {
+                continue;
+            }
+            for mut e in self.unresolved.remove(i).2 {
+                if let Event::Output { path: p, .. } | Event::Location { path: p, .. } = &mut e {
+                    *p = path.to_vec();
+                }
+                out.push(e);
+            }
+        }
+        out
+    }
+
+    fn title_parts(title: &str) -> Vec<String> {
+        static PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(ERROR at \w+ of |ERROR collecting )").unwrap());
+        let name = PREFIX.replace(title, "");
+        let open = name.find('[');
+        let mut parts: Vec<String> = open.map_or(&*name, |o| &name[..o]).split('.').map(str::to_owned).collect();
+        if let Some(o) = open.filter(|o| *o > 0) {
+            parts.push(name[o..].to_owned());
+        }
+        parts
+    }
+}
+
+impl LineParser for PytestParser {
+    fn feed(&mut self, line: &str) -> Vec<Event> {
+        let mut events = Vec::new();
+        if let Some(m) = PY_VERBOSE.captures(line) {
+            let path = py_split(&m[1]);
+            events.push(result(path.clone(), py_status(&m[2]), None));
+            events.extend(self.remember(&path));
+        } else if let Some(m) = PY_PREFIX.captures(line) {
+            let path = py_split(&m[2]);
+            events.push(result(path.clone(), py_status(&m[1]), None));
+            events.extend(self.remember(&path));
+            self.failure = None;
+            self.pending = None;
+        } else if let Some(m) = PY_PROGRESS.captures(line) {
+            let status = if m[2].contains(['F', 'E']) {
+                Status::Failed
+            } else if m[2].chars().all(|c| c == 's' || c == 'x') {
+                Status::Skipped
+            } else {
+                Status::Passed
+            };
+            events.push(result(vec![m[1].to_owned()], status, None));
+        } else if let Some(m) = PY_SUMMARY.captures(line) {
+            self.failure = None;
+            let (mut passed, mut failed, mut skipped) = (0, 0, 0);
+            for c in PY_COUNT.captures_iter(&m[1]) {
+                let n: u32 = c[1].parse().unwrap_or(0);
+                match &c[2] {
+                    "passed" | "xfailed" => passed += n,
+                    "skipped" => skipped = n,
+                    _ => failed += n,
+                }
+            }
+            let ms = PY_IN.captures(&m[1]).and_then(|d| duration_ms(&d[1]));
+            events.push(Event::Summary { passed, failed, skipped, ms });
+        } else if let Some(m) = PY_SECTION.captures(line) {
+            let parts = Self::title_parts(&m[1]);
+            let hit = self.known.iter().find(|k| ends_with(k, &parts)).cloned();
+            self.pending = None;
+            if hit.is_none() {
+                self.ids += 1;
+                self.pending = Some(self.ids);
+                self.unresolved.push((self.ids, parts.clone(), Vec::new()));
+            }
+            self.failure = Some(hit.unwrap_or(parts));
+            self.located = false;
+        } else if PY_BANNER.is_match(line) {
+            self.failure = None;
+            self.pending = None;
+        } else if let Some(path) = self.failure.clone() {
+            let mut found = vec![Event::Output { path: path.clone(), line: line.to_owned() }];
+            if !self.located && let Some(l) = PY_LOCATION.captures(line) {
+                self.located = true;
+                found.push(Event::Location { path, target: target(&l[1], &l[2], None, false) });
+            }
+            match self.pending.and_then(|id| self.unresolved.iter_mut().find(|u| u.0 == id)) {
+                Some(u) => u.2.extend(found),
+                None => events.extend(found),
+            }
+        }
+        events
+    }
+
+    fn end(&mut self) -> Vec<Event> {
+        let mut out = Vec::new();
+        for (_, parts, events) in std::mem::take(&mut self.unresolved) {
+            out.push(result(parts, Status::Failed, None));
+            out.extend(events);
+        }
+        out
+    }
+}
+
+// --- Gradle and Maven ---
+
+static GRADLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(\S[^>]*?(?:\s>\s[^>]+?)+)\s+(PASSED|FAILED|SKIPPED)(?:\s+\(([\d.]+\s*m?s)\))?$").unwrap()
+});
+static GRADLE_SUMMARY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\d+) tests? completed(?:, (\d+) failed)?(?:, (\d+) skipped)?").unwrap());
+static FRAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:([\w$]+(?:\.[\w$]+)*)\.[\w$<>-]+)?\(([\w$.-]+\.(?:java|kt|kts|scala|groovy)):(\d+)\)|\bat ([\w$.-]+\.(?:java|kt|kts|scala|groovy)):(\d+)").unwrap()
+});
+static SUREFIRE3: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:\[\w+\]\s+)?([\w$.]+)\.([\w$]+)(?:\(\))?\s+--\s+Time elapsed: ([\d.]+ s(?:ec)?)\s+<<<\s+(FAILURE|ERROR)!").unwrap()
+});
+static SUREFIRE2: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:\[\w+\]\s+)?([\w$]+)\(([\w$.]+)\)\s+Time elapsed: ([\d.]+ s(?:ec)?)\s+<<<\s+(FAILURE|ERROR)!").unwrap()
+});
+static SUREFIRE_CLASS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:\[\w+\]\s+)?Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+), Time elapsed: ([\d.]+ s(?:ec)?).*?(?:-- in |- in )([\w$.]+)\s*$").unwrap()
+});
+static SUREFIRE_TOTAL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(?:\[\w+\]\s+)?Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)\s*$").unwrap());
+static LIBRARY_FRAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*at\s+(?:\S*/)?(?:org\.junit|junit\.|org\.opentest4j|org\.testng|kotlin\.|jdk\.internal|java\.|javax\.|sun\.|org\.gradle)").unwrap()
+});
+
+/// The source place of a frame in the project's code; a frame with a class resolves to its package directory.
+fn frame_target(line: &str) -> Option<FileTarget> {
+    let f = FRAME.captures(line).filter(|_| !LIBRARY_FRAME.is_match(line))?;
+    Some(match f.get(2) {
+        Some(file) => {
+            let dir = f.get(1).map(|c| c.as_str().rsplit_once('.').map_or(String::new(), |(p, _)| format!("{}/", p.replace('.', "/")))).unwrap_or_default();
+            target(&format!("{dir}{}", file.as_str()), &f[3], None, true)
+        }
+        None => target(&f[4], &f[5], None, true),
+    })
+}
+
+#[derive(Default)]
+pub struct JvmParser {
+    failure: Option<Vec<String>>,
+    located: bool,
+}
+
+impl LineParser for JvmParser {
+    fn feed(&mut self, line: &str) -> Vec<Event> {
+        let mut events = Vec::new();
+        let totals = |run: u32, failed: u32, skipped: u32| Event::Summary { passed: run.saturating_sub(failed + skipped), failed, skipped, ms: None };
+        let n = |c: &regex::Captures, i: usize| c.get(i).and_then(|m| m.as_str().parse::<u32>().ok()).unwrap_or(0);
+        if let Some(m) = GRADLE.captures(line.trim()).filter(|_| !line.starts_with(' ')) {
+            let parts: Vec<&str> = m[1].split(" > ").map(str::trim).collect();
+            let last = parts.len() - 1;
+            let path: Vec<String> =
+                parts.iter().enumerate().map(|(i, p)| if i == last { p.strip_suffix("()").unwrap_or(p).to_owned() } else { (*p).to_owned() }).collect();
+            let status = match &m[2] {
+                "PASSED" => Status::Passed,
+                "FAILED" => Status::Failed,
+                _ => Status::Skipped,
+            };
+            events.push(result(path.clone(), status, m.get(3).and_then(|d| duration_ms(d.as_str()))));
+            self.failure = (status == Status::Failed).then_some(path);
+            self.located = false;
+        } else if let Some(m) = GRADLE_SUMMARY.captures(line) {
+            events.push(totals(n(&m, 1), n(&m, 2), n(&m, 3)));
+            self.failure = None;
+        } else if let Some((m, v3)) = SUREFIRE3.captures(line).map(|m| (m, true)).or_else(|| SUREFIRE2.captures(line).map(|m| (m, false))) {
+            let (class, method) = if v3 { (m[1].to_owned(), m[2].to_owned()) } else { (m[2].to_owned(), m[1].to_owned()) };
+            let path = vec![class, method];
+            events.push(result(path.clone(), Status::Failed, duration_ms(&m[3])));
+            self.failure = Some(path);
+            self.located = false;
+        } else if let Some(m) = SUREFIRE_CLASS.captures(line) {
+            let (run, failed, skipped) = (n(&m, 1), n(&m, 2) + n(&m, 3), n(&m, 4));
+            let status = if failed > 0 {
+                Status::Failed
+            } else if skipped == run {
+                Status::Skipped
+            } else {
+                Status::Passed
+            };
+            events.push(result(vec![m[6].to_owned()], status, duration_ms(&m[5])));
+            self.failure = None;
+        } else if let Some(m) = SUREFIRE_TOTAL.captures(line) {
+            events.push(totals(n(&m, 1), n(&m, 2) + n(&m, 3), n(&m, 4)));
+            self.failure = None;
+        } else if let Some(path) = self.failure.clone() {
+            if line.trim().is_empty() {
+                return events;
+            }
+            if line.starts_with("[INFO]") || line.starts_with("[WARNING]") {
+                self.failure = None;
+                return events;
+            }
+            events.push(Event::Output { path: path.clone(), line: line.to_owned() });
+            if !self.located && let Some(target) = frame_target(line) {
+                self.located = true;
+                events.push(Event::Location { path, target });
+            }
+        }
+        events
+    }
+}
+
+// --- Jest and Vitest ---
+
+const PASS_MARKS: &str = "\u{2713}\u{2714}\u{221a}";
+const FAIL_MARKS: &str = "\u{2715}\u{00d7}\u{2717}\u{2716}";
+const SKIP_MARKS: &str = "\u{25cb}\u{2193}\u{2298}\u{270e}";
+const TEST_FILE: &str = r"[^\s>()]+\.(?:[cm]?[jt]sx?|vue|svelte|astro)";
+
+static JS_FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^\s*(PASS|FAIL)\s+({TEST_FILE})(?:\s+\(.*\))?\s*$")).unwrap());
+static VITEST_FAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^\s*FAIL\s+({TEST_FILE})\s+>\s+(.+?)\s*$")).unwrap());
+static JEST_FAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*\u{25cf} (.+)$").unwrap());
+static VITEST_CONSOLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"^(?:stdout|stderr) \| ({TEST_FILE})(?:\s+>\s+(.+?))?\s*$")).unwrap());
+static JS_LOCATION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"(?:\(|\s|^)(?:file://)?((?:/|\.{{0,2}}/?)?{TEST_FILE}):(\d+):(\d+)\)?")).unwrap());
+static JEST_SUMMARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^Tests:\s+(.+?)\s*$").unwrap());
+static VITEST_SUMMARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*Tests\s+(.+?)\s+\((\d+)\)\s*$").unwrap());
+static JS_TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:Time:|Duration)\s+([\d.]+\s*m?s)").unwrap());
+static TRAILING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+\(?(\d+(?:\.\d+)?\s?m?s)\)?\s*$").unwrap());
+static FILE_COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+\((\d+) tests?(?:\s*\|[^)]*)?\)").unwrap());
+static FILE_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^({TEST_FILE})(\s|$)")).unwrap());
+static JS_COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+) (passed|failed|skipped|todo|pending)").unwrap());
+static SPLIT_GT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+(?:>|\u{203a})\s+").unwrap());
+
+fn skip_chars(s: &str, n: usize) -> &str {
+    s.char_indices().nth(n).map_or("", |(i, _)| &s[i..])
+}
+
+fn names(text: &str) -> Vec<String> {
+    SPLIT_GT.split(text).map(str::to_owned).collect()
+}
+
+#[derive(Default)]
+pub struct JsParser {
+    file: Option<String>,
+    describes: Vec<(usize, String)>,
+    verbose_block: bool,
+    failure: Option<Vec<String>>,
+    located: bool,
+    console_of: Option<Vec<String>>,
+    counts: (u32, u32, u32),
+    ms: Option<f64>,
+}
+
+impl JsParser {
+    fn summary(&self) -> Event {
+        Event::Summary { passed: self.counts.0, failed: self.counts.1, skipped: self.counts.2, ms: self.ms }
+    }
+
+    fn read_counts(&mut self, text: &str) {
+        self.counts = (0, 0, 0);
+        for m in JS_COUNT.captures_iter(text) {
+            let n: u32 = m[1].parse().unwrap_or(0);
+            match &m[2] {
+                "passed" => self.counts.0 = n,
+                "failed" => self.counts.1 = n,
+                _ => self.counts.2 += n,
+            }
+        }
+    }
+
+    fn pop_to(&mut self, indent: usize) {
+        while self.describes.last().is_some_and(|d| d.0 >= indent) {
+            self.describes.pop();
+        }
+    }
+
+    fn start_failure(&mut self, path: Vec<String>) {
+        self.failure = Some(path);
+        self.located = false;
+    }
+
+    fn at(&self, loc: &regex::Captures) -> FileTarget {
+        target(&loc[1], &loc[2], Some(&loc[3]), false)
+    }
+}
+
+impl LineParser for JsParser {
+    fn feed(&mut self, raw: &str) -> Vec<Event> {
+        let mut events = Vec::new();
+        let line = raw.trim_end();
+        if let Some(path) = self.console_of.clone() {
+            if line.is_empty() {
+                self.console_of = None;
+            } else {
+                events.push(Event::Output { path, line: raw.to_owned() });
+            }
+            return events;
+        }
+        if let Some(m) = VITEST_CONSOLE.captures(line) {
+            let mut path = vec![m[1].to_owned()];
+            path.extend(m.get(2).map(|r| names(r.as_str())).unwrap_or_default());
+            self.console_of = Some(path);
+            return events;
+        }
+        if let Some(m) = JS_FILE.captures(line) {
+            self.file = Some(m[2].to_owned());
+            self.describes.clear();
+            self.verbose_block = true;
+            self.failure = None;
+            events.push(result(vec![m[2].to_owned()], if &m[1] == "PASS" { Status::Passed } else { Status::Failed }, None));
+            return events;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('\u{23af}') {
+            self.failure = None;
+            return events;
+        }
+        if let Some(m) = VITEST_FAIL.captures(line) {
+            let mut path = vec![m[1].to_owned()];
+            path.extend(names(&m[2]));
+            events.push(result(path.clone(), Status::Failed, None));
+            self.start_failure(path);
+            return events;
+        }
+        if let Some(m) = JEST_SUMMARY.captures(line).or_else(|| VITEST_SUMMARY.captures(line)) {
+            self.read_counts(&m[1]);
+            events.push(self.summary());
+            self.failure = None;
+            return events;
+        }
+        if let Some(m) = JS_TIME.captures(line) {
+            self.ms = duration_ms(&m[1]);
+            events.push(self.summary());
+            return events;
+        }
+        let indent = line.chars().count() - trimmed.chars().count();
+        let mark = trimmed.chars().next();
+        let second_is_space = trimmed.chars().nth(1) == Some(' ');
+        let status = mark.filter(|_| second_is_space).and_then(|c| {
+            if PASS_MARKS.contains(c) {
+                Some(Status::Passed)
+            } else if FAIL_MARKS.contains(c) {
+                Some(Status::Failed)
+            } else if SKIP_MARKS.contains(c) {
+                Some(Status::Skipped)
+            } else {
+                None
+            }
+        });
+        let trailing = |body: &str| TRAILING.captures(body).and_then(|m| duration_ms(&m[1]));
+        if matches!(mark, Some('\u{276f}' | '\u{2192}')) {
+            let body = skip_chars(trimmed, 2);
+            if let Some(loc) = JS_LOCATION.captures(body).filter(|_| self.failure.is_some() && !self.located) {
+                self.located = true;
+                events.push(Event::Location { path: self.failure.clone().unwrap(), target: self.at(&loc) });
+                return events;
+            }
+            if let Some(f) = FILE_START.captures(body).filter(|_| FILE_COUNT.is_match(body)) {
+                self.file = Some(f[1].to_owned());
+                events.push(result(vec![f[1].to_owned()], Status::Failed, trailing(body)));
+                return events;
+            }
+            static SUITE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.+?) \(\d+\)$").unwrap());
+            if let Some(s) = SUITE.captures(body).filter(|_| self.file.is_some() && self.failure.is_none()) {
+                self.pop_to(indent);
+                self.describes.push((indent, s[1].to_owned()));
+                return events;
+            }
+            if let Some(path) = self.failure.clone() {
+                events.push(Event::Output { path, line: raw.to_owned() });
+            }
+            return events;
+        }
+        if let Some(status) = status {
+            let mut body = skip_chars(trimmed, 2).to_owned();
+            let ms = trailing(&body);
+            body = TRAILING.replace(&body, "").into_owned();
+            if let Some(f) = FILE_START.captures(&body) {
+                let rest = &body[f.get(1).unwrap().end()..];
+                let file = f[1].to_owned();
+                if let Some(sub) = rest.strip_prefix(char::is_whitespace).and_then(|r| r.trim_start().strip_prefix("> ")) {
+                    let mut path = vec![file];
+                    path.extend(names(sub.trim()));
+                    events.push(result(path, status, ms));
+                } else {
+                    self.file = Some(file.clone());
+                    self.describes.clear();
+                    events.push(result(vec![file], status, ms));
+                }
+                return events;
+            }
+            body = FILE_COUNT.replace(&body, "").into_owned();
+            self.pop_to(indent);
+            let mut path: Vec<String> = self.file.iter().cloned().collect();
+            path.extend(self.describes.iter().map(|d| d.1.clone()));
+            path.extend(names(&body));
+            events.push(result(path, status, ms));
+            return events;
+        }
+        if let Some(m) = JEST_FAIL.captures(line) {
+            let parts: Vec<String> = m[1].split(" \u{203a} ").map(str::trim).map(str::to_owned).collect();
+            if parts[0] == "Test suite failed to run" {
+                if let Some(f) = self.file.clone() {
+                    self.start_failure(vec![f]);
+                }
+            } else {
+                let mut path: Vec<String> = self.file.iter().cloned().collect();
+                path.extend(parts);
+                events.push(result(path.clone(), Status::Failed, None));
+                self.start_failure(path);
+            }
+            self.verbose_block = false;
+            return events;
+        }
+        if self.verbose_block && self.file.is_some() && !trimmed.is_empty() && indent > 0 && self.failure.is_none() {
+            self.pop_to(indent);
+            self.describes.push((indent, trimmed.to_owned()));
+            return events;
+        }
+        if self.verbose_block && trimmed.is_empty() {
+            self.verbose_block = false;
+        }
+        if let Some(path) = self.failure.clone() {
+            events.push(Event::Output { path: path.clone(), line: raw.to_owned() });
+            if !self.located && !line.contains("node_modules") {
+                let frame = line.split_whitespace().any(|w| w == "at") || trimmed.starts_with('\u{276f}');
+                if let Some(loc) = JS_LOCATION.captures(line).filter(|_| frame) {
+                    self.located = true;
+                    events.push(Event::Location { path, target: self.at(&loc) });
+                }
+            }
+        }
+        events
+    }
+}
+
+// --- rerun failed ---
+
+fn drop_flag(args: &[String], flags: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if flags.contains(&a.as_str()) {
+            it.next();
+        } else if !flags.iter().any(|f| a.strip_prefix(f).is_some_and(|r| r.starts_with('='))) {
+            out.push(a.clone());
+        }
+    }
+    out
+}
+
+fn unique(items: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for i in items {
+        if !out.contains(&i) {
+            out.push(i);
+        }
+    }
+    out
+}
+
+fn escape_regex(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if ".*+?^${}()|[]\\".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The configuration that runs only `failed` tests again, in the filter syntax of the run's framework.
 pub fn rerun_failed(config: &RunConfig, failed: &[Vec<String>]) -> Option<RunConfig> {
+    let failed: Vec<&Vec<String>> = failed.iter().filter(|p| !p.is_empty()).collect();
+    let args = match framework_of(config)? {
+        Framework::Cargo => return rerun_cargo(config, failed),
+        Framework::Go => go_args(&config.args, &failed)?,
+        Framework::Pytest => {
+            let ids = unique(failed.iter().map(|p| pytest_node_id(p)));
+            let kept = drop_flag(&config.args, &["-k"]).into_iter().filter(|a| !a.contains(".py::") && !a.ends_with(".py") && !matches!(a.as_str(), "test" | "tests" | "test/" | "tests/"));
+            kept.chain(ids).collect()
+        }
+        Framework::Jvm => jvm_args(config, &failed)?,
+        Framework::Js => js_args(config, &failed)?,
+    };
+    Some(RunConfig { args, ..config.clone() })
+}
+
+fn go_args(base: &[String], failed: &[&Vec<String>]) -> Option<Vec<String>> {
+    let pkgs = unique(failed.iter().map(|p| p[0].clone()));
+    if pkgs.len() != 1 {
+        return None;
+    }
+    if failed.iter().any(|p| p.len() == 1) {
+        return Some(base.to_vec());
+    }
+    let pattern = unique(failed.iter().map(|p| p[1..].iter().map(|n| format!("^{}$", escape_regex(n))).collect::<Vec<_>>().join("/"))).join("|");
+    let rest = drop_flag(base.get(1..).unwrap_or(&[]), &["-run", "-test.run"]);
+    Some(["test".to_owned(), "-run".to_owned(), pattern].into_iter().chain(rest).collect())
+}
+
+fn jvm_args(config: &RunConfig, failed: &[&Vec<String>]) -> Option<Vec<String>> {
+    let tests: Vec<(String, String)> = failed
+        .iter()
+        .filter(|p| p.len() >= 2)
+        .map(|p| (p[0].clone(), p[1].split('(').next().unwrap_or(&p[1]).to_owned()))
+        .collect();
+    let classes = unique(failed.iter().filter(|p| p.len() == 1).map(|p| p[0].clone()));
+    if tests.is_empty() && classes.is_empty() {
+        return None;
+    }
+    if config.kind == "maven" || config.command.contains("mvn") {
+        let mut specs: Vec<String> = Vec::new();
+        for class in unique(tests.iter().map(|t| t.0.clone())) {
+            let methods = unique(tests.iter().filter(|t| t.0 == class).map(|t| t.1.clone())).join("+");
+            specs.push(format!("{class}#{methods}"));
+        }
+        specs.extend(classes.into_iter().filter(|c| !tests.iter().any(|t| &t.0 == c)));
+        let mut args: Vec<String> = config.args.iter().filter(|a| !a.starts_with("-Dtest=")).cloned().collect();
+        args.push(format!("-Dtest={}", specs.join(",")));
+        return Some(args);
+    }
+    let filters = unique(tests.iter().map(|t| format!("{}.{}", t.0, t.1)).chain(classes));
+    Some(drop_flag(&config.args, &["--tests"]).into_iter().chain(filters.into_iter().flat_map(|f| ["--tests".to_owned(), f])).collect())
+}
+
+fn js_args(config: &RunConfig, failed: &[&Vec<String>]) -> Option<Vec<String>> {
+    let files = unique(failed.iter().map(|p| p[0].clone()));
+    let names = unique(failed.iter().filter(|p| p.len() > 1).map(|p| p[1..].join(" ")));
+    if files.is_empty() {
+        return None;
+    }
+    let dashes = config.args.iter().position(|a| a == "--");
+    let flags = ["-t", "--testNamePattern"];
+    let mut args = match dashes {
+        None => drop_flag(&config.args, &flags),
+        Some(i) => config.args[..i].iter().cloned().chain(["--".to_owned()]).chain(drop_flag(&config.args[i + 1..], &flags)).collect(),
+    };
+    let base = std::path::Path::new(&config.command).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let script = matches!(base.as_str(), "npm" | "pnpm") || (matches!(base.as_str(), "yarn" | "bun") && args.first().is_some_and(|a| a == "run"));
+    if script && dashes.is_none() {
+        args.push("--".into());
+    }
+    args.extend(files);
+    if !names.is_empty() {
+        args.extend(["-t".to_owned(), format!("^(?:{})$", names.iter().map(|n| escape_regex(n)).collect::<Vec<_>>().join("|"))]);
+    }
+    Some(args)
+}
+
+fn rerun_cargo(config: &RunConfig, failed: Vec<&Vec<String>>) -> Option<RunConfig> {
     let mut names: Vec<String> = failed
         .iter()
         .filter(|p| !p[0].starts_with("Doc-tests "))
@@ -358,7 +1136,7 @@ pub fn rerun_failed(config: &RunConfig, failed: &[Vec<String>]) -> Option<RunCon
 /// What the host thread that delivers a run's output keeps: the unfinished line, the parser and the results.
 pub struct Shared {
     pending: String,
-    parser: CargoParser,
+    parser: Box<dyn LineParser>,
     pub results: Results,
     wake: UnboundedSender<()>,
 }
@@ -366,9 +1144,9 @@ pub struct Shared {
 pub type Feed = Arc<Mutex<Shared>>;
 
 impl Shared {
-    pub fn new() -> (Feed, futures::channel::mpsc::UnboundedReceiver<()>) {
+    pub fn new(config: &RunConfig) -> (Feed, futures::channel::mpsc::UnboundedReceiver<()>) {
         let (wake, rx) = unbounded();
-        (Arc::new(Mutex::new(Self { pending: String::new(), parser: CargoParser::default(), results: Results::default(), wake })), rx)
+        (Arc::new(Mutex::new(Self { pending: String::new(), parser: parser_for(config), results: Results::default(), wake })), rx)
     }
 
     pub fn push(&mut self, text: &str) {
@@ -384,7 +1162,8 @@ impl Shared {
 
     pub fn finish(&mut self, code: Option<i32>) {
         let rest = std::mem::take(&mut self.pending);
-        let events = self.parser.feed(rest.trim_end());
+        let mut events = self.parser.feed(rest.trim_end());
+        events.extend(self.parser.end());
         self.results.apply(events);
         self.results.finish(code);
         self.wake.unbounded_send(()).ok();
@@ -710,10 +1489,165 @@ mod tests {
 
     #[test]
     fn lines_split_across_chunks_are_parsed_whole() {
-        let (feed, _rx) = Shared::new();
+        let (feed, _rx) = Shared::new(&cfg("cargo", "cargo", &["test"]));
         let mut f = feed.lock().unwrap();
         f.push("test a::b .");
         f.push(".. ok\n\x1b[32mtest c ... FAILED\x1b[0m\n");
         assert_eq!(f.results.counts(), Counts { passed: 1, failed: 1, skipped: 0, running: 0 });
+    }
+
+    fn cfg(kind: &str, command: &str, args: &[&str]) -> RunConfig {
+        RunConfig {
+            id: "c".into(),
+            name: "t".into(),
+            kind: kind.into(),
+            command: command.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            cwd: None,
+            env: Default::default(),
+            detected: false,
+            is_test: true,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        }
+    }
+
+    fn parse(config: &RunConfig, text: &str) -> Results {
+        let mut parser = parser_for(config);
+        let mut r = Results::default();
+        for l in text.lines() {
+            r.apply(parser.feed(l));
+        }
+        r.apply(parser.end());
+        r
+    }
+
+    fn at(r: &Results, path: &[&str]) -> Option<usize> {
+        r.index.get(&path.iter().map(|s| s.to_string()).collect::<Vec<_>>()).copied()
+    }
+
+    fn own(r: &Results, path: &[&str]) -> Option<Status> {
+        at(r, path).and_then(|i| r.get(i)?.own)
+    }
+
+    fn rerun_args(config: &RunConfig, r: &Results) -> Vec<String> {
+        rerun_failed(config, &r.failed_paths()).unwrap().args
+    }
+
+    const GO: &str = "=== RUN   TestAdd\n--- PASS: TestAdd (0.00s)\n=== RUN   TestSub\n    math_test.go:12: expected 0, got 1\n--- FAIL: TestSub (0.01s)\n=== RUN   TestTable\n=== RUN   TestTable/zero\n=== RUN   TestTable/one\n--- PASS: TestTable (0.00s)\n    --- PASS: TestTable/zero (0.00s)\n    --- SKIP: TestTable/one (0.00s)\nFAIL\nFAIL\texample.com/calc\t0.004s\nok  \texample.com/util\t(cached)\n?   \texample.com/cmd\t[no test files]\n";
+
+    #[test]
+    fn go_tests_and_subtests_group_under_their_package_and_rerun_by_pattern() {
+        let c = cfg("go", "go", &["test", "-v", "./..."]);
+        let r = parse(&c, GO);
+        assert_eq!(own(&r, &["example.com/calc", "TestAdd"]), Some(Status::Passed));
+        let sub = at(&r, &["example.com/calc", "TestSub"]).unwrap();
+        assert_eq!((r.get(sub).unwrap().own, r.get(sub).unwrap().ms), (Some(Status::Failed), Some(10.)));
+        let loc = r.get(sub).unwrap().location.clone().unwrap();
+        assert_eq!((loc.path.as_str(), loc.line, loc.by_name), ("math_test.go", Some(12), true));
+        assert_eq!(own(&r, &["example.com/calc", "TestTable", "one"]), Some(Status::Skipped));
+        assert_eq!(own(&r, &["example.com/util"]), Some(Status::Passed));
+        assert_eq!(rerun_args(&c, &r), ["test", "-run", "^TestSub$", "-v", "./..."]);
+    }
+
+    #[test]
+    fn go_without_verbose_locates_failures_printed_after_the_result() {
+        let c = cfg("go", "go", &["test"]);
+        let r = parse(&c, "--- FAIL: TestSub (0.00s)\n    math_test.go:9: nope\nFAIL\nFAIL\texample.com/calc\t0.002s\n");
+        let i = at(&r, &["example.com/calc", "TestSub"]).unwrap();
+        assert_eq!(r.get(i).unwrap().location.as_ref().and_then(|l| l.line), Some(9));
+    }
+
+    const PYTEST: &str = "============================= test session starts ==============================\ncollected 4 items\n\ntests/test_math.py::test_add PASSED                                      [ 25%]\ntests/test_math.py::test_sub FAILED                                      [ 50%]\ntests/test_math.py::TestDiv::test_zero[1] SKIPPED (no zero)              [ 75%]\ntests/test_math.py::TestDiv::test_ok PASSED                              [100%]\n\n=================================== FAILURES ===================================\n___________________________________ test_sub ___________________________________\n\n    def test_sub():\n>       assert 1 - 1 == 1\nE       assert 0 == 1\n\ntests/test_math.py:7: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_math.py::test_sub - assert 0 == 1\n=============== 1 failed, 2 passed, 1 skipped in 0.12s ===============\n";
+
+    #[test]
+    fn pytest_verbose_ids_become_a_tree_with_failure_sections() {
+        let c = cfg("pytest", "pytest", &["tests/", "-k", "x", "-v"]);
+        let r = parse(&c, PYTEST);
+        assert_eq!(own(&r, &["tests/test_math.py", "test_add"]), Some(Status::Passed));
+        assert_eq!(own(&r, &["tests/test_math.py", "TestDiv", "test_zero", "[1]"]), Some(Status::Skipped));
+        let sub = at(&r, &["tests/test_math.py", "test_sub"]).unwrap();
+        assert_eq!(r.get(sub).unwrap().location.as_ref().and_then(|l| l.line), Some(7));
+        assert!(r.output(sub).iter().any(|l| l.contains("assert 0 == 1")));
+        assert_eq!(r.counts(), Counts { passed: 2, failed: 1, skipped: 1, running: 0 });
+        assert_eq!(rerun_args(&c, &r), ["-v", "tests/test_math.py::test_sub"]);
+    }
+
+    #[test]
+    fn pytest_non_verbose_failures_are_resolved_from_the_short_summary() {
+        let c = cfg("pytest", "pytest", &[]);
+        let r = parse(
+            &c,
+            "tests/test_a.py .F\n=== FAILURES ===\n___ test_two[1.5] ___\n\nE   boom\ntests/test_a.py:4: Error\n=== short test summary info ===\nFAILED tests/test_a.py::test_two[1.5] - boom\n=== 1 failed, 1 passed in 0.01s ===\n",
+        );
+        let i = at(&r, &["tests/test_a.py", "test_two", "[1.5]"]).unwrap();
+        assert_eq!(r.get(i).unwrap().own, Some(Status::Failed));
+        assert_eq!(r.get(i).unwrap().location.as_ref().and_then(|l| l.line), Some(4));
+    }
+
+    #[test]
+    fn gradle_logging_and_surefire_reports_are_read_and_rerun() {
+        let c = cfg("gradle", "./gradlew", &["test", "--tests", "Old"]);
+        let r = parse(&c, "> Task :test\n\nOrderControllerTest > shouldListOrders() PASSED\n\nOrderControllerTest > shouldCreateOrder() FAILED\n    org.opentest4j.AssertionFailedError at OrderControllerTest.kt:22\n\nOrderControllerTest > Paging > firstPage() SKIPPED\n\n3 tests completed, 1 failed, 1 skipped\n");
+        assert_eq!(own(&r, &["OrderControllerTest", "shouldListOrders"]), Some(Status::Passed));
+        assert_eq!(own(&r, &["OrderControllerTest", "Paging", "firstPage"]), Some(Status::Skipped));
+        let i = at(&r, &["OrderControllerTest", "shouldCreateOrder"]).unwrap();
+        let loc = r.get(i).unwrap().location.clone().unwrap();
+        assert_eq!((loc.path.as_str(), loc.line, loc.by_name), ("OrderControllerTest.kt", Some(22), true));
+        assert_eq!(r.counts(), Counts { passed: 1, failed: 1, skipped: 1, running: 0 });
+        assert_eq!(rerun_args(&c, &r), ["test", "--tests", "OrderControllerTest.shouldCreateOrder"]);
+
+        let m = cfg("maven", "mvn", &["test"]);
+        let r = parse(&m, "[INFO] Running com.acme.OrderTest\n[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.05 s <<< FAILURE! -- in com.acme.OrderTest\n[ERROR] com.acme.OrderTest.shouldTotal -- Time elapsed: 0.01 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: expected: <3> but was: <2>\n\tat org.junit.jupiter.api.AssertionUtils.fail(AssertionUtils.java:151)\n\tat com.acme.OrderTest.shouldTotal(OrderTest.java:31)\n\n[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.01 s -- in com.acme.UserTest\n[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0\n");
+        assert_eq!(own(&r, &["com.acme.UserTest"]), Some(Status::Passed));
+        let i = at(&r, &["com.acme.OrderTest", "shouldTotal"]).unwrap();
+        let loc = r.get(i).unwrap().location.clone().unwrap();
+        assert_eq!((loc.path.as_str(), loc.line), ("com/acme/OrderTest.java", Some(31)));
+        assert_eq!(r.counts(), Counts { passed: 2, failed: 1, skipped: 0, running: 0 });
+        assert_eq!(rerun_args(&m, &r), ["test", "-Dtest=com.acme.OrderTest#shouldTotal"]);
+    }
+
+    const JEST: &str = "PASS src/math.test.ts\n  math\n    \u{2713} adds (2 ms)\n    nested\n      \u{2713} deep (1 ms)\n  \u{2713} top level\n\nFAIL src/order.test.ts (5.2 s)\n  orders\n    \u{2713} lists (3 ms)\n    \u{2715} creates (12 ms)\n    \u{25cb} skipped later\n\n  \u{25cf} orders \u{203a} creates\n\n    expect(received).toBe(expected) // Object.is equality\n\n    Expected: 2\n    Received: 1\n\n      at Object.<anonymous> (node_modules/expect/build/index.js:1:1)\n      at Object.<anonymous> (src/order.test.ts:14:21)\n\nTest Suites: 1 failed, 1 passed, 2 total\nTests:       1 failed, 1 skipped, 4 passed, 6 total\nSnapshots:   0 total\nTime:        6.1 s\n";
+
+    #[test]
+    fn jest_describe_blocks_nest_by_indentation_and_failures_link_to_the_project_frame() {
+        let c = cfg("npm", "npx", &["jest"]);
+        let r = parse(&c, JEST);
+        assert_eq!(own(&r, &["src/math.test.ts", "math", "adds"]), Some(Status::Passed));
+        assert_eq!(at(&r, &["src/math.test.ts", "math", "adds"]).and_then(|i| r.get(i)?.ms), Some(2.));
+        assert_eq!(own(&r, &["src/math.test.ts", "math", "nested", "deep"]), Some(Status::Passed));
+        assert_eq!(own(&r, &["src/math.test.ts", "top level"]), Some(Status::Passed));
+        assert_eq!(own(&r, &["src/order.test.ts", "orders", "skipped later"]), Some(Status::Skipped));
+        let i = at(&r, &["src/order.test.ts", "orders", "creates"]).unwrap();
+        let loc = r.get(i).unwrap().location.clone().unwrap();
+        assert_eq!((loc.path.as_str(), loc.line, loc.col), ("src/order.test.ts", Some(14), Some(21)));
+        assert!(r.output(i).iter().any(|l| l.contains("Expected: 2")));
+        assert_eq!(r.counts(), Counts { passed: 4, failed: 1, skipped: 1, running: 0 });
+        assert_eq!(r.total_ms(), Some(6100.));
+        assert_eq!(rerun_args(&c, &r), ["jest", "--", "src/order.test.ts", "-t", "^(?:orders creates)$"].map(String::from).iter().filter(|a| *a != "--").cloned().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn vitest_failure_headers_and_flat_verbose_lines_are_read() {
+        let c = cfg("npm", "npx", &["vitest", "run"]);
+        let r = parse(
+            &c,
+            " \u{2713} src/a.test.ts > suite > fine 2ms\n FAIL  src/b.test.ts > Cart > removes item\nAssertionError: x\n \u{276f} src/b.test.ts:5:13\n\u{23af}\u{23af}\u{23af}\n Tests  1 failed | 1 passed (2)\n   Duration  1.5s\n",
+        );
+        assert_eq!(own(&r, &["src/a.test.ts", "suite", "fine"]), Some(Status::Passed));
+        let i = at(&r, &["src/b.test.ts", "Cart", "removes item"]).unwrap();
+        assert_eq!(r.get(i).unwrap().location.as_ref().and_then(|l| l.line), Some(5));
+        assert_eq!(r.counts(), Counts { passed: 1, failed: 1, skipped: 0, running: 0 });
+    }
+
+    #[test]
+    fn frameworks_are_told_from_kind_and_command() {
+        let f = |k, c, a: &[&str]| framework_of(&cfg(k, c, a));
+        assert_eq!(f("go", "go", &["test"]), Some(Framework::Go));
+        assert_eq!(f("", "python", &["-m", "pytest"]), Some(Framework::Pytest));
+        assert_eq!(f("", "./gradlew", &["test"]), Some(Framework::Jvm));
+        assert_eq!(f("", "npx", &["vitest"]), Some(Framework::Js));
+        assert_eq!(f("", "make", &["test"]), None);
     }
 }

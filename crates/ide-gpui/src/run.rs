@@ -362,7 +362,7 @@ impl Run {
         self.serial += 1;
         let serial = self.serial;
         let tests = testtree::recognised(&config).then(|| {
-            let (feed, wake) = testtree::Shared::new();
+            let (feed, wake) = testtree::Shared::new(&config);
             let panel = cx.new(|cx| TestPanel::new(feed.clone(), wake, cx));
             let (rerun_of, cwd) = (config.clone(), config.cwd.clone().map(|p| p.0));
             let sub = cx.subscribe(&panel, move |this, panel, event: &TestEvt, cx| match event {
