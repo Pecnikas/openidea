@@ -244,7 +244,10 @@ fn nothing_of_one_project_shows_in_the_other(cx: &mut TestAppContext) {
         session,
         event: DebugEvent::Started { name: "a".into(), adapter: "x".into(), parent: None },
     });
-    backend.emit(IdeEvent::Debug { session, event: DebugEvent::Output { category: "stdout".into(), output: "hello-a".into() } });
+    backend.emit(IdeEvent::Debug {
+        session,
+        event: DebugEvent::Output { category: "stdout".into(), output: "hello-a".into() },
+    });
     let dbg = |w: &Win| w.ws.read_with(&w.cx, |w, _| w.debugger().clone());
     let (da, db) = (dbg(&t.a), dbg(&t.b));
     t.until("the debug output", |t| da.read_with(&t.a.cx, |d, _| d.console_text().contains("hello-a")));
@@ -263,9 +266,7 @@ fn the_same_relative_file_is_edited_and_saved_independently(cx: &mut TestAppCont
     t.a.cx.dispatch_action(Save);
     t.b.cx.dispatch_action(Save);
     let (fa, fb) = (t.a.root.join("same.txt"), t.b.root.join("same.txt"));
-    t.until("both files", |_| {
-        std::fs::read(&fa).unwrap() == b"A:pa\n" && std::fs::read(&fb).unwrap() == b"B:pb\n"
-    });
+    t.until("both files", |_| std::fs::read(&fa).unwrap() == b"A:pa\n" && std::fs::read(&fb).unwrap() == b"B:pb\n");
 }
 
 #[gpui_kit::test]
@@ -288,7 +289,10 @@ fn the_breakpoints_of_both_windows_survive_in_the_file(cx: &mut TestAppContext) 
     t.a.cx.update(|_, cx| ba.update(cx, |b, cx| b.toggle(&fa, 1, cx)));
     let store = t.dir.path().join("config/breakpoints.json");
     let lines = |root: &Path, file: &Path| -> Vec<u32> {
-        ide_gpui::breakpoints::load(&store, root).get(file).map(|l| l.iter().map(|b| b.line).collect()).unwrap_or_default()
+        ide_gpui::breakpoints::load(&store, root)
+            .get(file)
+            .map(|l| l.iter().map(|b| b.line).collect())
+            .unwrap_or_default()
     };
     assert_eq!(lines(&t.a.root, &fa), [0, 1]);
     assert_eq!(lines(&t.b.root, &fb), [0]);
@@ -314,7 +318,8 @@ fn closing_a_window_stops_its_project_and_keeps_the_other(cx: &mut TestAppContex
     };
     let (pa, pb) = (shell(&mut t, false), shell(&mut t, true));
     t.until("both shells", |t| {
-        pa.read_with(&t.a.cx, |p, _| p.terminal_id(0).is_some()) && pb.read_with(&t.b.cx, |p, _| p.terminal_id(0).is_some())
+        pa.read_with(&t.a.cx, |p, _| p.terminal_id(0).is_some())
+            && pb.read_with(&t.b.cx, |p, _| p.terminal_id(0).is_some())
     });
     let pid = |t: &mut Two, b: bool| -> String {
         let (panel, win) = if b { (&pb, &mut t.b) } else { (&pa, &mut t.a) };
@@ -416,7 +421,11 @@ fn a_folder_that_is_open_elsewhere_is_activated_not_opened_twice(cx: &mut TestAp
     assert_eq!(cx.update(|cx| cx.active_window()), Some(t.b.handle));
     let same = cx.update(|cx| Workspace::open_target(pa.clone(), cx));
     assert_eq!(same.map(|w| w.entity_id()), Some(t.a.ws.entity_id()));
-    assert_eq!(cx.update(|cx| cx.active_window()), Some(t.a.handle), "the window that has the folder comes to the front");
+    assert_eq!(
+        cx.update(|cx| cx.active_window()),
+        Some(t.a.handle),
+        "the window that has the folder comes to the front"
+    );
     assert_eq!(cx.update(|cx| cx.windows().len()), 2);
 
     // Open Folder in the other window does the same and leaves its own project alone.
@@ -447,7 +456,9 @@ fn arguments_open_one_window_per_folder_and_files_as_tabs(cx: &mut TestAppContex
         let shown: Vec<(PathBuf, usize)> = all
             .iter()
             .filter_map(|w| {
-                w.read_with(cx, |w, cx| w.project().map(|p| (p.root.clone(), w.editors().read(cx).tabs().len()))).ok().flatten()
+                w.read_with(cx, |w, cx| w.project().map(|p| (p.root.clone(), w.editors().read(cx).tabs().len())))
+                    .ok()
+                    .flatten()
             })
             .collect();
         if all.len() == 3 && shown.len() == 3 && shown.iter().map(|s| s.1).sum::<usize>() >= 2 {
@@ -467,12 +478,19 @@ fn arguments_open_one_window_per_folder_and_files_as_tabs(cx: &mut TestAppContex
 fn closed_windows_free_their_entities(cx: &mut TestAppContext) {
     let mut t = two(cx);
     t.a.open("same.txt");
-    let (intel, debugger, breakpoints) = t.a.ws.read_with(&t.a.cx, |w, _| {
-        (w.intel().downgrade(), w.debugger().downgrade(), w.breakpoints().downgrade())
-    });
+    let (intel, debugger, breakpoints) =
+        t.a.ws
+            .read_with(&t.a.cx, |w, _| (w.intel().downgrade(), w.debugger().downgrade(), w.breakpoints().downgrade()));
     let view = t.a.ws.read_with(&t.a.cx, |w, cx| w.active_editor(cx)).unwrap().downgrade();
     let (tree, editors, overlay, run_bar, git_bar, state) = t.a.ws.read_with(&t.a.cx, |w, cx| {
-        (w.tree().downgrade(), w.editors().downgrade(), w.overlay().downgrade(), w.run_bar().downgrade(), w.git_bar().downgrade(), w.active_editor(cx).unwrap().read(cx).state.downgrade())
+        (
+            w.tree().downgrade(),
+            w.editors().downgrade(),
+            w.overlay().downgrade(),
+            w.run_bar().downgrade(),
+            w.git_bar().downgrade(),
+            w.active_editor(cx).unwrap().read(cx).state.downgrade(),
+        )
     });
     t.a.cx.update(|window, _| window.remove_window());
     let Two { a: Win { ws, cx: vcx, .. }, .. } = t;
@@ -509,7 +527,8 @@ fn events_raised_before_the_window_exists_are_not_lost(cx: &mut TestAppContext) 
     let backend = cx.update(|cx| {
         let backend = Backend::for_window(cx);
         let sink = seen.clone();
-        cx.subscribe(&backend.events, move |_, _: &ide_gpui::backend::BackendEvent, _| sink.set(sink.get() + 1)).detach();
+        cx.subscribe(&backend.events, move |_, _: &ide_gpui::backend::BackendEvent, _| sink.set(sink.get() + 1))
+            .detach();
         backend
     });
     backend.emit(IdeEvent::IndexState { indexing: true, files: 0, symbols: 0 });

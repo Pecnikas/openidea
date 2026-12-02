@@ -1,6 +1,6 @@
 //! Find and replace in files; also lists the references the editor asks for.
 
-use crate::backend::{Backend};
+use crate::backend::Backend;
 use crate::lsp::{self, Intel, IntelEvent};
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use futures::StreamExt as _;

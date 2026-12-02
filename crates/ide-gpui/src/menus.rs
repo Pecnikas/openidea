@@ -89,7 +89,7 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     on!(project.is_some() && !in_repo, GitInit, |this, _, cx| this.git(cx).update(cx, |g, cx| g.init_repository(cx)));
     on!(in_repo, GitCommit, |this, _, cx| this.show_tool(ToolId::Git, cx));
     on!(in_repo, GitBranches, |this, _, cx| this.git_bar().update(cx, |b, cx| b.toggle(cx)));
-    root
+    crate::debug::attach(root, ws, cx)
 }
 
 fn tools() -> Vec<MenuItem> {
@@ -106,7 +106,21 @@ fn tools() -> Vec<MenuItem> {
 
 /// Items of the Debug menu; the debugger fills it.
 pub fn debug_items() -> Vec<MenuItem> {
-    Vec::new()
+    use crate::debug::{
+        PauseDebug, Resume, RunToCursor, StartDebug, StepInto, StepOut, StepOver, StopDebug, ToggleBreakpoint,
+    };
+    vec![
+        MenuItem::action("Debug", StartDebug),
+        MenuItem::action("Resume", Resume),
+        MenuItem::action("Pause", PauseDebug),
+        MenuItem::action("Step Over", StepOver),
+        MenuItem::action("Step Into", StepInto),
+        MenuItem::action("Step Out", StepOut),
+        MenuItem::action("Run to Cursor", RunToCursor),
+        MenuItem::action("Stop Debugging", StopDebug),
+        MenuItem::separator(),
+        MenuItem::action("Toggle Breakpoint", ToggleBreakpoint),
+    ]
 }
 
 pub fn menus() -> Vec<Menu> {

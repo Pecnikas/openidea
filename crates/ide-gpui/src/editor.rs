@@ -78,7 +78,8 @@ impl DocView {
         if info.read_only || info.too_large {
             state.update(cx, |state, cx| state.set_readonly(true, cx));
         }
-        let provider = (!plain).then(|| Provider::new(cx.weak_entity(), info.id, backend.clone(), intel.clone(), debugger.clone()));
+        let provider = (!plain)
+            .then(|| Provider::new(cx.weak_entity(), info.id, backend.clone(), intel.clone(), debugger.clone()));
         if let Some(provider) = &provider {
             state.update(cx, |state, _| provider.install(state));
         }
@@ -178,7 +179,9 @@ impl DocView {
     /// Runs `call` on the host once it holds the editor's text, then hands the answer to `done`.
     fn ask<T, F>(
         &mut self,
-        call: impl FnOnce(std::sync::Arc<ide_host::Host>, std::sync::Arc<str>, ide_core::RequestId, DocId, Pos) -> F + Send + 'static,
+        call: impl FnOnce(std::sync::Arc<ide_host::Host>, std::sync::Arc<str>, ide_core::RequestId, DocId, Pos) -> F
+        + Send
+        + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,

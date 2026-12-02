@@ -139,8 +139,12 @@ impl Workspace {
         let intel = cx.new(|cx| Intel::new(&backend, cx));
         let breakpoints = cx.new(|_| Breakpoints::new(backend.clone()));
         let debugger = cx.new(|cx| Debugger::new(backend.clone(), breakpoints.clone(), intel.clone(), cx));
-        let services =
-            Services { backend: backend.clone(), intel: intel.clone(), breakpoints: breakpoints.clone(), debugger: debugger.clone() };
+        let services = Services {
+            backend: backend.clone(),
+            intel: intel.clone(),
+            breakpoints: breakpoints.clone(),
+            debugger: debugger.clone(),
+        };
         let weak = cx.entity().downgrade();
         let overlay = cx.new(Overlay::new);
         let editors = cx.new(|cx| EditorArea::new(overlay.clone(), services, cx));
@@ -155,10 +159,16 @@ impl Workspace {
             (ToolId::Project, tree.clone().into()),
             (ToolId::Git, cx.new(|cx| GitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
             (ToolId::Problems, cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), cx)).into()),
-            (ToolId::Search, cx.new(|cx| SearchPanel::new(overlay.clone(), backend.clone(), intel.clone(), window, cx)).into()),
+            (
+                ToolId::Search,
+                cx.new(|cx| SearchPanel::new(overlay.clone(), backend.clone(), intel.clone(), window, cx)).into(),
+            ),
             (ToolId::Terminal, cx.new(|cx| TermPanel::new(weak.clone(), backend.clone(), cx)).into()),
             (ToolId::Run, run.clone().into()),
-            (ToolId::Debug, cx.new(|cx| DebugPanel::new(weak.clone(), debugger.clone(), breakpoints.clone(), window, cx)).into()),
+            (
+                ToolId::Debug,
+                cx.new(|cx| DebugPanel::new(weak.clone(), debugger.clone(), breakpoints.clone(), window, cx)).into(),
+            ),
         ];
         let subscriptions = vec![
             cx.subscribe_in(&tree, window, |this, _, event: &TreeEvent, window, cx| match event {
@@ -397,7 +407,8 @@ impl Workspace {
     /// chain and nothing is lost; a second quit while a prompt is up does nothing.
     pub fn quit(cx: &mut App) {
         let windows = Workspace::live(cx);
-        let asking = windows.iter().any(|(_, ws)| ws.read_with(cx, |w, cx| w.overlay.read(cx).is_open()).unwrap_or(false));
+        let asking =
+            windows.iter().any(|(_, ws)| ws.read_with(cx, |w, cx| w.overlay.read(cx).is_open()).unwrap_or(false));
         let state = cx.default_global::<Windows>();
         if state.quitting && asking {
             return;
@@ -414,9 +425,7 @@ impl Workspace {
             handle
                 .update(cx, |_, window, cx| {
                     window.activate_window();
-                    ws.update(cx, |w, cx| {
-                        w.guard_unsaved(move |_, cx| Workspace::ask_next(queue, cx), window, cx)
-                    })
+                    ws.update(cx, |w, cx| w.guard_unsaved(move |_, cx| Workspace::ask_next(queue, cx), window, cx))
                 })
                 .ok();
             return;
@@ -451,8 +460,7 @@ impl Workspace {
     ) -> Option<(AnyWindowHandle, WeakEntity<Workspace>)> {
         let root = canonical(root);
         Workspace::live(cx).into_iter().find(|(_, ws)| {
-            Some(ws.entity_id()) != except
-                && ws.read_with(cx, |w, _| w.claim.as_ref() == Some(&root)).unwrap_or(false)
+            Some(ws.entity_id()) != except && ws.read_with(cx, |w, _| w.claim.as_ref() == Some(&root)).unwrap_or(false)
         })
     }
 
@@ -461,7 +469,9 @@ impl Workspace {
         let path = canonical(path);
         Workspace::live(cx)
             .into_iter()
-            .find(|(_, ws)| ws.read_with(cx, |w, _| w.claim.as_ref().is_some_and(|c| path.starts_with(c))).unwrap_or(false))
+            .find(|(_, ws)| {
+                ws.read_with(cx, |w, _| w.claim.as_ref().is_some_and(|c| path.starts_with(c))).unwrap_or(false)
+            })
             .map(|(_, ws)| ws)
     }
 
@@ -779,7 +789,6 @@ impl Render for Workspace {
                 }))
                 .on_action(cx.listener(|this, _: &Quit, window, cx| this.request_quit(window, cx)));
         let root = crate::menus::attach(root, self, cx);
-        let root = Debugger::attach_actions(root, &self.debugger);
         let Some(project) = &self.project else {
             return root.child(self.welcome.clone()).child(self.overlay.clone());
         };
