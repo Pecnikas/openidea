@@ -9,7 +9,9 @@ use crate::editor::DocView;
 use crate::workspace::ToolId;
 use futures::future::Future;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::input::{CompletionProvider, DefinitionProvider, HoverProvider, Rope, RopeExt as _};
+use gpui_kit::component::input::{
+    CompletionProvider, DefinitionProvider, HoverProvider, Rope, RopeExt as _, ShowHover, ToggleCodeActions,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::event::ServerStatus;
@@ -24,7 +26,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-actions!(lsp, [FindReferences, RenameSymbol, FormatDocument]);
+actions!(lsp, [FindReferences, RenameSymbol, FormatDocument, GotoImplementation, GotoTypeDeclaration, ParameterInfo]);
 
 pub fn bind_keys(cx: &mut App) {
     crate::search::bind_keys(cx);
@@ -35,6 +37,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f12", FindReferences, Some("Workspace")),
         KeyBinding::new("f2", RenameSymbol, Some("Workspace")),
         KeyBinding::new("cmd-alt-l", FormatDocument, Some("Workspace")),
+        KeyBinding::new("cmd-b", GoToDefinition, Some("Workspace")),
+        KeyBinding::new("cmd-alt-b", GotoImplementation, Some("Workspace")),
+        KeyBinding::new("cmd-shift-b", GotoTypeDeclaration, Some("Workspace")),
+        KeyBinding::new("alt-f7", FindReferences, Some("Workspace")),
+        KeyBinding::new("ctrl-shift-space", ParameterInfo, Some("Input && mode == editor")),
+        KeyBinding::new("alt-enter", ToggleCodeActions, Some("Input && mode == editor")),
+        KeyBinding::new("f1", ShowHover, Some("Input && mode == editor")),
+        KeyBinding::new("ctrl-j", ShowHover, Some("Input && mode == editor")),
     ]);
 }
 
@@ -228,7 +238,7 @@ impl Extras {
 }
 
 /// The last request of one kind; a newer one cancels it on the host.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Slot(Rc<Cell<Option<RequestId>>>);
 
 struct Guard {
@@ -455,6 +465,7 @@ impl HoverProvider for Provider {
         });
         // A stopped debug session answers first with the value of the word; any failure falls back to the server.
         let word = text.word_range(offset).filter(|r| !r.is_empty());
+        let diags = self.view.read_with(cx, |v, _| v.diagnostics_at(offset)).unwrap_or_default();
         let value = word.clone().and_then(|r| {
             let name = text.slice(r.clone()).to_string();
             self.debugger.update(cx, |d, cx| d.hover_value(name.clone(), cx)).map(|t| (name, r, t))
@@ -473,9 +484,36 @@ impl HoverProvider for Provider {
                     range: Some(range),
                 }));
             }
-            Ok(ask.await?.map(|h| lsp_hover(h, &text)))
+            let answer = match ask.await {
+                Ok(answer) => answer,
+                Err(e) if diags.is_empty() => return Err(e),
+                Err(_) => None,
+            };
+            Ok(with_diagnostics(answer.map(|h| lsp_hover(h, &text)), &diags))
         })
     }
+}
+
+/// The diagnostics under the pointer joined to the server's hover, as the web tooltip shows them.
+pub fn with_diagnostics(hover: Option<lsp_types::Hover>, diags: &[String]) -> Option<lsp_types::Hover> {
+    if diags.is_empty() {
+        return hover;
+    }
+    let list = diags.join("\n\n");
+    let Some(mut hover) = hover else {
+        return Some(lsp_types::Hover {
+            contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                kind: lsp_types::MarkupKind::PlainText,
+                value: list,
+            }),
+            range: None,
+        });
+    };
+    if let lsp_types::HoverContents::Markup(m) = &mut hover.contents {
+        let sep = if m.kind == lsp_types::MarkupKind::Markdown { "\n\n---\n\n" } else { "\n\n" };
+        m.value = format!("{list}{sep}{}", m.value);
+    }
+    Some(hover)
 }
 
 fn lsp_hover(hover: Hover, text: &Rope) -> lsp_types::Hover {
@@ -710,6 +748,24 @@ mod tests {
         assert_eq!(snippet_text("\\$x $TM_FILENAME end \\\\"), "$x  end \\");
         assert_eq!(snippet_text("price: $"), "price: $");
         assert_eq!(snippet_text("plain"), "plain");
+    }
+
+    #[test]
+    fn hover_carries_the_diagnostics() {
+        let md = lsp_types::Hover {
+            contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                kind: lsp_types::MarkupKind::Markdown,
+                value: "fn f()".into(),
+            }),
+            range: None,
+        };
+        let text = |h: Option<lsp_types::Hover>| match h.unwrap().contents {
+            lsp_types::HoverContents::Markup(m) => m.value,
+            _ => unreachable!(),
+        };
+        assert_eq!(text(super::with_diagnostics(Some(md.clone()), &["bad".into()])), "bad\n\n---\n\nfn f()");
+        assert_eq!(text(super::with_diagnostics(None, &["bad".into(), "worse".into()])), "bad\n\nworse");
+        assert!(super::with_diagnostics(None, &[]).is_none());
     }
 
     #[test]

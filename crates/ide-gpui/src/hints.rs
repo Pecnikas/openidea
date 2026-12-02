@@ -1,0 +1,439 @@
+//! Language-service extras around the editor that only need the kit's public API: semantic tokens,
+//! quick fixes with their lightbulb, and parameter info. `lsp.rs` stays the request layer.
+//!
+//! Every request waits for its debounce, then for DocSync (`Provider::ask`), and its answer is
+//! dropped when the text or the caret moved on meanwhile. Edits never wait for an answer.
+
+use crate::editor::DocView;
+use crate::lsp::{Provider, Slot, pos_at, utf16_to_byte};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::{
+    CodeActionProvider, DocumentRangeSemanticTokensProvider, EditorState, Rope, RopeExt as _,
+};
+use gpui_kit::*;
+use ide_core::Pos;
+use ide_lsp::types::{GotoKind, SignatureHelp};
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
+use std::rc::Rc;
+use std::time::Duration;
+
+/// Colours of this file in one place, until the shared theme module exists.
+pub struct Look {
+    pub bulb: Hsla,
+    pub popup: Hsla,
+    pub popup_text: Hsla,
+    pub border: Hsla,
+}
+
+impl Look {
+    pub fn of(cx: &App) -> Self {
+        let t = cx.theme();
+        Self { bulb: t.warning, popup: t.popover, popup_text: t.popover_foreground, border: t.border }
+    }
+}
+
+pub const BULB_ICON: &str = "icons/lightbulb.svg";
+
+/// Debounce of the semantic overlay on top of the kit's own 100 ms (web: 600 ms).
+const SEMANTIC_DELAY: Duration = Duration::from_millis(500);
+const BULB_DELAY: Duration = Duration::from_millis(500);
+const SIGNATURE_DELAY: Duration = Duration::from_millis(120);
+const SIGNATURE_AUTO_DELAY: Duration = Duration::from_millis(1000);
+
+const TOKEN_TYPES: [&str; 10] =
+    ["keyword", "comment", "string", "number", "operator", "type", "function", "property", "variable", "constant"];
+
+fn token_name(lsp_type: &str) -> Option<usize> {
+    let name = match lsp_type {
+        "keyword" | "modifier" => "keyword",
+        "comment" => "comment",
+        "string" | "regexp" => "string",
+        "number" => "number",
+        "operator" => "operator",
+        "class" | "struct" | "enum" | "interface" | "type" | "typeParameter" | "namespace" | "builtinType"
+        | "decorator" => "type",
+        "function" | "method" | "macro" => "function",
+        "property" | "field" => "property",
+        "variable" | "parameter" | "selfKeyword" => "variable",
+        "enumMember" => "constant",
+        _ => return None,
+    };
+    TOKEN_TYPES.iter().position(|t| *t == name)
+}
+
+/// Host tokens (absolute `[line, utf16 col, utf16 len, type, modifiers]`) as the kit's delta encoding in
+/// character columns. `line` yields the text of a line.
+pub fn delta_tokens(data: &[u32], types: &[String], line: impl Fn(u32) -> String) -> Vec<lsp_types::SemanticToken> {
+    let (mut out, mut prev) = (Vec::with_capacity(data.len() / 5), (0u32, 0u32));
+    let mut cached: Option<(u32, String)> = None;
+    for t in data.chunks_exact(5) {
+        let Some(kind) = types.get(t[3] as usize).and_then(|n| token_name(n)) else { continue };
+        if cached.as_ref().is_none_or(|(l, _)| *l != t[0]) {
+            cached = Some((t[0], line(t[0])));
+        }
+        let text = &cached.as_ref().expect("set above").1;
+        let chars = |units: u32| text[..utf16_to_byte(text, units)].chars().count() as u32;
+        let (start, end) = (chars(t[1]), chars(t[1] + t[2]));
+        if end <= start {
+            continue;
+        }
+        let (dl, ds) = if t[0] == prev.0 { (0, start.saturating_sub(prev.1)) } else { (t[0] - prev.0, start) };
+        out.push(lsp_types::SemanticToken {
+            delta_line: dl,
+            delta_start: ds,
+            length: end - start,
+            token_type: kind as u32,
+            token_modifiers_bitset: 0,
+        });
+        prev = (t[0], start);
+    }
+    out
+}
+
+pub struct Semantic {
+    provider: Rc<Provider>,
+    slot: Slot,
+}
+
+impl DocumentRangeSemanticTokensProvider for Semantic {
+    fn legend(&self) -> lsp_types::SemanticTokensLegend {
+        lsp_types::SemanticTokensLegend {
+            token_types: TOKEN_TYPES.iter().map(|t| lsp_types::SemanticTokenType::new(t)).collect(),
+            token_modifiers: Vec::new(),
+        }
+    }
+
+    fn semantic_tokens(
+        &self,
+        text: &Rope,
+        _: Range<usize>,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<lsp_types::SemanticTokens>> {
+        let (provider, slot, text) = (self.provider.clone(), self.slot.clone(), text.clone());
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(SEMANTIC_DELAY).await;
+            let len = text.len();
+            let ask = cx.update(|cx| {
+                provider.ask(&slot, len, cx, |host, w, _, doc| async move {
+                    ide_host::ops::lsp::lsp_semantic_tokens(&host, &w, doc).await
+                })
+            });
+            let tokens = ask.await?.unwrap_or(ide_lsp::types::SemanticTokens {
+                data: Vec::new(),
+                token_types: Vec::new(),
+                token_modifiers: Vec::new(),
+            });
+            let line = |l: u32| {
+                let row = (l as usize).min(text.lines_len().saturating_sub(1));
+                text.slice(text.line_start_offset(row)..text.line_end_offset(row)).to_string()
+            };
+            Ok(lsp_types::SemanticTokens {
+                result_id: None,
+                data: delta_tokens(&tokens.data, &tokens.token_types, line),
+            })
+        })
+    }
+}
+
+/// Quick fixes and refactorings for the caret, shown by the kit's action menu (alt-enter).
+pub struct Fixes {
+    provider: Rc<Provider>,
+    slot: Slot,
+    cache: Rc<RefCell<Vec<ide_lsp::types::CodeAction>>>,
+}
+
+impl Fixes {
+    /// Quick fixes first, preferred ones before the rest, disabled ones left out.
+    pub fn order(mut actions: Vec<ide_lsp::types::CodeAction>) -> Vec<ide_lsp::types::CodeAction> {
+        actions.retain(|a| a.disabled_reason.is_none());
+        let rank = |a: &ide_lsp::types::CodeAction| {
+            (!a.kind.as_deref().is_some_and(|k| k.starts_with("quickfix")), !a.is_preferred)
+        };
+        actions.sort_by_key(rank);
+        actions
+    }
+}
+
+impl CodeActionProvider for Fixes {
+    fn id(&self) -> SharedString {
+        "host".into()
+    }
+
+    fn code_actions(
+        &self,
+        state: Entity<EditorState>,
+        range: Range<usize>,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<Vec<lsp_types::CodeAction>>> {
+        let text = state.read(cx).text().clone();
+        let range = ide_core::Range::new(pos_at(&text, range.start), pos_at(&text, range.end));
+        let ask = self.provider.ask(&self.slot, text.len(), cx, move |host, w, _, doc| async move {
+            ide_host::ops::lsp::lsp_code_actions(&host, &w, doc, range, Vec::new()).await
+        });
+        let cache = self.cache.clone();
+        cx.spawn(async move |_| {
+            let actions = Self::order(ask.await?);
+            *cache.borrow_mut() = actions.clone();
+            Ok(actions
+                .iter()
+                .map(|a| lsp_types::CodeAction {
+                    title: a.title.clone(),
+                    kind: a.kind.clone().map(lsp_types::CodeActionKind::from),
+                    is_preferred: Some(a.is_preferred),
+                    ..Default::default()
+                })
+                .collect())
+        })
+    }
+
+    fn perform_code_action(
+        &self,
+        state: Entity<EditorState>,
+        action: lsp_types::CodeAction,
+        _: bool,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Task<Result<()>> {
+        let wanted = self.cache.borrow().iter().find(|a| a.title == action.title).cloned();
+        let Some(wanted) = wanted else { return Task::ready(Ok(())) };
+        let len = state.read(cx).text().len();
+        let ask = self.provider.ask(&self.slot, len, cx, move |host, w, _, doc| async move {
+            ide_host::ops::lsp::lsp_apply_code_action(&host, &w, doc, wanted).await
+        });
+        cx.spawn(async move |_| ask.await)
+    }
+}
+
+/// The signature popup that is open: the answer and the text it was asked on.
+struct Shown {
+    help: SignatureHelp,
+}
+
+/// Per-tab state of the extras; ticked from the tab's render, which runs after every caret or text change.
+pub struct Hints {
+    seen: (usize, usize),
+    bulb: Rc<Cell<Option<usize>>>,
+    bulb_slot: Slot,
+    bulb_task: Option<Task<()>>,
+    sig_slot: Slot,
+    sig_task: Option<Task<()>>,
+    shown: Option<Shown>,
+}
+
+impl Hints {
+    pub fn new() -> Self {
+        Self {
+            seen: (usize::MAX, usize::MAX),
+            bulb: Rc::default(),
+            bulb_slot: Slot::default(),
+            bulb_task: None,
+            sig_slot: Slot::default(),
+            sig_task: None,
+            shown: None,
+        }
+    }
+
+    pub fn bulb_row(&self) -> Rc<Cell<Option<usize>>> {
+        self.bulb.clone()
+    }
+
+    pub fn install(provider: &Rc<Provider>, state: &mut EditorState) {
+        let lsp = state.lsp_mut();
+        lsp.semantic_tokens_provider = Some(Rc::new(Semantic { provider: provider.clone(), slot: Slot::default() }));
+        lsp.code_action_providers.push(Rc::new(Fixes {
+            provider: provider.clone(),
+            slot: Slot::default(),
+            cache: Rc::default(),
+        }));
+        lsp.completion_menu.max_width = px(720.);
+    }
+
+    /// Called from the render of the tab: starts the debounced lookups when the text or the caret moved.
+    pub fn tick(&mut self, provider: &Rc<Provider>, state: &Entity<EditorState>, cx: &mut Context<DocView>) {
+        let (len, cursor, typed) = {
+            let s = state.read(cx);
+            let (cursor, text) = (s.cursor(), s.text());
+            let before = text.chars_at(cursor).reversed().next();
+            (text.len(), cursor, matches!(before, Some('(' | ',')))
+        };
+        if self.seen == (len, cursor) {
+            return;
+        }
+        let edited = self.seen.0 != len;
+        self.seen = (len, cursor);
+        self.bulb.set(None);
+        self.lookup_bulb(provider, state, len, cursor, cx);
+        if self.shown.is_some() {
+            self.lookup_signature(provider, state, len, cursor, SIGNATURE_DELAY, cx);
+        } else if typed && edited {
+            self.lookup_signature(provider, state, len, cursor, SIGNATURE_AUTO_DELAY, cx);
+        }
+    }
+
+    fn lookup_bulb(
+        &mut self,
+        provider: &Rc<Provider>,
+        state: &Entity<EditorState>,
+        len: usize,
+        cursor: usize,
+        cx: &mut Context<DocView>,
+    ) {
+        let (provider, slot, state, bulb) =
+            (provider.clone(), self.bulb_slot.clone(), state.clone(), self.bulb.clone());
+        let at = pos_at(state.read(cx).text(), cursor);
+        self.bulb_task = Some(cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(BULB_DELAY).await;
+            let ask = cx.update(|cx| {
+                provider.ask(&slot, len, cx, move |host, w, _, doc| async move {
+                    ide_host::ops::lsp::lsp_code_actions(&host, &w, doc, ide_core::Range::new(at, at), Vec::new()).await
+                })
+            });
+            let found = ask.await.map(|a| !Fixes::order(a).is_empty()).unwrap_or(false);
+            cx.update(|cx| {
+                state.update(cx, |s, cx| {
+                    let same = s.text().len() == len && s.cursor() == cursor;
+                    bulb.set((found && same).then(|| s.text().offset_to_point(cursor).row));
+                    cx.notify();
+                })
+            });
+        }));
+    }
+
+    pub fn lookup_signature(
+        &mut self,
+        provider: &Rc<Provider>,
+        state: &Entity<EditorState>,
+        len: usize,
+        cursor: usize,
+        delay: Duration,
+        cx: &mut Context<DocView>,
+    ) {
+        let (provider, slot, state) = (provider.clone(), self.sig_slot.clone(), state.clone());
+        let at = pos_at(state.read(cx).text(), cursor);
+        self.sig_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let ask = cx.update(|cx| {
+                provider.ask(&slot, len, cx, move |host, w, _, doc| async move {
+                    ide_host::ops::lsp::lsp_signature_help(&host, &w, doc, at).await
+                })
+            });
+            let help = ask.await.ok().flatten().filter(|h| !h.signatures.is_empty());
+            this.update(cx, |this, cx| {
+                let s = state.read(cx);
+                if s.text().len() == len && s.cursor() == cursor {
+                    this.hints_mut().shown = help.map(|help| Shown { help });
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Parameter info at the caret (cmd-P): asks at once.
+    pub fn show_signature(&mut self, provider: &Rc<Provider>, state: &Entity<EditorState>, cx: &mut Context<DocView>) {
+        let (len, cursor) = {
+            let s = state.read(cx);
+            (s.text().len(), s.cursor())
+        };
+        self.lookup_signature(provider, state, len, cursor, Duration::ZERO, cx);
+    }
+
+    pub fn close_signature(&mut self) -> bool {
+        self.sig_task = None;
+        self.shown.take().is_some()
+    }
+
+    /// The popup above the caret, the active parameter bold.
+    pub fn signature_popup(&self, state: &EditorState, cx: &App) -> Option<impl IntoElement + use<>> {
+        let help = &self.shown.as_ref()?.help;
+        let cursor = state.cursor();
+        let caret = state.range_to_bounds(&(cursor..cursor))?;
+        let look = Look::of(cx);
+        let sig = help.signatures.get(help.active_signature as usize).or(help.signatures.first())?;
+        let active = sig
+            .parameters
+            .get(help.active_parameter as usize)
+            .map(|&(from, to)| utf16_to_byte(&sig.label, from)..utf16_to_byte(&sig.label, to));
+        let mut text = StyledText::new(sig.label.clone());
+        if let Some(range) = active.filter(|r| r.start < r.end) {
+            text = text.with_highlights([(
+                range,
+                HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() },
+            )]);
+        }
+        Some(deferred(
+            anchored()
+                .position(point(caret.origin.x, caret.origin.y - px(4.)))
+                .anchor(Anchor::BottomLeft)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    div()
+                        .max_w(px(720.))
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(look.border)
+                        .bg(look.popup)
+                        .text_color(look.popup_text)
+                        .child(text),
+                ),
+        ))
+    }
+}
+
+pub fn goto_items(found: &[ide_core::Location]) -> Vec<(String, std::path::PathBuf, Pos)> {
+    found
+        .iter()
+        .map(|l| (format!("{}:{}", l.path.display(), l.range.start.line + 1), l.path.to_path_buf(), l.range.start))
+        .collect()
+}
+
+pub const GOTO_IMPLEMENTATION: GotoKind = GotoKind::Implementation;
+pub const GOTO_TYPE: GotoKind = GotoKind::TypeDefinition;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn lines(t: &'static str) -> impl Fn(u32) -> String {
+        move |l| t.lines().nth(l as usize).unwrap_or("").to_owned()
+    }
+
+    #[test]
+    fn host_tokens_become_delta_in_characters() {
+        let types = vec!["keyword".to_owned(), "function".to_owned(), "weird".to_owned()];
+        // line 1 starts with an emoji: utf16 column 4 is character column 3
+        let data = [0, 0, 2, 0, 0, 1, 4, 3, 1, 0, 1, 7, 1, 2, 0, 1, 8, 3, 0, 0];
+        let got = delta_tokens(&data, &types, lines("fn a\n\u{1F600}x foo bar"));
+        let flat: Vec<_> = got.iter().map(|t| (t.delta_line, t.delta_start, t.length, t.token_type)).collect();
+        assert_eq!(flat, [(0, 0, 2, 0), (1, 3, 3, 6), (0, 4, 3, 0)]);
+    }
+
+    #[test]
+    fn quick_fixes_come_first() {
+        let act = |title: &str, kind: &str, pref: bool, off: bool| ide_lsp::types::CodeAction {
+            title: title.into(),
+            diagnostics: Vec::new(),
+            original_diagnostics: None,
+            kind: Some(kind.into()),
+            is_preferred: pref,
+            disabled_reason: off.then(|| "no".into()),
+            edit: None,
+            command: None,
+            data: None,
+            server: ide_core::ServerId(0),
+        };
+        let got = Fixes::order(vec![
+            act("extract", "refactor.extract", false, false),
+            act("fix2", "quickfix", false, false),
+            act("fix1", "quickfix", true, false),
+            act("off", "quickfix", true, true),
+        ]);
+        assert_eq!(got.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(), ["fix1", "fix2", "extract"]);
+    }
+}

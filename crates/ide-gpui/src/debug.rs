@@ -1011,6 +1011,8 @@ struct Gutter {
     path: PathBuf,
     breakpoints: Entity<Breakpoints>,
     debugger: Entity<Debugger>,
+    /// The row of the quick-fix lightbulb, when the caret line has actions.
+    bulb: Rc<std::cell::Cell<Option<usize>>>,
 }
 
 impl LineDecorationProvider for Gutter {
@@ -1026,6 +1028,12 @@ impl LineDecorationProvider for Gutter {
                 _ => (breakpoints::DOT, theme.danger),
             };
             by_row.insert(bp.line as usize, LineDecoration::new(bp.line as usize).with_gutter_icon(icon, color));
+        }
+        if let Some(row) = self.bulb.get().filter(|r| rows.contains(r) && !by_row.contains_key(r)) {
+            by_row.insert(
+                row,
+                LineDecoration::new(row).with_gutter_icon(crate::hints::BULB_ICON, crate::hints::Look::of(cx).bulb),
+            );
         }
         if let Some((path, line)) = self.debugger.read(cx).location()
             && path == self.path
@@ -1049,9 +1057,10 @@ pub fn install_gutter(
     path: PathBuf,
     breakpoints: Entity<Breakpoints>,
     debugger: Entity<Debugger>,
+    bulb: Rc<std::cell::Cell<Option<usize>>>,
     cx: &mut Context<EditorState>,
 ) {
-    let provider = Rc::new(Gutter { path, breakpoints, debugger });
+    let provider = Rc::new(Gutter { path, breakpoints, debugger, bulb });
     state.create_line_decorations_collection(provider, cx);
 }
 
