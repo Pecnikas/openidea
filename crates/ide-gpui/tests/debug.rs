@@ -557,3 +557,39 @@ fn a_launch_the_adapter_rejects_returns_to_not_started_with_the_full_reason(cx: 
     let message = dbg.read_with(&rig.cx, |d, _| d.message().unwrap().to_owned());
     assert!(message.starts_with("Cannot debug: ") && message.len() > 20, "{message}");
 }
+
+#[gpui_kit::test]
+fn debug_menu_items_are_available_only_when_they_can_run(cx: &mut TestAppContext) {
+    use ide_gpui::debug::{PauseDebug, Resume, StartDebug, StepOver, StopDebug, ToggleBreakpoint};
+    fn available(rig: &mut Rig, action: &dyn gpui_kit::Action) -> bool {
+        rig.cx.run_until_parked();
+        rig.cx.update(|window, cx| window.is_action_available(action, cx))
+    }
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    assert!(!available(&mut rig, &StartDebug), "no configuration selected yet");
+    assert!(!available(&mut rig, &ToggleBreakpoint), "no editor");
+    open(&mut rig, &file);
+    assert!(available(&mut rig, &ToggleBreakpoint));
+    select(&mut rig, config(&["run", "--target-dir", "target"]));
+    assert!(available(&mut rig, &StartDebug));
+    for idle in [&StepOver as &dyn gpui_kit::Action, &Resume, &PauseDebug, &StopDebug] {
+        assert!(!available(&mut rig, idle), "{idle:?}", idle = idle.name());
+    }
+    if ide_dap::adapter::resolve_binary("lldb-dap", Path::new("/")).is_none() {
+        return;
+    }
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&file, LOOP_LINE, cx)));
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+    let d = dbg.clone();
+    rig.until("a stop", |cx| d.read_with(cx, |d, _| d.is_stopped()));
+    assert!(available(&mut rig, &StepOver) && available(&mut rig, &Resume) && available(&mut rig, &StopDebug));
+    assert!(!available(&mut rig, &PauseDebug), "it is paused already");
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+    let d = dbg.clone();
+    rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live()));
+    assert!(!available(&mut rig, &StepOver));
+}
