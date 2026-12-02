@@ -401,3 +401,18 @@ fn closing_the_second_view_before_the_host_answers_keeps_its_typing(cx: &mut Tes
         std::fs::read_to_string(r.project.join("a.txt")).is_ok_and(|t| t == "XYhello\n")
     });
 }
+
+#[gpui_kit::test]
+fn a_jump_in_the_second_view_leaves_the_caret_of_the_first(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = rig(cx, dir.path(), &[("a.txt", "one\ntwo\nthree\n")]);
+    split_open(&mut rig, "a.txt");
+    let file = rig.project.join("a.txt");
+    rig.cx.update(|window, cx| {
+        rig.ws.update(cx, |w, cx| w.open_file(file, Some(ide_core::Pos::new(2, 0)), window, cx))
+    });
+    rig.cx.run_until_parked();
+    let at = |rig: &Rig, i: usize| views(rig)[i].read_with(&rig.cx, |v, cx| v.state.read(cx).selected_range());
+    assert_eq!(at(&rig, 1), 8..8);
+    assert_eq!(at(&rig, 0), 0..0);
+}

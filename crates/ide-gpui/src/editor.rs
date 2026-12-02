@@ -2125,6 +2125,12 @@ impl EditorArea {
 
     /// Shows `path` in group `gid`: its existing tab when the file is open (in the active group, else where it is),
     /// else a new one. `restore` opens belong to a session restore.
+    /// The caret moves in the view the group shows: the second view of the file when it has one.
+    fn goto_in(&mut self, tab: &Entity<DocView>, gid: usize, pos: Pos, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.mirrors.get(&(gid, tab.entity_id())).unwrap_or(tab).clone();
+        shown.update(cx, |view, cx| view.goto(pos, window, cx));
+    }
+
     fn open_in(
         &mut self,
         path: PathBuf,
@@ -2142,7 +2148,7 @@ impl EditorArea {
             self.apply_recovered(&view, window, cx);
             self.place(&view, gid, activate, cx);
             if let Some(pos) = pos {
-                view.update(cx, |view, cx| view.goto(pos, window, cx));
+                self.goto_in(&view, gid, pos, window, cx);
             }
             if restore {
                 self.restored_one(&path, Some(&view), cx);
@@ -2176,7 +2182,7 @@ impl EditorArea {
                         this.apply_recovered(&view, window, cx);
                         this.place(&view, gid, activate, cx);
                         if let Some(pos) = pos {
-                            view.update(cx, |view, cx| view.goto(pos, window, cx));
+                            this.goto_in(&view, gid, pos, window, cx);
                         }
                         if restore {
                             this.restored_one(&path, Some(&view), cx);
