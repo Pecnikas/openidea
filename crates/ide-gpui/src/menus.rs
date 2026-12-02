@@ -69,8 +69,8 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     });
     on!(in_repo, GitRefresh, |this, _, cx| this.git(cx).update(cx, |g, cx| g.refresh(cx)));
     on!(in_repo, GitFetch, |this, _, cx| this.git(cx).update(cx, |g, cx| g.fetch(cx)));
-    on!(in_repo, GitPull, |this, _, cx| this.git(cx).update(cx, |g, cx| g.pull(cx)));
-    on!(in_repo, GitPush, |this, _, cx| this.git(cx).update(cx, |g, cx| g.push(cx)));
+    on!(in_repo, GitPull, |this, window, cx| this.sync_dialog().update(cx, |d, cx| d.open_update(window, cx)));
+    on!(in_repo, GitPush, |this, window, cx| this.sync_dialog().update(cx, |d, cx| d.open_push(window, cx)));
     on!(project.is_some() && !in_repo, GitInit, |this, _, cx| this.git(cx).update(cx, |g, cx| g.init_repository(cx)));
     on!(in_repo, GitCommit, |this, window, cx| {
         this.show_tool(ToolId::Commit, cx);

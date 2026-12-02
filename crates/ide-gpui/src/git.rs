@@ -7,10 +7,12 @@
 mod commit;
 mod log;
 mod panel;
+mod sync;
 
 pub use commit::{CommitAndPush, CommitPanel, ShowHistory, ToggleAmend, TreeRow, build as build_tree};
 pub use log::LogPanel;
 pub use panel::GitBar;
+pub use sync::{Mode as SyncMode, SyncDialog};
 
 use crate::backend::{Backend, BackendEvent};
 use crate::prompt::{Choice, Level, Prompt};
@@ -24,7 +26,7 @@ use ide_host::ops::vcs::commands::{self as vcs, PatchSource, RemoteOp};
 use ide_host::ops::{self, Channel};
 use ide_vcs::{
     Branch, BranchInfo, ChangeKind, ChangelistState, CheckoutOutcome, Commit, CommitOptions, FileStatus, LineHunk,
-    LogQuery,
+    LogQuery, PushSelection, PushTags,
 };
 use std::path::{Path, PathBuf};
 
@@ -478,6 +480,7 @@ impl Git {
         self.remote(
             "Fetching\u{2026}",
             RemoteOp::Fetch { background: false, report: false, skip_remotes: Vec::new() },
+            "Fetched from the remotes".into(),
             cx,
         );
     }
@@ -487,16 +490,79 @@ impl Git {
     }
 
     fn do_pull(&mut self, cx: &mut Context<Self>) {
-        self.remote("Pulling\u{2026}", RemoteOp::Pull { rebase: false, expected_branch: None }, cx);
+        self.remote("Pulling\u{2026}", RemoteOp::Pull { rebase: false, expected_branch: None }, "Updated by merge".into(), cx);
+    }
+
+    /// Update Project: pull by merge or by rebase.
+    pub fn pull_with(&mut self, rebase: bool, cx: &mut Context<Self>) {
+        self.after_saving(
+            move |this, cx| {
+                let how = if rebase { "Updated by rebase" } else { "Updated by merge" };
+                this.remote("Updating\u{2026}", RemoteOp::Pull { rebase, expected_branch: None }, how.into(), cx)
+            },
+            cx,
+        );
     }
 
     pub fn push(&mut self, cx: &mut Context<Self>) {
         let set_upstream = self.info.as_ref().is_some_and(|i| i.upstream.is_none());
         let op = RemoteOp::Push { force_with_lease: false, set_upstream, tags: None, force: false, no_verify: false };
-        self.remote("Pushing\u{2026}", op, cx);
+        let ahead = self.info.as_ref().map_or(0, |i| i.ahead as usize);
+        let to = self.info.as_ref().and_then(|i| i.upstream.clone()).unwrap_or_else(|| "the remote".into());
+        self.remote("Pushing\u{2026}", op, push_notice(ahead, &to), cx);
     }
 
-    fn remote(&mut self, label: &str, op: RemoteOp, cx: &mut Context<Self>) {
+    /// What the Push dialog shows: where the branch goes and the commits that go with it.
+    pub fn push_plan(&self, cx: &App) -> Task<IdeResult<PushPlan>> {
+        let upstream = self.info.as_ref().is_some_and(|i| i.upstream.is_some());
+        self.backend.call(cx, move |host, w| async move {
+            let target = vcs::vcs_default_push_target(&host, &w, None, None)
+                .await?
+                .ok_or_else(|| ide_core::IdeError::new(ErrorKind::Unavailable, "No remote is configured to push to"))?;
+            let range = if upstream { "@{u}..HEAD" } else { "HEAD" };
+            let query = LogQuery { range: Some(range.into()), skip: 0, limit: 200, ..Default::default() };
+            let commits = vcs::vcs_log(&host, &w, None, query).await?;
+            Ok(PushPlan {
+                remote: target.selection.remote,
+                branch: target.selection.branch,
+                target: target.selection.target,
+                set_upstream: target.set_upstream,
+                commits,
+            })
+        })
+    }
+
+    pub fn push_with(&mut self, plan: PushPlan, options: PushOptions, cx: &mut Context<Self>) {
+        let tags = options.tags.then_some(PushTags::CurrentBranch);
+        let (count, to) = (plan.commits.len(), format!("{}/{}", plan.remote, options.target.as_deref().unwrap_or(&plan.target)));
+        let op = match options.target {
+            None => RemoteOp::Push {
+                force_with_lease: options.force_with_lease,
+                set_upstream: plan.set_upstream,
+                tags,
+                force: false,
+                no_verify: options.no_verify,
+            },
+            Some(target) => RemoteOp::PushSelected {
+                selection: PushSelection { branch: plan.branch, revision: None, remote: plan.remote, target, special_ref: false },
+                force_with_lease: options.force_with_lease,
+                set_upstream: plan.set_upstream,
+                tags,
+                no_verify: options.no_verify,
+                inspected: None,
+            },
+        };
+        self.remote("Pushing\u{2026}", op, push_notice(count, &to), cx);
+    }
+
+    /// Shows `text` as the notice of a finished operation.
+    fn done(&self, text: String, cx: &mut Context<Self>) {
+        if let Ok(overlay) = self.workspace.read_with(cx, |w, _| w.overlay().clone()) {
+            overlay.update(cx, |o, cx| o.notify(Level::Info, text, cx));
+        }
+    }
+
+    fn remote(&mut self, label: &str, op: RemoteOp, notice: String, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
@@ -518,7 +584,7 @@ impl Git {
             }
         })
         .detach();
-        self.exec(label, task, cx, |_, (), _| {});
+        self.exec(label, task, cx, move |this, (), cx| this.done(notice, cx));
     }
 
     pub fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
@@ -701,6 +767,33 @@ impl Git {
             .ok();
         })
         .detach();
+    }
+}
+
+/// Where a push goes and what goes with it.
+#[derive(Clone)]
+pub struct PushPlan {
+    pub remote: String,
+    pub branch: Option<String>,
+    pub target: String,
+    pub set_upstream: bool,
+    pub commits: Vec<Commit>,
+}
+
+#[derive(Clone, Default)]
+pub struct PushOptions {
+    pub tags: bool,
+    pub no_verify: bool,
+    pub force_with_lease: bool,
+    /// A branch on the remote other than the planned one.
+    pub target: Option<String>,
+}
+
+fn push_notice(count: usize, to: &str) -> String {
+    match count {
+        0 => format!("Pushed to {to}"),
+        1 => format!("Pushed 1 commit to {to}"),
+        n => format!("Pushed {n} commits to {to}"),
     }
 }
 

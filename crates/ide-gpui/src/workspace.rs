@@ -8,7 +8,7 @@ use crate::breakpoints::Breakpoints;
 use crate::debug::{DebugPanel, Debugger};
 use crate::editor::{AreaEvent, DocView, EditorArea};
 use crate::groups::Dir;
-use crate::git::{CommitPanel, Git, GitBar, LogPanel};
+use crate::git::{CommitPanel, Git, GitBar, LogPanel, SyncDialog};
 use crate::icons;
 use crate::lsp::{self, Intel, IntelEvent};
 use crate::problems::ProblemsPanel;
@@ -197,6 +197,7 @@ pub struct Workspace {
     bottom_split: Entity<ResizableState>,
     quick: Entity<QuickOpen>,
     git_bar: Entity<GitBar>,
+    sync_dialog: Entity<SyncDialog>,
     project_widget: Entity<crate::titlebar::ProjectWidget>,
     status_bar: Entity<crate::statusbar::StatusBar>,
     status_branch: Entity<GitBar>,
@@ -233,6 +234,7 @@ impl Workspace {
         let run_bar = cx.new(|cx| RunBar::new(run.clone(), weak.clone(), debugger.clone(), window, cx));
         let quick = cx.new(|cx| QuickOpen::new(backend.clone(), intel.clone(), window, cx));
         let git = cx.new(|cx| Git::new(weak.clone(), backend.clone(), cx));
+        let sync_dialog = cx.new(|cx| SyncDialog::new(git.clone(), window, cx));
         let git_bar = cx.new(|cx| GitBar::new(git.clone(), window, cx));
         let project_widget = cx.new(|_| crate::titlebar::ProjectWidget::new(weak.clone(), backend.clone()));
         let status_branch = cx.new(|cx| GitBar::new_up(git.clone(), window, cx));
@@ -344,6 +346,7 @@ impl Workspace {
             bottom_split: cx.new(|_| ResizableState::default()),
             quick,
             git_bar,
+            sync_dialog,
             project_widget,
             status_bar,
             status_branch,
@@ -447,6 +450,10 @@ impl Workspace {
 
     pub fn status_branch(&self) -> &Entity<GitBar> {
         &self.status_branch
+    }
+
+    pub fn sync_dialog(&self) -> &Entity<SyncDialog> {
+        &self.sync_dialog
     }
 
     pub fn commit_panel(&self) -> Entity<CommitPanel> {
@@ -1293,6 +1300,7 @@ impl Render for Workspace {
             )
             .child(self.status_bar.clone())
             .child(self.quick.clone())
+            .child(self.sync_dialog.clone())
             .child(self.overlay.clone())
     }
 }

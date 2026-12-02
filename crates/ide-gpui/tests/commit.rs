@@ -289,3 +289,87 @@ fn the_diff_tab_shows_words_modes_whitespace_folds_and_jumps(cx: &mut TestAppCon
     assert!(rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).diff_tab().is_none()));
     assert!(git_cli(&dir, &["diff", "--cached", "--name-only"]).trim().is_empty());
 }
+
+fn commit_file(dir: &Path, name: &str, text: &str, message: &str) {
+    std::fs::write(dir.join(name), text).unwrap();
+    git_cli(dir, &["add", name]);
+    git_cli(dir, &["commit", "-qm", message]);
+}
+
+fn notice(rig: &Rig) -> Option<String> {
+    rig.ws.read_with(&rig.cx, |w, cx| w.overlay().read(cx).notice().map(|(_, text)| text.clone()))
+}
+
+fn focus_workspace(rig: &mut Rig) {
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.update(|window, cx| {
+        let handle = gpui_kit::Focusable::focus_handle(rig.ws.read(cx), cx);
+        window.focus(&handle, cx)
+    });
+    rig.cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_push_dialog_lists_the_commits_and_pushes_only_on_its_button(cx: &mut TestAppContext) {
+    use ide_gpui::git::SyncMode;
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let bare = rig.dir.path().join("remote.git");
+    git_cli(rig.dir.path(), &["init", "--bare", bare.to_str().unwrap()]);
+    git_cli(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git_cli(&dir, &["push", "-q", "-u", "origin", "HEAD"]);
+    commit_file(&dir, "c1.txt", "1\n", "second");
+    commit_file(&dir, "c2.txt", "2\n", "third");
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(&mut rig, &git, "two commits ahead", |g| g.info.as_ref().is_some_and(|i| i.ahead == 2));
+    focus_workspace(&mut rig);
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.sync_dialog().clone());
+
+    rig.cx.simulate_keystrokes("cmd-shift-k");
+    rig.until("the plan", |cx| dialog.read_with(cx, |d, _| d.plan().is_some()));
+    assert_eq!(dialog.read_with(&rig.cx, |d, _| (d.mode(), d.plan().unwrap().commits.len())), (Some(SyncMode::Push), 2));
+    bounds(&mut rig, "push-dialog-commit-1");
+    rig.cx.simulate_keystrokes("escape");
+    rig.cx.run_until_parked();
+    assert_eq!(dialog.read_with(&rig.cx, |d, _| d.mode()), None);
+    assert_eq!(git_cli(&bare, &["log", "--format=%s", "-1", "--all"]).trim(), "first", "closing the dialog pushes nothing");
+
+    rig.cx.simulate_keystrokes("cmd-shift-k");
+    rig.until("the plan again", |cx| dialog.read_with(cx, |d, _| d.plan().is_some()));
+    let at = bounds(&mut rig, "push-dialog-run").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    wait(&mut rig, &git, "the push", |g| g.info.as_ref().is_some_and(|i| i.ahead == 0));
+    assert_eq!(git_cli(&bare, &["log", "--format=%s", "-1", "--all"]).trim(), "third");
+    assert!(notice(&rig).is_some_and(|n| n.starts_with("Pushed 2 commits to ")), "{:?}", notice(&rig));
+}
+
+#[gpui_kit::test]
+fn the_update_dialog_rebases_and_says_what_it_did(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let bare = rig.dir.path().join("remote.git");
+    git_cli(rig.dir.path(), &["init", "--bare", bare.to_str().unwrap()]);
+    git_cli(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git_cli(&dir, &["push", "-q", "-u", "origin", "HEAD"]);
+    let other = rig.dir.path().join("other");
+    git_cli(rig.dir.path(), &["clone", "-q", bare.to_str().unwrap(), other.to_str().unwrap()]);
+    for args in [["config", "user.name", "Other"], ["config", "user.email", "o@example.com"], ["config", "commit.gpgsign", "false"]] {
+        git_cli(&other, &args);
+    }
+    commit_file(&other, "theirs.txt", "t\n", "theirs");
+    git_cli(&other, &["push", "-q"]);
+    commit_file(&dir, "mine.txt", "m\n", "mine");
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(&mut rig, &git, "one commit ahead", |g| g.info.as_ref().is_some_and(|i| i.ahead == 1));
+    focus_workspace(&mut rig);
+
+    rig.cx.simulate_keystrokes("cmd-t");
+    let at = bounds(&mut rig, "update-dialog-rebase").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    let at = bounds(&mut rig, "update-dialog-run").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    wait(&mut rig, &git, "the update", |g| g.info.as_ref().is_some_and(|i| i.behind == 0));
+    assert_eq!(git_cli(&dir, &["log", "--format=%s", "-2"]).trim(), "mine\ntheirs");
+    assert!(git_cli(&dir, &["log", "--merges", "--format=%s"]).trim().is_empty(), "rebased, not merged");
+    assert_eq!(notice(&rig).as_deref(), Some("Updated by rebase"));
+}

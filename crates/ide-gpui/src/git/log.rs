@@ -197,9 +197,17 @@ impl Render for LogPanel {
                 )
                 .into_any_element();
         }
-        let remote = |id: &'static str, label: &'static str, run: fn(&mut Git, &mut Context<Git>)| {
-            let git = self.git.clone();
-            Button::new(id).ghost().small().label(label).disabled(busy).on_click(move |_, _, cx| git.update(cx, run))
+        let git = self.git.clone();
+        let fetch = Button::new("git-fetch").ghost().small().label("Fetch").disabled(busy).on_click(move |_, _, cx| git.update(cx, Git::fetch));
+        let dialog = |id: &'static str, label: &'static str, push: bool| {
+            let workspace = self.workspace.clone();
+            Button::new(id).ghost().small().label(label).disabled(busy).on_click(move |_, window, cx| {
+                workspace
+                    .update(cx, |w, cx| {
+                        w.sync_dialog().update(cx, |d, cx| if push { d.open_push(window, cx) } else { d.open_update(window, cx) })
+                    })
+                    .ok();
+            })
         };
         root.child(
             div()
@@ -211,9 +219,9 @@ impl Render for LogPanel {
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(div().flex_1())
-                .child(remote("git-fetch", "Fetch", Git::fetch))
-                .child(remote("git-pull", "Pull", Git::pull))
-                .child(remote("git-push", "Push", Git::push)),
+                .child(fetch)
+                .child(dialog("git-pull", "Update", false))
+                .child(dialog("git-push", "Push", true)),
         )
         .child(
             div()
