@@ -4,13 +4,20 @@
 //! ([`GitBar`]); every backend call goes through it and ends with a refresh. Remote operations run
 //! only from an explicit call and never force.
 
+mod branchmenu;
 mod commit;
+mod graph;
 mod log;
+mod merge;
+mod mutate;
 mod panel;
 mod sync;
 
 pub use commit::{CommitAndPush, CommitPanel, ShowHistory, ToggleAmend, TreeRow, build as build_tree};
+pub use branchmenu::rows as branch_menu_rows;
+pub use graph::{GraphRow, RefKind, lane_color};
 pub use log::LogPanel;
+pub use merge::{ConflictsDialog, How};
 pub use panel::GitBar;
 pub use sync::{Mode as SyncMode, SyncDialog};
 
@@ -85,6 +92,16 @@ pub struct Git {
     pub mode: DiffMode,
     pub log: Vec<Commit>,
     pub log_more: bool,
+    pub filter: LogFilter,
+    /// Lane layout of `log`, computed off the UI thread; it trails `log` by the page being laid out.
+    pub graph: Vec<GraphRow>,
+    graph_state: graph::GraphState,
+    graph_epoch: u64,
+    graph_busy: bool,
+    pub selected: Option<String>,
+    /// The files the selected commit changed.
+    pub commit_files: Vec<ide_vcs::ChangedFile>,
+    pub users: Vec<String>,
     log_wanted: bool,
     log_gate: LogGate,
     pub busy: Option<String>,
@@ -121,6 +138,14 @@ impl Git {
             mode: DiffMode::Unified,
             log: Vec::new(),
             log_more: false,
+            filter: LogFilter::default(),
+            graph: Vec::new(),
+            graph_state: graph::GraphState::default(),
+            graph_epoch: 0,
+            graph_busy: false,
+            selected: None,
+            commit_files: Vec::new(),
+            users: Vec::new(),
             log_wanted: false,
             log_gate: LogGate::default(),
             busy: None,
@@ -715,7 +740,7 @@ impl Git {
     pub fn load_log(&mut self, reset: bool, cx: &mut Context<Self>) {
         self.log_wanted = true;
         let Some((generation, skip)) = self.log_gate.begin(reset, self.log.len() as u32) else { return };
-        let query = LogQuery { skip, limit: PAGE, ..Default::default() };
+        let query = self.filter.query(skip);
         let task = self.backend.call(cx, move |host, w| async move { vcs::vcs_log(&host, &w, None, query).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -725,6 +750,9 @@ impl Git {
                     (Ok(page), Landed::Replace) => {
                         this.log_more = page.len() as u32 == PAGE;
                         this.log = page;
+                        this.graph.clear();
+                        this.graph_state = graph::GraphState::default();
+                        this.graph_epoch += 1;
                     }
                     (Ok(page), Landed::Append) => {
                         this.log_more = page.len() as u32 == PAGE;
@@ -736,6 +764,78 @@ impl Git {
                 if more_now {
                     this.load_log(false, cx);
                 }
+                this.pump_graph(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Runs a read-only host call on the backend; for the views of this module.
+    fn call<T, Fut>(&self, cx: &App, f: impl FnOnce(std::sync::Arc<ide_host::Host>, std::sync::Arc<str>) -> Fut + Send + 'static) -> Task<IdeResult<T>>
+    where
+        T: Send + 'static,
+        Fut: std::future::Future<Output = IdeResult<T>> + Send + 'static,
+    {
+        self.backend.call(cx, f)
+    }
+
+    /// Lays out the commits that have no graph row yet on a background thread, one batch at a time.
+    fn pump_graph(&mut self, cx: &mut Context<Self>) {
+        if self.graph_busy || self.graph.len() >= self.log.len() {
+            return;
+        }
+        self.graph_busy = true;
+        let epoch = self.graph_epoch;
+        let state = self.graph_state.clone();
+        let tail: Vec<(String, Vec<String>, Vec<bool>)> = self.log[self.graph.len()..]
+            .iter()
+            .map(|c| (c.id.clone(), c.graph_parents.clone().unwrap_or_else(|| c.parents.clone()), c.graph_dashed.clone()))
+            .collect();
+        let work = cx.background_spawn(async move {
+            let nodes: Vec<graph::Node> =
+                tail.iter().map(|(id, parents, dashed)| graph::Node { id, parents, dashed }).collect();
+            graph::compute(&nodes, state)
+        });
+        cx.spawn(async move |this, cx| {
+            let (rows, state) = work.await;
+            this.update(cx, |this, cx| {
+                this.graph_busy = false;
+                if this.graph_epoch == epoch {
+                    this.graph.extend(rows);
+                    this.graph_state = state;
+                }
+                this.pump_graph(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Replaces the filters and reloads the log from the top.
+    pub fn set_filter(&mut self, filter: LogFilter, cx: &mut Context<Self>) {
+        if filter == self.filter {
+            return;
+        }
+        self.filter = filter;
+        if let (Some(path), Some(root)) = (self.filter.path.as_mut(), &self.key) {
+            if Path::new(path.as_str()).is_relative() {
+                *path = root.join(&*path).to_string_lossy().into_owned();
+            }
+        }
+        self.load_log(true, cx);
+        cx.notify();
+    }
+
+    /// The authors of the repository, for the User filter.
+    pub fn load_users(&mut self, cx: &mut Context<Self>) {
+        let task = self.backend.call(cx, move |host, w| async move { vcs::vcs_log_users(&host, &w, None).await });
+        cx.spawn(async move |this, cx| {
+            let users = task.await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.users = users;
                 cx.notify();
             })
             .ok();
@@ -745,6 +845,24 @@ impl Git {
 
     pub fn show_commit(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(base) = self.key.clone() else { return };
+        self.selected = Some(id.clone());
+        self.commit_files.clear();
+        let files = self.backend.call(cx, {
+            let id = id.clone();
+            move |host, w| async move { vcs::vcs_commit_files(&host, &w, None, id).await }
+        });
+        let wanted = id.clone();
+        cx.spawn(async move |this, cx| {
+            let files = files.await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                if this.selected.as_deref() == Some(wanted.as_str()) {
+                    this.commit_files = files;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
         let shown = Shown::Commit(id.clone());
         self.shown = Some(shown.clone());
         let title = self.log.iter().find(|c| c.id == id).map_or_else(|| id.clone(), |c| c.summary.clone());
@@ -767,6 +885,40 @@ impl Git {
             .ok();
         })
         .detach();
+    }
+}
+
+/// What the filter bar of the log asks for; `Default` shows everything.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LogFilter {
+    pub text: String,
+    pub regex: bool,
+    pub match_case: bool,
+    pub branch: Option<String>,
+    pub author: Option<String>,
+    pub since_ms: Option<f64>,
+    pub path: Option<String>,
+}
+
+impl LogFilter {
+    pub fn query(&self, skip: u32) -> LogQuery {
+        let text = self.text.trim();
+        LogQuery {
+            skip,
+            limit: PAGE,
+            text: (!text.is_empty()).then(|| text.to_owned()),
+            text_regex: self.regex,
+            text_match_case: self.match_case,
+            branch: self.branch.clone(),
+            author: self.author.clone(),
+            since_ms: self.since_ms,
+            paths: self.path.iter().map(|p| ide_core::IpcPath(PathBuf::from(p))).collect(),
+            ..Default::default()
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
     }
 }
 

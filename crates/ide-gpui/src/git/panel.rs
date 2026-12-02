@@ -1,6 +1,8 @@
 //! The branch widget of the title bar and the status bar.
 
 use super::{Git, RepoState};
+use crate::ctxpop;
+use ide_vcs::Branch;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Sizable as _;
@@ -15,6 +17,8 @@ pub struct GitBar {
     /// The popup opens above the button (the status bar copy).
     up: bool,
     name: Entity<InputState>,
+    search: Entity<InputState>,
+    menu: Option<(Branch, Point<Pixels>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -29,15 +33,21 @@ impl GitBar {
 
     fn build(git: Entity<Git>, up: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("New branch name"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search branches"));
         let subscriptions = vec![
             cx.observe(&git, |_, _, cx| cx.notify()),
+            cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.create(window, cx);
                 }
             }),
         ];
-        Self { git, open: false, focus_pending: false, up, name, _subscriptions: subscriptions }
+        Self { git, open: false, focus_pending: false, up, name, search, menu: None, _subscriptions: subscriptions }
     }
 
     pub fn git(&self) -> &Entity<Git> {
@@ -51,7 +61,12 @@ impl GitBar {
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
         self.open = !self.open;
         self.focus_pending = self.open;
+        self.menu = None;
         cx.notify();
+    }
+
+    pub fn search(&self) -> &Entity<InputState> {
+        &self.search
     }
 
     pub fn name(&self) -> &Entity<InputState> {
@@ -85,7 +100,7 @@ impl GitBar {
 impl Render for GitBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.focus_pending) {
-            self.name.update(cx, |n, cx| n.focus(window, cx));
+            self.search.update(cx, |n, cx| n.focus(window, cx));
         }
         self.git.update(cx, |g, cx| g.sync(cx));
         let git = self.git.read(cx);
@@ -100,14 +115,22 @@ impl Render for GitBar {
         if info.behind > 0 {
             label.push_str(&format!(" \u{2193}{}", info.behind));
         }
-        let branches: Vec<_> = git
-            .branches
+        let needle = self.search.read(cx).value().to_lowercase();
+        let shown: Vec<(usize, &Branch)> =
+            git.branches.iter().enumerate().filter(|(_, b)| b.name.to_lowercase().contains(&needle)).collect();
+        let branches: Vec<_> = shown
             .iter()
-            .enumerate()
-            .map(|(i, b)| {
-                let name = b.name.clone();
+            .map(|&(i, b)| {
+                let (name, menu_branch) = (b.name.clone(), b.clone());
                 let icon = if b.current { "current-branch-label" } else { "branch-label" };
                 let row = crate::titlebar::popup_row(("branch", i), Some(icon), b.name.clone(), None, cx);
+                let row = row.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        this.menu = Some((menu_branch.clone(), e.position));
+                        cx.notify();
+                    }),
+                );
                 if b.current {
                     row.cursor_default().font_weight(FontWeight::SEMIBOLD)
                 } else {
@@ -116,8 +139,36 @@ impl Render for GitBar {
             })
             .collect();
         let (local, remote): (Vec<_>, Vec<_>) =
-            branches.into_iter().zip(git.branches.iter()).partition(|(_, b)| !b.remote);
+            branches.into_iter().zip(shown.iter().map(|(_, b)| *b)).partition(|(_, b)| !b.remote);
         let p = *crate::theme::palette(cx);
+        let current = info.head.clone();
+        let menu = self.menu.as_ref().map(|(b, at)| {
+            let rows = super::branch_menu_rows(b, current.as_deref());
+            let (me, b) = (cx.entity().downgrade(), b.clone());
+            let close = {
+                let me = me.clone();
+                move |_: &mut Window, cx: &mut App| {
+                    me.update(cx, |t, cx| {
+                        t.menu = None;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            };
+            let pick = move |id| -> ctxpop::Pick {
+                let (me, b) = (me.clone(), b.clone());
+                Box::new(move |_, window, cx| {
+                    me.update(cx, |t, cx| {
+                        t.menu = None;
+                        t.open = false;
+                        t.git.update(cx, |g, cx| g.branch_action(b.clone(), id, window, cx));
+                        cx.notify();
+                    })
+                    .ok();
+                })
+            };
+            ctxpop::menu("git-popup-branch-menu", *at, &rows, pick, close, cx).into_any_element()
+        });
         let section = |title: &'static str| div().px_2().pt_1().text_size(crate::theme::metrics::FS_SMALL).text_color(p.fg_muted).child(title);
         div()
             .relative()
@@ -145,6 +196,7 @@ impl Render for GitBar {
                         .key_context("BranchPopup")
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
                         .on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.close(cx)))
+                        .child(div().p_1().child(Input::new(&self.search)))
                         .child(
                             div()
                                 .flex()
@@ -163,7 +215,8 @@ impl Render for GitBar {
                         .child(section("Local"))
                         .children(local.into_iter().map(|(b, _)| b))
                         .child(section("Remote"))
-                        .children(remote.into_iter().map(|(b, _)| b)),
+                        .children(remote.into_iter().map(|(b, _)| b))
+                        .children(menu),
                 ))
             })
             .into_any_element()
