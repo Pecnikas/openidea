@@ -4,6 +4,7 @@ pub mod docsync;
 pub mod editor;
 pub mod git;
 pub mod lsp;
+pub mod menus;
 pub mod problems;
 pub mod prompt;
 pub mod quick;

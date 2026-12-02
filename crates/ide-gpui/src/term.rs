@@ -17,6 +17,7 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input;
 use gpui_kit::component::{Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -37,7 +38,7 @@ const QUEUED_CHUNKS: usize = 256;
 const BATCH_BYTES: usize = 256 * 1024;
 const FRAME: Duration = Duration::from_millis(8);
 
-actions!(terminal, [Copy, Paste, Tab, BackTab, Interrupt]);
+actions!(terminal, [Tab, BackTab, Interrupt]);
 
 /// Key bindings that must beat the root's (tab moves focus, ctrl-c / cmd-c copy there).
 fn bind_keys(cx: &mut App) {
@@ -50,8 +51,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", Tab, ctx),
         KeyBinding::new("shift-tab", BackTab, ctx),
         KeyBinding::new("ctrl-c", Interrupt, ctx),
-        KeyBinding::new("cmd-c", Copy, ctx),
-        KeyBinding::new("cmd-v", Paste, ctx),
+        KeyBinding::new("cmd-c", input::Copy, ctx),
+        KeyBinding::new("cmd-v", input::Paste, ctx),
     ]);
 }
 
@@ -473,8 +474,8 @@ impl Render for TermView {
             .on_action(cx.listener(|this, _: &Tab, _, cx| this.write("\t".into(), cx)))
             .on_action(cx.listener(|this, _: &BackTab, _, cx| this.write("\x1b[Z".into(), cx)))
             .on_action(cx.listener(|this, _: &Interrupt, _, cx| this.write("\x03".into(), cx)))
-            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
-            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
+            .on_action(cx.listener(|this, _: &input::Copy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &input::Paste, _, cx| this.paste(cx)))
             .on_mouse_down_out(cx.listener(|this, _, _, _| this.selecting = false))
             .on_mouse_down(
                 MouseButton::Left,

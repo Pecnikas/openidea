@@ -104,7 +104,7 @@ impl Workspace {
             (ToolId::Problems, cx.new(ProblemsPanel::new).into()),
             (ToolId::Search, cx.new(|cx| SearchPanel::new(overlay.clone(), window, cx)).into()),
             (ToolId::Terminal, cx.new(|cx| TermPanel::new(weak.clone(), cx)).into()),
-            (ToolId::Run, run.into()),
+            (ToolId::Run, run.clone().into()),
             (ToolId::Debug, cx.new(|_| DebugPanel::new(weak.clone())).into()),
         ];
         let subscriptions = vec![
@@ -121,6 +121,8 @@ impl Workspace {
             cx.observe(&editors, |_, _, cx| cx.notify()),
             cx.observe(&overlay, |_, _, cx| cx.notify()),
             cx.observe(&quick, |_, _, cx| cx.notify()),
+            cx.observe(&run, |_, _, cx| cx.notify()),
+            cx.observe(&git, |_, _, cx| cx.notify()),
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| match event {
                 IntelEvent::Open(path, pos) => this.open_file(path.clone(), *pos, window, cx),
                 IntelEvent::Show(tool) => this.show_tool(*tool, cx),
@@ -183,6 +185,22 @@ impl Workspace {
 
     pub fn overlay(&self) -> &Entity<Overlay> {
         &self.overlay
+    }
+
+    /// Whether Run can start, whether a configuration is selected, and whether it is running.
+    pub fn run_state(&self, cx: &App) -> (bool, bool, bool) {
+        let run = self.run_bar.read(cx).run().read(cx);
+        let trusted = self.project.as_ref().is_some_and(|p| p.trusted);
+        let selected = run.selected_config().map(|c| c.id.clone());
+        (trusted && selected.is_some(), selected.is_some(), selected.is_some_and(|id| run.is_running(&id)))
+    }
+
+    pub fn in_repo(&self, cx: &App) -> bool {
+        self.git(cx).read(cx).branch_name().is_some()
+    }
+
+    pub fn git(&self, cx: &App) -> Entity<Git> {
+        self.git_bar.read(cx).git().clone()
     }
 
     pub fn run_bar(&self) -> &Entity<RunBar> {
@@ -490,6 +508,7 @@ impl Render for Workspace {
                 }))
                 .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.browse(window, cx)))
                 .on_action(cx.listener(|this, _: &Quit, window, cx| this.request_quit(window, cx)));
+        let root = crate::menus::attach(root, self, cx);
         let Some(project) = &self.project else {
             return root.child(self.welcome.clone()).child(self.overlay.clone());
         };

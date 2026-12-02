@@ -541,6 +541,10 @@ impl RunBar {
         self.workspace.update(cx, |w, cx| w.show_tool(ToolId::Run, cx)).ok();
     }
 
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.run.update(cx, |run, cx| run.stop_selected(cx));
+    }
+
     pub fn start(&mut self, cx: &mut Context<Self>) {
         self.show_output(cx);
         self.run.update(cx, |run, cx| run.run_selected(cx));

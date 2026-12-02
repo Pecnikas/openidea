@@ -37,19 +37,8 @@ fn main() {
             KeyBinding::new("down", tree::Down, Some("Tree")),
         ]);
         ide_gpui::lsp::bind_keys(cx);
-        cx.set_menus([
-            Menu { name: "OpenIDEA".into(), items: vec![MenuItem::action("Quit", Quit)], disabled: false },
-            Menu {
-                name: "File".into(),
-                items: vec![
-                    MenuItem::action("Open Folder\u{2026}", OpenFolder),
-                    MenuItem::action("Save", Save),
-                    MenuItem::action("Save All", SaveAll),
-                    MenuItem::action("Close Tab", CloseTab),
-                ],
-                disabled: false,
-            },
-        ]);
+        ide_gpui::menus::bind_keys(cx);
+        cx.set_menus(ide_gpui::menus::menus());
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
