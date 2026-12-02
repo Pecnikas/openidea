@@ -1,0 +1,200 @@
+//! Operations on commits and branches from the log and the branch popup. Every destructive one asks first.
+
+use super::{Git, blocked};
+use crate::prompt::{Choice, Prompt};
+use gpui_kit::*;
+use ide_core::RequestId;
+use ide_host::ops::Channel;
+use ide_host::ops::vcs::commands::{self as vcs, GitOperation};
+use ide_vcs::{MergeOutcome, ResetMode};
+
+impl Git {
+    pub fn ask(&self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
+        if let Ok(overlay) = self.workspace.read_with(cx, |w, _| w.overlay().clone()) {
+            overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
+        }
+    }
+
+    fn operation(&mut self, label: &str, op: GitOperation, notice: String, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            let sink = Channel::new(|_: String| {});
+            vcs::vcs_operation(&host, &w, None, RequestId::next(), op, sink).await.map(|_| ())
+        });
+        self.exec(label, task, cx, move |this, (), cx| this.done(notice, cx));
+    }
+
+    pub fn cherry_pick(&mut self, id: String, cx: &mut Context<Self>) {
+        let op = GitOperation::CherryPick { commits: vec![id], record_origin: false, record_origin_for: Vec::new() };
+        self.operation("Cherry-picking\u{2026}", op, "Cherry-picked".into(), cx);
+    }
+
+    pub fn revert_commit(&mut self, id: String, cx: &mut Context<Self>) {
+        self.operation("Reverting the commit\u{2026}", GitOperation::Revert { commits: vec![id] }, "Reverted".into(), cx);
+    }
+
+    pub fn confirm_reset(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let git = cx.entity();
+        let short = id.chars().take(8).collect::<String>();
+        let choice = |label: &'static str, mode: ResetMode, id: &str, git: &Entity<Git>| {
+            let (id, git) = (id.to_owned(), git.clone());
+            Choice::new(label, move |_, _, cx| {
+                git.update(cx, |g, cx| {
+                    g.operation("Resetting\u{2026}", GitOperation::Reset { commit: id, mode }, "Reset done".into(), cx)
+                })
+            })
+        };
+        let prompt = Prompt {
+            title: format!("Reset the current branch to {short}?"),
+            body: "Hard drops the commits after it and every uncommitted change; this cannot be undone. \
+                   Mixed keeps the files and unstages them, Soft keeps them staged."
+                .into(),
+            input: None,
+            choices: vec![
+                choice("Soft", ResetMode::Soft, &id, &git),
+                choice("Mixed", ResetMode::Mixed, &id, &git),
+                choice("Hard", ResetMode::Hard, &id, &git).danger(),
+                Choice::cancel(),
+            ],
+        };
+        self.ask(prompt, window, cx);
+    }
+
+    pub fn confirm_rebase_onto(&mut self, onto: String, window: &mut Window, cx: &mut Context<Self>) {
+        let head = self.branch_name().unwrap_or("HEAD").to_owned();
+        let git = cx.entity();
+        let target = onto.clone();
+        let prompt = Prompt {
+            title: format!("Rebase {head} onto {onto}?"),
+            body: "The commits of the current branch are replayed on top of the target and get new ids.".into(),
+            input: None,
+            choices: vec![
+                Choice::new("Rebase", move |_, _, cx| {
+                    git.update(cx, |g, cx| g.rebase_onto(target, cx));
+                })
+                .primary(),
+                Choice::cancel(),
+            ],
+        };
+        self.ask(prompt, window, cx);
+    }
+
+    fn rebase_onto(&mut self, onto: String, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let task =
+            self.backend.call_trusted(cx, move |host, w| async move { vcs::vcs_rebase(&host, &w, None, onto, None).await });
+        self.exec("Rebasing\u{2026}", task, cx, |this, (), cx| this.done("Rebased".into(), cx));
+    }
+
+    pub fn ask_new_branch(&mut self, start: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let git = cx.entity();
+        let prompt = Prompt {
+            title: start.as_ref().map_or_else(|| "New branch".into(), |s| format!("New branch from {s}")),
+            body: "Name of the new branch; it is checked out.".into(),
+            input: Some(String::new()),
+            choices: vec![
+                Choice::new("Create", move |name, _, cx| {
+                    let name = name.unwrap_or_default();
+                    git.update(cx, |g, cx| g.create_branch_from(name, start, cx));
+                })
+                .primary(),
+                Choice::cancel(),
+            ],
+        };
+        self.ask(prompt, window, cx);
+    }
+
+    pub fn create_branch_from(&mut self, name: String, start: Option<String>, cx: &mut Context<Self>) {
+        let name = name.trim().to_owned();
+        if self.busy.is_some() || name.is_empty() {
+            return;
+        }
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            vcs::vcs_create_branch(&host, &w, None, name, start, true, None, None, None, None).await
+        });
+        self.exec("Creating the branch\u{2026}", task, cx, |this, made, cx| {
+            let text = blocked(&made.checkout);
+            if !text.is_empty() {
+                this.fail(text, cx);
+            }
+        });
+    }
+
+    pub fn merge_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let name = branch.clone();
+        let task = self
+            .backend
+            .call_trusted(cx, move |host, w| async move { vcs::vcs_merge(&host, &w, None, branch, None, false).await });
+        self.exec("Merging\u{2026}", task, cx, move |this, outcome, cx| match outcome {
+            MergeOutcome::Done | MergeOutcome::ReadyToCommit | MergeOutcome::Squashed => {
+                this.done(format!("Merged {name}"), cx)
+            }
+            MergeOutcome::AlreadyUpToDate => this.done("Already up to date".into(), cx),
+            MergeOutcome::Conflicts => this.fail(format!("Merging {name} left conflicts. Resolve them in the Conflicts window."), cx),
+            MergeOutcome::LocalChanges { files } => this.fail(
+                format!("Merge blocked: local changes would be overwritten. Nothing was changed.\n{}", files.join("\n")),
+                cx,
+            ),
+        });
+    }
+
+    pub fn ask_rename_branch(&mut self, from: String, window: &mut Window, cx: &mut Context<Self>) {
+        let git = cx.entity();
+        let old = from.clone();
+        let prompt = Prompt {
+            title: format!("Rename {from}"),
+            body: "New name of the branch.".into(),
+            input: Some(from),
+            choices: vec![
+                Choice::new("Rename", move |name, _, cx| {
+                    let to = name.unwrap_or_default().trim().to_owned();
+                    git.update(cx, |g, cx| g.rename_branch(old, to, cx));
+                })
+                .primary(),
+                Choice::cancel(),
+            ],
+        };
+        self.ask(prompt, window, cx);
+    }
+
+    fn rename_branch(&mut self, from: String, to: String, cx: &mut Context<Self>) {
+        if self.busy.is_some() || to.is_empty() || to == from {
+            return;
+        }
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            vcs::vcs_rename_branch(&host, &w, None, from, to, false).await
+        });
+        self.exec("Renaming\u{2026}", task, cx, |_, (), _| {});
+    }
+
+    pub fn confirm_delete_branch(&mut self, branch: String, window: &mut Window, cx: &mut Context<Self>) {
+        let git = cx.entity();
+        let name = branch.clone();
+        let prompt = Prompt {
+            title: format!("Delete branch {branch}?"),
+            body: "Commits only on this branch stay reachable through the reflog for a while.".into(),
+            input: None,
+            choices: vec![
+                Choice::new("Delete", move |_, _, cx| git.update(cx, |g, cx| g.delete_branch(name, cx))).danger(),
+                Choice::cancel(),
+            ],
+        };
+        self.ask(prompt, window, cx);
+    }
+
+    fn delete_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let task =
+            self.backend.call_trusted(cx, move |host, w| async move { vcs::vcs_delete_branch(&host, &w, None, branch).await });
+        self.exec("Deleting the branch\u{2026}", task, cx, |this, _, cx| this.done("Branch deleted".into(), cx));
+    }
+}

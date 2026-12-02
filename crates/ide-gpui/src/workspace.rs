@@ -254,7 +254,7 @@ impl Workspace {
             (ToolId::Project, tree.clone().into()),
             (ToolId::Structure, cx.new(|cx| crate::structure::StructurePanel::new(editors.clone(), window, cx)).into()),
             (ToolId::Commit, cx.new(|cx| CommitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
-            (ToolId::Git, cx.new(|cx| LogPanel::new(git.clone(), weak.clone(), cx)).into()),
+            (ToolId::Git, cx.new(|cx| LogPanel::new(git.clone(), weak.clone(), window, cx)).into()),
             (ToolId::Problems, cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), cx)).into()),
             (
                 ToolId::Search,
@@ -454,6 +454,10 @@ impl Workspace {
 
     pub fn sync_dialog(&self) -> &Entity<SyncDialog> {
         &self.sync_dialog
+    }
+
+    pub fn log_panel(&self) -> Entity<LogPanel> {
+        self.panel(ToolId::Git).downcast().expect("the log panel")
     }
 
     pub fn commit_panel(&self) -> Entity<CommitPanel> {

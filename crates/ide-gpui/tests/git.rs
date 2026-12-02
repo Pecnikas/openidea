@@ -291,3 +291,69 @@ fn the_tool_window_and_branch_popup_render(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     assert!(rig.ws.read_with(&rig.cx, |w, cx| w.git_bar().read(cx).is_open()));
 }
+
+#[gpui_kit::test]
+fn the_log_has_a_graph_loads_pages_on_scroll_and_filters(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    git_cli(&dir, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(dir.join("s.txt"), "s\n").unwrap();
+    git_cli(&dir, &["add", "s.txt"]);
+    git_cli(&dir, &["commit", "-qm", "on side"]);
+    git_cli(&dir, &["checkout", "-q", "-"]);
+    std::fs::write(dir.join("m.txt"), "m\n").unwrap();
+    git_cli(&dir, &["add", "m.txt"]);
+    git_cli(&dir, &["commit", "-qm", "on main"]);
+    git_cli(&dir, &["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    for i in 0..60 {
+        std::fs::write(dir.join("n.txt"), format!("{i}\n")).unwrap();
+        git_cli(&dir, &["add", "n.txt"]);
+        git_cli(&dir, &["commit", "-qm", &format!("c{i}")]);
+    }
+    rig.cx.update(|_, cx| {
+        rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Git, cx));
+        git.update(cx, |g, cx| g.load_log(true, cx));
+    });
+    wait(&mut rig, &git, "the first page and its graph", |g| g.log.len() == 50 && g.graph.len() == 50);
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.log_panel());
+    rig.cx.update(|_, cx| panel.update(cx, |p, _| p.scroll_to_row(49)));
+    wait(&mut rig, &git, "the next page from the scroll", |g| g.log.len() > 50 && g.graph.len() == g.log.len());
+    git.read_with(&rig.cx, |g, _| {
+        assert_eq!(g.log.len(), 64);
+        assert!(g.graph.iter().any(|r| r.width > 1), "the merge opens a second lane");
+    });
+
+    let mut filter = git.read_with(&rig.cx, |g, _| g.filter.clone());
+    filter.text = "on side".into();
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.set_filter(filter, cx)));
+    wait(&mut rig, &git, "the filtered log", |g| g.log.len() == 1 && g.graph.len() == 1);
+    let id = git.read_with(&rig.cx, |g, _| g.log[0].id.clone());
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.show_commit(id, cx)));
+    wait(&mut rig, &git, "the changed files", |g| g.commit_files.len() == 1);
+    git.read_with(&rig.cx, |g, _| assert_eq!(g.commit_files[0].path, "s.txt"));
+}
+
+#[gpui_kit::test]
+fn the_commit_menu_cherry_picks_and_a_hard_reset_asks_first(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    git_cli(&dir, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(dir.join("s.txt"), "s\n").unwrap();
+    git_cli(&dir, &["add", "s.txt"]);
+    git_cli(&dir, &["commit", "-qm", "on side"]);
+    let side = git_cli(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+    git_cli(&dir, &["checkout", "-q", "-"]);
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "back on the base", |g| g.branch_name().is_some_and(|b| b != "side"));
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.log_panel());
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.run_commit(side.clone(), 1, window, cx)));
+    wait(&mut rig, &git, "the cherry-pick", |_| dir.join("s.txt").exists());
+    let head = git_cli(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+
+    // reset to the first commit asks: nothing moves until an answer
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.run_commit(head.clone(), 3, window, cx)));
+    rig.cx.run_until_parked();
+    assert_eq!(git_cli(&dir, &["rev-parse", "HEAD"]).trim(), head);
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    assert!(overlay.read_with(&rig.cx, |o, _| o.is_open() && o.labels().contains(&"Hard")));
+}
