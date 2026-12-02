@@ -1,7 +1,7 @@
 //! Modal questions and the one-line notice. Owned by the workspace but reachable from every view
 //! through its entity, so a view never has to update the workspace while the workspace updates it.
 
-use gpui_kit::component::ActiveTheme as _;
+use crate::theme::{self, metrics};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::*;
@@ -147,7 +147,7 @@ impl Overlay {
 impl Render for Overlay {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(prompt) = &self.prompt else { return div().into_any_element() };
-        let theme = cx.theme();
+        let p = *theme::palette(cx);
         let buttons = prompt.choices.iter().enumerate().map(|(i, c)| {
             let label = c.label;
             let mut b = Button::new(("choice", i)).label(label);
@@ -166,7 +166,7 @@ impl Render for Overlay {
             .flex()
             .items_center()
             .justify_center()
-            .bg(theme.background.opacity(0.6))
+            .bg(p.scrim)
             .track_focus(&self.focus)
             .occlude()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -181,13 +181,14 @@ impl Render for Overlay {
                     .gap_3()
                     .flex()
                     .flex_col()
-                    .rounded_lg()
+                    .rounded(metrics::DIALOG_RADIUS)
                     .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-                    .text_color(theme.popover_foreground)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(prompt.title.clone()))
-                    .child(div().text_color(theme.muted_foreground).child(prompt.body.clone()))
+                    .border_color(p.border_popup)
+                    .bg(p.dialog)
+                    .text_color(p.fg)
+                    .shadow_lg()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.fg_strong).child(prompt.title.clone()))
+                    .child(div().text_color(p.fg_secondary).child(prompt.body.clone()))
                     .children(self.input.as_ref().map(Input::new))
                     .child(div().flex().flex_row().justify_end().gap_2().children(buttons)),
             )

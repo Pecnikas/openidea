@@ -5,7 +5,7 @@
 
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
-use gpui_kit::{App, Global, Hsla, Rgba, Window, rgb, rgba};
+use gpui_kit::{App, Global, Hsla, Rgba, Styled as _, Window, rgb, rgba};
 use ide_core::settings::AppearanceSettings;
 use std::rc::Rc;
 
@@ -503,7 +503,10 @@ pub fn config(dark: bool) -> ThemeConfig {
     value.insert("radius".into(), 4.into());
     value.insert("radius.lg".into(), 10.into());
     value.insert("shadow".into(), true.into());
-    value.insert("colors".into(), colors.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<serde_json::Map<_, _>>().into());
+    value.insert(
+        "colors".into(),
+        colors.into_iter().map(|(k, v)| (k.to_string(), v)).collect::<serde_json::Map<_, _>>().into(),
+    );
     value.insert("highlight".into(), highlight.into());
     serde_json::from_value(value.into()).expect("the theme file matches the kit's schema")
 }
@@ -558,6 +561,23 @@ pub fn attach(window: &mut Window, cx: &mut App) {
     let setting = cx.global::<Setting>().clone();
     if setting.sync_with_os || setting.theme == "system" {
         set_setting(setting, system(window), cx);
+    }
+}
+
+/// A tooltip builder for `.tooltip(..)`, drawn with the tooltip tokens.
+pub fn tooltip(
+    text: impl Into<gpui_kit::SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> gpui_kit::AnyView + 'static {
+    let text = text.into();
+    move |window, cx| {
+        let p = *palette(cx);
+        gpui_kit::component::tooltip::Tooltip::new(text.clone())
+            .bg(p.tooltip_bg)
+            .text_color(p.tooltip_fg)
+            .border_1()
+            .border_color(p.tooltip_border)
+            .rounded(metrics::TOOLTIP_RADIUS)
+            .build(window, cx)
     }
 }
 

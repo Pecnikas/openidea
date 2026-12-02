@@ -1,7 +1,7 @@
 //! The view shown when no project is open: open a folder or pick a recent project.
 
 use crate::backend::Backend;
-use gpui_kit::component::ActiveTheme as _;
+use crate::theme::{self, metrics};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -35,20 +35,21 @@ impl Welcome {
 
 impl Render for Welcome {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let p = *theme::palette(cx);
         let rows = self.recent.iter().enumerate().map(|(i, project)| {
             let path = project.path.to_path_buf();
             div()
                 .id(("recent", i))
                 .px_3()
-                .py_1()
+                .h(px(40.))
                 .flex()
                 .flex_col()
-                .rounded_md()
+                .justify_center()
+                .rounded(metrics::TAB_RADIUS)
                 .when(project.missing, |d| d.opacity(0.5))
-                .when(!project.missing, |d| d.cursor_pointer().hover(|d| d.bg(theme.list_hover)))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(project.name.clone()))
-                .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
+                .when(!project.missing, |d| d.cursor_pointer().hover(|d| d.bg(p.hover)))
+                .child(div().font_weight(FontWeight::MEDIUM).text_color(p.fg).child(project.name.clone()))
+                .child(div().text_size(metrics::FS_SMALL).text_color(p.fg_secondary).child(format!(
                     "{}{}",
                     path.display(),
                     project.branch.as_deref().map(|b| format!("  \u{2022} {b}")).unwrap_or_default()
@@ -63,15 +64,44 @@ impl Render for Welcome {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap_4()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child("OpenIDEA"))
+            .gap(px(18.))
+            .bg(p.island)
+            .text_color(p.fg)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_baseline()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(15.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.fg_strong)
+                            .child("OpenIDEA"),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::CODE_FONT)
+                            .text_size(metrics::FS_SMALL)
+                            .text_color(p.fg_faint)
+                            .child(env!("CARGO_PKG_VERSION")),
+                    ),
+            )
             .child(
                 Button::new("open-folder")
                     .primary()
-                    .label("Open folder\u{2026}")
+                    .label("Open\u{2026}")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(WelcomeEvent::Browse))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(10.))
+                    .text_color(p.fg_faint)
+                    .child("Open a folder")
+                    .child(div().font_family(theme::CODE_FONT).text_size(metrics::FS_SMALL).child("\u{2318}O")),
             )
             .child(
                 div()
@@ -79,11 +109,8 @@ impl Render for Welcome {
                     .max_h(px(320.))
                     .flex()
                     .flex_col()
-                    .when(self.recent.is_empty(), |d| {
-                        d.child(div().text_color(theme.muted_foreground).child("No recent projects"))
-                    })
                     .when(!self.recent.is_empty(), |d| {
-                        d.child(div().text_color(theme.muted_foreground).px_3().child("Recent projects"))
+                        d.child(div().text_color(p.fg_secondary).px_3().pb_1().child("Recent projects"))
                     })
                     .children(rows),
             )

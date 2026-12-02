@@ -8,6 +8,7 @@ use crate::breakpoints::Breakpoints;
 use crate::debug::{DebugPanel, Debugger};
 use crate::editor::{AreaEvent, DocView, EditorArea};
 use crate::git::{Git, GitBar, GitPanel};
+use crate::icons;
 use crate::lsp::{self, Intel, IntelEvent};
 use crate::problems::ProblemsPanel;
 use crate::prompt::{Choice, Level, Overlay, Prompt};
@@ -16,12 +17,12 @@ use crate::recovery::{Found, Recovery};
 use crate::run::{Run, RunBar};
 use crate::search::{FindInFiles, SearchPanel};
 use crate::term::TermPanel;
+use crate::theme::{self, metrics};
 use crate::tree::{Tree, TreeEvent};
 use crate::welcome::{Welcome, WelcomeEvent};
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
-use gpui_kit::component::{Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::{IdeEvent, Pos};
@@ -101,6 +102,27 @@ impl ToolId {
 
     pub fn is_left(self) -> bool {
         matches!(self, ToolId::Project)
+    }
+
+    /// The icon of the tool window's stripe button.
+    pub fn icon(self) -> &'static str {
+        match self {
+            ToolId::Project => "toolwindow-project",
+            ToolId::Git => "toolwindow-git",
+            ToolId::Problems => "toolwindow-problems",
+            ToolId::Search => "toolwindow-find",
+            ToolId::Terminal => "toolwindow-terminal",
+            ToolId::Run => "toolwindow-run",
+            ToolId::Debug => "toolwindow-debug",
+        }
+    }
+
+    fn shortcut(self) -> Option<&'static str> {
+        match self {
+            ToolId::Project => Some("\u{2318}1"),
+            ToolId::Problems => Some("\u{2318}6"),
+            _ => None,
+        }
     }
 }
 
@@ -196,7 +218,11 @@ impl Workspace {
             cx.observe(&overlay, |_, _, cx| cx.notify()),
             cx.observe(&quick, |_, _, cx| cx.notify()),
             cx.observe(&run, |_, _, cx| cx.notify()),
-            cx.observe(&git, |_, _, cx| cx.notify()),
+            cx.observe(&git, |this, git, cx| {
+                let changes = git.read(cx).changes.clone();
+                this.tree.update(cx, |t, cx| t.set_status(&changes, cx));
+                cx.notify()
+            }),
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| match event {
                 IntelEvent::Open(path, pos) => this.open_file(path.clone(), *pos, window, cx),
                 IntelEvent::Show(tool) => this.show_tool(*tool, cx),
@@ -342,6 +368,11 @@ impl Workspace {
     fn quick_open(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.active_editor(cx).map(|v| v.read(cx).path.clone());
         self.quick.update(cx, |q, cx| q.show(mode, active, window, cx));
+    }
+
+    /// The tool windows shown on the left and at the bottom.
+    pub fn open_tools(&self) -> (Option<ToolId>, Option<ToolId>) {
+        (self.left, self.bottom)
     }
 
     pub fn show_tool(&mut self, tool: ToolId, cx: &mut Context<Self>) {
@@ -785,14 +816,88 @@ impl Workspace {
         cx.notify();
     }
 
-    fn tool_button(&self, tool: ToolId, cx: &mut Context<Self>) -> Button {
+    fn stripe_button(&self, tool: ToolId, cx: &mut Context<Self>) -> Stateful<Div> {
         let active = if tool.is_left() { self.left } else { self.bottom } == Some(tool);
-        Button::new(tool.label())
-            .ghost()
-            .small()
-            .selected(active)
-            .label(tool.label())
+        let p = *theme::palette(cx);
+        let tip = match tool.shortcut() {
+            Some(keys) => format!("{} ({keys})", tool.label()),
+            None => tool.label().to_string(),
+        };
+        div()
+            .id(tool.label())
+            .debug_selector(move || format!("stripe-{}", tool.label()))
+            .size(metrics::STRIPE_BUTTON)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(metrics::TAB_RADIUS)
+            .cursor_pointer()
+            .when(active, |d| d.bg(p.stripe_selected))
+            .when(!active, |d| d.hover(|d| d.bg(p.stripe_hover)))
+            .child(icons::icon(tool.icon(), metrics::ICON_STRIPE, cx))
+            .tooltip(theme::tooltip(tip))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(tool, cx)))
+    }
+
+    fn header(&self, tool: ToolId, cx: &mut Context<Self>) -> Div {
+        let p = *theme::palette(cx);
+        div()
+            .h(metrics::HEADER)
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .pl(px(12.))
+            .pr(px(8.))
+            .text_size(metrics::FS_UI)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.fg_strong)
+            .child(tool.label())
+            .child(
+                div()
+                    .id(SharedString::from(format!("hide-{}", tool.label())))
+                    .size(px(24.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(metrics::CONTROL_RADIUS)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(p.toolbar_hover))
+                    .child(icons::icon("hide", metrics::ICON, cx))
+                    .tooltip(theme::tooltip("Hide"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(tool, cx))),
+            )
+    }
+
+    fn island(&self, tool: ToolId, cx: &mut Context<Self>) -> Div {
+        let p = *theme::palette(cx);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(metrics::ISLAND_RADIUS)
+            .bg(p.island)
+            .child(self.header(tool, cx))
+            .child(div().flex_1().min_h_0().child(self.panel(tool)))
+    }
+
+    fn title_button(&self, id: &'static str, icon: &'static str, tip: &'static str, cx: &App) -> Stateful<Div> {
+        let p = theme::palette(cx);
+        div()
+            .id(id)
+            .size(metrics::TITLEBAR_BUTTON)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(metrics::TAB_RADIUS)
+            .cursor_pointer()
+            .hover(|d| d.bg(p.toolbar_hover))
+            .child(icons::icon(icon, metrics::ICON, cx))
+            .tooltip(theme::tooltip(tip))
     }
 
     fn panel(&self, tool: ToolId) -> AnyView {
@@ -800,7 +905,6 @@ impl Workspace {
     }
 
     fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let view = self.active_editor(cx);
         let parts: Vec<String> = match &view {
             Some(view) => {
@@ -818,30 +922,31 @@ impl Workspace {
         };
         let notice = self.overlay.read(cx).notice().cloned();
         let restricted = self.project.as_ref().is_some_and(|p| !p.trusted);
+        let p = *theme::palette(cx);
         div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_4()
-            .px_3()
-            .h(px(24.))
-            .border_t_1()
-            .border_color(theme.border)
-            .bg(theme.muted)
-            .text_sm()
-            .child(div().id("notice").flex_1().truncate().when_some(notice, |d, (level, text)| {
+            .flex_none()
+            .h(metrics::STATUSBAR)
+            .px(px(10.))
+            .gap(px(4.))
+            .overflow_hidden()
+            .text_size(metrics::FS_UI)
+            .text_color(p.fg_muted)
+            .child(div().id("notice").flex_1().px(px(4.)).truncate().when_some(notice, |d, (level, text)| {
                 d.text_color(match level {
-                    Level::Error => theme.danger,
-                    Level::Warning => theme.warning,
-                    Level::Info => theme.foreground,
+                    Level::Error => p.danger,
+                    Level::Warning => p.warning,
+                    Level::Info => p.fg,
                 })
                 .child(text)
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| this.overlay.update(cx, |o, cx| o.clear_notice(cx))))
             }))
-            .children(restricted.then(|| div().text_color(theme.warning).child("Restricted mode")))
-            .children(parts.into_iter().filter(|p| !p.is_empty()).map(|p| div().child(p)))
-            .child(lsp::status_item(&self.intel, cx))
+            .children(restricted.then(|| div().px(px(4.)).text_color(p.warning).child("Restricted mode")))
+            .children(parts.into_iter().filter(|t| !t.is_empty()).map(|t| div().px(px(4.)).child(t)))
+            .child(div().px(px(4.)).child(lsp::status_item(&self.intel, cx)))
     }
 }
 
@@ -853,11 +958,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let left_tools: Vec<_> =
-            ToolId::ALL.into_iter().filter(|t| t.is_left()).map(|t| self.tool_button(t, cx)).collect();
-        let bottom_tools: Vec<_> =
-            ToolId::ALL.into_iter().filter(|t| !t.is_left()).map(|t| self.tool_button(t, cx)).collect();
-        let theme = cx.theme();
+        let p = *theme::palette(cx);
         let root =
             div()
                 .key_context("Workspace")
@@ -866,8 +967,9 @@ impl Render for Workspace {
                 .relative()
                 .flex()
                 .flex_col()
-                .bg(theme.background)
-                .text_color(theme.foreground)
+                .bg(p.frame)
+                .text_color(p.fg)
+                .text_size(metrics::FS_UI)
                 .on_action(cx.listener(|this, _: &Save, _, cx| this.editors.update(cx, |a, cx| a.save_active(cx))))
                 .on_action(cx.listener(|this, _: &SaveAll, _, cx| this.editors.update(cx, |a, cx| a.save_all(cx))))
                 .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
@@ -901,9 +1003,14 @@ impl Render for Workspace {
                     .flex_row()
                     .items_center()
                     .gap_2()
+                    .mx(metrics::ISLAND_GAP)
+                    .mb(metrics::ISLAND_GAP)
                     .px_3()
                     .py_1()
-                    .bg(theme.warning.opacity(0.2))
+                    .rounded(metrics::ISLAND_RADIUS)
+                    .border_1()
+                    .border_color(p.feedback_warning_border)
+                    .bg(p.feedback_warning)
                     .child(div().flex_1().child(
                         "Restricted mode: running, debugging and building are off until you trust this project.",
                     ))
@@ -921,34 +1028,77 @@ impl Render for Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.stay_restricted(cx))),
                     )
             });
+        let badge = project.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
         let title = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_2()
-            .px_3()
-            .h(px(30.))
-            .border_b_1()
-            .border_color(theme.border)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(project.name.clone()))
-            .child(div().text_color(theme.muted_foreground).text_sm().child(project.root.display().to_string()))
+            .flex_none()
+            .gap(px(4.))
+            .h(metrics::TITLEBAR)
+            .px(px(10.))
+            .child(
+                div()
+                    .id("project-widget")
+                    .h(metrics::TOOLBAR_WIDGET)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .rounded(metrics::TAB_RADIUS)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(p.toolbar_hover))
+                    .child(
+                        div()
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(5.))
+                            .bg(p.accent)
+                            .text_color(p.on_accent)
+                            .text_size(metrics::FS_SMALL)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(badge),
+                    )
+                    .child(div().font_weight(FontWeight::MEDIUM).child(project.name.clone()))
+                    .child(icons::icon("chevron-down", px(12.), cx))
+                    .tooltip(theme::tooltip(project.root.display().to_string()))
+                    .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
+            )
             .child(self.git_bar.clone())
             .child(div().flex_1())
             .child(self.run_bar.clone())
             .child(
-                Button::new("open-folder")
-                    .ghost()
-                    .small()
-                    .label("Open folder\u{2026}")
-                    .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
+                self.title_button("search-everywhere", "search", "Search Everywhere", cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.quick_open(Mode::Files, window, cx))),
             );
-        let left_strip =
-            div().flex().flex_col().gap_1().p_1().border_r_1().border_color(theme.border).children(left_tools);
-        let bottom_strip =
-            div().flex().flex_row().gap_1().p_1().border_t_1().border_color(theme.border).children(bottom_tools);
-        let editors = div().size_full().child(self.editors.clone());
-        let bottom =
-            self.bottom.map(|t| div().size_full().border_t_1().border_color(theme.border).child(self.panel(t)));
+        let strip = |buttons: Vec<_>| div().flex().flex_col().gap(px(10.)).children(buttons);
+        let top: Vec<_> = ToolId::ALL.into_iter().filter(|t| t.is_left()).map(|t| self.stripe_button(t, cx)).collect();
+        let low: Vec<_> = ToolId::ALL.into_iter().filter(|t| !t.is_left()).map(|t| self.stripe_button(t, cx)).collect();
+        let left_strip = div()
+            .flex_none()
+            .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::ISLAND_GAP)
+            .flex()
+            .flex_col()
+            .justify_between()
+            .pl(metrics::STRIPE_PAD)
+            .pr(metrics::ISLAND_GAP)
+            .pt(px(5.))
+            .pb(metrics::ISLAND_GAP)
+            .child(strip(top))
+            .child(strip(low));
+        let half = metrics::ISLAND_GAP / 2.;
+        let editors = div().size_full().pl(half).pb(half).child(
+            div()
+                .size_full()
+                .overflow_hidden()
+                .rounded(metrics::ISLAND_RADIUS)
+                .bg(p.island)
+                .child(self.editors.clone()),
+        );
+        let bottom = self.bottom.map(|t| div().size_full().pl(half).pt(half).child(self.island(t, cx)));
         let center =
             v_resizable("bottom-split").with_state(&self.bottom_split).child(resizable_panel().child(editors)).child(
                 resizable_panel()
@@ -958,13 +1108,13 @@ impl Render for Workspace {
                     .fixed()
                     .children(bottom),
             );
-        let side = self.left.map(|t| div().size_full().border_r_1().border_color(theme.border).child(self.panel(t)));
+        let side = self.left.map(|t| div().size_full().pr(half).child(self.island(t, cx)));
         let _ = window;
         root.child(title)
             .children(banner)
             .child(
                 div().flex_1().min_h_0().flex().flex_row().child(left_strip).child(
-                    div().flex_1().min_w_0().child(
+                    div().flex_1().min_w_0().pr(metrics::ISLAND_GAP).child(
                         h_resizable("side-split")
                             .with_state(&self.side_split)
                             .child(
@@ -979,7 +1129,6 @@ impl Render for Workspace {
                     ),
                 ),
             )
-            .child(bottom_strip)
             .child(self.status_bar(cx))
             .child(self.quick.clone())
             .child(self.overlay.clone())
