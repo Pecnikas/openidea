@@ -8,7 +8,33 @@ use gpui::{
 };
 use gpui_base::TestSupportExt as _;
 use gpui_base::input::CompletionHighlighter;
-use lsp_types::CompletionItem;
+use lsp_types::{CompletionItem, CompletionItemKind};
+
+/// OpenIDEA: the icon of a completion kind (16 px, left of the label).
+fn kind_icon(kind: CompletionItemKind) -> &'static str {
+    match kind {
+        CompletionItemKind::METHOD | CompletionItemKind::FUNCTION | CompletionItemKind::CONSTRUCTOR => {
+            "icons/square-function.svg"
+        }
+        CompletionItemKind::FIELD | CompletionItemKind::PROPERTY => "icons/braces.svg",
+        CompletionItemKind::VARIABLE => "icons/variable.svg",
+        CompletionItemKind::CLASS | CompletionItemKind::STRUCT => "icons/box.svg",
+        CompletionItemKind::INTERFACE => "icons/component.svg",
+        CompletionItemKind::MODULE => "icons/blocks.svg",
+        CompletionItemKind::ENUM | CompletionItemKind::ENUM_MEMBER => "icons/shapes.svg",
+        CompletionItemKind::CONSTANT | CompletionItemKind::VALUE | CompletionItemKind::UNIT => "icons/hash.svg",
+        CompletionItemKind::KEYWORD => "icons/key.svg",
+        CompletionItemKind::SNIPPET => "icons/file-code.svg",
+        CompletionItemKind::COLOR => "icons/palette.svg",
+        CompletionItemKind::FILE => "icons/file-text.svg",
+        CompletionItemKind::FOLDER => "icons/folder.svg",
+        CompletionItemKind::TYPE_PARAMETER => "icons/type.svg",
+        CompletionItemKind::OPERATOR => "icons/sigma.svg",
+        CompletionItemKind::EVENT => "icons/zap.svg",
+        CompletionItemKind::REFERENCE => "icons/tag.svg",
+        _ => "icons/text-cursor.svg",
+    }
+}
 
 const MAX_MENU_HEIGHT: Pixels = px(240.);
 const POPOVER_GAP: Pixels = px(4.);
@@ -135,7 +161,7 @@ impl RenderOnce for CompletionMenuItem {
             (
                 range,
                 HighlightStyle {
-                    color: Some(cx.theme().blue),
+                    font_weight: Some(gpui::FontWeight::BOLD),
                     ..Default::default()
                 },
             )
@@ -152,12 +178,29 @@ impl RenderOnce for CompletionMenuItem {
             .mb_0p5()
             .rounded(cx.theme().radius)
             .when(item.deprecated.unwrap_or(false), |this| this.line_through())
+            .when(item.kind == Some(CompletionItemKind::KEYWORD), |this| {
+                this.font_weight(gpui::FontWeight::BOLD)
+            })
             .child(
                 h_flex()
                     .w_full()
                     .gap_3()
                     .justify_between()
-                    .child(StyledText::new(item.label.clone()).with_highlights(highlights))
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .gap(px(6.))
+                            .when_some(item.kind, |this, kind| {
+                                this.child(
+                                    gpui::svg()
+                                        .path(kind_icon(kind))
+                                        .flex_none()
+                                        .size(px(16.))
+                                        .text_color(cx.theme().muted_foreground),
+                                )
+                            })
+                            .child(StyledText::new(item.label.clone()).with_highlights(highlights)),
+                    )
                     .when_some(item.detail.as_ref(), |this, detail| {
                         this.child(
                             Label::new(detail.clone())
