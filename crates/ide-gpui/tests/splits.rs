@@ -1,0 +1,180 @@
+//! Editor groups: one document in two groups, closing, quitting, and the session that brings them back.
+
+use gpui_kit::{AppContext as _, Entity, TestAppContext, VisualTestContext, WindowOptions};
+use ide_gpui::backend::{Backend, Dirs};
+use ide_gpui::workspace::{Quit, SplitAndMoveRight, Workspace};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+struct Rig {
+    ws: Entity<Workspace>,
+    cx: VisualTestContext,
+    base: PathBuf,
+    project: PathBuf,
+}
+
+impl Rig {
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Rig) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done(self) {
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            self.cx.executor().advance_clock(Duration::from_millis(100));
+            self.cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn open(&mut self, name: &str) {
+        let file = self.project.join(name);
+        self.cx.update(|window, cx| self.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+        self.until("the file", |r| r.active_name().as_deref() == Some(name));
+    }
+
+    fn active_name(&self) -> Option<String> {
+        self.ws.read_with(&self.cx, |w, cx| w.active_editor(cx).map(|v| v.read(cx).name()))
+    }
+
+    fn tabs(&self) -> usize {
+        self.ws.read_with(&self.cx, |w, cx| w.editors().read(cx).tabs().len())
+    }
+
+    fn groups(&self) -> Vec<Vec<String>> {
+        let names = |p: Vec<PathBuf>| p.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        self.ws.read_with(&self.cx, |w, cx| w.editors().read(cx).group_paths(cx).into_iter().map(names).collect())
+    }
+
+    fn type_text(&mut self, text: &str) {
+        let view = self.ws.read_with(&self.cx, |w, cx| w.active_editor(cx)).expect("an open tab");
+        let state = view.read_with(&self.cx, |v, _| v.state.clone());
+        self.cx.update(|window, cx| state.update(cx, |s, cx| s.insert(text.to_owned(), window, cx)));
+        self.cx.run_until_parked();
+    }
+
+    fn prompt(&self) -> Option<String> {
+        let overlay = self.ws.read_with(&self.cx, |w, _| w.overlay().clone());
+        overlay.read_with(&self.cx, |o, _| o.title().map(str::to_owned))
+    }
+
+    fn answer(&mut self, label: &'static str) {
+        let overlay = self.ws.read_with(&self.cx, |w, _| w.overlay().clone());
+        self.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose(label, window, cx)));
+        self.cx.run_until_parked();
+    }
+
+    fn recovery_files(&self) -> usize {
+        std::fs::read_dir(self.base.join("data/recovery"))
+            .map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).count())
+            .unwrap_or(0)
+    }
+
+    fn session_file(&self) -> Option<PathBuf> {
+        std::fs::read_dir(self.base.join("data/sessions")).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "json"))
+    }
+}
+
+fn rig(cx: &mut TestAppContext, base: &Path, files: &[(&str, &str)]) -> Rig {
+    cx.executor().allow_parking();
+    let project = base.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    for (name, text) in files {
+        if !project.join(name).exists() {
+            std::fs::write(project.join(name), text).unwrap();
+        }
+    }
+    let project = project.canonicalize().unwrap();
+    let (start, dirs) = (project.clone(), Dirs::under(base));
+    let (handle, ws) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        ide_gpui::keymap::bind(cx);
+        Backend::init(cx, dirs).unwrap();
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workspace::new(Some(start), window, cx))
+        })
+        .unwrap()
+    });
+    let mut rig = Rig { ws, cx: VisualTestContext::from_window(handle, cx), base: base.to_path_buf(), project };
+    rig.until("the project", |r| r.ws.read_with(&r.cx, |w, _| w.project().is_some()));
+    rig
+}
+
+#[gpui_kit::test]
+fn one_document_in_two_groups_keeps_one_text_and_closes_safely(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = rig(cx, dir.path(), &[("a.txt", "hello\n")]);
+    rig.open("a.txt");
+    rig.cx.simulate_keystrokes("cmd-\\");
+    rig.cx.run_until_parked();
+    assert_eq!(rig.groups(), [["a.txt"], ["a.txt"]]);
+    assert_eq!(rig.tabs(), 1);
+    rig.type_text("X");
+    assert_eq!(rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).dirty(cx).len()), 1);
+    rig.until("one recovery file", |r| r.recovery_files() == 1);
+
+    let (area, view) = rig.ws.read_with(&rig.cx, |w, cx| (w.editors().clone(), w.active_editor(cx).unwrap()));
+    rig.cx.update(|window, cx| area.update(cx, |a, cx| a.close(&view, window, cx)));
+    assert_eq!(rig.prompt(), None, "the other group still shows the text");
+    assert_eq!(rig.groups(), [["a.txt"]]);
+    assert_eq!(view.read_with(&rig.cx, |v, cx| v.text(cx)), "Xhello\n");
+
+    rig.cx.update(|window, cx| area.update(cx, |a, cx| a.close(&view, window, cx)));
+    assert_eq!(rig.prompt().as_deref(), Some("Save changes to a.txt?"));
+    rig.answer("Cancel");
+    assert_eq!(rig.tabs(), 1);
+}
+
+#[gpui_kit::test]
+fn quit_asks_once_for_a_document_shown_twice(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = rig(cx, dir.path(), &[("a.txt", "hello\n")]);
+    rig.cx.update(|_, cx| Workspace::on_quit(cx, |_| {}));
+    rig.open("a.txt");
+    rig.cx.dispatch_action(SplitAndMoveRight);
+    rig.cx.simulate_keystrokes("cmd-\\");
+    rig.type_text("X");
+    rig.cx.dispatch_action(Quit);
+    rig.until("the question", |r| r.prompt().is_some());
+    assert_eq!(rig.prompt().as_deref(), Some("1 file with unsaved changes"));
+}
+
+#[gpui_kit::test]
+fn the_session_brings_back_groups_tabs_caret_and_tool_windows(first: &mut TestAppContext, second: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [("a.txt", "one\ntwo\nthree\n"), ("b.txt", "bee\n"), ("c.txt", "sea\n")];
+    let mut a = rig(first, dir.path(), &files);
+    a.open("a.txt");
+    a.open("b.txt");
+    a.open("c.txt");
+    a.cx.dispatch_action(SplitAndMoveRight);
+    a.open("a.txt");
+    let view = a.ws.read_with(&a.cx, |w, cx| w.active_editor(cx).unwrap());
+    let state = view.read_with(&a.cx, |v, _| v.state.clone());
+    a.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(5..5, cx)));
+    a.cx.update(|_, cx| a.ws.update(cx, |w, cx| w.toggle_tool(ide_gpui::workspace::ToolId::Terminal, cx)));
+    a.cx.update(|_, cx| Workspace::flush_recovery(cx));
+    assert_eq!(a.groups(), [vec!["a.txt", "b.txt"], vec!["c.txt"]].map(|g| g.into_iter().map(String::from).collect::<Vec<_>>()));
+    let saved = a.session_file().expect("a session file");
+
+    let mut b = rig(second, dir.path(), &files);
+    b.until("the tabs", |r| r.groups().concat().len() == 3);
+    b.until("the active tab", |r| r.active_name().as_deref() == Some("a.txt"));
+    assert_eq!(b.groups(), a.groups());
+    let caret = b.ws.read_with(&b.cx, |w, cx| w.active_editor(cx).unwrap().read(cx).view_state(cx));
+    assert_eq!((caret.anchor, caret.head), (5, 5));
+    assert_eq!(b.ws.read_with(&b.cx, |w, _| w.open_tools().1), Some(ide_gpui::workspace::ToolId::Terminal));
+    assert_eq!(b.ws.read_with(&b.cx, |w, cx| w.editors().read(cx).focused_group()), 0);
+}
+
+#[gpui_kit::test]
+fn a_broken_session_file_is_ignored(first: &mut TestAppContext, second: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = rig(first, dir.path(), &[("a.txt", "one\n")]);
+    a.open("a.txt");
+    a.cx.update(|_, cx| Workspace::flush_recovery(cx));
+    let saved = a.session_file().expect("a session file");
+    std::fs::write(&saved, b"{ not json").unwrap();
+    let mut b = rig(second, dir.path(), &[("a.txt", "one\n")]);
+    b.cx.executor().advance_clock(Duration::from_secs(1));
+    b.cx.run_until_parked();
+    assert_eq!(b.tabs(), 0);
+    assert!(b.ws.read_with(&b.cx, |w, _| w.project().is_some()));
+}

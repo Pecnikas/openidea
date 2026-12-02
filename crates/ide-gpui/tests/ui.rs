@@ -148,6 +148,14 @@ impl Rig {
         self.cx.update(|window, cx| input.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx)));
     }
 
+    fn type_inline(&mut self, text: &str) {
+        let tree = self.ws.read_with(&self.cx, |w, _| w.tree().clone());
+        let input = tree.read_with(&self.cx, |t, _| t.inline_input().expect("the name editor"));
+        self.cx.update(|window, cx| input.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx)));
+        self.cx.simulate_keystrokes("enter");
+        self.cx.run_until_parked();
+    }
+
     fn visible(&self) -> Vec<String> {
         self.ws.read_with(&self.cx, |w, cx| w.tree().read(cx).visible())
     }
@@ -168,15 +176,13 @@ fn the_tree_creates_and_renames_items(cx: &mut TestAppContext) {
     rig.until("the listing", |ws, cx| ws.read_with(cx, |w, cx| w.tree().read(cx).visible() == ["a.txt"]));
 
     rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.tree().update(cx, |t, cx| t.new_item(false, window, cx))));
-    rig.type_into_prompt("new.rs");
-    rig.answer("Create");
+    rig.type_inline("new.rs");
     rig.until("the new file", |ws, cx| ws.read_with(cx, |w, cx| w.tree().read(cx).visible() == ["a.txt", "new.rs"]));
     assert!(rig.project().join("new.rs").is_file());
     rig.until("its tab", |ws, cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
 
     rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.tree().update(cx, |t, cx| t.new_item(true, window, cx))));
-    rig.type_into_prompt("src");
-    rig.answer("Create");
+    rig.type_inline("src");
     let src = rig.project().join("src");
     rig.until("the folder", |_, _| src.is_dir());
 

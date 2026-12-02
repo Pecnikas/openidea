@@ -7,6 +7,8 @@ use crate::deco_ui;
 use crate::decor::{self, Decor};
 use crate::docsync::{DocSync, Replace, Request};
 use crate::hints::{self, Hints};
+use crate::ctxpop::{self, Row};
+use crate::groups::{Dir, Node};
 use crate::icons;
 use crate::lens::{self, Lens};
 use crate::nav::{History, Place};
@@ -95,6 +97,8 @@ pub struct DocView {
     pub lens: Lens,
     jumped: bool,
     focus_pending: bool,
+    /// First row to scroll to once the editor has been laid out (a restored session).
+    pending_top: Option<usize>,
     overlay: Entity<Overlay>,
     pub(crate) intel: Entity<Intel>,
     breakpoints: Entity<Breakpoints>,
@@ -246,6 +250,7 @@ impl DocView {
             lens,
             jumped: false,
             focus_pending: true,
+            pending_top: None,
             overlay,
             intel,
             breakpoints: breakpoints.clone(),
@@ -638,8 +643,44 @@ impl DocView {
         self.state.read(cx).text().to_string()
     }
 
+    /// A per-file indent chosen in the status bar; the text stays as it is.
+    pub fn set_indent(&mut self, indent: crate::indent::Indent, cx: &mut Context<Self>) {
+        self.indent = indent;
+        self.tab_size = indent.tab_size;
+        self.state.update(cx, |state, cx| {
+            state.set_tab_size(TabSize { tab_size: indent.width(), hard_tabs: !indent.insert_spaces }, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        self.read_only = read_only;
+        self.state.update(cx, |state, cx| state.set_readonly(read_only, cx));
+        cx.notify();
+    }
+
     pub fn cursor(&self, cx: &App) -> Position {
         self.state.read(cx).cursor_position()
+    }
+
+    /// Caret and first visible row, for the saved session.
+    pub fn view_state(&self, cx: &App) -> crate::session::View {
+        let state = self.state.read(cx);
+        let range = state.selected_range();
+        let top_line = (state.scroll_y_f64().abs() / f64::from(metrics::LH_CODE)).floor() as usize;
+        crate::session::View { anchor: range.start, head: range.end, top_line }
+    }
+
+    pub fn set_view_state(&mut self, view: crate::session::View, cx: &mut Context<Self>) {
+        let len = self.state.read(cx).text().len();
+        let (anchor, head) = (view.anchor.min(len), view.head.min(len));
+        let text = self.state.read(cx).text().clone();
+        let on_boundary = |i: usize| text.is_char_boundary(i);
+        if on_boundary(anchor) && on_boundary(head) {
+            self.state.update(cx, |state, cx| state.set_selected_range(anchor.min(head)..anchor.max(head), cx));
+        }
+        self.pending_top = (view.top_line > 0).then_some(view.top_line);
+        cx.notify();
     }
 
     pub fn goto(&mut self, pos: Pos, window: &mut Window, cx: &mut Context<Self>) {
@@ -1214,6 +1255,10 @@ impl Render for DocView {
             self.fold_open = false;
             self.state.update(cx, |s, cx| crate::actions::fold_imports(s, cx));
         }
+        if self.pending_top.is_some() && self.state.read(cx).visible_row_range().is_some() {
+            let top = self.pending_top.take().unwrap_or(0);
+            self.state.update(cx, |s, cx| s.set_scroll_y_f64(-(top as f64) * f64::from(metrics::LH_CODE), cx));
+        }
         crate::rename::tick(self, window, cx);
         decor::tick(self, cx);
         lens::tick(self, cx);
@@ -1367,16 +1412,77 @@ pub enum AreaEvent {
 
 impl EventEmitter<AreaEvent> for EditorArea {}
 
-pub struct EditorArea {
+/// One tab strip with its tabs. A document open in two groups is the same [`DocView`] in both.
+struct Group {
+    id: usize,
     tabs: Vec<Entity<DocView>>,
     active: usize,
+    scroll: ScrollHandle,
+}
+
+impl Group {
+    fn new(id: usize) -> Self {
+        Self { id, tabs: Vec::new(), active: 0, scroll: ScrollHandle::new() }
+    }
+}
+
+/// What a session restore still waits for: the opens in flight and the order the tabs had.
+#[derive(Default)]
+struct Restoring {
+    open: usize,
+    order: HashMap<usize, Vec<PathBuf>>,
+    active: HashMap<usize, PathBuf>,
+    views: HashMap<PathBuf, crate::session::View>,
+    focus: Option<usize>,
+}
+
+/// The menu being shown: a tab's, or the list of every tab of a group.
+enum Pop {
+    Tab { at: Point<Pixels>, gid: usize, view: Entity<DocView> },
+    Overflow { at: Point<Pixels>, gid: usize },
+}
+
+mod cmd {
+    pub const CLOSE: usize = 0;
+    pub const OTHERS: usize = 1;
+    pub const ALL: usize = 2;
+    pub const UNMODIFIED: usize = 3;
+    pub const LEFT: usize = 4;
+    pub const RIGHT: usize = 5;
+    pub const COPY_ABSOLUTE: usize = 6;
+    pub const COPY_NAME: usize = 7;
+    pub const COPY_RELATIVE: usize = 8;
+    pub const SPLIT_RIGHT: usize = 9;
+    pub const MOVE_RIGHT: usize = 10;
+    pub const SPLIT_DOWN: usize = 11;
+    pub const MOVE_DOWN: usize = 12;
+    pub const MOVE_OPPOSITE: usize = 13;
+    pub const OPEN_OPPOSITE: usize = 14;
+    pub const FLIP: usize = 15;
+    pub const MAXIMIZE: usize = 16;
+    pub const UNSPLIT: usize = 17;
+    pub const UNSPLIT_ALL: usize = 18;
+    /// Rows of the overflow list: `TAB + index`.
+    pub const TAB: usize = 100;
+}
+
+pub struct EditorArea {
+    menu: Option<Pop>,
+    root: Option<PathBuf>,
+    /// Every open document once, whatever groups show it.
+    tabs: Vec<Entity<DocView>>,
+    groups: Vec<Group>,
+    layout: Node,
+    focus: usize,
+    next_group: usize,
+    maximized: bool,
     /// The file the user asked for last: a slower earlier open must not take the focus from it.
     wanted: Option<PathBuf>,
     overlay: Entity<Overlay>,
     services: Services,
+    status: std::collections::HashMap<PathBuf, ide_vcs::ChangeKind>,
     /// Opens and closes of documents run in the order they were asked: a reopen must see the close before it.
     docs: Serial<DocOp>,
-    tab_scroll: ScrollHandle,
     reveal: bool,
     close_when_clean: Vec<Entity<DocView>>,
     when_clean: Option<Then>,
@@ -1385,13 +1491,20 @@ pub struct EditorArea {
     nav: History,
     /// The file Back or Forward is opening: the history waits until it is shown.
     nav_target: Option<PathBuf>,
+    restoring: Restoring,
 }
 
 impl EditorArea {
     pub fn new(overlay: Entity<Overlay>, services: Services, cx: &mut Context<Self>) -> Self {
         Self {
+            menu: None,
+            root: None,
             tabs: Vec::new(),
-            active: 0,
+            groups: vec![Group::new(0)],
+            layout: Node::Leaf(0),
+            focus: 0,
+            next_group: 1,
+            maximized: false,
             wanted: None,
             overlay,
             docs: Serial::new(services.backend.clone(), cx, |host, w, op| async move {
@@ -1404,29 +1517,114 @@ impl EditorArea {
                 }
             }),
             services,
-            tab_scroll: ScrollHandle::new(),
+            status: std::collections::HashMap::new(),
             reveal: true,
             close_when_clean: Vec::new(),
             when_clean: None,
             recovered: HashMap::new(),
             nav: History::default(),
             nav_target: None,
+            restoring: Restoring::default(),
         }
     }
 
+    pub fn set_root(&mut self, root: Option<PathBuf>) {
+        self.root = root;
+    }
+
+    /// Every open document once.
     pub fn tabs(&self) -> &[Entity<DocView>] {
         &self.tabs
     }
 
+    fn at(&self, id: usize) -> Option<usize> {
+        self.groups.iter().position(|g| g.id == id)
+    }
+
+    fn cur(&self) -> &Group {
+        &self.groups[self.at(self.focus).unwrap_or(0)]
+    }
+
+    fn cur_mut(&mut self) -> &mut Group {
+        let i = self.at(self.focus).unwrap_or(0);
+        &mut self.groups[i]
+    }
+
+    /// The paths of the tabs of every group, groups in visual order.
+    pub fn group_paths(&self, cx: &App) -> Vec<Vec<PathBuf>> {
+        let paths = |g: &Group| g.tabs.iter().map(|t| t.read(cx).path.clone()).collect();
+        self.layout.leaves().into_iter().filter_map(|id| self.at(id)).map(|i| paths(&self.groups[i])).collect()
+    }
+
+    /// Open in Right Split: the file shows in the group next to the active one (a new group when there is only one).
+    pub fn open_beside(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let leaves = self.layout.leaves();
+        let target = if leaves.len() > 1 {
+            leaves[(leaves.iter().position(|l| *l == self.focus).unwrap_or(0) + 1) % leaves.len()]
+        } else {
+            let id = self.next_group;
+            self.next_group += 1;
+            self.layout.split(self.focus, Dir::Row, id);
+            self.groups.push(Group::new(id));
+            id
+        };
+        self.focus = target;
+        if let Some(view) = self.tabs.iter().find(|t| t.read(cx).path == path).cloned() {
+            if let Some(gi) = self.at(target) {
+                let g = &mut self.groups[gi];
+                if !g.tabs.contains(&view) {
+                    g.tabs.push(view.clone());
+                }
+                g.active = g.tabs.iter().position(|t| *t == view).unwrap_or(0);
+            }
+            view.update(cx, |v, cx| v.request_focus(cx));
+            return self.changed(cx);
+        }
+        self.open_in(path, None, target, true, false, window, cx);
+    }
+
+    pub fn focused_id(&self) -> usize {
+        self.focus
+    }
+
+    /// Index (visual order) of the group that has the keyboard.
+    pub fn focused_group(&self) -> usize {
+        self.layout.leaves().iter().position(|id| *id == self.focus).unwrap_or(0)
+    }
+
     /// Whether the active tab lies inside the visible part of the tab strip.
     pub fn active_tab_visible(&self) -> bool {
-        let (strip, shift) = (self.tab_scroll.bounds(), self.tab_scroll.offset().x);
-        let tab = self.tab_scroll.bounds_for_item(self.active);
+        let g = self.cur();
+        let (strip, shift) = (g.scroll.bounds(), g.scroll.offset().x);
+        let tab = g.scroll.bounds_for_item(g.active);
         tab.is_some_and(|tab| tab.left() + shift >= strip.left() && tab.right() + shift <= strip.right() + px(1.))
     }
 
+    /// The tab that has the keyboard: the active one of the active group.
     pub fn active(&self) -> Option<&Entity<DocView>> {
-        self.tabs.get(self.active)
+        let g = self.cur();
+        g.tabs.get(g.active)
+    }
+
+    /// Colours the tab labels of the files git reports as changed.
+    pub fn set_status(&mut self, changes: &[ide_vcs::FileStatus], cx: &mut Context<Self>) {
+        let status: std::collections::HashMap<PathBuf, ide_vcs::ChangeKind> =
+            changes.iter().filter_map(|c| Some((c.path.to_path_buf(), c.unstaged.or(c.staged)?))).collect();
+        if status != self.status {
+            self.status = status;
+            cx.notify();
+        }
+    }
+
+    fn mark(&self, view: &Entity<DocView>, cx: &App) -> (Option<ide_vcs::ChangeKind>, bool) {
+        let path = &view.read(cx).path;
+        let errors = self.services.intel.read(cx).diagnostics_for(path).iter().any(|d| d.severity == ide_core::Severity::Error);
+        (self.status.get(path).copied(), errors)
+    }
+
+    /// Per tab of the active group: the VCS status of its file and whether the file has errors.
+    pub fn tab_marks(&self, cx: &App) -> Vec<(Option<ide_vcs::ChangeKind>, bool)> {
+        self.cur().tabs.iter().map(|view| self.mark(view, cx)).collect()
     }
 
     pub fn dirty(&self, cx: &App) -> Vec<Entity<DocView>> {
@@ -1445,7 +1643,7 @@ impl EditorArea {
     /// Keeps the history at the caret of the active tab; a jump the tab made (go to declaration, a usage, a line)
     /// or a switch of file leaves the place it came from behind.
     fn nav_tick(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = self.tabs.get(self.active) else { return };
+        let Some(view) = self.active().cloned() else { return };
         let (place, jumped) = view.update(cx, |v, cx| {
             let state = v.state.read(cx);
             let pos = lsp::pos_at(state.text(), state.cursor());
@@ -1471,31 +1669,114 @@ impl EditorArea {
         }
     }
 
+    /// Shows tab `index` of the active group.
     pub fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.tabs.len() {
-            self.active = index;
+        if index < self.cur().tabs.len() {
+            self.cur_mut().active = index;
             self.reveal = true;
-            self.tabs[index].update(cx, |v, cx| v.request_focus(cx));
+            self.cur().tabs[index].clone().update(cx, |v, cx| v.request_focus(cx));
             self.changed(cx);
         }
     }
 
     pub fn next(&mut self, step: isize, cx: &mut Context<Self>) {
-        if !self.tabs.is_empty() {
-            let n = self.tabs.len() as isize;
-            self.activate((self.active as isize + step).rem_euclid(n) as usize, cx);
+        let (n, active) = (self.cur().tabs.len() as isize, self.cur().active as isize);
+        if n > 0 {
+            self.activate((active + step).rem_euclid(n) as usize, cx);
+        }
+    }
+
+    /// Gives the keyboard to group `id`.
+    pub fn focus_group(&mut self, id: usize, cx: &mut Context<Self>) {
+        if self.at(id).is_none() {
+            return;
+        }
+        let was = self.focus;
+        self.focus = id;
+        self.reveal = true;
+        if let Some(view) = self.active().cloned() {
+            view.update(cx, |v, cx| v.request_focus(cx));
+        }
+        if was != id {
+            self.changed(cx);
+        }
+    }
+
+    /// Alt+Tab: the next (or previous) group, wrapping.
+    pub fn next_group_by(&mut self, step: isize, cx: &mut Context<Self>) {
+        let leaves = self.layout.leaves();
+        let at = leaves.iter().position(|l| *l == self.focus).unwrap_or(0) as isize;
+        self.focus_group(leaves[(at + step).rem_euclid(leaves.len() as isize) as usize], cx);
+    }
+
+    /// The group that shows `view`: the active one when it does, else the first that does, else `fallback`.
+    fn holder(&self, view: &Entity<DocView>, fallback: usize) -> usize {
+        if self.cur().tabs.contains(view) {
+            return self.focus;
+        }
+        self.groups.iter().find(|g| g.tabs.contains(view)).map_or(fallback, |g| g.id)
+    }
+
+    /// Puts `view` into group `target` (or the group that already shows it), and gives it the keyboard when `activate`.
+    fn place(&mut self, view: &Entity<DocView>, target: usize, activate: bool, cx: &mut Context<Self>) {
+        let target = if activate { self.holder(view, target) } else { target };
+        let Some(gi) = self.at(target) else { return };
+        let path = view.read(cx).path.clone();
+        let order = self.restoring.order.get(&target).and_then(|o| Some((o, o.iter().position(|p| *p == path)?)));
+        let group = &mut self.groups[gi];
+        let i = match group.tabs.iter().position(|t| t == view) {
+            Some(i) => i,
+            None => {
+                let at = order.map_or(group.tabs.len(), |(o, rank)| {
+                    group.tabs.iter().filter(|t| o.iter().position(|p| *p == t.read(cx).path).is_some_and(|r| r < rank)).count()
+                });
+                group.tabs.insert(at, view.clone());
+                if at <= group.active && group.tabs.len() > 1 {
+                    group.active += 1;
+                }
+                at
+            }
+        };
+        if activate {
+            group.active = i;
+            self.focus = target;
+            self.reveal = true;
+            view.update(cx, |v, cx| v.request_focus(cx));
+        } else if let Some(k) = self.restoring.active.get(&target).and_then(|p| group.tabs.iter().position(|t| t.read(cx).path == *p)) {
+            group.active = k;
         }
     }
 
     pub fn open(&mut self, path: PathBuf, pos: Option<Pos>, window: &mut Window, cx: &mut Context<Self>) {
-        self.wanted = Some(path.clone());
-        if let Some(i) = self.tabs.iter().position(|t| t.read(cx).path == path) {
-            self.apply_recovered(&self.tabs[i].clone(), window, cx);
-            self.activate(i, cx);
+        let group = self.focus;
+        self.open_in(path, pos, group, true, false, window, cx);
+    }
+
+    /// Shows `path` in group `gid`: its existing tab when the file is open (in the active group, else where it is),
+    /// else a new one. `restore` opens belong to a session restore.
+    fn open_in(
+        &mut self,
+        path: PathBuf,
+        pos: Option<Pos>,
+        gid: usize,
+        activate: bool,
+        restore: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if activate {
+            self.wanted = Some(path.clone());
+        }
+        if let Some(view) = self.tabs.iter().find(|t| t.read(cx).path == path).cloned() {
+            self.apply_recovered(&view, window, cx);
+            self.place(&view, gid, activate, cx);
             if let Some(pos) = pos {
-                self.tabs[i].update(cx, |view, cx| view.goto(pos, window, cx));
+                view.update(cx, |view, cx| view.goto(pos, window, cx));
             }
-            return;
+            if restore {
+                self.restored_one(&path, Some(&view), cx);
+            }
+            return self.changed(cx);
         }
         let (reply, answer) = futures::channel::oneshot::channel();
         self.docs.push(DocOp::Open(path.clone(), reply));
@@ -1504,31 +1785,30 @@ impl EditorArea {
             match opened {
                 Ok(info) => {
                     this.update_in(cx, |this, window, cx| {
+                        let activate = activate && this.wanted.as_ref() == Some(&path);
                         // The file is open already (two opens raced, or a link to it): the host counted this
                         // open as one more reference, give it back and show the tab that exists.
-                        if let Some(i) = this.tabs.iter().position(|t| t.read(cx).doc == info.id) {
-                            this.docs.push(DocOp::Close(info.id));
-                            this.apply_recovered(&this.tabs[i].clone(), window, cx);
-                            if this.wanted.as_ref() == Some(&path) {
-                                this.activate(i, cx);
+                        let view = match this.tabs.iter().find(|t| t.read(cx).doc == info.id).cloned() {
+                            Some(view) => {
+                                this.docs.push(DocOp::Close(info.id));
+                                view
                             }
-                            if let Some(pos) = pos {
-                                this.tabs[i].update(cx, |view, cx| view.goto(pos, window, cx));
+                            None => {
+                                let (overlay, services) = (this.overlay.clone(), this.services.clone());
+                                let view = cx.new(|cx| DocView::new(info, overlay, services, window, cx));
+                                cx.subscribe_in(&view, window, Self::on_doc_event).detach();
+                                cx.observe(&view, |_, _, cx| cx.notify()).detach();
+                                this.tabs.push(view.clone());
+                                view
                             }
-                            return;
-                        }
-                        let (overlay, services) = (this.overlay.clone(), this.services.clone());
-                        let view = cx.new(|cx| DocView::new(info, overlay, services, window, cx));
-                        cx.subscribe_in(&view, window, Self::on_doc_event).detach();
-                        cx.observe(&view, |_, _, cx| cx.notify()).detach();
-                        this.tabs.push(view.clone());
+                        };
                         this.apply_recovered(&view, window, cx);
-                        if this.wanted.as_ref() == Some(&path) {
-                            this.active = this.tabs.len() - 1;
-                            this.reveal = true;
-                        }
+                        this.place(&view, gid, activate, cx);
                         if let Some(pos) = pos {
                             view.update(cx, |view, cx| view.goto(pos, window, cx));
+                        }
+                        if restore {
+                            this.restored_one(&path, Some(&view), cx);
                         }
                         this.changed(cx);
                     })
@@ -1536,6 +1816,9 @@ impl EditorArea {
                 }
                 Err(e) => {
                     this.update(cx, |this, cx| {
+                        if restore {
+                            this.restored_one(&path, None, cx);
+                        }
                         let message = match this.recovered.remove(&path) {
                             Some(found) => format!(
                                 "Cannot restore {}: {}. Its unsaved text stays in {}",
@@ -1552,6 +1835,31 @@ impl EditorArea {
             }
         })
         .detach();
+    }
+
+    /// One open of a session restore is over: the caret comes back, and with the last one the layout is final.
+    fn restored_one(&mut self, path: &Path, view: Option<&Entity<DocView>>, cx: &mut Context<Self>) {
+        if let (Some(view), Some(state)) = (view, self.restoring.views.get(path).copied()) {
+            view.update(cx, |v, cx| v.set_view_state(state, cx));
+        }
+        self.restoring.open = self.restoring.open.saturating_sub(1);
+        if self.restoring.open > 0 {
+            return;
+        }
+        let focus = self.restoring.focus.take();
+        self.restoring = Restoring::default();
+        for id in self.groups.iter().filter(|g| g.tabs.is_empty()).map(|g| g.id).collect::<Vec<_>>() {
+            self.drop_group(id);
+        }
+        if let Some(id) = focus.filter(|id| self.at(*id).is_some()) {
+            self.focus_group(id, cx);
+        }
+        self.changed(cx);
+    }
+
+    /// A session restore has opens in flight.
+    pub fn restoring(&self) -> bool {
+        self.restoring.open > 0
     }
 
     /// Opens `found.entry.path` and puts the recovered text into its tab.
@@ -1648,20 +1956,46 @@ impl EditorArea {
         }
     }
 
+    /// Closes the other tabs of the group that holds `keep`.
     pub fn close_others(&mut self, keep: &Entity<DocView>, window: &mut Window, cx: &mut Context<Self>) {
-        for view in self.tabs.clone() {
+        let gid = self.holder(keep, self.focus);
+        let Some(i) = self.at(gid) else { return };
+        for view in self.groups[i].tabs.clone() {
             if view != *keep {
-                self.close(&view, window, cx);
+                self.close_in(&view, Some(gid), window, cx);
             }
         }
     }
 
-    /// Closes a tab; a tab with unsaved work asks first.
+    /// Closes a tab in its group; a document that no other group shows is closed, and asks first when it has unsaved work.
     pub fn close(&mut self, view: &Entity<DocView>, window: &mut Window, cx: &mut Context<Self>) {
+        let gid = self.holder(view, self.focus);
+        self.close_in(view, Some(gid), window, cx);
+    }
+
+    /// Closes the document in every group that shows it.
+    pub fn close_everywhere(&mut self, view: &Entity<DocView>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_in(view, None, window, cx);
+    }
+
+    fn close_in(&mut self, view: &Entity<DocView>, gid: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(gid) = gid
+            && self.groups.iter().any(|g| g.id != gid && g.tabs.contains(view))
+        {
+            self.detach(view, gid);
+            if let Some(next) = self.active().cloned() {
+                next.update(cx, |v, cx| v.request_focus(cx));
+            }
+            return self.changed(cx);
+        }
         if !view.read(cx).is_dirty() {
             return self.remove(view, window, cx);
         }
-        self.activate(self.tabs.iter().position(|t| t == view).unwrap_or(self.active), cx);
+        if let Some(gi) = self.groups.iter().position(|g| g.tabs.contains(view)) {
+            let (id, at) = (self.groups[gi].id, self.groups[gi].tabs.iter().position(|t| t == view).unwrap_or(0));
+            self.focus = id;
+            self.activate(at, cx);
+        }
         let (area, save_view, drop_view) = (cx.entity(), view.clone(), view.clone());
         let area2 = area.clone();
         let prompt = Prompt {
@@ -1686,14 +2020,43 @@ impl EditorArea {
         self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
-    /// Drops the tab and its backend document, whatever it holds.
+    /// Takes `view` out of group `gid` only; an emptied group goes away unless it is the last.
+    fn detach(&mut self, view: &Entity<DocView>, gid: usize) {
+        let Some(gi) = self.at(gid) else { return };
+        let g = &mut self.groups[gi];
+        let Some(t) = g.tabs.iter().position(|x| x == view) else { return };
+        g.tabs.remove(t);
+        g.active = g.active.saturating_sub(usize::from(t <= g.active && g.active > 0));
+        if g.tabs.is_empty() {
+            self.drop_group(gid);
+        }
+    }
+
+    /// Removes group `id` from the layout; the keyboard goes to its neighbour. The last group stays.
+    fn drop_group(&mut self, id: usize) {
+        let Some(i) = self.at(id).filter(|_| self.groups.len() > 1) else { return };
+        let before = self.layout.leaves().iter().position(|l| *l == id).unwrap_or(0);
+        self.groups.remove(i);
+        self.layout = self.layout.clone().remove(id).unwrap_or(Node::Leaf(self.groups[0].id));
+        if self.focus == id {
+            let leaves = self.layout.leaves();
+            self.focus = leaves[before.saturating_sub(1).min(leaves.len() - 1)];
+        }
+        if self.groups.len() == 1 {
+            self.maximized = false;
+        }
+    }
+
+    /// Drops the document and its backend document from every group, whatever it holds.
     pub fn remove(&mut self, view: &Entity<DocView>, _: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.tabs.iter().position(|t| t == view) else { return };
         let gone = self.tabs.remove(i);
         gone.update(cx, |v, _| v.recovery_discard());
         let doc = gone.read(cx).doc;
         self.close_when_clean.retain(|v| v != view);
-        self.active = self.active.saturating_sub(usize::from(i <= self.active && self.active > 0));
+        for id in self.groups.iter().map(|g| g.id).collect::<Vec<_>>() {
+            self.detach(view, id);
+        }
         self.docs.push(DocOp::Close(doc));
         self.changed(cx);
     }
@@ -1721,103 +2084,490 @@ impl EditorArea {
         self.when_clean = Some(Box::new(then));
         self.save_all(cx);
     }
-}
 
-impl Render for EditorArea {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.nav_tick(cx);
-        if self.reveal {
+    pub fn group_count(&self) -> usize {
+        self.groups.len()
+    }
+
+    /// Split Right / Down: a new group next to the active one shows the active tab; `move_tab` takes it out of the old group.
+    pub fn split(&mut self, dir: Dir, move_tab: bool, cx: &mut Context<Self>) {
+        let Some(view) = self.active().cloned() else { return };
+        let (from, id) = (self.focus, self.next_group);
+        if !self.layout.split(from, dir, id) {
+            return;
+        }
+        self.next_group += 1;
+        let mut group = Group::new(id);
+        group.tabs.push(view.clone());
+        self.groups.push(group);
+        self.focus = id;
+        if move_tab {
+            self.detach(&view, from);
+        }
+        self.maximized = false;
+        view.update(cx, |v, cx| v.request_focus(cx));
+        self.changed(cx);
+    }
+
+    /// Folds group `id` into its neighbour: its tabs move over (a document the neighbour has stays single).
+    pub fn unsplit(&mut self, id: usize, cx: &mut Context<Self>) {
+        let leaves = self.layout.leaves();
+        let Some(at) = leaves.iter().position(|l| *l == id).filter(|_| leaves.len() > 1) else { return };
+        let into = leaves[if at > 0 { at - 1 } else { 1 }];
+        let (Some(from), Some(to)) = (self.at(id), self.at(into)) else { return };
+        for view in std::mem::take(&mut self.groups[from].tabs) {
+            if !self.groups[to].tabs.contains(&view) {
+                self.groups[to].tabs.push(view);
+            }
+        }
+        self.drop_group(id);
+        self.focus_group(into, cx);
+        self.changed(cx);
+    }
+
+    pub fn unsplit_all(&mut self, cx: &mut Context<Self>) {
+        for id in self.layout.leaves().into_iter().skip(1).rev() {
+            self.unsplit(id, cx);
+        }
+    }
+
+    pub fn flip_split(&mut self, cx: &mut Context<Self>) {
+        if self.layout.flip(self.focus) {
+            self.changed(cx);
+        }
+    }
+
+    pub fn toggle_maximized(&mut self, cx: &mut Context<Self>) {
+        if self.groups.len() > 1 {
+            self.maximized = !self.maximized;
+            self.changed(cx);
+        }
+    }
+
+    pub fn maximized(&self) -> bool {
+        self.maximized
+    }
+
+    /// What a restart needs to put the tabs back; `None` when nothing is open.
+    pub fn snapshot(&self, cx: &App) -> Option<crate::session::Session> {
+        use crate::session::{Layout, Session, View};
+        fn walk(a: &EditorArea, node: &Node, cx: &App) -> Option<Layout> {
+            match node {
+                Node::Leaf(id) => {
+                    let g = &a.groups[a.at(*id)?];
+                    let tabs: Vec<String> = g.tabs.iter().map(|t| t.read(cx).path.display().to_string()).collect();
+                    (!tabs.is_empty()).then(|| Layout::Pane { active: g.active.min(tabs.len() - 1), tabs })
+                }
+                Node::Split(dir, kids) => {
+                    let mut kids: Vec<Layout> = kids.iter().filter_map(|k| walk(a, k, cx)).collect();
+                    match kids.len() {
+                        0 => None,
+                        1 => kids.pop(),
+                        _ => Some(Layout::Split {
+                            dir: if *dir == Dir::Row { "row" } else { "column" }.into(),
+                            children: kids,
+                        }),
+                    }
+                }
+            }
+        }
+        let layout = walk(self, &self.layout, cx)?;
+        let filled: Vec<usize> =
+            self.layout.leaves().into_iter().filter(|id| self.at(*id).is_some_and(|i| !self.groups[i].tabs.is_empty())).collect();
+        let files = self
+            .tabs
+            .iter()
+            .map(|t| {
+                let v = t.read(cx);
+                (v.path.display().to_string(), v.view_state(cx))
+            })
+            .collect::<std::collections::BTreeMap<String, View>>();
+        Some(Session {
+            version: 1,
+            layout,
+            active_pane: filled.iter().position(|id| *id == self.focus).unwrap_or(0),
+            files,
+            tools: None,
+        })
+    }
+
+    /// Rebuilds the groups of a saved session and opens their files. Does nothing while documents are open.
+    pub fn restore(&mut self, session: &crate::session::Session, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::session::Layout;
+        if !self.tabs.is_empty() {
+            return;
+        }
+        fn build(
+            l: &Layout,
+            next: &mut usize,
+            groups: &mut Vec<Group>,
+            jobs: &mut Vec<(usize, PathBuf)>,
+            r: &mut Restoring,
+        ) -> Option<Node> {
+            match l {
+                Layout::Pane { tabs, active } => {
+                    let paths: Vec<PathBuf> = tabs.iter().map(PathBuf::from).filter(|p| p.is_file()).collect();
+                    if paths.is_empty() {
+                        return None;
+                    }
+                    let id = *next;
+                    *next += 1;
+                    groups.push(Group::new(id));
+                    if let Some(p) = tabs.get(*active).map(PathBuf::from).filter(|p| paths.contains(p)) {
+                        r.active.insert(id, p);
+                    }
+                    jobs.extend(paths.iter().map(|p| (id, p.clone())));
+                    r.order.insert(id, paths);
+                    Some(Node::Leaf(id))
+                }
+                Layout::Split { dir, children } => {
+                    let mut kids: Vec<Node> = children.iter().filter_map(|c| build(c, next, groups, jobs, r)).collect();
+                    match kids.len() {
+                        0 => None,
+                        1 => kids.pop(),
+                        _ => Some(Node::Split(if dir == "row" { Dir::Row } else { Dir::Column }, kids)),
+                    }
+                }
+            }
+        }
+        let (mut next, mut groups, mut jobs, mut restoring) = (self.next_group, Vec::new(), Vec::new(), Restoring::default());
+        let Some(layout) = build(&session.layout, &mut next, &mut groups, &mut jobs, &mut restoring) else { return };
+        let leaves = layout.leaves();
+        let focus = leaves[session.active_pane.min(leaves.len() - 1)];
+        restoring.views = session.files.iter().map(|(p, v)| (PathBuf::from(p), *v)).collect();
+        restoring.open = jobs.len();
+        restoring.focus = Some(focus);
+        (self.groups, self.layout, self.focus, self.next_group, self.restoring) = (groups, layout, focus, next, restoring);
+        self.maximized = false;
+        for (id, path) in jobs {
+            self.open_in(path, None, id, false, true, window, cx);
+        }
+        self.changed(cx);
+    }
+
+    fn tab_rows(&self, gid: usize, view: &Entity<DocView>, cx: &App) -> Vec<Row> {
+        use cmd::*;
+        let Some(g) = self.at(gid).map(|i| &self.groups[i]) else { return Vec::new() };
+        let at = g.tabs.iter().position(|t| t == view).unwrap_or(0);
+        let split = self.groups.len() > 1;
+        let inside = self.root.as_ref().is_some_and(|r| view.read(cx).path.starts_with(r));
+        let mut rows = vec![
+            Row::item(CLOSE, "Close").hint("\u{2318}W"),
+            Row::item(OTHERS, "Close Other Tabs").when(g.tabs.len() > 1),
+            Row::item(ALL, "Close All Tabs"),
+            Row::item(UNMODIFIED, "Close Unmodified Tabs"),
+            Row::item(LEFT, "Close Tabs to the Left").when(at > 0),
+            Row::item(RIGHT, "Close Tabs to the Right").when(at + 1 < g.tabs.len()),
+            Row::Sep,
+            Row::Sub {
+                label: "Copy Path/Reference\u{2026}".into(),
+                rows: [Some(Row::item(COPY_ABSOLUTE, "Absolute Path")), Some(Row::item(COPY_NAME, "File Name")), inside.then(|| Row::item(COPY_RELATIVE, "Path From Content Root"))]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            },
+            Row::Sep,
+            Row::item(SPLIT_RIGHT, "Split Right").hint("\u{2318}\\"),
+            Row::item(MOVE_RIGHT, "Split and Move Right"),
+            Row::item(SPLIT_DOWN, "Split Down"),
+            Row::item(MOVE_DOWN, "Split and Move Down"),
+        ];
+        if split {
+            rows.extend([
+                Row::item(MOVE_OPPOSITE, "Move to Opposite Group"),
+                Row::item(OPEN_OPPOSITE, "Open in Opposite Group"),
+                Row::item(FLIP, "Change Splitter Orientation"),
+                Row::item(MAXIMIZE, if self.maximized { "Normalize Splits" } else { "Maximize Editor" }),
+                Row::item(UNSPLIT, "Unsplit"),
+                Row::item(UNSPLIT_ALL, "Unsplit All"),
+            ]);
+        }
+        rows
+    }
+
+    /// Runs a command of the tab menu on `view` in group `gid`.
+    pub fn run_tab_command(&mut self, command: usize, gid: usize, view: &Entity<DocView>, window: &mut Window, cx: &mut Context<Self>) {
+        use cmd::*;
+        self.menu = None;
+        let Some(gi) = self.at(gid) else { return };
+        let tabs = self.groups[gi].tabs.clone();
+        let at = tabs.iter().position(|t| t == view).unwrap_or(0);
+        let close = |this: &mut Self, list: Vec<Entity<DocView>>, window: &mut Window, cx: &mut Context<Self>| {
+            for v in list {
+                this.close_in(&v, Some(gid), window, cx);
+            }
+        };
+        let path = view.read(cx).path.clone();
+        let copy = |text: String, cx: &mut Context<Self>| cx.write_to_clipboard(ClipboardItem::new_string(text));
+        match command {
+            CLOSE => close(self, vec![view.clone()], window, cx),
+            OTHERS => close(self, tabs.iter().filter(|t| *t != view).cloned().collect(), window, cx),
+            ALL => close(self, tabs, window, cx),
+            UNMODIFIED => close(self, tabs.iter().filter(|t| !t.read(cx).is_dirty()).cloned().collect(), window, cx),
+            LEFT => close(self, tabs[..at].to_vec(), window, cx),
+            RIGHT => close(self, tabs[at + 1..].to_vec(), window, cx),
+            COPY_ABSOLUTE => copy(path.display().to_string(), cx),
+            COPY_NAME => copy(view.read(cx).name(), cx),
+            COPY_RELATIVE => {
+                if let Some(rel) = self.root.as_ref().and_then(|r| path.strip_prefix(r).ok()) {
+                    copy(rel.display().to_string(), cx)
+                }
+            }
+            SPLIT_RIGHT | MOVE_RIGHT | SPLIT_DOWN | MOVE_DOWN => {
+                self.focus_tab(gid, view, cx);
+                let dir = if matches!(command, SPLIT_RIGHT | MOVE_RIGHT) { Dir::Row } else { Dir::Column };
+                self.split(dir, matches!(command, MOVE_RIGHT | MOVE_DOWN), cx);
+            }
+            MOVE_OPPOSITE | OPEN_OPPOSITE => {
+                let leaves = self.layout.leaves();
+                let from = leaves.iter().position(|l| *l == gid).unwrap_or(0);
+                let to = leaves[(from + 1) % leaves.len()];
+                if to != gid {
+                    self.place(view, to, true, cx);
+                    if command == MOVE_OPPOSITE {
+                        self.detach(view, gid);
+                    }
+                    self.changed(cx);
+                }
+            }
+            FLIP => {
+                self.focus = gid;
+                self.flip_split(cx)
+            }
+            MAXIMIZE => {
+                self.focus = gid;
+                self.toggle_maximized(cx)
+            }
+            UNSPLIT => self.unsplit(gid, cx),
+            UNSPLIT_ALL => self.unsplit_all(cx),
+            n if n >= TAB => self.activate_in(gid, n - TAB, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn focus_tab(&mut self, gid: usize, view: &Entity<DocView>, cx: &mut Context<Self>) {
+        if let Some(i) = self.at(gid).and_then(|g| self.groups[g].tabs.iter().position(|t| t == view)) {
+            self.activate_in(gid, i, cx);
+        }
+    }
+
+    fn activate_in(&mut self, gid: usize, index: usize, cx: &mut Context<Self>) {
+        if self.at(gid).is_some() {
+            self.focus = gid;
+            self.activate(index, cx);
+        }
+    }
+
+    /// Opens the right-click menu of a tab.
+    pub fn open_tab_menu(&mut self, at: Point<Pixels>, gid: usize, view: Entity<DocView>, cx: &mut Context<Self>) {
+        self.menu = Some(Pop::Tab { at, gid, view });
+        cx.notify();
+    }
+
+    fn menu_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let me = cx.entity();
+        let (at, gid, view, rows, prefix) = match self.menu.as_ref()? {
+            Pop::Tab { at, gid, view } => (*at, *gid, Some(view.clone()), self.tab_rows(*gid, view, cx), "tab-menu"),
+            Pop::Overflow { at, gid } => {
+                let g = &self.groups[self.at(*gid)?];
+                let rows = g.tabs.iter().enumerate().map(|(i, t)| Row::item(cmd::TAB + i, t.read(cx).name()).hint(if i == g.active { "\u{2713}" } else { "" })).collect();
+                (*at, *gid, None, rows, "tabs-menu")
+            }
+        };
+        let (pick, close) = (me.clone(), me);
+        Some(
+            ctxpop::menu(
+                prefix,
+                at,
+                &rows,
+                move |id| {
+                    let (area, view) = (pick.clone(), view.clone());
+                    Box::new(move |_, window, cx| {
+                        area.update(cx, |a, cx| {
+                            let view = view.clone().or_else(|| a.at(gid).and_then(|g| a.groups[g].tabs.first().cloned()));
+                            if let Some(view) = view {
+                                a.run_tab_command(id, gid, &view, window, cx)
+                            }
+                        })
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |a, cx| {
+                        a.menu = None;
+                        cx.notify()
+                    })
+                },
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn render_tab(&self, gid: usize, gi: usize, i: usize, view: &Entity<DocView>, cx: &mut Context<Self>) -> AnyElement {
+        let p = *theme::palette(cx);
+        let (status, errors) = self.mark(view, cx);
+        let v = view.read(cx);
+        let dirty = v.is_dirty();
+        let name = v.name();
+        let icon = icons::file_icon(&name, metrics::ICON, cx);
+        let active = self.groups[gi].active == i;
+        let (close_view, middle_view) = (view.clone(), view.clone());
+        let key = if gi == 0 { format!("{i}") } else { format!("{gi}-{i}") };
+        let (tab_key, close_key) = (format!("tab-{key}"), format!("tab-close-{key}"));
+        let group = SharedString::from(format!("tab-{gid}-{i}"));
+        div()
+            .id(("tab", gid * 10_000 + i))
+            .debug_selector(move || tab_key.clone())
+            .group(group.clone())
+            .flex()
+            .flex_none()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .h(metrics::TAB)
+            .max_w(px(260.))
+            .px(px(8.))
+            .rounded(metrics::TAB_RADIUS)
+            .cursor_pointer()
+            .border_1()
+            .when(active, |d| d.bg(p.tab_selected).border_color(p.tab_selected_border).text_color(p.fg_strong))
+            .when(!active, |d| {
+                d.border_color(gpui_kit::transparent_black()).text_color(p.fg_secondary).hover(|d| d.bg(p.tab_hover))
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                this.focus = gid;
+                if event.modifiers().alt {
+                    if let Some(keep) = this.at(gid).and_then(|g| this.groups[g].tabs.get(i).cloned()) {
+                        this.close_others(&keep, window, cx);
+                    }
+                } else {
+                    this.activate(i, cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Right, {
+                let view = view.clone();
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| this.open_tab_menu(event.position, gid, view.clone(), cx))
+            })
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| this.close_in(&middle_view, Some(gid), window, cx)),
+            )
+            .child(icon)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when_some(status, |d, kind| d.text_color(crate::tree::status_colour(kind, &p)))
+                    .when(errors, |d| d.underline().text_decoration_wavy().text_decoration_color(p.wave_error))
+                    .child(name),
+            )
+            .child(
+                div()
+                    .id(("close", gid * 10_000 + i))
+                    .debug_selector(move || close_key.clone())
+                    .size(px(20.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(metrics::CONTROL_RADIUS)
+                    .hover(|d| d.bg(p.toolbar_hover))
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(p.fg_secondary)
+                            .when(!dirty, |d| d.invisible())
+                            .group_hover(group.clone(), |d| d.invisible()),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .when(!active || dirty, |d| d.invisible())
+                            .group_hover(group.clone(), |d| d.visible())
+                            .child(icons::icon("close", px(12.), cx)),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_in(&close_view, Some(gid), window, cx)
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_group(&mut self, id: usize, live: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some(gi) = self.at(id) else { return div().into_any_element() };
+        let p = *theme::palette(cx);
+        if id == self.focus && self.reveal {
             if self.active_tab_visible() {
                 self.reveal = false;
             } else {
-                self.tab_scroll.scroll_to_item(self.active);
+                let g = &self.groups[gi];
+                g.scroll.scroll_to_item(g.active);
             }
         }
-        let p = *theme::palette(cx);
-        let tabs = self.tabs.iter().enumerate().map(|(i, view)| {
-            let v = view.read(cx);
-            let dirty = v.is_dirty();
-            let name = v.name();
-            let icon = icons::file_icon(&name, metrics::ICON, cx);
-            let active = i == self.active;
-            let close_view = view.clone();
-            let middle_view = view.clone();
-            let group = SharedString::from(format!("tab-{i}"));
+        let views = self.groups[gi].tabs.clone();
+        let mut tabs = Vec::new();
+        for (i, v) in views.iter().enumerate() {
+            tabs.push(self.render_tab(id, gi, i, v, cx));
+        }
+        let overflow = self.groups[gi].scroll.max_offset().x > px(0.);
+        let more = overflow.then(|| {
             div()
-                .id(("tab", i))
-                .debug_selector(move || format!("tab-{i}"))
-                .group(group.clone())
-                .flex()
+                .id(("tabs-more", id))
+                .debug_selector(move || format!("tabs-more-{id}"))
                 .flex_none()
-                .flex_row()
+                .size(px(24.))
+                .flex()
                 .items_center()
-                .gap(px(6.))
-                .h(metrics::TAB)
-                .max_w(px(260.))
-                .px(px(8.))
-                .rounded(metrics::TAB_RADIUS)
+                .justify_center()
+                .rounded(metrics::CONTROL_RADIUS)
                 .cursor_pointer()
-                .border_1()
-                .when(active, |d| d.bg(p.tab_selected).border_color(p.tab_selected_border).text_color(p.fg_strong))
-                .when(!active, |d| {
-                    d.border_color(gpui_kit::transparent_black())
-                        .text_color(p.fg_secondary)
-                        .hover(|d| d.bg(p.tab_hover))
-                })
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                    if event.modifiers().alt {
-                        if let Some(keep) = this.tabs.get(i).cloned() {
-                            this.close_others(&keep, window, cx);
-                        }
-                    } else {
-                        this.activate(i, cx);
-                    }
+                .hover(|d| d.bg(p.toolbar_hover))
+                .child(icons::icon("chevron-down", px(14.), cx))
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    this.menu = Some(Pop::Overflow { at: event.position(), gid: id });
+                    cx.notify();
                 }))
-                .on_mouse_up(
-                    MouseButton::Middle,
-                    cx.listener(move |this, _, window, cx| this.close(&middle_view, window, cx)),
-                )
-                .child(icon)
-                .child(div().min_w_0().truncate().child(name))
-                .child(
-                    div()
-                        .id(("close", i))
-                        .debug_selector(move || format!("tab-close-{i}"))
-                        .size(px(20.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(metrics::CONTROL_RADIUS)
-                        .hover(|d| d.bg(p.toolbar_hover))
-                        .child(
-                            div()
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(p.fg_secondary)
-                                .when(!dirty, |d| d.invisible())
-                                .group_hover(group.clone(), |d| d.invisible()),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .when(!active || dirty, |d| d.invisible())
-                                .group_hover(group.clone(), |d| d.visible())
-                                .child(icons::icon("close", px(12.), cx)),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close(&close_view, window, cx)
-                        })),
-                )
         });
-        let others = self.active().cloned().filter(|_| self.tabs.len() > 1).map(|keep| {
-            Button::new("close-others")
-                .ghost()
-                .small()
-                .label("Close others")
-                .on_click(cx.listener(move |this, _, window, cx| this.close_others(&keep, window, cx)))
-        });
+        let body = match views.get(self.groups[gi].active) {
+            Some(view) if live => div().size_full().child(view.clone()).into_any_element(),
+            Some(view) => {
+                let name = view.read(cx).name();
+                div()
+                    .id(("also", id))
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_color(p.fg_subtle)
+                    .child(format!("{name} is shown in the active group. Click to show it here."))
+                    .on_click(cx.listener(move |this, _, _, cx| this.focus_group(id, cx)))
+                    .into_any_element()
+            }
+            None => {
+                let hints = [("Go to File", "\u{21E7}\u{2318}O"), ("Project", "\u{2318}1"), ("Go to Line", "\u{2318}L")];
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .text_color(p.fg_subtle)
+                    .children(hints.map(|(label, keys)| {
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(16.))
+                            .child(div().w(px(120.)).text_right().child(label))
+                            .child(div().w(px(80.)).font_family(theme::CODE_FONT).text_size(metrics::FS_SMALL).child(keys))
+                    }))
+                    .into_any_element()
+            }
+        };
         div()
             .size_full()
             .flex()
@@ -1832,47 +2582,72 @@ impl Render for EditorArea {
                     .px(px(8.))
                     .child(
                         div()
-                            .id("tab-strip")
+                            .id(("tab-strip", id))
                             .flex()
                             .flex_row()
                             .flex_1()
                             .min_w_0()
                             .gap(px(4.))
                             .overflow_x_scroll()
-                            .track_scroll(&self.tab_scroll)
+                            .track_scroll(&self.groups[gi].scroll)
                             .children(tabs),
                     )
-                    .children(others),
+                    .children(more),
             )
-            .child(match self.active() {
-                Some(view) => div().flex_1().min_h_0().child(view.clone()).into_any_element(),
-                None => {
-                    let hints =
-                        [("Go to File", "\u{21E7}\u{2318}O"), ("Project", "\u{2318}1"), ("Go to Line", "\u{2318}L")];
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.))
-                        .text_color(p.fg_subtle)
-                        .children(hints.map(|(label, keys)| {
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap(px(16.))
-                                .child(div().w(px(120.)).text_right().child(label))
-                                .child(
-                                    div()
-                                        .w(px(80.))
-                                        .font_family(theme::CODE_FONT)
-                                        .text_size(metrics::FS_SMALL)
-                                        .child(keys),
-                                )
-                        }))
-                        .into_any_element()
-                }
-            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                        if this.focus != id {
+                            this.focus = id;
+                            this.changed(cx);
+                        }
+                    }))
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    fn render_node(&mut self, node: &Node, live: &HashMap<usize, bool>, cx: &mut Context<Self>) -> AnyElement {
+        match node {
+            Node::Leaf(id) => self.render_group(*id, live.get(id).copied().unwrap_or(true), cx),
+            Node::Split(dir, kids) => {
+                let line = cx.theme().border;
+                let row = *dir == Dir::Row;
+                let cells: Vec<_> = kids
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .when(i > 0, |d| if row { d.border_l_1().border_color(line) } else { d.border_t_1().border_color(line) })
+                            .child(self.render_node(k, live, cx))
+                    })
+                    .collect();
+                div().size_full().flex().when(row, |d| d.flex_row()).when(!row, |d| d.flex_col()).children(cells).into_any_element()
+            }
+        }
+    }
+}
+
+impl Render for EditorArea {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.nav_tick(cx);
+        let mut seen: Vec<Entity<DocView>> = Vec::new();
+        let mut live = HashMap::new();
+        let leaves = self.layout.leaves();
+        let order = std::iter::once(self.focus).chain(leaves.iter().copied().filter(|id| *id != self.focus));
+        for id in order {
+            let Some(view) = self.at(id).and_then(|i| self.groups[i].tabs.get(self.groups[i].active).cloned()) else { continue };
+            live.insert(id, !seen.contains(&view));
+            seen.push(view);
+        }
+        let layout = if self.maximized { Node::Leaf(self.focus) } else { self.layout.clone() };
+        let menu = self.menu_view(cx);
+        div().size_full().child(self.render_node(&layout, &live, cx)).children(menu)
     }
 }

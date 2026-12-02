@@ -10,7 +10,7 @@ use crate::menus::*;
 use crate::quick::{GoToLine, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
 use crate::tree;
-use crate::workspace::{CloseTab, NextTab, OpenFolder, PrevTab, Quit, Save};
+use crate::workspace::{CloseTab, NextSplitter, NextTab, OpenFolder, PrevSplitter, PrevTab, Quit, Save, SplitRight};
 use crate::find::{FindInFile, ReplaceInFile};
 use gpui_kit::component::input::{GoToDefinition, ShowHover, ToggleCodeActions};
 use gpui_kit::*;
@@ -50,6 +50,10 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-[", PrevTab, ws),
         KeyBinding::new("ctrl-right", NextTab, ws),
         KeyBinding::new("ctrl-left", PrevTab, ws),
+        // editor.splitRight, nextSplitter, prevSplitter
+        KeyBinding::new("cmd-\\", SplitRight, ws),
+        KeyBinding::new("alt-tab", NextSplitter, ws),
+        KeyBinding::new("alt-shift-tab", PrevSplitter, ws),
         // navigate.fileStructure
         KeyBinding::new("cmd-f12", FileStructure, ws),
         // find.inFile (kit), find.replaceInFile, find.next / previous, find.inPath, find.usages
@@ -133,6 +137,18 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("backspace", tree::Delete, Some("Tree")),
         KeyBinding::new("up", tree::Up, Some("Tree")),
         KeyBinding::new("down", tree::Down, Some("Tree")),
+        KeyBinding::new("left", tree::Left, Some("Tree")),
+        KeyBinding::new("right", tree::Right, Some("Tree")),
+        KeyBinding::new("home", tree::Home, Some("Tree")),
+        KeyBinding::new("end", tree::End, Some("Tree")),
+        KeyBinding::new("pageup", tree::PageUp, Some("Tree")),
+        KeyBinding::new("pagedown", tree::PageDown, Some("Tree")),
+        KeyBinding::new("shift-up", tree::ExtendUp, Some("Tree")),
+        KeyBinding::new("shift-down", tree::ExtendDown, Some("Tree")),
+        KeyBinding::new("ctrl-enter", tree::NewPopup, Some("Tree")),
+        KeyBinding::new("cmd--", tree::CollapseAll, Some("Tree")),
+        KeyBinding::new("cmd-=", tree::ExpandSelected, Some("Tree")),
+        KeyBinding::new("escape", tree::Cancel, Some("Tree")),
         // lists of the quick open and the search results
         KeyBinding::new("up", QuickUp, Some("QuickOpen > Input")),
         KeyBinding::new("down", QuickDown, Some("QuickOpen > Input")),

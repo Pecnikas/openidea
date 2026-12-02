@@ -1,0 +1,123 @@
+//! The tab strip: right-click menu, groups through the menu, and the overflow list.
+
+use gpui_kit::{AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, WindowOptions};
+use ide_gpui::backend::{Backend, Dirs};
+use ide_gpui::workspace::Workspace;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+struct Rig {
+    ws: Entity<Workspace>,
+    cx: VisualTestContext,
+    project: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Rig {
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Rig) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !done(self) {
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            self.cx.executor().advance_clock(Duration::from_millis(100));
+            self.cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn open(&mut self, name: &str) {
+        let file = self.project.join(name);
+        self.cx.update(|window, cx| self.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+        self.until("the file", |r| r.active_name().as_deref() == Some(name));
+    }
+
+    fn active_name(&self) -> Option<String> {
+        self.ws.read_with(&self.cx, |w, cx| w.active_editor(cx).map(|v| v.read(cx).name()))
+    }
+
+    fn tabs(&self) -> usize {
+        self.ws.read_with(&self.cx, |w, cx| w.editors().read(cx).tabs().len())
+    }
+
+    fn groups(&self) -> usize {
+        self.ws.read_with(&self.cx, |w, cx| w.editors().read(cx).group_count())
+    }
+
+    fn bounds(&mut self, selector: &'static str) -> Bounds<Pixels> {
+        self.cx.run_until_parked();
+        self.cx.update(|window, _| window.refresh());
+        self.cx.run_until_parked();
+        self.cx.debug_bounds(selector).unwrap_or_else(|| panic!("no element {selector}"))
+    }
+
+    fn click(&mut self, selector: &'static str) {
+        let at = self.bounds(selector).center();
+        self.cx.simulate_click(at, Modifiers::none());
+        self.cx.run_until_parked();
+    }
+
+    fn right_click(&mut self, selector: &'static str) {
+        let at = self.bounds(selector).center();
+        self.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        self.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        self.cx.run_until_parked();
+    }
+}
+
+fn rig(cx: &mut TestAppContext, names: &[String]) -> Rig {
+    cx.executor().allow_parking();
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    for name in names {
+        std::fs::write(project.join(name), format!("{name}\n")).unwrap();
+    }
+    let project = project.canonicalize().unwrap();
+    let (start, base) = (project.clone(), dir.path().to_path_buf());
+    let (handle, ws) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        Backend::init(cx, Dirs::under(&base)).unwrap();
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| Workspace::new(Some(start), window, cx))
+        })
+        .unwrap()
+    });
+    let mut rig = Rig { ws, cx: VisualTestContext::from_window(handle, cx), project, _dir: dir };
+    rig.until("the project", |r| r.ws.read_with(&r.cx, |w, _| w.project().is_some()));
+    rig
+}
+
+fn names(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("file-number-{i:02}.txt")).collect()
+}
+
+#[gpui_kit::test]
+fn the_tab_menu_closes_neighbours_and_splits(cx: &mut TestAppContext) {
+    let all = names(4);
+    let mut rig = rig(cx, &all);
+    for n in &all {
+        rig.open(n);
+    }
+    rig.right_click("tab-1");
+    rig.click("tab-menu-5");
+    assert_eq!(rig.tabs(), 2, "Close Tabs to the Right kept the first two");
+    rig.right_click("tab-0");
+    assert!(rig.cx.debug_bounds("tab-menu-4").is_some());
+    rig.click("tab-menu-9");
+    assert_eq!(rig.groups(), 2, "Split Right");
+    assert_eq!(rig.tabs(), 2);
+    rig.right_click("tab-1-0");
+    rig.click("tab-menu-1");
+    assert_eq!(rig.tabs(), 2, "the second group has a single tab, so there is nothing to close");
+}
+
+#[gpui_kit::test]
+fn the_overflow_list_switches_to_a_hidden_tab(cx: &mut TestAppContext) {
+    let all = names(40);
+    let mut rig = rig(cx, &all);
+    for n in &all {
+        rig.open(n);
+    }
+    rig.click("tabs-more-0");
+    rig.click("tabs-menu-103");
+    assert_eq!(rig.active_name().as_deref(), Some("file-number-03.txt"));
+}

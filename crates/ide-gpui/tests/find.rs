@@ -150,3 +150,47 @@ fn typing_and_undo_in_the_find_bar_leave_the_document_alone(cx: &mut TestAppCont
     press(&mut rig, "cmd-z");
     assert_eq!(text(&rig), "foo bar\n");
 }
+
+#[gpui_kit::test]
+fn stepping_fills_the_history_and_recall_brings_it_back(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one two\nthree two\nfour\n")]);
+    open(&mut rig, "a.txt");
+    press(&mut rig, "cmd-f");
+    rig.cx.simulate_input("two");
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    press(&mut rig, "enter");
+    assert_eq!(selected(&rig), 4..7);
+    press(&mut rig, "enter");
+    assert_eq!(selected(&rig), 14..17);
+
+    let v = view(&rig);
+    rig.cx.update(|window, cx| v.update(cx, |v, cx| ide_gpui::find::recall(v, true, window, cx)));
+    rig.cx.update(|window, cx| {
+        v.update(cx, |v, cx| {
+            ide_gpui::find::set_search(v, "four".into(), cx);
+            ide_gpui::find::recall(v, true, window, cx)
+        })
+    });
+    assert_eq!(v.read_with(&rig.cx, |v, _| v.find.opts.search.clone()), "two", "recalled from the history");
+}
+
+#[gpui_kit::test]
+fn in_selection_limits_the_matches_and_a_multiline_query_matches(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"ab\nab\nab\n")]);
+    open(&mut rig, "a.txt");
+    let v = view(&rig);
+    rig.cx.update(|window, cx| {
+        v.update(cx, |v, cx| v.state.update(cx, |s, cx| s.set_selected_range(3..6, cx)));
+        v.update(cx, |v, cx| ide_gpui::find::open(v, false, window, cx));
+        v.update(cx, |v, cx| {
+            ide_gpui::find::set_search(v, "ab".into(), cx);
+            ide_gpui::find::toggle_selection(v, cx);
+        });
+    });
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    assert_eq!(matches(&rig), vec![3..5], "only the match inside the selection");
+    let (found, bad, _) = ide_gpui::find::find_matches("ab\nab\n", &ide_gpui::find::Options { search: "b\na".into(), ..Default::default() });
+    assert_eq!((found, bad), (vec![1..4], false));
+}
