@@ -231,6 +231,9 @@ pub struct Hints {
     sig_task: Option<Task<()>>,
     inlay_slot: Slot,
     inlay_task: Option<Task<()>>,
+    /// The last answer of the language server and the values of a stopped debug session; both share the kit's one slot.
+    lsp: Vec<InlayHint>,
+    values: Vec<InlayHint>,
     shown: Option<Shown>,
 }
 
@@ -252,6 +255,8 @@ impl Hints {
             sig_task: None,
             inlay_slot: Slot::default(),
             inlay_task: None,
+            lsp: Vec::new(),
+            values: Vec::new(),
             shown: None,
         }
     }
@@ -340,12 +345,31 @@ impl Hints {
                 .iter()
                 .map(|h| InlayHint { offset: offset_of(&text, h.position), label: shorten(&h.label).into() })
                 .collect();
-            state.update(cx, |s, cx| {
-                if *s.text() == text {
-                    s.set_inlay_hints(hints, cx);
+            this.update(cx, |this, cx| {
+                if *state.read(cx).text() == text {
+                    let h = this.hints_mut();
+                    h.lsp = hints;
+                    h.push(&state, cx);
                 }
-            });
+            })
+            .ok();
         }));
+    }
+
+    /// Shows the debug session's values after line ends (empty: none); they stay among the server's hints.
+    pub fn set_values(&mut self, values: Vec<InlayHint>, state: &Entity<EditorState>, cx: &mut App) {
+        if self.values.is_empty() && values.is_empty() {
+            return;
+        }
+        self.values = values;
+        self.push(state, cx);
+    }
+
+    fn push(&self, state: &Entity<EditorState>, cx: &mut App) {
+        let mut all = self.lsp.clone();
+        all.extend(self.values.iter().cloned());
+        all.sort_by_key(|h| h.offset);
+        state.update(cx, |s, cx| s.set_inlay_hints(all, cx));
     }
 
     fn lookup_bulb(

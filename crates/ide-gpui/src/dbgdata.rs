@@ -118,6 +118,70 @@ pub fn apply(text: &str, caret: usize, item: &DebugCompletion) -> (String, usize
     (format!("{}{insert}{}", &text[..start], &text[caret..]), start + insert.len())
 }
 
+const INLINE_SPAN: usize = 60;
+const INLINE_PER_LINE: usize = 4;
+const INLINE_WIDTH: usize = 40;
+
+/// A value on one line, at most `max` characters (`values.ts` `inlineValue`).
+pub fn one_line(value: &str, max: usize) -> String {
+    let flat = value.split('\n').map(str::trim).collect::<Vec<_>>().join(" ");
+    if flat.chars().count() > max { flat.chars().take(max - 1).chain(std::iter::once('\u{2026}')).collect() } else { flat }
+}
+
+/// Identifiers of a line of code, outside string literals, once each.
+fn identifiers(line: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut quote = None;
+    let mut word = String::new();
+    let mut flush = |word: &mut String, out: &mut Vec<String>| {
+        if !word.is_empty() && !word.starts_with(|c: char| c.is_ascii_digit()) && !out.contains(word) {
+            out.push(word.clone());
+        }
+        word.clear();
+    };
+    let mut escaped = false;
+    for c in line.chars() {
+        if let Some(q) = quote {
+            match (escaped, c) {
+                (true, _) => escaped = false,
+                (false, '\\') => escaped = true,
+                (false, c) if c == q => quote = None,
+                _ => {}
+            }
+        } else if matches!(c, '"' | '\'' | '`') {
+            flush(&mut word, &mut out);
+            quote = Some(c);
+        } else if c.is_alphanumeric() || c == '_' || c == '$' {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+/// The text after the end of a line of code: `name: value` of up to four known locals (`inlineValuesFor`).
+pub fn inline_values(line: &str, locals: &[(String, String)]) -> Option<String> {
+    let parts: Vec<String> = identifiers(line)
+        .iter()
+        .filter_map(|id| locals.iter().find(|(n, _)| n == id))
+        .take(INLINE_PER_LINE)
+        .map(|(n, v)| format!("{n}: {}", one_line(v, INLINE_WIDTH)))
+        .collect();
+    (!parts.is_empty()).then(|| format!("  {}", parts.join("  ")))
+}
+
+/// The inline values of the 60 lines up to and including the execution line `at` (0-based) of `text`.
+pub fn inline_lines(text: &str, at: usize, locals: &[(String, String)]) -> Vec<(u32, String)> {
+    text.split('\n')
+        .enumerate()
+        .take(at + 1)
+        .skip(at.saturating_sub(INLINE_SPAN))
+        .filter_map(|(i, line)| Some((i as u32, inline_values(line, locals)?)))
+        .collect()
+}
+
 /// What the Debug window keeps for a project between sessions.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -205,6 +269,19 @@ mod tests {
         save(&file, Path::new("/two"), &Saved::default());
         assert_eq!(load(&file, Path::new("/one")), saved);
         assert_eq!(load(&file, Path::new("/none")), Saved::default());
+    }
+
+    #[test]
+    fn inline_values_follow_the_web_limits() {
+        let locals: Vec<(String, String)> =
+            ["a", "b", "c", "d", "e"].iter().map(|n| ((*n).to_owned(), format!("{n}\nv"))).collect();
+        assert_eq!(inline_values("let x = a + b;", &locals).as_deref(), Some("  a: a v  b: b v"));
+        assert_eq!(inline_values("f(a, b, c, d, e)", &locals).unwrap().matches(": ").count(), 4);
+        assert_eq!(inline_values("print(\"a b\")", &locals), None);
+        let long = [("n".to_owned(), "x".repeat(60))];
+        assert_eq!(inline_values("n", &long).unwrap().chars().count(), 2 + 3 + 40);
+        let text = "a\nb\nc\nd";
+        assert_eq!(inline_lines(text, 2, &locals).iter().map(|l| l.0).collect::<Vec<_>>(), [0, 1, 2]);
     }
 
     #[test]

@@ -477,6 +477,7 @@ impl Debugger {
             E::Terminated => self.end(id, cx),
             _ => return,
         }
+        self.sync_values(cx);
         cx.notify();
     }
 
@@ -626,6 +627,7 @@ impl Debugger {
                             Err(e) => vec![Node::text("error", e.message)],
                         });
                     }
+                    this.sync_values(cx);
                     cx.notify();
                 })
                 .ok();
@@ -726,6 +728,29 @@ impl Debugger {
             ops::debug::debug_completions(&host, id, frame, text, 0, column).await
         });
         Some(cx.spawn(async move |_, _| task.await.unwrap_or_default()))
+    }
+
+    /// Puts the values of the selected frame's locals after the line ends of the file the session stands in,
+    /// and takes them out of every other tab (and of all of them while the program runs).
+    fn sync_values(&self, cx: &mut Context<Self>) {
+        let Some(workspace) = &self.workspace else { return };
+        let stopped_at = self.location();
+        let locals: Vec<(String, String)> = self
+            .current()
+            .and_then(|s| s.scopes.first())
+            .and_then(|scope| scope.children.as_ref())
+            .map(|c| c.iter().map(|n| (n.name.clone(), n.value.clone())).collect())
+            .unwrap_or_default();
+        let Ok(tabs) = workspace.read_with(cx, |w, cx| w.editors().read(cx).tabs().to_vec()) else { return };
+        for view in tabs {
+            let values = match &stopped_at {
+                Some((path, line)) if view.read(cx).path == *path => {
+                    dbgdata::inline_lines(&view.read(cx).text(cx), *line as usize, &locals)
+                }
+                _ => Vec::new(),
+            };
+            view.update(cx, |v, cx| v.set_debug_values(values, cx));
+        }
     }
 
     pub fn thread_states(&self) -> Vec<(i64, String, ThreadState)> {

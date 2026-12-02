@@ -267,9 +267,17 @@ fn a_real_session_stops_steps_evaluates_and_ends(cx: &mut TestAppContext) {
     rig.until("the removal to reach the host", |_| {
         ide_host::ops::debug::debug_breakpoint_states(&host, at.clone()).is_ok_and(|s| s.is_empty())
     });
+    let shown = |rig: &Rig| {
+        let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).expect("the editor");
+        let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+        state.read_with(&rig.cx, |s, _| s.inlay_hints().iter().map(|h| h.label.to_string()).collect::<Vec<_>>())
+    };
+    let values = shown(&rig);
+    assert!(values.iter().any(|v| v.contains("total: ")), "the locals sit at the line ends: {values:?}");
     rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.resume(cx)));
     let d = dbg.clone();
     rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live() && d.finished().is_some()));
+    assert!(shown(&rig).is_empty(), "no values once the program runs on");
     dbg.read_with(&rig.cx, |d, _| {
         let finished = d.finished().unwrap();
         assert_eq!(finished.code, Some(7));
