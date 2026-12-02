@@ -357,6 +357,10 @@ impl Hints {
     }
 
     /// Shows the debug session's values after line ends (empty: none); they stay among the server's hints.
+    pub fn has_values(&self) -> bool {
+        !self.values.is_empty()
+    }
+
     pub fn set_values(&mut self, values: Vec<InlayHint>, state: &Entity<EditorState>, cx: &mut App) {
         if self.values.is_empty() && values.is_empty() {
             return;

@@ -255,7 +255,8 @@ impl DocView {
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.observe_global::<gpui_kit::component::Theme>(|this, cx| Self::fold_chip(&this.state, cx)),
         ];
-        let blame = cx.new(|cx| crate::blame::Blame::new(info.path.to_path_buf(), state.clone(), backend.clone(), cx));
+        let blame =
+            cx.new(|cx| crate::blame::Blame::new(info.path.to_path_buf(), info.id, state.clone(), backend.clone(), cx));
         let mut this = Self {
             blame,
             path: info.path.to_path_buf(),
@@ -386,6 +387,9 @@ impl DocView {
 
     /// Shows `label` after the end of each 0-based line of `values` (painted, not in the buffer); empty clears them.
     pub fn set_debug_values(&mut self, values: Vec<(u32, String)>, cx: &mut Context<Self>) {
+        if values.is_empty() && !self.hints.has_values() {
+            return;
+        }
         let state = self.state.clone();
         let text = state.read(cx).text().to_string();
         let mut ends = Vec::new();
@@ -1958,8 +1962,7 @@ impl EditorArea {
 
     fn mark(&self, view: &Entity<DocView>, cx: &App) -> (Option<ide_vcs::ChangeKind>, bool) {
         let path = &view.read(cx).path;
-        let errors =
-            self.services.intel.read(cx).diagnostics_for(path).iter().any(|d| d.severity == ide_core::Severity::Error);
+        let errors = self.services.intel.read(cx).has_errors(path);
         (self.status.get(path).copied(), errors)
     }
 

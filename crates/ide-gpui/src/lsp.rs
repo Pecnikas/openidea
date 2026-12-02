@@ -765,6 +765,10 @@ impl Intel {
         self.diagnostics.get(path).map(|by| by.values().flatten().cloned().collect()).unwrap_or_default()
     }
 
+    pub fn has_errors(&self, path: &Path) -> bool {
+        self.diagnostics.get(path).is_some_and(|by| by.values().flatten().any(|d| d.severity == Severity::Error))
+    }
+
     /// Every file with problems, in path order.
     pub fn files(&self) -> Vec<(PathBuf, Vec<ide_core::Diagnostic>)> {
         self.diagnostics.keys().map(|p| (p.clone(), self.diagnostics_for(p))).collect()

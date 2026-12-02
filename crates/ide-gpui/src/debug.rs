@@ -468,6 +468,7 @@ impl Debugger {
                     _ => Kind::Out,
                 };
                 self.session_mut(id).say(kind, output);
+                return cx.notify();
             }
             E::BreakpointsChanged { path } => {
                 let path = path.to_path_buf();

@@ -408,9 +408,8 @@ fn a_jump_in_the_second_view_leaves_the_caret_of_the_first(cx: &mut TestAppConte
     let mut rig = rig(cx, dir.path(), &[("a.txt", "one\ntwo\nthree\n")]);
     split_open(&mut rig, "a.txt");
     let file = rig.project.join("a.txt");
-    rig.cx.update(|window, cx| {
-        rig.ws.update(cx, |w, cx| w.open_file(file, Some(ide_core::Pos::new(2, 0)), window, cx))
-    });
+    rig.cx
+        .update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, Some(ide_core::Pos::new(2, 0)), window, cx)));
     rig.cx.run_until_parked();
     let at = |rig: &Rig, i: usize| views(rig)[i].read_with(&rig.cx, |v, cx| v.state.read(cx).selected_range());
     assert_eq!(at(&rig, 1), 8..8);

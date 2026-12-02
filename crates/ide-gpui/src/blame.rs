@@ -10,7 +10,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{EditorState, RopeExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_core::IdeEvent;
+use ide_core::{DocId, IdeEvent};
 use ide_host::ops::vcs::commands as vcs;
 use ide_vcs::{BlameLine, LogQuery};
 use std::collections::HashMap;
@@ -86,6 +86,7 @@ struct Popup {
 
 pub struct Blame {
     path: PathBuf,
+    doc: DocId,
     state: Entity<EditorState>,
     backend: Backend,
     pub annotate: bool,
@@ -102,7 +103,13 @@ pub struct Blame {
 }
 
 impl Blame {
-    pub fn new(path: PathBuf, state: Entity<EditorState>, backend: Backend, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        path: PathBuf,
+        doc: DocId,
+        state: Entity<EditorState>,
+        backend: Backend,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subscriptions = vec![
             cx.observe(&state, |this, state, cx| {
                 let row = state.read(cx).cursor_position().line as usize;
@@ -117,14 +124,14 @@ impl Blame {
                     this.read_settings();
                     this.restart(cx);
                 }
-                BackendEvent::Saved { result: Ok(()), .. } | BackendEvent::Ide(IdeEvent::VcsChanged { .. }) => {
-                    this.restart(cx)
-                }
+                BackendEvent::Saved { doc, result: Ok(()) } if *doc == this.doc => this.restart(cx),
+                BackendEvent::Ide(IdeEvent::VcsChanged { .. }) => this.restart(cx),
                 _ => {}
             }),
         ];
         let mut this = Self {
             path,
+            doc,
             state,
             backend,
             annotate: false,

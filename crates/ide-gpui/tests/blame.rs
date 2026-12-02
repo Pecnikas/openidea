@@ -103,3 +103,32 @@ fn annotate_and_inline_blame_follow_edits_and_open_a_popup_on_click(cx: &mut Tes
         blame.read_with(cx, |b, _| b.popup_message().is_some_and(|m| m.contains("first commit")))
     });
 }
+
+#[gpui_kit::test]
+fn saving_another_file_does_not_blame_this_one_again(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\ntwo\n"), ("b.txt", b"three\n")]);
+    let dir = rig.project();
+    git_cli(&dir, &["init", "-q"]);
+    for args in [["config", "user.name", "Tester"], ["config", "user.email", "t@example.com"]] {
+        git_cli(&dir, &args);
+    }
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-q", "-m", "first"]);
+    rig.trust();
+    let a = open(&mut rig, "a.txt");
+    let blame = a.read_with(&rig.cx, |v, _| v.blame.clone());
+    rig.cx.update(|_, cx| blame.update(cx, |b, cx| b.toggle_annotate(cx)));
+    wait(&mut rig, "the blame", |cx| blame.read_with(cx, |b, _| b.is_fresh() && b.lines().len() == 2));
+
+    let file = dir.join("b.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the second tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 2));
+    let b = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = b.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.insert("x".to_owned(), window, cx)));
+    rig.cx.update(|_, cx| b.update(cx, |v, cx| v.save(cx)));
+    wait(&mut rig, "the save", |_| std::fs::read_to_string(dir.join("b.txt")).is_ok_and(|t| t.starts_with('x')));
+    rig.cx.run_until_parked();
+    assert!(blame.read_with(&rig.cx, |b, _| b.is_fresh()));
+}

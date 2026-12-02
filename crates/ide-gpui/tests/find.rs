@@ -225,10 +225,12 @@ fn the_selection_scope_follows_edits_and_stays_in_its_file(cx: &mut TestAppConte
     scoped(&mut rig, 3..6);
     let v = view(&rig);
     rig.cx.update(|window, cx| {
-        v.update(cx, |v, cx| v.state.update(cx, |s, cx| {
-            s.set_selected_range(0..0, cx);
-            s.insert("zz".to_owned(), window, cx)
-        }))
+        v.update(cx, |v, cx| {
+            v.state.update(cx, |s, cx| {
+                s.set_selected_range(0..0, cx);
+                s.insert("zz".to_owned(), window, cx)
+            })
+        })
     });
     rig.cx.run_until_parked();
     press(&mut rig, "alt-a");
