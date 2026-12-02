@@ -302,6 +302,7 @@ fn a_session_that_cannot_start_shows_the_reason(cx: &mut TestAppContext) {
     let message = dbg.read_with(&rig.cx, |d, _| d.message().unwrap().to_owned());
     assert!(message.contains("not supported yet"), "{message}");
     assert!(!dbg.read_with(&rig.cx, |d, _| d.is_live()));
+    assert!(dbg.read_with(&rig.cx, |d, _| d.sessions().is_empty() && d.missing().is_none()));
 }
 
 #[gpui_kit::test]
@@ -366,4 +367,193 @@ fn several_sessions_keep_their_own_state_and_can_be_selected(cx: &mut TestAppCon
     let d = dbg.clone();
     rig.until("both sessions to end", |cx| d.read_with(cx, |d, _| !d.is_live()));
     rig.until("both programs to die", |_| !alive(&pids[0]) && !alive(&pids[1]));
+}
+
+/// Rebuilding a binary that an earlier session left running (same path) used to leave the new session
+/// without a first stop; whatever the adapter does, Stop must end the session.
+#[gpui_kit::test]
+fn a_session_over_a_rebuilt_running_binary_stops_or_can_be_stopped(cx: &mut TestAppContext) {
+    if ide_dap::adapter::resolve_binary("lldb-dap", Path::new("/")).is_none() {
+        println!("SKIPPED: lldb-dap is not installed on this machine");
+        return;
+    }
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    let project = rig.project();
+    std::fs::write(&file, "fn main() {\n    std::thread::sleep(std::time::Duration::from_secs(120));\n}\n").unwrap();
+    let built = std::process::Command::new("cargo")
+        .args(["build", "--target-dir", "target"])
+        .current_dir(&project)
+        .env_remove("CARGO_TARGET_DIR")
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let mut holder = std::process::Command::new(project.join("target/debug/dbgtest")).spawn().unwrap();
+    std::fs::write(&file, PROGRAM).unwrap();
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&file, LOOP_LINE, cx)));
+    select(&mut rig, config(&["run", "--target-dir", "target"]));
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+    let started = std::time::Instant::now();
+    let d = dbg.clone();
+    rig.until("a stop or a failure", |cx| {
+        d.read_with(cx, |d, _| d.is_stopped() || d.message().is_some()) || started.elapsed().as_secs() > 15
+    });
+    let stopped = dbg.read_with(&rig.cx, |d, _| d.is_stopped());
+    println!("rebuilt over a running binary: stopped={stopped}");
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+    let d = dbg.clone();
+    rig.until("the session to end", |cx| d.read_with(cx, |d, _| !d.is_live()));
+    holder.kill().ok();
+    holder.wait().ok();
+}
+
+#[gpui_kit::test]
+fn run_to_cursor_stops_at_the_cursor_line(cx: &mut TestAppContext) {
+    if ide_dap::adapter::resolve_binary("lldb-dap", Path::new("/")).is_none() {
+        println!("SKIPPED: lldb-dap is not installed on this machine");
+        return;
+    }
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    open(&mut rig, &file);
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&file, LOOP_LINE, cx)));
+    select(&mut rig, config(&["run", "--target-dir", "target"]));
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+    let d = dbg.clone();
+    rig.until("the first stop", |cx| d.read_with(cx, |d, _| d.is_stopped() && has_var(d, "total")));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    rig.cx.update(|window, cx| view.update(cx, |v, cx| v.goto(ide_core::Pos::new(6, 0), window, cx)));
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.remove(&file, LOOP_LINE, cx)));
+    let host = rig.cx.update(|_, cx| ide_gpui::backend::Backend::get(cx).host);
+    let at = file.clone();
+    rig.until("the removal to reach the host", |_| {
+        ide_host::ops::debug::debug_breakpoint_states(&host, at.clone()).is_ok_and(|s| s.is_empty())
+    });
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.run_to_cursor(cx)));
+    let d = dbg.clone();
+    rig.until("the stop at the cursor", |cx| {
+        d.read_with(cx, |d, _| d.is_stopped() && d.location() == Some((file.clone(), 6)) && has_var(d, "total"))
+    });
+    let vars = dbg.read_with(&rig.cx, |d, _| d.variable_rows());
+    assert_eq!(vars.iter().find(|v| v.1 == "total").map(|v| v.2.as_str()), Some("20"), "{vars:?}");
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+    let d = dbg.clone();
+    rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live()));
+}
+
+#[gpui_kit::test]
+fn pause_stops_a_running_program(cx: &mut TestAppContext) {
+    if ide_dap::adapter::resolve_binary("lldb-dap", Path::new("/")).is_none() {
+        println!("SKIPPED: lldb-dap is not installed on this machine");
+        return;
+    }
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    std::fs::write(
+        &file,
+        "fn main() {\n    let mut n = 0u64;\n    loop {\n        n += 1;\n        std::thread::sleep(std::time::Duration::from_millis(5));\n    }\n}\n",
+    )
+    .unwrap();
+    select(&mut rig, config(&["run", "--target-dir", "target"]));
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+    let d = dbg.clone();
+    rig.until("a running session", |cx| d.read_with(cx, |d, _| d.is_live() && !d.is_stopped()));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(25);
+    // A pause before the program has started is refused; ask again until it takes.
+    while !dbg.read_with(&rig.cx, |d, _| d.is_stopped()) {
+        assert!(std::time::Instant::now() < end, "never paused");
+        rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.pause(cx)));
+        for _ in 0..100 {
+            rig.cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    let d = dbg.clone();
+    rig.until("the frames", |cx| d.read_with(cx, |d, _| !d.frames().is_empty()));
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+    let d = dbg.clone();
+    rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live()));
+}
+
+#[gpui_kit::test]
+fn a_missing_adapter_offers_its_install_and_leaves_no_session(cx: &mut TestAppContext) {
+    if ide_dap::adapter::resolve_binary("dlv", Path::new("/")).is_some() {
+        println!("SKIPPED: delve is installed on this machine");
+        return;
+    }
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    std::fs::write(file.with_file_name("main.go"), "package main\nfunc main() {}\n").unwrap();
+    let mut go = config(&["run", "."]);
+    (go.kind, go.command, go.debug_adapter) = ("go".into(), "go".into(), Some("delve".into()));
+    select(&mut rig, go);
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+    let d = dbg.clone();
+    rig.until("the missing adapter", |cx| d.read_with(cx, |d, _| d.missing().is_some() || d.message().is_some()));
+    dbg.read_with(&rig.cx, |d, _| {
+        let missing = d.missing().expect("a missing adapter, not a failure message");
+        assert!(missing.title.contains("Delve"), "{missing:?}");
+        assert!(!missing.note.contains("Settings"), "{missing:?}");
+        assert!(!missing.installing && missing.progress.is_none(), "nothing is downloaded before the click");
+        assert!(!d.is_live() && d.sessions().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn a_detected_codelldb_configuration_runs_under_lldb_dap_when_codelldb_is_missing(cx: &mut TestAppContext) {
+    if ide_dap::adapter::resolve_binary("lldb-dap", Path::new("/")).is_none()
+        || ide_dap::adapter::resolve_binary("codelldb", Path::new("/")).is_some()
+    {
+        println!("SKIPPED: needs lldb-dap and no codelldb");
+        return;
+    }
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&file, LOOP_LINE, cx)));
+    let mut detected = config(&["run", "--target-dir", "target"]);
+    detected.debug_adapter = Some("codelldb".into());
+    select(&mut rig, detected);
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+    let d = dbg.clone();
+    rig.until("a stop", |cx| d.read_with(cx, |d, _| d.is_stopped() || d.message().is_some() || d.missing().is_some()));
+    dbg.read_with(&rig.cx, |d, _| {
+        assert!(d.is_stopped(), "{:?} {:?}", d.message(), d.missing());
+    });
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+}
+
+#[gpui_kit::test]
+fn a_launch_the_adapter_rejects_returns_to_not_started_with_the_full_reason(cx: &mut TestAppContext) {
+    if ide_dap::adapter::resolve_binary("lldb-dap", Path::new("/")).is_none() {
+        println!("SKIPPED: lldb-dap is not installed on this machine");
+        return;
+    }
+    let mut rig = rig(cx);
+    rig.trust();
+    write_project(&rig);
+    std::fs::write(rig.project().join("notexec"), "plain text\n").unwrap();
+    let mut bad = config(&[]);
+    (bad.kind, bad.command) = ("shell".into(), "./notexec".into());
+    select(&mut rig, bad);
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+    let d = dbg.clone();
+    rig.until("the failure", |cx| d.read_with(cx, |d, _| d.message().is_some()));
+    // The sessions the failed start announced are pruned once the host has answered.
+    rig.until("no session left", |cx| d.read_with(cx, |d, _| d.sessions().is_empty() && !d.is_live()));
+    let message = dbg.read_with(&rig.cx, |d, _| d.message().unwrap().to_owned());
+    assert!(message.starts_with("Cannot debug: ") && message.len() > 20, "{message}");
 }

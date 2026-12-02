@@ -29,6 +29,7 @@ use std::rc::Rc;
 const RESTRICTED: &str = "Debugging is off in restricted mode. Trust the project to debug.";
 const MAX_CONSOLE: usize = 2000;
 const MAX_ROWS: usize = 400;
+const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
 
 actions!(
     debug,
@@ -183,6 +184,23 @@ pub struct Finished {
     pub console: Vec<Line>,
 }
 
+/// A debugger the host cannot find, and what can be done about it.
+#[derive(Clone, Debug)]
+pub struct Missing {
+    pub tool: String,
+    pub title: String,
+    pub note: String,
+    pub can_install: bool,
+    pub installing: bool,
+    pub progress: Option<String>,
+    pub error: Option<String>,
+}
+
+enum Started {
+    Session(DebugSessionId),
+    Missing(Box<ide_tools::ToolInfo>),
+}
+
 struct Shared(Entity<Debugger>);
 
 impl Global for Shared {}
@@ -194,6 +212,7 @@ pub struct Debugger {
     sessions: Vec<Session>,
     active: Option<DebugSessionId>,
     message: Option<String>,
+    missing: Option<Missing>,
     finished: Option<Finished>,
     watch_exprs: Vec<String>,
     key: Option<(PathBuf, bool)>,
@@ -220,6 +239,7 @@ impl Debugger {
                 sessions: Vec::new(),
                 active: None,
                 message: None,
+                missing: None,
                 finished: None,
                 watch_exprs: Vec::new(),
                 key: None,
@@ -279,6 +299,10 @@ impl Debugger {
 
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
+    }
+
+    pub fn missing(&self) -> Option<&Missing> {
+        self.missing.as_ref()
     }
 
     pub fn finished(&self) -> Option<&Finished> {
@@ -702,6 +726,27 @@ impl Debugger {
         if let Some(id) = self.active {
             let task = self.backend.call(cx, move |host| async move { ops::debug::debug_stop(&host, id).await });
             self.report(task, cx);
+            // An adapter that never answers must not leave the window stuck: after a while the session is dropped here.
+            let wait = self.backend.call(cx, |_| async {
+                tokio::time::sleep(STOP_GRACE).await;
+                Ok(())
+            });
+            cx.spawn(async move |this, cx| {
+                if wait.await.is_ok() {
+                    this.update(cx, |this, cx| {
+                        if this.sessions.iter().any(|s| s.id == id) {
+                            this.session_mut(id).say(
+                                Kind::Err,
+                                "The adapter did not confirm the stop; the program may still be running.\n",
+                            );
+                            this.end(id, cx);
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                }
+            })
+            .detach();
         }
     }
 
@@ -742,6 +787,7 @@ impl Debugger {
         };
         let files = self.breakpoints.read(cx).for_host();
         self.show(cx);
+        self.missing = None;
         let task = self.backend.call_trusted(cx, move |host| async move {
             let mut config = config;
             let env_files: Vec<PathBuf> =
@@ -751,26 +797,158 @@ impl Debugger {
                 env.extend(std::mem::take(&mut config.env));
                 config.env = env;
             }
-            let launch = launch::launch_config(&config, &root.to_string_lossy()).map_err(IdeError::unavailable)?;
+            let root = root.to_string_lossy();
+            let mut launch = launch::launch_config(&config, &root).map_err(IdeError::unavailable)?;
+            // CodeLLDB is what a detected configuration names; the host picks lldb-dap for its own adapter.
+            let mut codelldb_missing = None;
+            if launch.adapter == "codelldb" {
+                codelldb_missing = missing_tool(&host, "codelldb").await;
+                if codelldb_missing.is_some() {
+                    config.debug_adapter = Some("lldb-dap".into());
+                    launch = launch::launch_config(&config, &root).map_err(IdeError::unavailable)?;
+                }
+            }
+            let adapter = launch.adapter.clone();
             // The session starts with exactly this window's list, even if a push is still on its way.
             ops::debug::debug_replace_breakpoints(&host, WINDOW, files).await?;
-            ops::debug::debug_start(&host, WINDOW, launch).await
+            match ops::debug::debug_start(&host, WINDOW, launch).await {
+                Ok(id) => Ok(Started::Session(id)),
+                Err(e) => {
+                    let tool = match codelldb_missing {
+                        Some(info) => e.message.starts_with(ide_dap::native::NO_NATIVE_DEBUGGER).then_some(info),
+                        None => missing_tool(&host, &adapter).await,
+                    };
+                    tool.map_or(Err(e), |info| Ok(Started::Missing(Box::new(info))))
+                }
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| match result {
-                Ok(id) => {
+                Ok(Started::Session(id)) => {
                     this.session_mut(id);
                     this.active = Some(id);
                     this.finished = None;
                     cx.notify();
                 }
-                Err(e) => this.fail(format!("Cannot debug: {}", e.message), cx),
+                Ok(Started::Missing(info)) => {
+                    this.prune(cx);
+                    this.missing = Some(Missing::of(&info));
+                    cx.notify();
+                }
+                Err(e) => {
+                    this.prune(cx);
+                    this.fail(format!("Cannot debug: {}", e.message), cx)
+                }
             })
             .ok();
         })
         .detach();
         cx.notify();
+    }
+
+    /// A start that failed can leave the sessions its events announced: keep only what the host still has.
+    fn prune(&mut self, cx: &mut Context<Self>) {
+        let task = self.backend.call(cx, |host| async move { ops::debug::debug_sessions(&host, WINDOW) });
+        cx.spawn(async move |this, cx| {
+            let Ok(live) = task.await else { return };
+            this.update(cx, |this, cx| {
+                this.sessions.retain(|s| live.iter().any(|l| l.id == s.id));
+                if this.active.is_none_or(|a| !this.sessions.iter().any(|s| s.id == a)) {
+                    this.active = this.sessions.first().map(|s| s.id);
+                }
+                let alive = this.is_live();
+                this.breakpoints.update(cx, |b, cx| b.set_live(alive, cx));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Installs the debugger the last start missed; this is the only place that downloads anything.
+    pub fn install_missing(&mut self, cx: &mut Context<Self>) {
+        let Some(m) = self.missing.as_mut().filter(|m| m.can_install && !m.installing) else { return };
+        m.installing = true;
+        m.error = None;
+        m.progress = Some("Starting\u{2026}".into());
+        let name = m.tool.clone();
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<ide_tools::InstallEvent>();
+        let task = self.backend.call(cx, move |host| async move {
+            let channel = ops::Channel::new(move |e| {
+                tx.unbounded_send(e).ok();
+            });
+            ops::tools::tools_install(&host, WINDOW, name, ide_core::RequestId::next(), channel).await.map(|_| ())
+        });
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some(event) = rx.next().await {
+                let text = match event {
+                    ide_tools::InstallEvent::Line { text } => text,
+                    ide_tools::InstallEvent::Progress { message, .. } => message,
+                };
+                this.update(cx, |this, cx| {
+                    if let Some(m) = this.missing.as_mut() {
+                        m.progress = Some(text);
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        let title = this.missing.take().map(|m| m.title).unwrap_or_default();
+                        this.tell(Level::Info, format!("{title}: installed. Press Debug to start."), cx);
+                    }
+                    Err(e) => {
+                        if let Some(m) = this.missing.as_mut() {
+                            m.installing = false;
+                            m.error = Some(e.message);
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+/// The adapters the host can install; `lldb-dap` and the like come with the system.
+async fn missing_tool(host: &ide_host::Host, name: &str) -> Option<ide_tools::ToolInfo> {
+    if !matches!(name, "codelldb" | "debugpy" | "js-debug" | "delve") {
+        return None;
+    }
+    let list = ops::tools::tools_list(host, WINDOW).await.ok()?;
+    list.into_iter().find(|t| t.name == name && t.status == ide_tools::ToolStatus::Missing)
+}
+
+impl Missing {
+    fn of(info: &ide_tools::ToolInfo) -> Self {
+        let how = match (info.can_install, &info.unavailable_reason, &info.install_hint) {
+            (true, ..) => "It can be installed from here.".to_owned(),
+            (false, reason, hint) => [reason.clone(), hint.as_ref().map(|h| format!("To get it: {h}"))]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" "),
+        };
+        Self {
+            tool: info.name.clone(),
+            title: format!("{} is not installed", info.display_name),
+            note: how,
+            can_install: info.can_install,
+            installing: false,
+            progress: None,
+            error: None,
+        }
     }
 }
 
@@ -977,9 +1155,16 @@ fn short(path: &Path) -> String {
 impl Render for DebugPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let (live, stopped, sessions, active, message) = {
+        let (live, stopped, sessions, active, message, missing) = {
             let d = self.debugger.read(cx);
-            (d.is_live(), d.is_stopped(), d.sessions(), d.active(), d.message().map(str::to_owned))
+            (
+                d.is_live(),
+                d.is_stopped(),
+                d.sessions(),
+                d.active(),
+                d.message().map(str::to_owned),
+                d.missing().cloned(),
+            )
         };
         let running = live && !stopped;
         let (frames, frame_index, threads, variables, watches, console, finished_name) = {
@@ -1022,8 +1207,34 @@ impl Render for DebugPanel {
                     .label(name.clone())
                     .on_click(cx.listener(move |_, _, _, cx| debugger.update(cx, |d, cx| d.select_session(id, cx))))
             }))
-            .child(div().flex_1().truncate().text_sm().text_color(theme.muted_foreground).child(status))
-            .children(message.map(|m| div().max_w(px(520.)).truncate().text_sm().text_color(theme.danger).child(m)));
+            .child(div().flex_1().truncate().text_sm().text_color(theme.muted_foreground).child(status));
+        let notice = message.map(|m| {
+            div().id("dbg-message").px_2().max_h(px(64.)).overflow_y_scroll().text_color(theme.danger).child(m)
+        });
+        let missing_banner = missing.map(|m| {
+            let debugger = self.debugger.clone();
+            div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .bg(theme.warning.opacity(0.2))
+                .child(div().child(format!("{}. {}", m.title, m.note)))
+                .when(m.can_install, |d| {
+                    d.child(
+                        Button::new("dbg-install")
+                            .small()
+                            .primary()
+                            .label(if m.installing { "Installing\u{2026}" } else { "Install" })
+                            .disabled(m.installing)
+                            .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.install_missing(cx))),
+                    )
+                })
+                .children(m.progress.map(|p| div().text_color(theme.muted_foreground).child(p)))
+                .children(m.error.map(|e| div().text_color(theme.danger).child(e)))
+        });
 
         let thread_buttons = threads.iter().filter(|_| threads.len() > 1).map(|(id, name)| {
             let (debugger, id) = (self.debugger.clone(), *id);
@@ -1224,6 +1435,8 @@ impl Render for DebugPanel {
             .flex_col()
             .text_sm()
             .child(toolbar)
+            .children(notice)
+            .children(missing_banner)
             .child(div().flex_1().min_h_0().flex().flex_row().child(frames_pane).child(vars_pane).child(right))
     }
 }
