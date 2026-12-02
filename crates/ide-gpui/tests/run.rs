@@ -181,3 +181,30 @@ fn the_editor_form_saves_a_configuration(cx: &mut TestAppContext) {
     assert!(saved.contains("Say hi"), "{saved}");
     assert!(run.read_with(&rig.cx, |r, _| r.configs().iter().any(|c| c.name == "Say hi" && !c.detected)));
 }
+
+#[gpui_kit::test]
+fn deleting_asks_first_and_removes_the_saved_configuration(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.save(sh("Doomed", "true"), cx)));
+    let r = run.clone();
+    rig.until("the saved configuration", |cx| {
+        r.read_with(cx, |r, _| r.selected_config().is_some_and(|c| c.name == "Doomed"))
+    });
+
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.ask_delete(window, cx)));
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    assert_eq!(overlay.read_with(&rig.cx, |o, _| o.title().map(str::to_owned)).as_deref(), Some("Delete \"Doomed\"?"));
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Cancel", window, cx)));
+    rig.cx.run_until_parked();
+    assert!(run.read_with(&rig.cx, |r, _| r.configs().iter().any(|c| c.name == "Doomed")));
+
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.ask_delete(window, cx)));
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Delete", window, cx)));
+    let r = run.clone();
+    rig.until("it to be gone", |cx| r.read_with(cx, |r, _| !r.configs().iter().any(|c| c.name == "Doomed")));
+    let saved = std::fs::read_to_string(rig.project().join(".openidea/run.toml")).unwrap_or_default();
+    assert!(!saved.contains("Doomed"), "{saved}");
+}
