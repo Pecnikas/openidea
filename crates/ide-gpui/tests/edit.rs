@@ -231,6 +231,15 @@ fn column_mode_shift_arrows_make_a_block(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn column_mode_survives_deleting_the_lines_of_the_block(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "abcd\nabcd\nabcd\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 1..1);
+    press(&mut rig, "cmd-shift-8 shift-down shift-down cmd-backspace shift-right");
+    assert_eq!(text(&rig), "");
+}
+
+#[gpui_kit::test]
 fn double_alt_then_up_adds_a_caret_above(cx: &mut TestAppContext) {
     use gpui_kit::Modifiers;
     let mut rig = rig_with(cx, &files(&[("a.rs", "abcd\nabcd\nabcd\n")]));

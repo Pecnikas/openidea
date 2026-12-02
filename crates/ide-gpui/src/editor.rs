@@ -744,6 +744,7 @@ impl DocView {
         let mut pasted_cr = false;
         let breakpoints = self.breakpoints.clone();
         let mut inside = None;
+        self.block = None;
         for (edit, after) in event.edits() {
             let own = self.mirrored > 0;
             self.mirrored = self.mirrored.saturating_sub(1);
