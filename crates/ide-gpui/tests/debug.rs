@@ -593,3 +593,53 @@ fn debug_menu_items_are_available_only_when_they_can_run(cx: &mut TestAppContext
     rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live()));
     assert!(!available(&mut rig, &StepOver));
 }
+
+#[gpui_kit::test]
+fn debug_pressed_again_replaces_the_session_of_the_same_configuration(cx: &mut TestAppContext) {
+    if ide_dap::adapter::resolve_binary("lldb-dap", Path::new("/")).is_none() {
+        println!("SKIPPED: lldb-dap is not installed on this machine");
+        return;
+    }
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    open(&mut rig, &file);
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&file, LOOP_LINE, cx)));
+    select(&mut rig, config(&["run", "--target-dir", "target"]));
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| {
+        dbg.update(cx, |d, cx| {
+            d.start(cx);
+            d.start(cx);
+        })
+    });
+    let d = dbg.clone();
+    rig.until("the first stop", |cx| {
+        d.read_with(cx, |d, _| (d.is_stopped() && has_var(d, "pid")) || d.message().is_some())
+    });
+    if let Some(message) = dbg.read_with(&rig.cx, |d, _| d.message().map(str::to_owned)) {
+        println!("DEBUGGING REFUSED BY THE HOST: {message}");
+        return;
+    }
+    assert_eq!(dbg.read_with(&rig.cx, |d, _| d.sessions().len()), 1, "a second press while starting does nothing");
+    let pid_of = |rig: &mut Rig| {
+        dbg.read_with(&rig.cx, |d, _| d.variable_rows().iter().find(|v| v.1 == "pid").map(|v| v.2.clone()))
+            .expect("pid")
+    };
+    let first = pid_of(&mut rig);
+    assert!(alive(&first));
+
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+    rig.until("the program of the first session to be gone", |_| !alive(&first));
+    let d = dbg.clone();
+    rig.until("the second stop", |cx| {
+        d.read_with(cx, |d, _| d.is_stopped() && has_var(d, "pid") && d.sessions().len() == 1)
+    });
+    let second = pid_of(&mut rig);
+    assert_ne!(first, second);
+    assert_eq!(dbg.read_with(&rig.cx, |d, _| d.sessions().len()), 1);
+    assert!(alive(&second));
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+    rig.until("the program to be killed", |_| !alive(&second));
+}

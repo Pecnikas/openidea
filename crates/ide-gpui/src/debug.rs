@@ -29,6 +29,24 @@ use std::rc::Rc;
 const RESTRICTED: &str = "Debugging is off in restricted mode. Trust the project to debug.";
 const MAX_CONSOLE: usize = 2000;
 const MAX_ROWS: usize = 400;
+/// Stops these sessions and waits until the host no longer lists them; gives up after `STOP_GRACE`.
+async fn stop_and_wait(host: &ide_host::Host, window: &str, ids: &[DebugSessionId]) -> IdeResult<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    for id in ids {
+        ops::debug::debug_stop(host, *id).await.ok();
+    }
+    let end = tokio::time::Instant::now() + STOP_GRACE;
+    while ops::debug::debug_sessions(host, window)?.iter().any(|s| ids.contains(&s.id)) {
+        if tokio::time::Instant::now() >= end {
+            return Err(IdeError::unavailable("the previous session did not stop in time"));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    Ok(())
+}
+
 const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
 
 actions!(
@@ -120,6 +138,8 @@ struct Session {
     watches: Vec<Node>,
     console: Vec<Line>,
     exit: Option<i32>,
+    /// The run configuration this session was started from.
+    config: Option<String>,
     /// Answers that arrive for a stop or frame the user has moved on from are dropped.
     epoch: u64,
 }
@@ -140,6 +160,7 @@ impl Session {
             watches: Vec::new(),
             console: Vec::new(),
             exit: None,
+            config: None,
             epoch: 0,
         }
     }
@@ -213,6 +234,8 @@ pub struct Debugger {
     finished: Option<Finished>,
     watch_exprs: Vec<String>,
     key: Option<(PathBuf, bool)>,
+    /// A start is on its way: another press does nothing.
+    starting: bool,
     _events: Subscription,
 }
 
@@ -240,6 +263,7 @@ impl Debugger {
             finished: None,
             watch_exprs: Vec::new(),
             key: None,
+            starting: false,
             _events: events,
         }
     }
@@ -755,6 +779,9 @@ impl Debugger {
 
     /// Debugs the configuration the Run picker shows.
     pub fn start(&mut self, cx: &mut Context<Self>) {
+        if self.starting {
+            return;
+        }
         let Some(workspace) = self.workspace.clone() else { return };
         self.message = None;
         let Ok(Some((root, trusted, run))) = workspace.read_with(cx, |w, cx| {
@@ -770,7 +797,13 @@ impl Debugger {
         };
         let files = self.breakpoints.read(cx).for_host();
         self.show(cx);
+        self.starting = true;
+        // A program that is still running would be rebuilt over: its session stops first.
+        let stale: Vec<DebugSessionId> =
+            self.sessions.iter().filter(|s| s.config.as_deref() == Some(config.id.as_str())).map(|s| s.id).collect();
+        let config_id = config.id.clone();
         let task = self.backend.call_trusted(cx, move |host, w| async move {
+            stop_and_wait(&host, &w, &stale).await?;
             let mut config = config;
             let env_files: Vec<PathBuf> =
                 config.extras.env_files.iter().filter(|f| !f.trim().is_empty()).map(|f| root.join(f)).collect();
@@ -808,17 +841,20 @@ impl Debugger {
             let result = task.await;
             this.update(cx, |this, cx| match result {
                 Ok(Started::Session(id)) => {
-                    this.session_mut(id);
+                    this.starting = false;
+                    this.session_mut(id).config = Some(config_id);
                     this.active = Some(id);
                     this.finished = None;
                     cx.notify();
                 }
                 Ok(Started::Missing(info)) => {
+                    this.starting = false;
                     this.prune(cx);
                     this.missing = Some(Missing::of(&info));
                     cx.notify();
                 }
                 Err(e) => {
+                    this.starting = false;
                     this.prune(cx);
                     this.fail(format!("Cannot debug: {}", e.message), cx)
                 }
