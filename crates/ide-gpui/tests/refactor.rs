@@ -102,3 +102,20 @@ fn undo_after_a_refactoring_reverts_every_file_in_one_step(cx: &mut TestAppConte
     assert_eq!(std::fs::read_to_string(p.join("c.txt")).unwrap(), "world\n");
     assert_eq!(texts(&rig).len(), 2);
 }
+
+#[gpui_kit::test]
+fn a_refused_host_undo_gives_cmd_z_back_to_the_editor(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.txt", "hello\nhello\n"), ("b.txt", "hello\n")]));
+    refactor_two(&mut rig);
+    rig.cx.simulate_keystrokes("x");
+    rig.cx.run_until_parked();
+    let editors = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
+    rig.cx.update(|_, cx| editors.update(cx, |e, cx| e.activate(0, cx)));
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let a = views(&rig)[0].clone();
+    assert!(a.read_with(&rig.cx, |v, _| v.refactoring()));
+    rig.cx.simulate_keystrokes("cmd-z");
+    rig.until("the refusal", |cx| a.read_with(cx, |v, _| !v.refactoring()));
+    assert_eq!(texts(&rig), ["world\nworld\n", "xworld\n"]);
+}

@@ -915,9 +915,15 @@ impl DocView {
             }
             BackendEvent::Refactored { id, redo, result } if self.refactor.is_some_and(|r| r.id == *id) => {
                 self.state.update(cx, |s, _| s.set_history_paused(false));
-                if result.is_ok() {
-                    self.state.update(cx, |s, _| s.skip_history_step(*redo));
-                    self.refactor = self.refactor.map(|r| Refactor { hash: recovery::hash(&self.text(cx)), undone: !*redo, ..r });
+                match result {
+                    Ok(_) => {
+                        self.state.update(cx, |s, _| s.skip_history_step(*redo));
+                        self.refactor = self.refactor.map(|r| Refactor { hash: recovery::hash(&self.text(cx)), undone: !*redo, ..r });
+                    }
+                    Err(e) => {
+                        self.refactor = None;
+                        self.say(Level::Error, e.to_string(), cx);
+                    }
                 }
             }
             _ => {}
