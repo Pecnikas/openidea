@@ -10,6 +10,7 @@ marked with `OpenIDEA:` in the code and listed here, one line per purpose (file,
 | `src/input/popovers/completion_menu.rs` | 16 px kind icon (6 px gap) before each label, matched characters bold instead of blue, keyword rows bold | completion popup parity (B28): kind icons, bold match, keywords bold |
 
 | `src/input/popovers/completion_menu.rs` | row height from `CompletionMenuOptions::row_height`, 11 rows visible; the selected row is reported to the editor and resolved through `CompletionProvider::resolve_item` | completion popup: web row height, 11 rows, resolve of the selected item (B28) |
+| `src/native_menu/{mod,macos}.rs` | an item shows the key bound to its action (key equivalent and modifiers of the first binding in the focus path; single character keys) | editor context menu shows shortcuts (B39) |
 
 ## gpui-base 0.12.0
 
@@ -24,3 +25,6 @@ marked with `OpenIDEA:` in the code and listed here, one line per purpose (file,
 | `src/input/base/state.rs` | `set_history_paused(bool)` (edits are not recorded while paused) | rename in place keeps its live edits out of the undo history (B34) |
 | `gpui-component/src/input/popovers/{completion,code_action}_menu.rs` | `handle_action` no longer calls `cx.propagate()` for a handled Enter | accepting an item with Enter also typed a newline (the key event kept propagating to the input handler) |
 | `src/input/editor/line_decorations.rs`, `base/{kind,element,state}.rs`, `editor/mod.rs` | `LineDecoration::with_slot`, `LineDecorationProvider::gutter_icon_slots` (the icon column is as many icons wide), `EditorState::gutter_icon_slot_at` | run and inheritance icons and the breakpoint on one row, each clickable (B6, B7) |
+| `src/input/base/state.rs` | `skip_history_step(redo)` moves the top undo (redo) step to the other stack without replaying it | a refactoring undone or redone by the host is one step in every open file (B45) |
+| `src/input/base/element.rs` | fold column 16 px (was 18), chevrons only on gutter hover or when folded, not on the current line | web fold gutter (B4) |
+| `src/input/mod.rs` | `LanguageConfig` is `pub` | `set_language_config` could not be called from outside the kit: YAML indent rule (B24) |

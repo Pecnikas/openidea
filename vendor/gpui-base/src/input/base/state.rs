@@ -2924,6 +2924,16 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.set_ignoring(paused);
     }
 
+    /// OpenIDEA: moves the top undo step to the redo stack (or back) without replaying it, for a change that was
+    /// undone or redone elsewhere (a refactoring over several files).
+    pub fn skip_history_step(&mut self, redo: bool) {
+        if redo {
+            self.undo_manager.redo();
+        } else {
+            self.undo_manager.undo();
+        }
+    }
+
     /// OpenIDEA: column mode, a plain drag makes a block.
     pub fn set_column_mode(&mut self, on: bool, cx: &mut Context<Self>) {
         self.column_mode = on;

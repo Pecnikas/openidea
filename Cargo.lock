@@ -6777,6 +6777,7 @@ dependencies = [
  "ide-workspace",
  "libc",
  "lsp-types",
+ "regex",
  "rust-embed",
  "serde",
  "serde_json",

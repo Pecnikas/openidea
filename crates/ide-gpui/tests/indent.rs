@@ -1,0 +1,75 @@
+//! Indentation as the web does it: the file's own indent first, auto indent on Enter in every language.
+
+mod common;
+
+use common::{Rig, rig_with};
+use gpui_kit::{Entity, TestAppContext};
+use ide_gpui::editor::DocView;
+
+fn open(rig: &mut Rig, name: &str, tabs: usize) -> Entity<DocView> {
+    let file = rig.project().join(name);
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == tabs));
+    rig.cx.run_until_parked();
+    rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).expect("an open tab")
+}
+
+fn press(rig: &mut Rig, keys: &str) {
+    rig.cx.simulate_keystrokes(keys);
+    rig.cx.run_until_parked();
+}
+
+fn caret_at_end(rig: &mut Rig, view: &Entity<DocView>) {
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let len = view.read_with(&rig.cx, |v, cx| v.text(cx).len());
+    rig.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(len..len, cx)));
+}
+
+#[gpui_kit::test]
+fn enter_indents_after_an_opening_in_every_language(cx: &mut TestAppContext) {
+    let cases: [(&str, &str, &str); 8] = [
+        ("a.rs", "fn main() {", "fn main() {\n    "),
+        ("A.java", "class A {", "class A {\n    "),
+        ("a.ts", "function f() {", "function f() {\n    "),
+        ("a.py", "def f():", "def f():\n    "),
+        ("a.go", "func f() {", "func f() {\n    "),
+        ("a.json", "{", "{\n    "),
+        ("a.yaml", "a:", "a:\n    "),
+        ("b.rs", "    let x = 1;", "    let x = 1;\n    "),
+    ];
+    let list: Vec<_> = cases.iter().map(|(n, t, _)| (*n, t.as_bytes())).collect();
+    let mut rig = rig_with(cx, &list);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let mut bad = Vec::new();
+    for (i, (name, _, want)) in cases.iter().enumerate() {
+        let view = open(&mut rig, name, i + 1);
+        caret_at_end(&mut rig, &view);
+        press(&mut rig, "enter");
+        let got = view.read_with(&rig.cx, |v, cx| v.text(cx));
+        if got != *want {
+            bad.push(format!("{name}: {got:?} instead of {want:?}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[gpui_kit::test]
+fn a_file_keeps_its_own_indent_for_tab_and_enter(cx: &mut TestAppContext) {
+    let two = "fn a() {\n  let x = 1;\n  if x {\n    y();\n  }\n}\n";
+    let tabs = "fn a() {\n\tlet x = 1;\n\tif x {\n\t\ty();\n\t}\n}\n";
+    let mut rig = rig_with(cx, &[("two.rs", two.as_bytes()), ("tabs.rs", tabs.as_bytes())]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let view = open(&mut rig, "two.rs", 1);
+    assert_eq!(view.read_with(&rig.cx, |v, _| v.indent.unit()), "  ");
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(0..0, cx)));
+    press(&mut rig, "tab");
+    assert!(view.read_with(&rig.cx, |v, cx| v.text(cx)).starts_with("  fn a()"));
+    let view = open(&mut rig, "tabs.rs", 2);
+    assert_eq!(view.read_with(&rig.cx, |v, _| v.indent.unit()), "\t");
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(0..0, cx)));
+    press(&mut rig, "tab");
+    assert!(view.read_with(&rig.cx, |v, cx| v.text(cx)).starts_with("\tfn a()"));
+}

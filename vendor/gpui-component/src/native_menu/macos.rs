@@ -6,7 +6,7 @@ use gpui::{Action, App, AssetSource, Pixels, Point, Window};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, define_class, msg_send, sel};
-use objc2_app_kit::{NSImage, NSMenu, NSMenuItem, NSView};
+use objc2_app_kit::{NSEventModifierFlags, NSImage, NSMenu, NSMenuItem, NSView};
 use objc2_foundation::{NSData, NSPoint, NSSize, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -52,6 +52,7 @@ impl MenuTarget {
 /// borrowed while the menu is open.
 pub(super) fn show(
     items: Vec<NativeMenuItem>,
+    keys: Vec<Option<gpui::Keystroke>>,
     asset_source: Arc<dyn AssetSource>,
     position: Point<Pixels>,
     window: &mut Window,
@@ -65,7 +66,7 @@ pub(super) fn show(
     let handle = Window::window_handle(window);
 
     cx.spawn(async move |cx| {
-        let action = run_menu(view_ptr, &items, asset_source.as_ref(), position);
+        let action = run_menu(view_ptr, &items, &keys, asset_source.as_ref(), position);
         let _ = cx.update(move |app| {
             let _ = handle.update(app, move |_, window, app| {
                 if let Some(action) = action {
@@ -88,6 +89,7 @@ pub(super) fn show(
 fn run_menu(
     view_ptr: usize,
     items: &[NativeMenuItem],
+    keys: &[Option<gpui::Keystroke>],
     asset_source: &dyn AssetSource,
     position: Point<Pixels>,
 ) -> Option<Box<dyn Action>> {
@@ -98,7 +100,7 @@ fn run_menu(
 
     let target = MenuTarget::new();
     let mut actions: Vec<&Box<dyn Action>> = Vec::new();
-    let ns_menu = build_menu(items, asset_source, &target, mtm, &mut actions);
+    let ns_menu = build_menu(items, keys, asset_source, &target, mtm, &mut actions);
 
     // `position` is window-relative, logical pixels, origin top-left (GPUI).
     // AppKit view coordinates have their origin at the bottom-left, so flip y.
@@ -121,6 +123,7 @@ fn run_menu(
 /// to its index in `actions`, so the selected tag maps back to its action.
 fn build_menu<'a>(
     items: &'a [NativeMenuItem],
+    keys: &[Option<gpui::Keystroke>],
     asset_source: &dyn AssetSource,
     target: &MenuTarget,
     mtm: MainThreadMarker,
@@ -158,6 +161,19 @@ fn build_menu<'a>(
                     }
                     if let Some(action) = action {
                         if !*disabled {
+                            if let Some(Some(key)) = keys.get(actions.len()) {
+                                if key.key.chars().count() == 1 {
+                                    // OpenIDEA: show the bound key next to the label.
+                                    ns_item.setKeyEquivalent(&NSString::from_str(&key.key));
+                                    let m = &key.modifiers;
+                                    let mut mask = NSEventModifierFlags::empty();
+                                    if m.platform { mask |= NSEventModifierFlags::Command }
+                                    if m.control { mask |= NSEventModifierFlags::Control }
+                                    if m.alt { mask |= NSEventModifierFlags::Option }
+                                    if m.shift { mask |= NSEventModifierFlags::Shift }
+                                    ns_item.setKeyEquivalentModifierMask(mask);
+                                }
+                            }
                             ns_item.setTag(actions.len() as isize);
                             actions.push(action);
                             ns_item.setTarget(Some(target as &AnyObject));
@@ -173,7 +189,7 @@ fn build_menu<'a>(
                 items,
             } => {
                 let ns_item = NSMenuItem::new(mtm);
-                let submenu = build_menu(items, asset_source, target, mtm, actions);
+                let submenu = build_menu(items, keys, asset_source, target, mtm, actions);
                 ns_item.setTitle(&NSString::from_str(label));
                 ns_item.setEnabled(!*disabled);
                 ns_item.setSubmenu(Some(&submenu));

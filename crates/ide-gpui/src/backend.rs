@@ -59,6 +59,8 @@ pub enum BackendEvent {
     Snapshot { doc: DocId, result: Box<IdeResult<DocumentInfo>> },
     Saved { doc: DocId, result: IdeResult<()> },
     Reloaded { doc: DocId, result: IdeResult<()> },
+    /// The host undid (or redid) the refactoring `id` over all its files.
+    Refactored { id: u32, redo: bool, result: IdeResult<()> },
 }
 
 pub struct Events;

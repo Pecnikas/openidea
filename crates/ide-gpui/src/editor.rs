@@ -26,7 +26,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
     Editor, EditorState, GutterColumn, IndentInline, InputEditsEvent, InputHitArea, OutdentInline, Position,
-    RopeExt as _,
+    RopeExt as _, TabSize,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -43,9 +43,18 @@ pub enum DocEvent {
     Debug(Box<ide_run::RunConfig>),
     Saved,
     SaveFailed(String),
+    Refactoring { id: u32, redo: bool },
 }
 
 impl EventEmitter<DocEvent> for DocView {}
+
+/// The last refactoring that changed this file, while the text is still what it left.
+#[derive(Clone, Copy)]
+struct Refactor {
+    id: u32,
+    hash: u64,
+    undone: bool,
+}
 
 pub struct DocView {
     pub path: PathBuf,
@@ -72,7 +81,10 @@ pub struct DocView {
     pub(crate) block: Option<crate::carets::Block>,
     pub tab_size: usize,
     pub margin_column: u32,
+    pub indent: crate::indent::Indent,
+    format_indent: crate::indent::Indent,
     pub find: crate::find::Find,
+    refactor: Option<Refactor>,
     pub(crate) rename: Option<crate::rename::Session>,
     pub(crate) rename_old: Option<String>,
     pub(crate) rename_marks: gpui_kit::component::input::RangeDecorationCollection,
@@ -106,6 +118,17 @@ pub struct DocView {
 }
 
 impl DocView {
+    /// The `\u{2026}` chip of a folded block, in the colour of the current theme.
+    fn fold_chip(state: &Entity<EditorState>, cx: &mut App) {
+        let chip = theme::palette(cx).fold_placeholder;
+        state.update(cx, |state, cx| {
+            state.set_fold_placeholder_renderer(
+                Some(Rc::new(move |_| div().mx(px(4.)).px(px(4.)).rounded(px(4.)).bg(chip).child("\u{2026}").into_any_element())),
+                cx,
+            );
+        });
+    }
+
     fn new(
         info: DocumentInfo,
         overlay: Entity<Overlay>,
@@ -129,13 +152,18 @@ impl DocView {
             }
             state
         });
-        let chip = theme::palette(cx).fold_placeholder;
+        let settings = ide_host::ops::project::settings_get(&backend.host, &backend.window);
+        let indent = crate::indent::effective(
+            &settings,
+            &language,
+            info.editorconfig.as_ref(),
+            crate::indent::detect(&info.text),
+        );
+        let format_indent = crate::indent::effective(&settings, &language, info.editorconfig.as_ref(), None);
         state.update(cx, |state, cx| {
-            state.set_fold_placeholder_renderer(
-                Some(Rc::new(move |_| div().mx(px(4.)).px(px(4.)).rounded(px(4.)).bg(chip).child("\u{2026}").into_any_element())),
-                cx,
-            );
+            state.set_tab_size(TabSize { tab_size: indent.width(), hard_tabs: !indent.insert_spaces }, cx);
         });
+        Self::fold_chip(&state, cx);
         if info.read_only || info.too_large {
             state.update(cx, |state, cx| state.set_readonly(true, cx));
         }
@@ -175,6 +203,7 @@ impl DocView {
                 this.on_backend(event, window, cx)
             }),
             cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.observe_global::<gpui_kit::component::Theme>(|this, cx| Self::fold_chip(&this.state, cx)),
         ];
         let mut this = Self {
             path: info.path.to_path_buf(),
@@ -201,9 +230,12 @@ impl DocView {
             grown: Vec::new(),
             chord: Default::default(),
             block: None,
-            tab_size: 4,
+            tab_size: indent.tab_size,
             margin_column: Backend::hard_wrap_at(cx, &language_id),
+            indent,
+            format_indent,
             find,
+            refactor: None,
             rename: None,
             rename_old: None,
             rename_marks,
@@ -493,10 +525,16 @@ impl DocView {
             (!r.is_empty()).then(|| ide_core::Range { start: lsp::pos_at(s.text(), r.start), end: lsp::pos_at(s.text(), r.end) })
         };
         let path = self.path.clone();
+        let format = self.format_indent;
         self.ask(
             move |host, w, _, doc, _| async move {
                 let options =
-                    ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
+                    ide_lsp::types::FormatOptions {
+                        tab_size: format.tab_size as u32,
+                        insert_spaces: format.insert_spaces,
+                        on_save: false,
+                        tool: None,
+                    };
                 let version = ops::doc::doc_snapshot(&host, &w, doc).await?.version;
                 let edits = ide_host::ops::lsp::lsp_format(&host, &w, doc, range, options).await?;
                 apply_format(&host, &w, path, edits, version).await
@@ -820,6 +858,7 @@ impl DocView {
 
     fn on_backend(&mut self, event: &BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
         decor::backend_event(self, event, cx);
+        self.refactoring_event(event, cx);
         let ours = match event {
             BackendEvent::Ide(IdeEvent::DocPatched { doc, .. })
             | BackendEvent::Edited { doc, .. }
@@ -831,6 +870,45 @@ impl DocView {
             return self.watch_composition(window, cx);
         }
         self.apply_backend(event, window, cx);
+    }
+
+    /// Remembers the refactoring that just changed this file, and follows the host when it undoes or redoes it.
+    fn refactoring_event(&mut self, event: &BackendEvent, cx: &mut Context<Self>) {
+        match event {
+            BackendEvent::Ide(IdeEvent::WorkspaceEditApplied { id, paths, .. }) if paths.iter().any(|p| p.0 == self.path) => {
+                self.refactor = Some(Refactor { id: *id, hash: recovery::hash(&self.text(cx)), undone: false });
+            }
+            BackendEvent::Refactored { id, redo, result } if self.refactor.is_some_and(|r| r.id == *id) => {
+                self.state.update(cx, |s, _| s.set_history_paused(false));
+                if result.is_ok() {
+                    self.state.update(cx, |s, _| s.skip_history_step(*redo));
+                    self.refactor = self.refactor.map(|r| Refactor { hash: recovery::hash(&self.text(cx)), undone: !*redo, ..r });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// cmd-Z and cmd-shift-Z right after a refactoring go to the host, which reverts or reapplies every file at once.
+    fn history_key(&mut self, redo: bool, cx: &mut Context<Self>) {
+        let Some(r) = self.refactor else { return };
+        if r.undone != redo || r.hash != recovery::hash(&self.text(cx)) {
+            return;
+        }
+        cx.stop_propagation();
+        cx.emit(DocEvent::Refactoring { id: r.id, redo });
+    }
+
+    /// The text is still what a refactoring left, so the next undo goes to the host.
+    pub fn refactoring(&self) -> bool {
+        self.refactor.is_some_and(|r| !r.undone)
+    }
+
+    /// Edits that come from the host while a refactoring is undone stay out of the history.
+    fn pause_for(&mut self, id: u32, cx: &mut Context<Self>) {
+        if self.refactor.is_some_and(|r| r.id == id) {
+            self.state.update(cx, |s, _| s.set_history_paused(true));
+        }
     }
 
     /// Marked text is not in the mirror yet, so a patch now would land at the wrong offsets: it waits
@@ -970,12 +1048,12 @@ impl DocView {
                 p if p > r.start => r.start + r.text.len(),
                 p => p,
             };
+            let mut edits = Vec::with_capacity(replaces.len());
             for r in &replaces {
-                state.set_selected_range(r.start..r.end, cx);
-                state.replace(r.text.clone(), window, cx);
+                edits.push((r.start..r.end, r.text.clone()));
                 (start, end) = (shift(start, r), shift(end, r));
             }
-            state.set_selected_range(start..end, cx);
+            state.edit_atomic(&edits, &[(start..end, false)], window, cx);
         });
         self.settle_echoes(window, cx);
     }
@@ -1027,6 +1105,8 @@ impl DocView {
 impl Render for DocView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let read_only = self.read_only;
+        let state = self.state.downgrade();
         let bar = self.conflict.map(|deleted| {
             let text = if deleted { "This file was deleted on disk." } else { "This file changed on disk." };
             div()
@@ -1109,7 +1189,11 @@ impl Render for DocView {
             }))
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Enter, w, cx| this.rename_key(true, w, cx)))
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Escape, w, cx| this.rename_key(false, w, cx)))
-            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Undo, w, cx| this.rename_key(false, w, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Undo, w, cx| {
+                this.rename_key(false, w, cx);
+                this.history_key(false, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Redo, _, cx| this.history_key(true, cx)))
             .capture_action(cx.listener(|this, _: &IndentInline, w, cx| {
                 if this.snippet_step(true, cx) {
                     cx.stop_propagation();
@@ -1140,7 +1224,21 @@ impl Render for DocView {
                     .min_h_0()
                     .relative()
                     .capture_any_mouse_down(cx.listener(Self::gutter_click))
-                    .child(Editor::new(&self.state).h(relative(1.)).bordered(false).line_height(metrics::LH_CODE))
+                    .child(
+                        Editor::new(&self.state)
+                            .h(relative(1.))
+                            .bordered(false)
+                            .line_height(metrics::LH_CODE)
+                            .context_menu(move |menu, _, cx| {
+                                let Some(state) = state.upgrade() else { return menu };
+                                let state = state.read(cx);
+                                if matches!(state.context_menu_hit().map(|h| h.area), Some(InputHitArea::Gutter { .. })) {
+                                    return menu;
+                                }
+                                let entries = crate::ctxmenu::entries(!state.selected_range().is_empty(), read_only);
+                                crate::ctxmenu::native(entries, menu)
+                            }),
+                    )
                     .child(lens::paint(self, cx))
                     .children(signature)
                     .children(deco_ui::overlays(self, cx)),
@@ -1404,6 +1502,20 @@ impl EditorArea {
         match event {
             DocEvent::Run(config) => cx.emit(AreaEvent::Run(config.clone())),
             DocEvent::Debug(config) => cx.emit(AreaEvent::Debug(config.clone())),
+            DocEvent::Refactoring { id, redo } => {
+                let (id, redo) = (*id, *redo);
+                for tab in self.tabs.clone() {
+                    tab.update(cx, |v, cx| v.pause_for(id, cx));
+                }
+                view.read(cx).backend.call_ordered(move |host, w| async move {
+                    let result = if redo {
+                        ops::lsp::redo_workspace_edit(&host, &w, id).await
+                    } else {
+                        ops::lsp::undo_workspace_edit(&host, &w, id).await
+                    };
+                    BackendEvent::Refactored { id, redo, result }
+                });
+            }
             DocEvent::Saved => {
                 // Typed again while saving: what was asked for is not true any more.
                 if view.read(cx).is_dirty() {
