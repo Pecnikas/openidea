@@ -313,6 +313,7 @@ impl DocView {
         // The host analysed the text it held; with edits still on their way the columns can be a few off until it reports again.
         self.diags = lsp::diags_in(self.state.read(cx).text(), &items);
         self.push_diags(cx);
+        decor::stripe(self, cx);
     }
 
     fn push_diags(&mut self, cx: &mut Context<Self>) {
@@ -338,7 +339,6 @@ impl DocView {
             }
             cx.notify();
         });
-        decor::stripe(self, cx);
     }
 
     /// Runs `call` on the host once it holds the editor's text, then hands the answer to `done`.
