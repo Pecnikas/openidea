@@ -61,6 +61,11 @@ mod cmd {
     pub const DELETE: usize = 10;
     pub const BESIDE: usize = 11;
     pub const FINDER: usize = 12;
+    pub const TERMINAL: usize = 13;
+    pub const RUN: usize = 14;
+    pub const DEBUG: usize = 15;
+    pub const MOVE: usize = 16;
+    pub const COPY_TO: usize = 17;
     pub const AUTOSCROLL: usize = 20;
     pub const FOLDERS_FIRST: usize = 21;
     pub const SORT_NAME: usize = 22;
@@ -83,6 +88,9 @@ struct Inline {
 
 pub enum TreeEvent {
     Open(PathBuf),
+    Terminal(PathBuf),
+    Run(Box<ide_run::RunConfig>),
+    Debug(Box<ide_run::RunConfig>),
 }
 
 impl EventEmitter<TreeEvent> for Tree {}
@@ -169,6 +177,8 @@ pub struct Tree {
     query: String,
     inline: Option<Inline>,
     menu: Option<Pop>,
+    /// What the file under the open context menu can run: its `main` or its tests.
+    runnable: Option<crate::targets::Target>,
     autoscroll: bool,
     sort: Sort,
     folders_first: bool,
@@ -222,6 +232,7 @@ impl Tree {
             query: String::new(),
             inline: None,
             menu: None,
+            runnable: None,
             autoscroll: false,
             sort: Sort::Name,
             folders_first: true,
@@ -821,7 +832,7 @@ impl Tree {
         let file = single && self.rows.iter().any(|r| Some(&r.path) == sel.first() && !r.dir);
         let inside = self.root.is_some();
         let _ = cx;
-        vec![
+        let mut rows = vec![
             MenuRow::Sub { label: "New".into(), rows: vec![MenuRow::item(NEW_FILE, "File"), MenuRow::item(NEW_DIR, "Directory")] },
             MenuRow::Sep,
             MenuRow::item(CUT, "Cut").when(!sel.is_empty()),
@@ -840,11 +851,29 @@ impl Tree {
             MenuRow::item(OPEN, "Jump to Source").hint("F4").when(single),
             MenuRow::Sep,
             MenuRow::item(RENAME, "Rename\u{2026}").hint("\u{21E7}F6").when(single),
+            MenuRow::Sub {
+                label: "Refactor".into(),
+                rows: vec![
+                    MenuRow::item(MOVE, if single && !file { "Move Directory\u{2026}" } else if single { "Move File\u{2026}" } else { "Move\u{2026}" })
+                        .when(!sel.is_empty()),
+                    MenuRow::item(COPY_TO, if single && !file { "Copy Directory\u{2026}" } else if single { "Copy File\u{2026}" } else { "Copy\u{2026}" })
+                        .when(!sel.is_empty()),
+                ],
+            },
             MenuRow::item(DELETE, "Delete\u{2026}").hint("\u{232B}").when(!sel.is_empty()),
             MenuRow::Sep,
             MenuRow::item(BESIDE, "Open in Right Split").when(file),
-            MenuRow::Sub { label: "Open In".into(), rows: vec![MenuRow::item(FINDER, "Finder").when(single)] },
-        ]
+            MenuRow::Sub {
+                label: "Open In".into(),
+                rows: vec![MenuRow::item(FINDER, "Finder").when(single), MenuRow::item(TERMINAL, "Terminal").when(single)],
+            },
+        ];
+        if let Some(target) = self.runnable.as_ref().filter(|_| file) {
+            let title = crate::targets::title(target);
+            let at = rows.iter().position(|r| matches!(r, MenuRow::Item { id, .. } if *id == BESIDE)).unwrap_or(rows.len());
+            rows.splice(at..at, [MenuRow::item(RUN, title.clone()), MenuRow::item(DEBUG, title.replacen("Run", "Debug", 1)), MenuRow::Sep]);
+        }
+        rows
     }
 
     fn option_rows(&self) -> Vec<MenuRow> {
@@ -861,6 +890,17 @@ impl Tree {
     }
 
     fn open_menu(&mut self, menu: Pop, cx: &mut Context<Self>) {
+        self.runnable = match (&menu, self.selection().as_slice(), &self.root) {
+            (Pop::Item(_), [path], Some(root)) if self.rows.iter().any(|r| &r.path == path && !r.dir) => {
+                let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned();
+                let big = std::fs::metadata(path).map_or(true, |m| m.len() as usize > crate::targets::MAX_SCAN);
+                let text = if big { String::new() } else { std::fs::read_to_string(path).unwrap_or_default() };
+                let found = crate::targets::find(&rel, &text);
+                let pick = found.iter().find(|t| t.kind == crate::targets::Kind::Main).or_else(|| found.iter().find(|t| t.kind == crate::targets::Kind::Suite));
+                pick.cloned()
+            }
+            _ => None,
+        };
         self.menu = Some(menu);
         cx.notify();
     }
@@ -926,6 +966,24 @@ impl Tree {
                     cx.reveal_path(path);
                 }
             }
+            TERMINAL => {
+                if let Some(path) = paths.first() {
+                    let dir = if self.rows.iter().any(|r| &r.path == path && r.dir) { Some(path.clone()) } else { path.parent().map(Path::to_path_buf) };
+                    cx.emit(TreeEvent::Terminal(dir.unwrap_or_default()));
+                }
+            }
+            RUN | DEBUG => {
+                let config = self.runnable.as_ref().zip(paths.first()).and_then(|(target, file)| {
+                    let rel = self.root.as_deref().and_then(|r| file.strip_prefix(r).ok()).unwrap_or(file).to_string_lossy().into_owned();
+                    crate::targets::config(target, file, &rel)
+                });
+                match config {
+                    Some(config) if command == RUN => cx.emit(TreeEvent::Run(Box::new(config))),
+                    Some(config) => cx.emit(TreeEvent::Debug(Box::new(config))),
+                    None => self.overlay.update(cx, |o, cx| o.notify(Level::Info, "Nothing to run in this file", cx)),
+                }
+            }
+            MOVE | COPY_TO => self.ask_destination(command == MOVE, window, cx),
             AUTOSCROLL => {
                 let on = !self.autoscroll;
                 self.set_autoscroll(on, cx);
@@ -944,6 +1002,52 @@ impl Tree {
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((paths, cut)) = self.clip.clone() else { return };
         let Some(dir) = self.target_dir() else { return };
+        self.transfer(paths, dir, cut, window, cx);
+        if cut {
+            self.clip = None;
+        }
+    }
+
+    /// The Move / Copy dialog: asks for the folder the selection goes to (relative paths start at the project root).
+    fn ask_destination(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let paths: Vec<PathBuf> = self.selection().into_iter().filter(|p| Some(p) != self.root.as_ref()).collect();
+        let Some(first) = paths.first() else { return };
+        if cut && paths.iter().any(|p| self.blocked_by_unsaved(p, cx)) {
+            return;
+        }
+        let this = cx.entity();
+        let root = self.root.clone().unwrap_or_default();
+        let initial = first.parent().map(|d| d.strip_prefix(&root).unwrap_or(d).display().to_string()).unwrap_or_default();
+        let what = match paths.as_slice() {
+            [one] => format!("{} '{}'", if self.rows.iter().any(|r| &r.path == one && r.dir) { "directory" } else { "file" }, one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            many => format!("{} items", many.len()),
+        };
+        let prompt = Prompt {
+            title: format!("{} {what}", if cut { "Move" } else { "Copy" }),
+            body: "To directory:".into(),
+            input: Some(initial),
+            choices: vec![
+                Choice::new(if cut { "Refactor" } else { "OK" }, move |typed, window, cx| {
+                    let typed = typed.unwrap_or_default();
+                    let typed = typed.trim();
+                    let dir = if typed.is_empty() { root.clone() } else { root.join(typed) };
+                    let dir = PathBuf::from(crate::links::join_path(&dir.to_string_lossy(), ""));
+                    this.update(cx, |t, cx| {
+                        if let Some(p) = paths.iter().find(|p| dir.starts_with(p)) {
+                            let message = format!("Cannot place '{}' inside itself", p.display());
+                            return t.overlay.update(cx, |o, cx| o.notify(Level::Error, message, cx));
+                        }
+                        t.transfer(paths.clone(), dir, cut, window, cx)
+                    });
+                })
+                .primary(),
+                Choice::cancel(),
+            ],
+        };
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
+    }
+
+    fn transfer(&mut self, paths: Vec<PathBuf>, dir: PathBuf, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         if cut && paths.iter().any(|p| self.blocked_by_unsaved(p, cx)) {
             return;
         }
@@ -972,9 +1076,6 @@ impl Tree {
                 }
                 this.load(dir, window, cx);
             });
-        }
-        if cut {
-            self.clip = None;
         }
     }
 }

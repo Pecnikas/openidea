@@ -196,6 +196,7 @@ pub struct Workspace {
     tree: Entity<Tree>,
     editors: Entity<EditorArea>,
     build: Entity<crate::build::BuildPanel>,
+    term: Entity<TermPanel>,
     overlay: Entity<Overlay>,
     run_bar: Entity<RunBar>,
     /// Widths and heights the user dragged; kept for the session even while a tool window is hidden.
@@ -242,6 +243,7 @@ impl Workspace {
         let tree = cx.new(|cx| Tree::new(overlay.clone(), editors.clone(), backend.clone(), window, cx));
         let welcome = cx.new(|cx| Welcome::new(backend.clone(), cx));
         let run = cx.new(|cx| Run::new(weak.clone(), backend.clone(), cx));
+        let term = cx.new(|cx| TermPanel::new(weak.clone(), backend.clone(), cx));
         let build = cx.new(|cx| crate::build::BuildPanel::new(weak.clone(), backend.clone(), cx));
         let run_bar = cx.new(|cx| RunBar::new(run.clone(), weak.clone(), debugger.clone(), window, cx));
         let quick = cx.new(|cx| QuickOpen::new(backend.clone(), intel.clone(), window, cx));
@@ -273,7 +275,7 @@ impl Workspace {
             (ToolId::Git, cx.new(|cx| LogPanel::new(git.clone(), weak.clone(), window, cx)).into()),
             (ToolId::Problems, cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), editors.clone(), cx)).into()),
             (ToolId::Search, search_panel.clone().into()),
-            (ToolId::Terminal, cx.new(|cx| TermPanel::new(weak.clone(), backend.clone(), cx)).into()),
+            (ToolId::Terminal, term.clone().into()),
             (ToolId::Build, build.clone().into()),
             (ToolId::Run, run.clone().into()),
             (
@@ -284,6 +286,22 @@ impl Workspace {
         let subscriptions = vec![
             cx.subscribe_in(&tree, window, |this, _, event: &TreeEvent, window, cx| match event {
                 TreeEvent::Open(path) => this.open_file(path.clone(), None, window, cx),
+                TreeEvent::Terminal(dir) => {
+                    this.show_tool(ToolId::Terminal, cx);
+                    let (dir, term) = (dir.clone(), this.term.clone());
+                    window.defer(cx, move |window, cx| term.update(cx, |t, cx| t.new_tab_in(None, Some(dir), window, cx)));
+                }
+                TreeEvent::Run(config) => {
+                    let run = this.run_bar.read(cx).run().clone();
+                    this.show_tool(ToolId::Run, cx);
+                    let config = (**config).clone();
+                    cx.defer(move |cx| run.update(cx, |r, cx| r.start(config, cx)));
+                }
+                TreeEvent::Debug(config) => {
+                    let debugger = this.debugger.clone();
+                    let config = (**config).clone();
+                    cx.defer(move |cx| debugger.update(cx, |d, cx| d.start_with(Some(config), cx)));
+                }
             }),
             cx.subscribe_in(&welcome, window, |this, _, event: &WelcomeEvent, window, cx| match event {
                 WelcomeEvent::Browse => this.browse(window, cx),
@@ -380,6 +398,7 @@ impl Workspace {
             overlay,
             run_bar,
             build,
+            term,
             side_split: cx.new(|_| ResizableState::default()),
             bottom_split: cx.new(|_| ResizableState::default()),
             quick,
@@ -452,6 +471,10 @@ impl Workspace {
 
     pub fn tree(&self) -> &Entity<Tree> {
         &self.tree
+    }
+
+    pub fn terminal(&self) -> &Entity<TermPanel> {
+        &self.term
     }
 
     pub fn build(&self) -> &Entity<crate::build::BuildPanel> {

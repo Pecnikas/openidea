@@ -1216,9 +1216,15 @@ impl TermPanel {
 
     /// A tab with a shell in the project root; `shell` is honoured only in a trusted project.
     pub fn new_tab(&mut self, shell: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_tab_in(shell, None, window, cx);
+    }
+
+    /// A tab whose shell starts in `dir` (the project root when `None`).
+    pub fn new_tab_in(&mut self, shell: Option<String>, dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.workspace.read_with(cx, |w, _| w.project().map(|p| p.root.clone())).ok().flatten() else {
             return;
         };
+        let root = dir.unwrap_or(root);
         self.count += 1;
         let title = format!("Terminal {}", self.count);
         let id = Rc::new(StdCell::new(None::<TerminalId>));
