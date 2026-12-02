@@ -197,3 +197,48 @@ fn in_selection_limits_the_matches_and_a_multiline_query_matches(cx: &mut TestAp
     );
     assert_eq!((found, bad), (vec![1..4], false));
 }
+
+fn scoped(rig: &mut Rig, selection: std::ops::Range<usize>) {
+    press(rig, "cmd-r");
+    rig.cx.simulate_input("ab");
+    rig.cx.run_until_parked();
+    view(rig).update(&mut rig.cx, |v, cx| v.state.update(cx, |s, cx| s.set_selected_range(selection, cx)));
+    press(rig, "alt-e");
+    focus_replace(rig);
+    rig.cx.simulate_input("X");
+}
+
+#[gpui_kit::test]
+fn replace_all_in_selection_leaves_the_rest_alone(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"ab\nab\nab\n")]);
+    open(&mut rig, "a.txt");
+    scoped(&mut rig, 3..6);
+    assert_eq!(matches(&rig), vec![3..5]);
+    press(&mut rig, "alt-a");
+    assert_eq!(text(&rig), "ab\nX\nab\n");
+}
+
+#[gpui_kit::test]
+fn the_selection_scope_follows_edits_and_stays_in_its_file(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"ab\nab\nab\n"), ("b.txt", b"ab\nab\nab\n")]);
+    open(&mut rig, "a.txt");
+    scoped(&mut rig, 3..6);
+    let v = view(&rig);
+    rig.cx.update(|window, cx| {
+        v.update(cx, |v, cx| v.state.update(cx, |s, cx| {
+            s.set_selected_range(0..0, cx);
+            s.insert("zz".to_owned(), window, cx)
+        }))
+    });
+    rig.cx.run_until_parked();
+    press(&mut rig, "alt-a");
+    assert_eq!(text(&rig), "zzab\nX\nab\n", "the scope moved with the inserted text");
+
+    let file = rig.project().join("b.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the second tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 2));
+    rig.cx.run_until_parked();
+    press(&mut rig, "cmd-f");
+    assert_eq!(view(&rig).read_with(&rig.cx, |v, _| v.find.opts.scope.clone()), None);
+}

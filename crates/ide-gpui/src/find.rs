@@ -244,7 +244,8 @@ fn current(view: &DocView, cx: &App) -> Option<usize> {
 
 fn load_last(view: &mut DocView, cx: &mut Context<DocView>) {
     if let Some(Last(o)) = cx.try_global::<Last>() {
-        view.find.opts = o.clone();
+        let scope = view.find.opts.scope.take();
+        view.find.opts = Options { scope, ..o.clone() };
     }
 }
 
@@ -267,7 +268,6 @@ fn apply(
     forget_excluded: bool,
     cx: &mut Context<DocView>,
 ) {
-    // shortcut: the scope is not moved by edits, toggle it again after editing
     if let Some(scope) = &view.find.opts.scope {
         matches.retain(|m| m.start >= scope.start && m.end <= scope.end);
     }
@@ -429,7 +429,8 @@ fn edit_for(view: &DocView, only: Option<&Range<usize>>, cx: &App) -> Vec<(Range
     edits
         .into_iter()
         .map(|e| (lsp::offset_of(&rope, e.range.start)..lsp::offset_of(&rope, e.range.end), e.new_text))
-        .filter(|(r, _)| !view.find.excluded.contains(r) || only.is_some())
+        .filter(|(r, _)| only.is_some() || !view.find.excluded.contains(r))
+        .filter(|(r, _)| o.scope.as_ref().is_none_or(|s| r.start >= s.start && r.end <= s.end))
         .collect()
 }
 
