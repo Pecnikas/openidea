@@ -55,6 +55,7 @@ struct Refactor {
 }
 
 pub struct DocView {
+    pub blame: Entity<crate::blame::Blame>,
     pub path: PathBuf,
     pub doc: DocId,
     pub state: Entity<EditorState>,
@@ -193,7 +194,9 @@ impl DocView {
             cx.observe(&state, |_, _, cx| cx.notify()),
             cx.observe_global::<gpui_kit::component::Theme>(|this, cx| Self::fold_chip(&this.state, cx)),
         ];
+        let blame = cx.new(|cx| crate::blame::Blame::new(info.path.to_path_buf(), state.clone(), backend.clone(), cx));
         let mut this = Self {
+            blame,
             path: info.path.to_path_buf(),
             doc: info.id,
             state,
@@ -676,6 +679,7 @@ impl DocView {
             let path = self.path.clone();
             crate::rename::edited(self, edit.start_byte, edit.old_end_byte, edit.new_end_byte);
             decor::shifted(self, row_edit);
+            self.blame.update(cx, |b, cx| b.edited(row_edit.start.0, row_edit.old_end.0, row_edit.new_end.0, cx));
             breakpoints.update(cx, |b, cx| b.shift(&path, row_edit, cx));
             let insert = after.slice(edit.start_byte..edit.new_end_byte).to_string();
             for d in &mut self.diags {
@@ -1064,6 +1068,7 @@ impl Render for DocView {
             .size_full()
             .flex()
             .flex_col()
+            .on_action(cx.listener(|this, _: &crate::blame::ToggleAnnotate, _, cx| this.blame.update(cx, |b, cx| b.toggle_annotate(cx))))
             .on_action(cx.listener(|this, _: &FindReferences, window, cx| this.find_references(window, cx)))
             .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| crate::rename::start(this, window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
@@ -1098,9 +1103,11 @@ impl Render for DocView {
             .children(find_bar)
             .map(|d| crate::actions::attach(d, cx))
             .child(
+                div().flex_1().min_h_0().flex().flex_row().children(crate::blame::Blame::strip(&self.blame, cx)).child(
                 div()
                     .flex_1()
-                    .min_h_0()
+                    .min_w_0()
+                    .h_full()
                     .relative()
                     .capture_any_mouse_down(cx.listener(Self::gutter_click))
                     .child(
@@ -1112,15 +1119,16 @@ impl Render for DocView {
                                 let Some(state) = state.upgrade() else { return menu };
                                 let state = state.read(cx);
                                 if matches!(state.context_menu_hit().map(|h| h.area), Some(InputHitArea::Gutter { .. })) {
-                                    return menu;
+                                    return menu.menu_with_disabled("Annotate with Git Blame", false, Box::new(crate::blame::ToggleAnnotate));
                                 }
                                 let entries = crate::ctxmenu::entries(!state.selected_range().is_empty(), read_only);
                                 crate::ctxmenu::native(entries, menu)
                             }),
                     )
                     .children(signature)
-                    .children(deco_ui::overlays(self, cx)),
-            )
+                    .children(deco_ui::overlays(self, cx))
+                    .child(self.blame.clone()),
+            ))
             .children(rename_hint)
             .children(crumbs)
     }

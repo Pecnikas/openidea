@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod backend;
+pub mod blame;
 pub mod breakpoints;
 pub mod carets;
 pub mod commands;

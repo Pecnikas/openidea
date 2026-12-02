@@ -92,7 +92,7 @@ fn icons_chevron(cx: &App) -> impl IntoElement {
     div().text_color(theme::palette(cx).fg_muted).child("\u{203A}")
 }
 
-fn frame(children: Vec<AnyElement>, cx: &App) -> Div {
+pub fn frame(children: Vec<AnyElement>, cx: &App) -> Div {
     let p = theme::palette(cx);
     div()
         .min_w(px(200.))

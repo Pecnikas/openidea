@@ -1,0 +1,429 @@
+//! Annotate (git blame) gutter and the inline blame after the caret line, as `blame.ts` and `inlineBlame.ts`:
+//! the blame is read for the editor's text (so lines edited since the commit come back uncommitted), 300 ms after
+//! the last edit or caret move; lines edited meanwhile are marked uncommitted at once, and nothing is shown or
+//! clickable for an uncommitted line.
+
+use crate::backend::{Backend, BackendEvent};
+use crate::git::date;
+use crate::theme::{self, metrics};
+use gpui_kit::component::input::{EditorState, RopeExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::*;
+use ide_core::IdeEvent;
+use ide_host::ops::vcs::commands as vcs;
+use ide_vcs::{BlameLine, LogQuery};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::time::Duration;
+
+actions!(blame, [ToggleAnnotate]);
+
+pub const DEBOUNCE: Duration = Duration::from_millis(300);
+const STRIP_WIDTH: f32 = 176.;
+const DATE_WIDTH: f32 = 76.;
+const MAX_TEXT: usize = 8_000_000;
+const ZERO: &str = "0000000000000000000000000000000000000000";
+
+pub fn uncommitted(line: &BlameLine) -> bool {
+    line.commit.chars().all(|c| c == '0')
+}
+
+fn placeholder() -> BlameLine {
+    BlameLine { commit: ZERO.into(), author: String::new(), time_ms: 0., summary: String::new(), origin_path: None, origin_line: None }
+}
+
+/// "3 days ago", the web's `relativeBlameDate`.
+pub fn relative_date(time_ms: f64, now_ms: f64) -> String {
+    let seconds = ((now_ms - time_ms) / 1000.).max(0.);
+    let units = [("year", 365. * 86400.), ("month", 30. * 86400.), ("day", 86400.), ("hour", 3600.), ("minute", 60.)];
+    match units.iter().find(|(_, size)| seconds >= *size) {
+        Some((name, size)) => {
+            let n = (seconds / size).floor() as u64;
+            format!("{n} {name}{} ago", if n == 1 { "" } else { "s" })
+        }
+        None => "now".into(),
+    }
+}
+
+/// The text after the caret line: `Author, 3 days ago · subject`.
+pub fn inline_text(line: &BlameLine, now_ms: f64) -> String {
+    if uncommitted(line) {
+        return "You, now \u{b7} Uncommitted changes".into();
+    }
+    let when = relative_date(line.time_ms, now_ms);
+    let summary = line.summary.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{}{} \u{b7} {summary}", line.author, if when.is_empty() { String::new() } else { format!(", {when}") })
+}
+
+/// Rows of `lines` after an edit from `start` to `old_end` that now ends at `new_end`: the rows it touched are
+/// uncommitted until the next blame arrives.
+pub fn shift(lines: &mut Vec<BlameLine>, start: usize, old_end: usize, new_end: usize) {
+    if start >= lines.len() {
+        return;
+    }
+    let end = old_end.min(lines.len() - 1);
+    lines.splice(start..=end, std::iter::repeat_with(placeholder).take(new_end.saturating_sub(start) + 1));
+}
+
+fn short_author(author: &str) -> String {
+    let name = author.split('<').next().unwrap_or(author).trim();
+    name.split_whitespace().last().unwrap_or(name).to_owned()
+}
+
+struct Popup {
+    line: BlameLine,
+    at: Point<Pixels>,
+}
+
+pub struct Blame {
+    path: PathBuf,
+    state: Entity<EditorState>,
+    backend: Backend,
+    pub annotate: bool,
+    inline: bool,
+    lines: Vec<BlameLine>,
+    /// `lines` were read for the text as it is now.
+    fresh: bool,
+    generation: u64,
+    caret: usize,
+    timer: Option<Task<()>>,
+    popup: Option<Popup>,
+    message: HashMap<String, (String, String)>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Blame {
+    pub fn new(path: PathBuf, state: Entity<EditorState>, backend: Backend, cx: &mut Context<Self>) -> Self {
+        let subscriptions = vec![
+            cx.observe(&state, |this, state, cx| {
+                let row = state.read(cx).cursor_position().line as usize;
+                if row != this.caret {
+                    this.caret = row;
+                    this.schedule(cx);
+                }
+                cx.notify();
+            }),
+            cx.subscribe(&backend.events.clone(), |this, _, event: &BackendEvent, cx| match event {
+                BackendEvent::Ide(IdeEvent::SettingsChanged { .. }) => {
+                    this.read_settings();
+                    this.restart(cx);
+                }
+                BackendEvent::Saved { result: Ok(()), .. } | BackendEvent::Ide(IdeEvent::VcsChanged { .. }) => this.restart(cx),
+                _ => {}
+            }),
+        ];
+        let mut this = Self {
+            path,
+            state,
+            backend,
+            annotate: false,
+            inline: false,
+            lines: Vec::new(),
+            fresh: false,
+            generation: 0,
+            caret: 0,
+            timer: None,
+            popup: None,
+            message: HashMap::new(),
+            _subscriptions: subscriptions,
+        };
+        this.read_settings();
+        this.schedule(cx);
+        this
+    }
+
+    fn read_settings(&mut self) {
+        self.inline = ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window).vcs.git.inline_blame;
+    }
+
+    pub fn lines(&self) -> &[BlameLine] {
+        &self.lines
+    }
+
+    pub fn is_fresh(&self) -> bool {
+        self.fresh
+    }
+
+    pub fn popup_line(&self) -> Option<&BlameLine> {
+        self.popup.as_ref().map(|p| &p.line)
+    }
+
+    pub fn toggle_annotate(&mut self, cx: &mut Context<Self>) {
+        self.annotate = !self.annotate;
+        self.schedule(cx);
+        cx.notify();
+    }
+
+    /// An edit: the touched rows are uncommitted at once and the blame is read again after the debounce.
+    pub fn edited(&mut self, start: usize, old_end: usize, new_end: usize, cx: &mut Context<Self>) {
+        shift(&mut self.lines, start, old_end, new_end);
+        self.fresh = false;
+        self.popup = None;
+        self.schedule(cx);
+    }
+
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        self.fresh = false;
+        self.schedule(cx);
+        cx.notify();
+    }
+
+    fn wanted(&self) -> bool {
+        self.annotate || self.inline
+    }
+
+    /// The caret moved in a text that is already blamed: nothing to ask. Otherwise ask after the debounce.
+    fn schedule(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        if !self.wanted() || self.fresh {
+            self.timer = None;
+            return;
+        }
+        let generation = self.generation;
+        self.timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DEBOUNCE).await;
+            this.update(cx, |this, cx| this.refresh(generation, cx)).ok();
+        }));
+    }
+
+    fn refresh(&mut self, generation: u64, cx: &mut Context<Self>) {
+        if generation != self.generation || !self.wanted() {
+            return;
+        }
+        let text = self.state.read(cx).text().to_string();
+        if text.len() > MAX_TEXT {
+            return;
+        }
+        let path = self.path.clone();
+        let task = self.backend.call(cx, move |host, w| async move {
+            if vcs::vcs_file_at(&host, &w, path.clone(), Some("HEAD".into())).await?.is_none() {
+                return Ok(Vec::new());
+            }
+            vcs::vcs_blame(&host, &w, path, Some(text), None).await
+        });
+        cx.spawn(async move |this, cx| {
+            let lines = task.await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                if this.generation == generation {
+                    this.lines = lines;
+                    this.fresh = true;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn open_popup(&mut self, line: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(found) = self.lines.get(line).filter(|l| !uncommitted(l)).cloned() else { return };
+        let commit = found.commit.clone();
+        self.popup = Some(Popup { line: found, at });
+        if !self.message.contains_key(&commit) {
+            let id = commit.clone();
+            let task = self.backend.call(cx, move |host, w| async move {
+                vcs::vcs_log(&host, &w, None, LogQuery { branch: Some(id), limit: 1, ..Default::default() }).await
+            });
+            cx.spawn(async move |this, cx| {
+                if let Some(c) = task.await.ok().and_then(|mut v| v.pop()) {
+                    this.update(cx, |this, cx| {
+                        if this.message.len() >= 100 {
+                            this.message.clear();
+                        }
+                        this.message.insert(commit, (format!("{} <{}>", c.author, c.email), c.message));
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    pub fn close_popup(&mut self, cx: &mut Context<Self>) {
+        self.popup = None;
+        cx.notify();
+    }
+
+    pub fn popup_message(&self) -> Option<&str> {
+        self.popup.as_ref().and_then(|p| self.message.get(&p.line.commit)).map(|m| m.1.as_str())
+    }
+
+    fn rows(&self, cx: &App) -> Vec<(usize, Pixels)> {
+        let s = self.state.read(cx);
+        let Some(rows) = s.visible_row_range() else { return Vec::new() };
+        let top = s.input_bounds().origin.y;
+        rows.filter_map(|row| {
+            let at = s.text().line_start_offset(row);
+            s.range_to_bounds(&(at..at)).map(|b| (row, b.top() - top))
+        })
+        .collect()
+    }
+
+    /// The annotate column left of the editor; `None` when annotate is off.
+    pub fn strip(this: &Entity<Self>, cx: &App) -> Option<AnyElement> {
+        let me = this.read(cx);
+        if !me.annotate {
+            return None;
+        }
+        let p = *theme::palette(cx);
+        let authors: Vec<&str> = {
+            let mut a: Vec<&str> = me.lines.iter().filter(|l| !uncommitted(l)).map(|l| l.author.as_str()).collect();
+            a.sort_unstable();
+            a.dedup();
+            a
+        };
+        let cells: Vec<AnyElement> = me
+            .rows(cx)
+            .into_iter()
+            .filter_map(|(row, y)| {
+                let line = me.lines.get(row).filter(|l| !uncommitted(l))?;
+                let tint = authors.iter().position(|a| *a == line.author).map_or(p.accent, |i| crate::git::lane_color(i, &p)).opacity(0.22);
+                let entity = this.clone();
+                Some(
+                    div()
+                        .id(("blame-row", row))
+                        .absolute()
+                        .top(y)
+                        .left_0()
+                        .w_full()
+                        .h(metrics::LH_CODE)
+                        .px(px(6.))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .bg(tint)
+                        .text_size(metrics::FS_SMALL)
+                        .text_color(p.fg_secondary)
+                        .cursor_pointer()
+                        .child(div().w(px(DATE_WIDTH)).flex_none().child(date(line.time_ms)))
+                        .child(div().flex_1().truncate().child(short_author(&line.author)))
+                        .on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                            entity.update(cx, |b, cx| b.open_popup(row, e.position, cx));
+                        })
+                        .into_any_element(),
+                )
+            })
+            .collect();
+        Some(
+            div()
+                .id("blame-strip")
+                .relative()
+                .flex_none()
+                .w(px(STRIP_WIDTH))
+                .h_full()
+                .overflow_hidden()
+                .bg(p.island)
+                .border_r_1()
+                .border_color(p.border_gutter)
+                .children(cells)
+                .into_any_element(),
+        )
+    }
+}
+
+impl Render for Blame {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.as_millis() as f64);
+        let me = cx.entity();
+        let inline = (self.inline && self.fresh && self.popup.is_none())
+            .then(|| {
+                let line = self.lines.get(self.caret)?;
+                let s = self.state.read(cx);
+                let end = s.text().line_end_offset(self.caret);
+                let b = s.range_to_bounds(&(end..end))?;
+                let selection = s.selected_range();
+                if !selection.is_empty() && s.text().offset_to_position(selection.start).line != s.text().offset_to_position(selection.end).line {
+                    return None;
+                }
+                let text = inline_text(line, now);
+                let clickable = !uncommitted(line);
+                let caret = self.caret;
+                let entity = me.clone();
+                let label = div()
+                    .id("inline-blame")
+                    .px(px(12.))
+                    .h(metrics::LH_CODE)
+                    .flex()
+                    .items_center()
+                    .whitespace_nowrap()
+                    .text_color(p.inlay_fg)
+                    .when(clickable, |d| {
+                        d.cursor_pointer().on_mouse_down(MouseButton::Left, move |e, _, cx| {
+                            cx.stop_propagation();
+                            entity.update(cx, |b, cx| b.open_popup(caret, e.position, cx));
+                        })
+                    })
+                    .child(text);
+                Some(deferred(anchored().position(point(b.right(), b.top())).child(label)).with_priority(1))
+            })
+            .flatten();
+        let popup = self.popup.as_ref().map(|popup| {
+            let (who, message) = self.message.get(&popup.line.commit).cloned().unwrap_or_else(|| (popup.line.author.clone(), popup.line.summary.clone()));
+            let hash = popup.line.commit.clone();
+            let copy = hash.clone();
+            let close = me.clone();
+            let body = div()
+                .id("blame-popup")
+                .debug_selector(|| "blame-popup".to_owned())
+                .w(px(360.))
+                .p(px(10.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .on_mouse_down_out(move |_, _, cx| {
+                    close.update(cx, |b, cx| b.close_popup(cx));
+                })
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(who))
+                .child(div().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(date(popup.line.time_ms)))
+                .child(div().whitespace_normal().child(message.trim_end().to_owned()))
+                .child(
+                    div()
+                        .id("blame-hash")
+                        .cursor_pointer()
+                        .text_color(p.link)
+                        .child(hash.chars().take(12).collect::<String>())
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
+                );
+            deferred(anchored().position(popup.at).snap_to_window_with_margin(px(8.)).child(crate::ctxpop::frame(vec![body.into_any_element()], cx)))
+                .with_priority(3)
+        });
+        div().children(inline).children(popup)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{inline_text, placeholder, relative_date, shift, uncommitted};
+    use ide_vcs::BlameLine;
+
+    fn line(commit: &str) -> BlameLine {
+        BlameLine { commit: commit.into(), author: "Ada".into(), time_ms: 0., summary: "fix  it".into(), origin_path: None, origin_line: None }
+    }
+
+    #[test]
+    fn dates_are_relative_like_the_web() {
+        let day = 86_400_000.;
+        assert_eq!(relative_date(0., 3. * day), "3 days ago");
+        assert_eq!(relative_date(0., day), "1 day ago");
+        assert_eq!(relative_date(0., 30_000.), "now");
+        assert_eq!(relative_date(0., 400. * day), "1 year ago");
+    }
+
+    #[test]
+    fn the_inline_text_and_dirty_rows() {
+        assert_eq!(inline_text(&line("abc"), 3. * 86_400_000.), "Ada, 3 days ago \u{b7} fix it");
+        assert_eq!(inline_text(&placeholder(), 0.), "You, now \u{b7} Uncommitted changes");
+        let mut lines = vec![line("a"), line("b"), line("c")];
+        shift(&mut lines, 1, 1, 2);
+        assert_eq!(lines.len(), 4);
+        assert!(!uncommitted(&lines[0]) && uncommitted(&lines[1]) && uncommitted(&lines[2]) && !uncommitted(&lines[3]));
+        shift(&mut lines, 0, 2, 0);
+        assert_eq!(lines.len(), 2);
+    }
+}

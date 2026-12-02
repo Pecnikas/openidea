@@ -15,7 +15,7 @@ mod sync;
 
 pub use commit::{CommitAndPush, CommitPanel, ShowHistory, ToggleAmend, TreeRow, build as build_tree};
 pub use branchmenu::rows as branch_menu_rows;
-pub use graph::{GraphRow, RefKind};
+pub use graph::{GraphRow, RefKind, lane_color};
 pub use log::LogPanel;
 pub use merge::{ConflictsDialog, How};
 pub use panel::GitBar;
