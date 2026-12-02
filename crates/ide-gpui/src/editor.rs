@@ -9,6 +9,7 @@ use crate::docsync::{DocSync, Replace, Request};
 use crate::hints::{self, Hints};
 use crate::icons;
 use crate::lens::{self, Lens};
+use crate::nav::{History, Place};
 use crate::lsp::{
     self, Diag, FindReferences, FormatDocument, GotoImplementation, GotoTypeDeclaration, Intel, IntelEvent,
     ParameterInfo, Provider, RenameSymbol,
@@ -67,6 +68,7 @@ pub struct DocView {
     pub(crate) diags: Vec<Diag>,
     pub decor: Decor,
     pub lens: Lens,
+    jumped: bool,
     focus_pending: bool,
     overlay: Entity<Overlay>,
     pub(crate) intel: Entity<Intel>,
@@ -176,6 +178,7 @@ impl DocView {
             diags: Vec::new(),
             decor,
             lens,
+            jumped: false,
             focus_pending: true,
             overlay,
             intel,
@@ -474,6 +477,7 @@ impl DocView {
         let position = lsp::char_pos(self.state.read(cx).text(), pos);
         self.state.update(cx, |state, cx| state.set_cursor_position(position, window, cx));
         self.focus_pending = true;
+        self.jumped = true;
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
@@ -1067,6 +1071,9 @@ pub struct EditorArea {
     when_clean: Option<Then>,
     /// Recovered text waiting for its tab to open.
     recovered: HashMap<PathBuf, Found>,
+    nav: History,
+    /// The file Back or Forward is opening: the history waits until it is shown.
+    nav_target: Option<PathBuf>,
 }
 
 impl EditorArea {
@@ -1091,6 +1098,8 @@ impl EditorArea {
             close_when_clean: Vec::new(),
             when_clean: None,
             recovered: HashMap::new(),
+            nav: History::default(),
+            nav_target: None,
         }
     }
 
@@ -1120,6 +1129,35 @@ impl EditorArea {
     fn changed(&mut self, cx: &mut Context<Self>) {
         cx.emit(AreaEvent::Changed);
         cx.notify();
+    }
+
+    /// Keeps the history at the caret of the active tab; a jump the tab made (go to declaration, a usage, a line)
+    /// or a switch of file leaves the place it came from behind.
+    fn nav_tick(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.tabs.get(self.active) else { return };
+        let (place, jumped) = view.update(cx, |v, cx| {
+            let state = v.state.read(cx);
+            let pos = lsp::pos_at(state.text(), state.cursor());
+            (Place { path: v.path.clone(), line: pos.line, col: pos.col }, std::mem::take(&mut v.jumped))
+        });
+        if let Some(target) = &self.nav_target {
+            if *target != place.path {
+                return;
+            }
+            self.nav_target = None;
+        }
+        self.nav.update(place, jumped);
+    }
+
+    /// Back (`forward` false) or Forward in the history, across files and tabs.
+    pub fn navigate(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.nav_tick(cx);
+        let reachable = |p: &Place| p.path.exists();
+        let target = if forward { self.nav.forward(reachable) } else { self.nav.back(reachable) };
+        if let Some(place) = target {
+            self.nav_target = Some(place.path.clone());
+            self.open(place.path, Some(Pos::new(place.line, place.col)), window, cx);
+        }
     }
 
     pub fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -1361,6 +1399,7 @@ impl EditorArea {
 
 impl Render for EditorArea {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.nav_tick(cx);
         if self.reveal {
             if self.active_tab_visible() {
                 self.reveal = false;

@@ -1026,6 +1026,12 @@ impl Render for Workspace {
                 }))
                 .on_action(cx.listener(|this, _: &NextTab, _, cx| this.editors.update(cx, |a, cx| a.next(1, cx))))
                 .on_action(cx.listener(|this, _: &PrevTab, _, cx| this.editors.update(cx, |a, cx| a.next(-1, cx))))
+                .on_action(cx.listener(|this, _: &lsp::NavBack, window, cx| {
+                    this.editors.update(cx, |a, cx| a.navigate(false, window, cx))
+                }))
+                .on_action(cx.listener(|this, _: &lsp::NavForward, window, cx| {
+                    this.editors.update(cx, |a, cx| a.navigate(true, window, cx))
+                }))
                 .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.quick_open(Mode::Files, window, cx)))
                 .on_action(cx.listener(|this, _: &OpenSymbol, window, cx| this.quick_open(Mode::Symbols, window, cx)))
                 .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.quick_open(Mode::Line, window, cx)))

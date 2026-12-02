@@ -27,7 +27,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-actions!(lsp, [FindReferences, RenameSymbol, FormatDocument, GotoImplementation, GotoTypeDeclaration, ParameterInfo]);
+actions!(
+    lsp,
+    [FindReferences, RenameSymbol, FormatDocument, GotoImplementation, GotoTypeDeclaration, ParameterInfo, NavBack, NavForward]
+);
 
 pub fn bind_keys(cx: &mut App) {
     crate::search::bind_keys(cx);
@@ -42,6 +45,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-alt-b", GotoImplementation, Some("Workspace")),
         KeyBinding::new("cmd-shift-b", GotoTypeDeclaration, Some("Workspace")),
         KeyBinding::new("alt-f7", FindReferences, Some("Workspace")),
+        KeyBinding::new("cmd-[", Unbind("input::Outdent".into()), Some("Input")),
+        KeyBinding::new("cmd-]", Unbind("input::Indent".into()), Some("Input")),
+        KeyBinding::new("cmd-[", NavBack, Some("Workspace")),
+        KeyBinding::new("cmd-]", NavForward, Some("Workspace")),
+        KeyBinding::new("cmd-alt-left", NavBack, Some("Workspace")),
+        KeyBinding::new("cmd-alt-right", NavForward, Some("Workspace")),
         KeyBinding::new("ctrl-shift-space", ParameterInfo, Some("Input && mode == editor")),
         KeyBinding::new("alt-enter", ToggleCodeActions, Some("Input && mode == editor")),
         KeyBinding::new("f1", ShowHover, Some("Input && mode == editor")),

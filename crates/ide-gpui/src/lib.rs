@@ -13,6 +13,7 @@ pub mod launch;
 pub mod lens;
 pub mod lsp;
 pub mod menus;
+pub mod nav;
 pub mod outline;
 pub mod problems;
 pub mod prompt;
