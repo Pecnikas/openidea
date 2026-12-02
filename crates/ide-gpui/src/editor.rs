@@ -866,6 +866,9 @@ impl DocView {
         }
         self.settle_echoes(window, cx);
         self.push_diags(cx);
+        if let Some(p) = &self.provider {
+            p.menu_is_open(self.state.read(cx).completion_menu_state().open);
+        }
         decor::edited(self, cx);
         self.recovery_touch(cx);
         self.pump(cx);
@@ -906,8 +909,7 @@ impl DocView {
             return;
         }
         self.mirrored = edits.len();
-        let text = after.to_string();
-        let units = |bytes: usize| text[..bytes].encode_utf16().count();
+        let units = |bytes: usize| after.offset_to_offset_utf16(bytes);
         self.state.update(cx, |state, cx| {
             let caret = state.selected_range();
             let moved: isize = edits

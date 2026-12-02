@@ -227,6 +227,7 @@ pub struct Provider {
     pub action: Slot,
     definitions: Rc<RefCell<Vec<Location>>>,
     listed: Rc<RefCell<Listed>>,
+    shown: Cell<bool>,
     resolving: Slot,
 }
 
@@ -239,6 +240,16 @@ struct Listed {
 }
 
 impl Provider {
+    /// Drops the last completion list (server data, a text snapshot) once its menu has been shown and is gone.
+    pub fn menu_is_open(&self, open: bool) {
+        if open {
+            self.shown.set(true);
+        } else if self.shown.replace(false) {
+            *self.listed.borrow_mut() = Listed::default();
+            self.extras.0.borrow_mut().clear();
+        }
+    }
+
     pub fn new(
         view: WeakEntity<DocView>,
         doc: DocId,
@@ -259,6 +270,7 @@ impl Provider {
             action: Slot::default(),
             definitions: Rc::default(),
             listed: Rc::default(),
+            shown: Cell::new(false),
             resolving: Slot::default(),
         })
     }

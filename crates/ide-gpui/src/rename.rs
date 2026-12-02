@@ -141,7 +141,7 @@ pub fn tick(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) 
     let Some(s) = view.rename.as_ref() else { return };
     let (sel, many, text) = {
         let st = view.state.read(cx);
-        (st.selected_range(), st.selections().len() > 1, st.text().to_string())
+        (st.selected_range(), st.selections().len() > 1, st.text().clone())
     };
     let outside = sel.start < s.primary.start || sel.end > s.primary.end;
     if s.leave {
@@ -153,9 +153,9 @@ pub fn tick(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) 
         end_and_rename(view, window, cx);
         return;
     }
-    let typed = text.get(s.primary.clone()).unwrap_or_default().to_owned();
-    let stale: Vec<Range<usize>> =
-        s.others.iter().filter(|o| text.get((*o).clone()) != Some(typed.as_str())).cloned().collect();
+    let part = |r: &Range<usize>| (r.end <= text.len()).then(|| text.slice(r.clone()).to_string());
+    let typed = part(&s.primary).unwrap_or_default();
+    let stale: Vec<Range<usize>> = s.others.iter().filter(|o| part(o).as_deref() != Some(typed.as_str())).cloned().collect();
     if !stale.is_empty() {
         let edits: Vec<(Range<usize>, String)> = stale.iter().map(|r| (r.clone(), typed.clone())).collect();
         let caret = view.state.read(cx).cursor();
