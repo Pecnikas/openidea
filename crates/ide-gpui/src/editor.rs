@@ -62,6 +62,15 @@ pub enum DocEvent {
 impl EventEmitter<DocEvent> for DocView {}
 
 /// The last refactoring that changed this file, while the text is still what it left.
+/// What a second view tells its owner about edits the host has not taken.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Unsent {
+    #[default]
+    No,
+    Sending,
+    Failed,
+}
+
 #[derive(Clone, Copy)]
 struct Refactor {
     id: u32,
@@ -122,8 +131,8 @@ pub struct DocView {
     /// Versions of patches that come from a sibling view; they stay out of the undo history.
     quiet: Vec<u32>,
     /// Set while this view has edits the host has not acknowledged; the owner reads it through `siblings`.
-    unsent: Rc<Cell<bool>>,
-    siblings: Vec<std::rc::Weak<Cell<bool>>>,
+    unsent: Rc<Cell<Unsent>>,
+    siblings: Vec<std::rc::Weak<Cell<Unsent>>>,
     save_wanted: bool,
     saving: bool,
     reload_wanted: bool,
@@ -776,11 +785,19 @@ impl DocView {
     }
 
     fn siblings_unsent(&self) -> bool {
-        self.siblings.iter().any(|s| s.upgrade().is_some_and(|s| s.get()))
+        self.siblings.iter().any(|s| s.upgrade().is_some_and(|s| s.get() != Unsent::No))
+    }
+
+    fn siblings_failed(&self) -> bool {
+        self.siblings.iter().any(|s| s.upgrade().is_some_and(|s| s.get() == Unsent::Failed))
     }
 
     fn publish_unsent(&self) {
-        self.unsent.set(!self.sync.is_idle() && self.sync.failure().is_none());
+        self.unsent.set(match (self.sync.is_idle(), self.sync.failure()) {
+            (_, Some(_)) => Unsent::Failed,
+            (false, None) => Unsent::Sending,
+            (true, None) => Unsent::No,
+        });
     }
 
     /// Lets the owner see when this view has unsent edits.
@@ -1378,6 +1395,12 @@ impl DocView {
             cx.emit(DocEvent::SaveFailed(format!("{}: {failure}", self.name())));
             return;
         }
+        if self.siblings_failed() && (self.save_wanted || self.reload_wanted) {
+            self.save_wanted = false;
+            self.reload_wanted = false;
+            cx.emit(DocEvent::SaveFailed(format!("{}: the other view's text did not reach the host", self.name())));
+            return;
+        }
         if !self.sync.is_idle() || self.saving || self.siblings_unsent() {
             return;
         }
@@ -1873,7 +1896,7 @@ impl EditorArea {
                 want.push(((id, tab.entity_id()), tab.clone()));
             }
         }
-        self.mirrors.retain(|k, m| want.iter().any(|(w, _)| w == k) || m.read(cx).unsent.get());
+        self.mirrors.retain(|k, m| want.iter().any(|(w, _)| w == k) || m.read(cx).unsent.get() == Unsent::Sending);
         self.mirror_wait.retain(|k| want.iter().any(|(w, _)| w == k));
         for (key, tab) in want {
             if self.mirrors.contains_key(&key) || !self.mirror_wait.insert(key) {
