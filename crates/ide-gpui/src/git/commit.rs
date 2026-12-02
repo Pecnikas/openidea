@@ -9,7 +9,7 @@ use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -18,6 +18,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 const UNVERSIONED: &str = "unversioned";
+
+actions!(commit, [CommitAndPush, ToggleAmend, ShowHistory]);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
@@ -133,6 +135,11 @@ pub struct CommitPanel {
     workspace: WeakEntity<Workspace>,
     message: Entity<TextareaState>,
     amend: bool,
+    sign_off: bool,
+    hooks: bool,
+    options_open: bool,
+    history_open: bool,
+    author: Entity<InputState>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     by_dir: bool,
@@ -153,6 +160,7 @@ impl CommitPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let message = cx.new(|cx| TextareaState::new(window, cx).placeholder("Commit message"));
+        let author = cx.new(|cx| InputState::new(window, cx).placeholder("Author: Name <email>"));
         let subscriptions = vec![
             cx.observe(&git, |_, _, cx| cx.notify()),
             cx.subscribe_in(&git, window, |this, _, event: &GitEvent, window, cx| match event {
@@ -167,6 +175,11 @@ impl CommitPanel {
             workspace,
             message,
             amend: false,
+            sign_off: false,
+            hooks: true,
+            options_open: false,
+            history_open: false,
+            author,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             by_dir: true,
@@ -222,13 +235,47 @@ impl CommitPanel {
     }
 
     pub fn commit(&mut self, cx: &mut Context<Self>) {
+        self.commit_then(false, cx);
+    }
+
+    pub fn commit_and_push(&mut self, cx: &mut Context<Self>) {
+        self.commit_then(true, cx);
+    }
+
+    fn commit_then(&mut self, push: bool, cx: &mut Context<Self>) {
         let request = CommitRequest {
             message: self.message.read(cx).value().to_string(),
             amend: self.amend,
+            sign_off: self.sign_off,
+            author: Some(self.author.read(cx).value().to_string()),
+            no_hooks: !self.hooks,
             include: Some(self.checked()),
-            ..Default::default()
+            push,
         };
         self.git.update(cx, |g, cx| g.commit_with(request, cx));
+    }
+
+    pub fn message_author(&self) -> &Entity<InputState> {
+        &self.author
+    }
+
+    pub fn set_options(&mut self, open: bool, sign_off: bool, hooks: bool, cx: &mut Context<Self>) {
+        (self.options_open, self.sign_off, self.hooks) = (open, sign_off, hooks);
+        cx.notify();
+    }
+
+    pub fn toggle_history(&mut self, cx: &mut Context<Self>) {
+        self.history_open = !self.history_open && !self.git.read(cx).history.is_empty();
+        cx.notify();
+    }
+
+    pub fn history_open(&self) -> bool {
+        self.history_open
+    }
+
+    /// Cmd-K: the window with the cursor in the message.
+    pub fn focus_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.message.update(cx, |m, cx| m.focus(window, cx));
     }
 
     /// A file that is staged when it first shows up starts ticked; ticks of files that left the list go.
@@ -621,6 +668,37 @@ impl CommitPanel {
         let git = self.git.read(cx);
         let block = git.commit_block_for(&text, self.amend, self.checked.len());
         let theme = cx.theme();
+        let history: Vec<_> = git
+            .history
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
+                let text = m.clone();
+                div()
+                    .id(("commit-history", i))
+                    .debug_selector(move || format!("commit-history-{i}"))
+                    .px_1()
+                    .truncate()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme.muted))
+                    .child(m.lines().next().unwrap_or_default().to_owned())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.message.update(cx, |m, cx| m.set_value(text.clone(), window, cx));
+                        this.history_open = false;
+                        cx.notify();
+                    }))
+            })
+            .collect();
+        let button = |id: &'static str, label: &'static str, push: bool| {
+            div().debug_selector(move || id.to_owned()).child(
+                Button::new(id)
+                    .small()
+                    .when(!push, |b| b.primary())
+                    .label(label)
+                    .disabled(block.is_some())
+                    .on_click(cx.listener(move |this, _, _, cx| this.commit_then(push, cx))),
+            )
+        };
         div()
             .id("git-commit")
             .flex_none()
@@ -643,14 +721,69 @@ impl CommitPanel {
                             .checked(self.amend)
                             .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_amend(*checked, cx))),
                     )
-                    .child(div().debug_selector(|| "commit-button".to_owned()).child(
-                        Button::new("git-commit-button")
-                            .primary()
+                    .child(div().flex_1())
+                    .child(div().debug_selector(|| "commit-history-button".to_owned()).child(
+                        Button::new("commit-history-toggle")
+                            .ghost()
                             .small()
-                            .label("Commit")
-                            .disabled(block.is_some())
-                            .on_click(cx.listener(|this, _, _, cx| this.commit(cx))),
+                            .label("History")
+                            .disabled(git.history.is_empty())
+                            .selected(self.history_open)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx))),
+                    ))
+                    .child(div().debug_selector(|| "commit-options-button".to_owned()).child(
+                        Button::new("commit-options-toggle")
+                            .ghost()
+                            .small()
+                            .label("Options")
+                            .selected(self.options_open)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.options_open = !this.options_open;
+                                cx.notify();
+                            })),
                     )),
+            )
+            .when(self.history_open, |d| {
+                d.child(div().id("commit-history-list").max_h(px(120.)).overflow_y_scroll().children(history))
+            })
+            .when(self.options_open, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(Input::new(&self.author))
+                        .child(
+                            div().debug_selector(|| "commit-sign-off".to_owned()).child(
+                                Checkbox::new("commit-sign-off")
+                                    .label("Sign-off commit")
+                                    .checked(self.sign_off)
+                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                        this.sign_off = *on;
+                                        cx.notify();
+                                    })),
+                            ),
+                        )
+                        .child(
+                            div().debug_selector(|| "commit-hooks".to_owned()).child(
+                                Checkbox::new("commit-hooks")
+                                    .label("Run Git hooks")
+                                    .checked(self.hooks)
+                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                                        this.hooks = *on;
+                                        cx.notify();
+                                    })),
+                            ),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .child(button("commit-button", "Commit", false))
+                    .child(button("commit-push-button", "Commit and Push", true)),
             )
             .children(block.map(|reason| div().text_sm().text_color(theme.muted_foreground).child(reason)))
             .children(git.busy.clone().map(|b| div().text_sm().child(format!("{b} {}", git.progress))))
@@ -715,6 +848,10 @@ impl Render for CommitPanel {
         .min_h_0();
         let empty = self.git.read(cx).changes.is_empty();
         root.relative()
+            .key_context("CommitPanel")
+            .on_action(cx.listener(|this, _: &CommitAndPush, _, cx| this.commit_and_push(cx)))
+            .on_action(cx.listener(|this, _: &ToggleAmend, _, cx| this.set_amend(!this.amend, cx)))
+            .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.toggle_history(cx)))
             .child(
                 div()
                     .flex_none()

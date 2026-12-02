@@ -161,3 +161,66 @@ fn a_change_list_takes_files_and_the_commit_window_lists_it(cx: &mut TestAppCont
     let file = rig.project().join(".openidea/changelists.json");
     rig.until("the list is saved", |_| std::fs::read_to_string(&file).is_ok_and(|s| s.contains("Work")));
 }
+
+#[gpui_kit::test]
+fn author_sign_off_hooks_history_and_commit_and_push(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, panel) = changed(&mut rig);
+    let bare = rig.dir.path().join("remote.git");
+    git_cli(rig.dir.path(), &["init", "--bare", bare.to_str().unwrap()]);
+    git_cli(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    let hook = dir.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho no >&2\nexit 1\n").unwrap();
+    git_cli(&dir, &["update-index", "--chmod=+x", "b.txt"]);
+    Command::new("chmod").args(["+x", hook.to_str().unwrap()]).status().unwrap();
+
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.message().update(cx, |m, cx| m.set_value("msg one", window, cx))));
+    let at = bounds(&mut rig, "commit-options-button").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    rig.cx.update(|window, cx| {
+        panel.update(cx, |p, cx| p.message_author().update(cx, |a, cx| a.set_value("Other Person <o@example.com>", window, cx)))
+    });
+    let at = bounds(&mut rig, "commit-sign-off").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    let at = bounds(&mut rig, "commit-push-button").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    wait(&mut rig, &git, "the hook to refuse", |g| !g.output.is_empty());
+    assert_eq!(git_cli(&dir, &["log", "--format=%s"]).trim(), "first", "a refusing hook stops the commit");
+
+    let at = bounds(&mut rig, "commit-hooks").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    let at = bounds(&mut rig, "commit-push-button").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    wait(&mut rig, &git, "the commit and the push", |g| g.info.as_ref().is_some_and(|i| i.upstream.is_some() && i.ahead == 0) && g.history.len() == 1);
+    assert_eq!(git_cli(&dir, &["log", "-1", "--format=%an|%ae|%s"]).trim(), "Other Person|o@example.com|msg one");
+    assert!(git_cli(&dir, &["log", "-1", "--format=%B"]).contains("Signed-off-by:"));
+    assert_eq!(git_cli(&bare, &["log", "--format=%s", "-1", "--all"]).trim(), "msg one");
+
+    let at = bounds(&mut rig, "commit-history-button").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    assert!(panel.read_with(&rig.cx, |p, _| p.history_open()));
+    let at = bounds(&mut rig, "commit-history-0").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    assert_eq!(panel.read_with(&rig.cx, |p, cx| p.message().read(cx).value().to_string()), "msg one");
+}
+
+#[gpui_kit::test]
+fn cmd_k_shows_the_commit_window_with_the_cursor_in_the_message(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (_git, _dir) = repo(&mut rig);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.update(|window, cx| {
+        let handle = gpui_kit::Focusable::focus_handle(rig.ws.read(cx), cx);
+        window.focus(&handle, cx)
+    });
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("cmd-k");
+    rig.cx.run_until_parked();
+    assert_eq!(rig.ws.read_with(&rig.cx, |w, _| w.open_tools().0), Some(ToolId::Commit));
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.commit_panel());
+    let focused = rig.cx.update(|window, cx| {
+        let message = panel.read(cx).message().clone();
+        gpui_kit::Focusable::focus_handle(message.read(cx), cx).is_focused(window)
+    });
+    assert!(focused);
+}

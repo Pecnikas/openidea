@@ -8,7 +8,7 @@ mod commit;
 mod log;
 mod panel;
 
-pub use commit::{CommitPanel, TreeRow, build as build_tree};
+pub use commit::{CommitAndPush, CommitPanel, ShowHistory, ToggleAmend, TreeRow, build as build_tree};
 pub use log::LogPanel;
 pub use panel::GitBar;
 
