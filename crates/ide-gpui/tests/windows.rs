@@ -548,3 +548,22 @@ fn events_raised_before_the_window_exists_are_not_lost(cx: &mut TestAppContext) 
     cx.run_until_parked();
     assert_eq!(seen.get(), 1, "a closed window gets nothing");
 }
+
+#[gpui_kit::test]
+fn a_window_closed_while_its_project_loads_leaves_nothing_open_in_the_host(cx: &mut TestAppContext) {
+    let (_dir, a, _) = setup(cx);
+    let win = window(cx, &a);
+    let backend = win.backend();
+    let (ws, root) = (win.ws.clone(), a.clone());
+    let mut cx = win.cx;
+    cx.update(|window, cx| {
+        ws.update(cx, |w, cx| w.load_project(root, None, window, cx));
+        window.remove_window();
+    });
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(backend.host.project(&backend.window).is_err(), "the host still has a project for a closed window");
+}

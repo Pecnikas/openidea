@@ -662,16 +662,18 @@ impl Workspace {
         );
     }
 
-    fn load_project(&mut self, root: PathBuf, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn load_project(&mut self, root: PathBuf, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.claim = Some(canonical(&root));
         self.loading = true;
         let task = self.backend.call(cx, {
             let root = root.clone();
             move |host, w| async move { ops::project::open_project(&host, &w, root).await }
         });
+        let backend = self.backend.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            this.update_in(cx, |this, window, cx| {
+            let opened = result.is_ok();
+            let updated = this.update_in(cx, |this, window, cx| {
                 this.loading = false;
                 match result {
                     Ok(info) => {
@@ -703,8 +705,11 @@ impl Workspace {
                         this.notify(Level::Error, text, cx);
                     }
                 }
-            })
-            .ok();
+            });
+            // The window is gone: nobody owns the project the host just opened for its label.
+            if updated.is_err() && opened {
+                backend.host.close_project_detached(&backend.window);
+            }
         })
         .detach();
     }
