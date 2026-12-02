@@ -5,9 +5,9 @@
 //! dropped when the text or the caret moved on meanwhile. Edits never wait for an answer.
 
 use crate::editor::DocView;
-use crate::lsp::{Provider, Slot, pos_at, utf16_to_byte};
+use crate::lsp::{Provider, Slot, offset_of, pos_at, utf16_to_byte};
 use gpui_kit::component::input::{
-    CodeActionProvider, DocumentRangeSemanticTokensProvider, EditorState, Rope, RopeExt as _,
+    CodeActionProvider, DocumentRangeSemanticTokensProvider, EditorState, InlayHint, Rope, RopeExt as _,
 };
 use gpui_kit::*;
 use ide_core::Pos;
@@ -36,6 +36,12 @@ pub const BULB_ICON: &str = "icons/lightbulb.svg";
 
 /// Debounce of the semantic overlay on top of the kit's own 100 ms (web: 600 ms).
 const SEMANTIC_DELAY: Duration = Duration::from_millis(500);
+const INLAY_DELAY: Duration = Duration::from_millis(400);
+const INLAY_RETRY: Duration = Duration::from_secs(2);
+const INLAY_RETRIES: u32 = 5;
+const INLAY_LINES: u32 = 3000;
+/// The longest hint shown in full; longer ones end in an ellipsis (web: 50).
+const INLAY_MAX: usize = 50;
 const BULB_DELAY: Duration = Duration::from_millis(500);
 const SIGNATURE_DELAY: Duration = Duration::from_millis(120);
 const SIGNATURE_AUTO_DELAY: Duration = Duration::from_millis(1000);
@@ -219,7 +225,16 @@ pub struct Hints {
     bulb_task: Option<Task<()>>,
     sig_slot: Slot,
     sig_task: Option<Task<()>>,
+    inlay_slot: Slot,
+    inlay_task: Option<Task<()>>,
     shown: Option<Shown>,
+}
+
+fn shorten(label: &str) -> String {
+    if label.chars().count() <= INLAY_MAX {
+        return label.to_owned();
+    }
+    label.chars().take(INLAY_MAX - 1).chain(std::iter::once('\u{2026}')).collect()
 }
 
 impl Hints {
@@ -231,6 +246,8 @@ impl Hints {
             bulb_task: None,
             sig_slot: Slot::default(),
             sig_task: None,
+            inlay_slot: Slot::default(),
+            inlay_task: None,
             shown: None,
         }
     }
@@ -264,12 +281,64 @@ impl Hints {
         let edited = self.seen.0 != len;
         self.seen = (len, cursor);
         self.bulb.set(None);
+        if edited {
+            self.lookup_inlay(provider, state, INLAY_DELAY, INLAY_RETRIES, cx);
+        }
         self.lookup_bulb(provider, state, len, cursor, cx);
         if self.shown.is_some() {
             self.lookup_signature(provider, state, len, cursor, SIGNATURE_DELAY, cx);
         } else if typed && edited {
             self.lookup_signature(provider, state, len, cursor, SIGNATURE_AUTO_DELAY, cx);
         }
+    }
+
+    /// Asks for the hints of the lines around the caret after `delay`; a failed answer (the server is
+    /// still starting) is asked again a few times.
+    pub fn lookup_inlay(
+        &mut self,
+        provider: &Rc<Provider>,
+        state: &Entity<EditorState>,
+        delay: Duration,
+        tries: u32,
+        cx: &mut Context<DocView>,
+    ) {
+        let (provider, slot, state) = (provider.clone(), self.inlay_slot.clone(), state.clone());
+        let (text, cursor) = {
+            let s = state.read(cx);
+            (s.text().clone(), s.cursor())
+        };
+        self.inlay_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let row = text.offset_to_point(cursor).row as u32;
+            let range = ide_core::Range::new(
+                Pos::new(row.saturating_sub(INLAY_LINES), 0),
+                Pos::new(row.saturating_add(INLAY_LINES), 0),
+            );
+            let ask = cx.update(|cx| {
+                provider.ask(&slot, text.len(), cx, move |host, w, _, doc| async move {
+                    ide_host::ops::lsp::lsp_inlay_hints(&host, &w, doc, range).await
+                })
+            });
+            let Ok(found) = ask.await else {
+                if tries > 0 {
+                    this.update(cx, |this, cx| {
+                        let state = this.state.clone();
+                        this.hints_mut().lookup_inlay(&provider, &state, INLAY_RETRY, tries - 1, cx);
+                    })
+                    .ok();
+                }
+                return;
+            };
+            let hints: Vec<InlayHint> = found
+                .iter()
+                .map(|h| InlayHint { offset: offset_of(&text, h.position), label: shorten(&h.label).into() })
+                .collect();
+            state.update(cx, |s, cx| {
+                if *s.text() == text {
+                    s.set_inlay_hints(hints, cx);
+                }
+            });
+        }));
     }
 
     fn lookup_bulb(

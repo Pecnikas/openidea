@@ -78,6 +78,10 @@ impl InputLine {
             Content::Inline(fragments) => {
                 for f in fragments {
                     if x <= f.x + f.width {
+                        // OpenIDEA: a hint owns no text, a click on it means the offset it sits at.
+                        if f.range.is_empty() && f.text.is_some() {
+                            return f.range.start;
+                        }
                         return f.text.as_ref().map_or(
                             if x - f.x < f.width / 2. {
                                 f.range.start

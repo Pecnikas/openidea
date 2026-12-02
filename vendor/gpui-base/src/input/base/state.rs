@@ -148,6 +148,14 @@ pub enum InputEvent {
     Blur,
 }
 
+/// OpenIDEA: a label drawn in the row before the character at `offset`. It owns no text: the
+/// caret, selection and clicks keep working in buffer bytes, and a hint follows the edits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InlayHint {
+    pub offset: usize,
+    pub label: SharedString,
+}
+
 /// An immutable batch of text edits emitted for one input change.
 ///
 /// Each entry contains the edit and the document immediately after it, in
@@ -454,6 +462,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) spacers_asked: Option<usize>,
     pub(super) undo_manager: UndoManager,
     pub(super) inline_tokens: Option<Box<super::inline_tokens::InlineTokenStore>>,
+    /// OpenIDEA: text drawn between characters, sorted by offset (see `InlayHint`).
+    pub(super) inlay_hints: Vec<InlayHint>,
     pub(super) pending_token: Option<super::InlineToken>,
     pub(super) replaying_history: bool,
     pub(super) validated_token_edit: bool,
@@ -1040,6 +1050,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             blink_cursor,
             undo_manager,
             inline_tokens: None,
+            inlay_hints: Vec::new(),
             pending_token: None,
             replaying_history: false,
             validated_token_edit: false,
@@ -1751,6 +1762,32 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// the call site.
     #[doc(hidden)]
     pub fn prepare(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+
+    /// OpenIDEA: replaces the hints drawn inside the text.
+    pub fn set_inlay_hints(&mut self, mut hints: Vec<InlayHint>, cx: &mut Context<Self>) {
+        hints.retain(|h| h.offset <= self.text.len() && !h.label.is_empty());
+        hints.sort_by_key(|h| h.offset);
+        if hints != self.inlay_hints {
+            self.inlay_hints = hints;
+            cx.notify();
+        }
+    }
+
+    pub fn inlay_hints(&self) -> &[InlayHint] {
+        &self.inlay_hints
+    }
+
+    fn adjust_inlay_hints(&mut self, range: &Range<usize>, new_len: usize) {
+        let old_end = range.end;
+        let new_end = range.start + new_len;
+        for hint in &mut self.inlay_hints {
+            hint.offset = match hint.offset {
+                p if p <= range.start => p,
+                p if p >= old_end => p - old_end + new_end,
+                _ => range.start,
+            };
+        }
+    }
 
     /// Return the text [`Rope`] of the input field.
     ///
@@ -4753,6 +4790,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.text.replace(range.clone(), new_text);
 
             M::adjust_annotations(self, range, new_text.len());
+            self.adjust_inlay_hints(range, new_text.len());
             recorded |= self.push_history(
                 &old_text,
                 range,
@@ -5234,6 +5272,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             M::reset_annotations(self);
         } else {
             M::adjust_annotations(self, &range, new_text.len());
+            self.adjust_inlay_hints(&range, new_text.len());
         }
         if mask_changed {
             // A segment-based history entry no longer matches the masked
@@ -5391,6 +5430,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             self.ime_original_text = Some(old_text.clone());
         }
         M::adjust_annotations(self, &range, new_text.len());
+        self.adjust_inlay_hints(&range, new_text.len());
         if let Some(diagnostics) = self.mode.diagnostics_mut() {
             diagnostics.reset(&self.text)
         }

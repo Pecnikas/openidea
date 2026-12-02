@@ -30,10 +30,10 @@ use crate::{
 };
 
 use super::{
-    GutterColumn, InputBaseState, PrepaintCaretGeometry, RangeDecorationStyle, TextDecoration,
+    GutterColumn, InlayHint, InputBaseState, PrepaintCaretGeometry, RangeDecorationStyle, TextDecoration,
     layout::{LastLayout, WhitespaceIndicators},
     mode::LayoutMode,
-    tab_stops::{expand_tabs, expanded_width, tab_stop_width},
+    tab_stops::{expand_tabs, expand_tabs_from, expanded_width, tab_stop_width},
 };
 
 fn diagnostic_highlight_style(
@@ -3255,7 +3255,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             return vec![line_layout];
         }
 
-        use crate::input::display_map::InputLine;
+        use crate::input::display_map::{InlineFragment, InputLine};
 
         let mut lines = Vec::with_capacity(last_layout.visible_buffer_lines.len());
         // run_offset tracks position in the runs vec coordinate space (only visible line bytes).
@@ -3283,12 +3283,108 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 .buffer_line_to_display_row_range(buffer_line)
                 .map(|rows| rows.start);
 
+            let line_start = state.text.line_start_offset(buffer_line);
+            let hints = &state.inlay_hints;
+            let hints = &hints[hints.partition_point(|h| h.offset < line_start)
+                ..hints.partition_point(|h| h.offset <= line_start + line_text.len())];
+            let row_count = line_item.wrapped_lines.len();
+
             for (row, range) in line_item.wrapped_lines.iter().enumerate() {
                 let near_viewport = row == 0
                     || first_display_row
                         .is_none_or(|first| shaped_display_rows.contains(&(first + row)));
                 if !near_viewport {
                     wrapped_lines.push(InputLine::unshaped(range.len()));
+                    continue;
+                }
+                // OpenIDEA: a hint at the end of a row that wraps belongs to the next row.
+                let row_hints: Vec<&InlayHint> = hints
+                    .iter()
+                    .filter(|h| {
+                        let at = h.offset - line_start;
+                        at >= range.start && (at < range.end || (at == range.end && row + 1 == row_count))
+                    })
+                    .collect();
+                if !row_hints.is_empty() {
+                    let color = state
+                        .editor_style
+                        .highlight_styles
+                        .style("comment")
+                        .and_then(|style| style.color)
+                        .unwrap_or(window.text_style().color);
+                    let mut fragments = Vec::new();
+                    let mut x = px(0.);
+                    let mut offset = range.start;
+                    let piece = |part: Range<usize>, at: Pixels, window: &mut Window| {
+                        let mut line_runs = run_index.runs_for_range(run_offset, &part);
+                        if !bg_segments.is_empty() {
+                            line_runs = split_runs_by_bg_segments(
+                                last_layout.visible_line_byte_offsets[vi] + part.start,
+                                &line_runs,
+                                bg_segments,
+                            );
+                        }
+                        let sub_line: SharedString = line_text[part.clone()].to_string().into();
+                        let line_runs = align_runs_to_char_boundaries(&sub_line, &line_runs)
+                            .unwrap_or(line_runs);
+                        let mut shaped =
+                            window.text_system().shape_line(sub_line, font_size, &line_runs, None);
+                        expand_tabs_from(&mut shaped, tab_stop, at);
+                        shaped
+                    };
+                    for hint in row_hints {
+                        let at = hint.offset - line_start;
+                        if offset < at {
+                            let shaped = piece(offset..at, x, window);
+                            let width = shaped.width;
+                            fragments.push(InlineFragment {
+                                range: offset - range.start..at - range.start,
+                                x,
+                                width,
+                                text: Some(shaped),
+                            });
+                            x += width;
+                            offset = at;
+                        }
+                        let label: SharedString = format!(" {} ", hint.label).into();
+                        let run = TextRun {
+                            len: label.len(),
+                            font: window.text_style().font(),
+                            color,
+                            background_color: Some(color.opacity(0.12)),
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let shaped = window.text_system().shape_line(
+                            label,
+                            font_size - px(1.),
+                            &[run],
+                            None,
+                        );
+                        let width = shaped.width;
+                        fragments.push(InlineFragment {
+                            range: at - range.start..at - range.start,
+                            x,
+                            width,
+                            text: Some(shaped),
+                        });
+                        x += width;
+                    }
+                    if offset < range.end {
+                        let shaped = piece(offset..range.end, x, window);
+                        let width = shaped.width;
+                        fragments.push(InlineFragment {
+                            range: offset - range.start..range.end - range.start,
+                            x,
+                            width,
+                            text: Some(shaped),
+                        });
+                    }
+                    line_has_background = true;
+                    wrapped_lines.push(InputLine::inline(
+                        line_text[range.clone()].to_string().into(),
+                        fragments,
+                    ));
                     continue;
                 }
                 let line_runs = run_index.runs_for_range(run_offset, range);

@@ -11,4 +11,6 @@ marked with `OpenIDEA:` in the code and listed here, one line per purpose (file,
 
 ## gpui-base 0.12.0
 
-No patches.
+| file | what | why |
+|---|---|---|
+| `src/input/base/state.rs`, `base/element.rs`, `base/tab_stops.rs`, `editor/display_map/inline_line.rs` | `InlayHint` (offset + label) on the state: `set_inlay_hints`, shifted through every edit, drawn as an empty-range inline fragment; tab stops of the piece after a hint start at its x; a click on a hint resolves to its offset | inlay hints (B13) |
