@@ -6,7 +6,7 @@ use crate::lsp::{FindReferences, FormatDocument, RenameSymbol};
 use crate::quick::{GoToLine, OpenFile, OpenSymbol};
 use crate::search::FindInFiles;
 use crate::workspace::{
-    CloseTab, NewWindow, NextTab, OpenFolder, OpenInNewWindow, PrevTab, Quit, Save, SaveAll, ToolId, Workspace,
+    CloseTab, NewWindow, NextTab, OpenFolder, OpenInNewWindow, PrevTab, Quit, ReopenClosedTab, Save, SaveAll, ToolId, Workspace,
 };
 use gpui_kit::component::input::{
     Copy, Cut, GoToDefinition, Paste, Redo, Replace, Search, SelectAll, ShowCompletions, Undo,
@@ -142,6 +142,7 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Save", Save),
                 MenuItem::action("Save All", SaveAll),
                 MenuItem::action("Close Tab", CloseTab),
+                MenuItem::action("Reopen Closed Tab", ReopenClosedTab),
             ],
         ),
         menu(

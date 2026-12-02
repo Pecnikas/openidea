@@ -1557,6 +1557,8 @@ mod cmd {
     pub const MAXIMIZE: usize = 16;
     pub const UNSPLIT: usize = 17;
     pub const UNSPLIT_ALL: usize = 18;
+    pub const PIN: usize = 19;
+    pub const ALL_BUT_PINNED: usize = 20;
     /// Rows of the overflow list: `TAB + index`.
     pub const TAB: usize = 100;
 }
@@ -1592,6 +1594,10 @@ pub struct EditorArea {
     mirror_wait: std::collections::HashSet<(usize, EntityId)>,
     /// The focused group waits for its second view and should take the keyboard when it is there.
     focus_mirror: bool,
+    /// Pinned tabs sit first in their group and keep to it when other tabs are closed.
+    pinned: std::collections::HashSet<EntityId>,
+    /// Paths of the documents closed last, newest at the end.
+    closed: Vec<PathBuf>,
 }
 
 impl EditorArea {
@@ -1628,6 +1634,8 @@ impl EditorArea {
             mirrors: HashMap::new(),
             mirror_wait: Default::default(),
             focus_mirror: false,
+            pinned: Default::default(),
+            closed: Vec::new(),
         }
     }
 
@@ -2269,6 +2277,9 @@ impl EditorArea {
         let gone = self.tabs.remove(i);
         gone.update(cx, |v, _| v.recovery_discard());
         let doc = gone.read(cx).doc;
+        self.pinned.remove(&gone.entity_id());
+        self.closed.push(gone.read(cx).path.clone());
+        self.closed.drain(..self.closed.len().saturating_sub(20));
         self.close_when_clean.retain(|v| v != view);
         for id in self.groups.iter().map(|g| g.id).collect::<Vec<_>>() {
             self.detach(view, id);
@@ -2472,6 +2483,7 @@ impl EditorArea {
             Row::item(OTHERS, "Close Other Tabs").when(g.tabs.len() > 1),
             Row::item(ALL, "Close All Tabs"),
             Row::item(UNMODIFIED, "Close Unmodified Tabs"),
+            Row::item(ALL_BUT_PINNED, "Close All but Pinned").when(g.tabs.iter().any(|t| self.pinned.contains(&t.entity_id()))),
             Row::item(LEFT, "Close Tabs to the Left").when(at > 0),
             Row::item(RIGHT, "Close Tabs to the Right").when(at + 1 < g.tabs.len()),
             Row::Sep,
@@ -2498,7 +2510,33 @@ impl EditorArea {
                 Row::item(UNSPLIT_ALL, "Unsplit All"),
             ]);
         }
+        rows.extend([Row::Sep, Row::item(PIN, if self.pinned.contains(&view.entity_id()) { "Unpin Tab" } else { "Pin Tab" })]);
         rows
+    }
+
+    /// Pins or unpins `view`; a pinned tab moves in front of the unpinned ones of its group.
+    fn toggle_pin(&mut self, gid: usize, view: &Entity<DocView>) {
+        let id = view.entity_id();
+        if !self.pinned.remove(&id) {
+            self.pinned.insert(id);
+            let Some(gi) = self.at(gid) else { return };
+            let pinned = &self.pinned;
+            let g = &mut self.groups[gi];
+            let active = g.tabs.get(g.active).cloned();
+            g.tabs.retain(|t| t != view);
+            let at = g.tabs.iter().take_while(|t| pinned.contains(&t.entity_id())).count();
+            g.tabs.insert(at, view.clone());
+            g.active = active.and_then(|a| g.tabs.iter().position(|t| *t == a)).unwrap_or(0);
+        }
+    }
+
+    /// Opens the file of the tab closed last again.
+    pub fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        while let Some(path) = self.closed.pop() {
+            if path.exists() && !self.tabs.iter().any(|t| t.read(cx).path == path) {
+                return self.open(path, None, window, cx);
+            }
+        }
     }
 
     /// Runs a command of the tab menu on `view` in group `gid`.
@@ -2514,14 +2552,18 @@ impl EditorArea {
             }
         };
         let path = view.read(cx).path.clone();
+        let pins = self.pinned.clone();
+        let pinned = |t: &Entity<DocView>| pins.contains(&t.entity_id());
         let copy = |text: String, cx: &mut Context<Self>| cx.write_to_clipboard(ClipboardItem::new_string(text));
         match command {
             CLOSE => close(self, vec![view.clone()], window, cx),
-            OTHERS => close(self, tabs.iter().filter(|t| *t != view).cloned().collect(), window, cx),
+            OTHERS => close(self, tabs.iter().filter(|t| *t != view && !pinned(t)).cloned().collect(), window, cx),
             ALL => close(self, tabs, window, cx),
-            UNMODIFIED => close(self, tabs.iter().filter(|t| !t.read(cx).is_dirty()).cloned().collect(), window, cx),
-            LEFT => close(self, tabs[..at].to_vec(), window, cx),
-            RIGHT => close(self, tabs[at + 1..].to_vec(), window, cx),
+            ALL_BUT_PINNED => close(self, tabs.iter().filter(|t| !pinned(t)).cloned().collect(), window, cx),
+            UNMODIFIED => close(self, tabs.iter().filter(|t| !t.read(cx).is_dirty() && !pinned(t)).cloned().collect(), window, cx),
+            LEFT => close(self, tabs[..at].iter().filter(|t| !pinned(t)).cloned().collect(), window, cx),
+            RIGHT => close(self, tabs[at + 1..].iter().filter(|t| !pinned(t)).cloned().collect(), window, cx),
+            PIN => self.toggle_pin(gid, view),
             COPY_ABSOLUTE => copy(path.display().to_string(), cx),
             COPY_NAME => copy(view.read(cx).name(), cx),
             COPY_RELATIVE => {
@@ -2629,6 +2671,7 @@ impl EditorArea {
         let icon = icons::file_icon(&name, metrics::ICON, cx);
         let active = self.groups[gi].active == i;
         let (close_view, middle_view) = (view.clone(), view.clone());
+        let pinned = self.pinned.contains(&view.entity_id());
         let key = if gi == 0 { format!("{i}") } else { format!("{gi}-{i}") };
         let (tab_key, close_key) = (format!("tab-{key}"), format!("tab-close-{key}"));
         let group = SharedString::from(format!("tab-{gid}-{i}"));
@@ -2704,9 +2747,15 @@ impl EditorArea {
                             .group_hover(group.clone(), |d| d.visible())
                             .child(icons::icon("close", px(12.), cx)),
                     )
+                    .when(pinned, |d| d.child(div().absolute().bg(p.tab_selected).child(icons::icon("pin", px(12.), cx))))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.close_in(&close_view, Some(gid), window, cx)
+                        if pinned {
+                            this.toggle_pin(gid, &close_view);
+                            cx.notify();
+                        } else {
+                            this.close_in(&close_view, Some(gid), window, cx)
+                        }
                     })),
             )
             .into_any_element()

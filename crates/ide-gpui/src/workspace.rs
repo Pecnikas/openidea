@@ -39,6 +39,7 @@ actions!(
         Save,
         SaveAll,
         CloseTab,
+        ReopenClosedTab,
         NextTab,
         PrevTab,
         OpenFolder,
@@ -1174,6 +1175,9 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &SaveAll, _, cx| this.editors.update(cx, |a, cx| a.save_all(cx))))
                 .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                     this.editors.update(cx, |a, cx| a.close_active(window, cx))
+                }))
+                .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
+                    this.editors.update(cx, |a, cx| a.reopen_closed(window, cx))
                 }))
                 .on_action(cx.listener(|this, _: &SplitRight, _, cx| this.editors.update(cx, |a, cx| a.split(Dir::Row, false, cx))))
                 .on_action(cx.listener(|this, _: &SplitDown, _, cx| this.editors.update(cx, |a, cx| a.split(Dir::Column, false, cx))))

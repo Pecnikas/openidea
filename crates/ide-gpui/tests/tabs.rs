@@ -121,3 +121,31 @@ fn the_overflow_list_switches_to_a_hidden_tab(cx: &mut TestAppContext) {
     rig.click("tabs-menu-103");
     assert_eq!(rig.active_name().as_deref(), Some("file-number-03.txt"));
 }
+
+fn order(rig: &Rig) -> Vec<String> {
+    let paths = rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).group_paths(cx));
+    paths[0].iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()
+}
+
+#[gpui_kit::test]
+fn a_pinned_tab_moves_first_and_survives_close_others_and_a_closed_tab_comes_back(cx: &mut TestAppContext) {
+    let all = names(4);
+    let mut rig = rig(cx, &all);
+    for n in &all {
+        rig.open(n);
+    }
+    rig.right_click("tab-2");
+    rig.click("tab-menu-19");
+    assert_eq!(order(&rig)[0], all[2]);
+    rig.right_click("tab-3");
+    assert!(rig.cx.debug_bounds("tab-menu-20").is_some(), "Close All but Pinned is offered");
+    rig.click("tab-menu-1");
+    assert_eq!(order(&rig), [all[2].clone(), all[3].clone()]);
+
+    rig.right_click("tab-1");
+    rig.click("tab-menu-0");
+    assert_eq!(order(&rig), [all[2].clone()]);
+    rig.cx.dispatch_action(ide_gpui::workspace::ReopenClosedTab);
+    rig.until("the closed tab", |r| order(r).len() == 2);
+    assert_eq!(rig.active_name().as_deref(), Some(all[3].as_str()));
+}

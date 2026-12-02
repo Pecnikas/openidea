@@ -10,7 +10,7 @@ use crate::menus::*;
 use crate::quick::{GoToLine, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
 use crate::tree;
-use crate::workspace::{CloseTab, NextSplitter, NextTab, OpenFolder, PrevSplitter, PrevTab, Quit, Save, SplitRight};
+use crate::workspace::{CloseTab, NextSplitter, ReopenClosedTab, NextTab, OpenFolder, PrevSplitter, PrevTab, Quit, Save, SplitRight};
 use crate::find::{FindInFile, ReplaceInFile};
 use gpui_kit::component::input::{GoToDefinition, ShowHover, ToggleCodeActions};
 use gpui_kit::*;
@@ -101,6 +101,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-s", Save, ws),
         KeyBinding::new("cmd-shift-alt-o", OpenFolder, ws),
         KeyBinding::new("cmd-w", CloseTab, ws),
+        KeyBinding::new("cmd-shift-t", ReopenClosedTab, ws),
         KeyBinding::new("cmd-q", Quit, ws),
         // toolwindow.project, run, debug, problems, git, terminal
         KeyBinding::new("cmd-1", ViewProject, ws),
