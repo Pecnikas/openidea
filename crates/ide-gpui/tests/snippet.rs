@@ -87,3 +87,14 @@ fn calls_get_parentheses(cx: &mut TestAppContext) {
     assert_eq!(text(&rig, &state), ("call(x) calm()".into(), 14..14), "no parameters: the caret stays after");
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn enter_accepts_a_completion_without_a_newline(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let state = open(&mut rig);
+    accept(&mut rig, &state, "c", 2);
+    rig.cx.simulate_keystrokes("enter");
+    rig.cx.run_until_parked();
+    assert_eq!(state.read_with(&rig.cx, |s, _| s.text().to_string()), "call()");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
