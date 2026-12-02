@@ -151,6 +151,7 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Find\u{2026}", Search),
                 MenuItem::action("Replace\u{2026}", Replace),
                 MenuItem::action("Find in Files\u{2026}", FindInFiles),
+                MenuItem::action("Replace in Files\u{2026}", crate::find_popup::ReplaceInFiles),
             ],
         ),
         menu("View", tools()),

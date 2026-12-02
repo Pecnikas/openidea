@@ -11,6 +11,7 @@ pub mod docsync;
 pub mod editor;
 pub mod everywhere;
 pub mod find;
+pub mod find_popup;
 pub mod git;
 pub mod hints;
 pub mod icons;

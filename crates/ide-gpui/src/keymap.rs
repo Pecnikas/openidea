@@ -60,6 +60,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-g", FindPrevious, ed),
         KeyBinding::new("cmd-shift-f", FindInFiles, Some("Input")),
         KeyBinding::new("cmd-shift-f", FindInFiles, ws),
+        KeyBinding::new("cmd-shift-r", crate::find_popup::ReplaceInFiles, ws),
+        KeyBinding::new("cmd-shift-r", crate::find_popup::ReplaceInFiles, Some("Input")),
+        KeyBinding::new("escape", QuickClose, Some("FindPopup")),
         KeyBinding::new("alt-f7", FindReferences, ws),
         KeyBinding::new("cmd-alt-f7", ShowUsages, ws),
         // navigate.nextError, navigate.prevError

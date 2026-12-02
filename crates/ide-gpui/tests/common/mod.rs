@@ -96,6 +96,7 @@ fn rig_prepared(
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
     for (name, bytes) in files {
+        std::fs::create_dir_all(project.join(name).parent().unwrap()).unwrap();
         std::fs::write(project.join(name), bytes).unwrap();
     }
     prepare(&project);

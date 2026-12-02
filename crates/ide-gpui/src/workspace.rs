@@ -15,6 +15,7 @@ use crate::prompt::{Choice, Level, Overlay, Prompt};
 use crate::quick::{GoToLine, Mode, OpenFile, OpenSymbol, QuickOpen};
 use crate::recovery::{Found, Recovery};
 use crate::run::{Run, RunBar};
+use crate::find_popup::{FindPopup, PopupEvent, ReplaceInFiles};
 use crate::search::{FindInFiles, SearchPanel};
 use crate::term::TermPanel;
 use crate::theme::{self, metrics};
@@ -169,6 +170,8 @@ pub struct Workspace {
     bottom_split: Entity<ResizableState>,
     quick: Entity<QuickOpen>,
     everywhere: Entity<crate::everywhere::Everywhere>,
+    find_popup: Entity<FindPopup>,
+    search_panel: Entity<SearchPanel>,
     double_shift: crate::everywhere::DoubleShift,
     git_bar: Entity<GitBar>,
     project_widget: Entity<crate::titlebar::ProjectWidget>,
@@ -220,15 +223,14 @@ impl Workspace {
                 cx,
             )
         });
+        let search_panel = cx.new(|cx| SearchPanel::new(overlay.clone(), backend.clone(), intel.clone(), window, cx));
+        let find_popup = cx.new(|cx| FindPopup::new(overlay.clone(), backend.clone(), intel.clone(), window, cx));
         let panels: Vec<(ToolId, AnyView)> = vec![
             (ToolId::Project, tree.clone().into()),
             (ToolId::Structure, cx.new(|cx| crate::structure::StructurePanel::new(editors.clone(), window, cx)).into()),
             (ToolId::Git, cx.new(|cx| GitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
             (ToolId::Problems, cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), cx)).into()),
-            (
-                ToolId::Search,
-                cx.new(|cx| SearchPanel::new(overlay.clone(), backend.clone(), intel.clone(), window, cx)).into(),
-            ),
+            (ToolId::Search, search_panel.clone().into()),
             (ToolId::Terminal, cx.new(|cx| TermPanel::new(weak.clone(), backend.clone(), cx)).into()),
             (ToolId::Run, run.clone().into()),
             (
@@ -256,6 +258,12 @@ impl Workspace {
             cx.observe(&overlay, |_, _, cx| cx.notify()),
             cx.observe(&quick, |_, _, cx| cx.notify()),
             cx.observe(&everywhere, |_, _, cx| cx.notify()),
+            cx.observe(&find_popup, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&find_popup, window, |this, popup, _: &PopupEvent, window, cx| {
+                let from = popup.read(cx).panel().clone();
+                this.show_tool(ToolId::Search, cx);
+                this.search_panel.update(cx, |p, cx| p.adopt(&from, window, cx));
+            }),
             cx.observe(&run, |_, _, cx| cx.notify()),
             cx.observe(&git, |this, git, cx| {
                 let changes = git.read(cx).changes.clone();
@@ -318,6 +326,8 @@ impl Workspace {
             bottom_split: cx.new(|_| ResizableState::default()),
             quick,
             everywhere,
+            find_popup: find_popup.clone(),
+            search_panel: search_panel.clone(),
             double_shift: Default::default(),
             git_bar,
             project_widget,
@@ -463,6 +473,20 @@ impl Workspace {
 
     pub fn everywhere(&self) -> &Entity<crate::everywhere::Everywhere> {
         &self.everywhere
+    }
+
+    pub fn search_panel(&self) -> &Entity<SearchPanel> {
+        &self.search_panel
+    }
+
+    pub fn find_popup(&self) -> &Entity<FindPopup> {
+        &self.find_popup
+    }
+
+    pub fn find_in_files(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active_editor(cx).map(|v| v.read(cx).path.clone());
+        let open: Vec<PathBuf> = self.editors.read(cx).tabs().iter().map(|v| v.read(cx).path.clone()).collect();
+        self.find_popup.update(cx, |p, cx| p.show(replacing, active, open, window, cx));
     }
 
     pub fn search_everywhere(&mut self, tab: crate::everywhere::Tab, window: &mut Window, cx: &mut Context<Self>) {
@@ -1097,10 +1121,8 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &crate::actions::FileStructure, window, cx| {
                     crate::actions::file_structure(this, window, cx)
                 }))
-                .on_action(cx.listener(|this, _: &FindInFiles, _, cx| {
-                    this.show_tool(ToolId::Search, cx);
-                    this.intel.update(cx, |i, cx| i.focus_search(cx));
-                }))
+                .on_action(cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(false, window, cx)))
+                .on_action(cx.listener(|this, _: &ReplaceInFiles, window, cx| this.find_in_files(true, window, cx)))
                 .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.browse(window, cx)))
                 .on_action(cx.listener(|this, _: &OpenInNewWindow, window, cx| this.browse_new_window(window, cx)))
                 .on_action(cx.listener(|_, _: &NewWindow, window, cx| {
@@ -1219,6 +1241,7 @@ impl Render for Workspace {
             .child(self.status_bar.clone())
             .child(self.quick.clone())
             .child(self.everywhere.clone())
+            .child(self.find_popup.clone())
             .child(self.overlay.clone())
     }
 }
