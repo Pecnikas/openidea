@@ -488,10 +488,10 @@ fn the_form_shows_the_fields_of_its_type_and_says_what_is_missing(cx: &mut TestA
 
 #[gpui_kit::test]
 fn up_and_down_the_stack_trace_open_the_printed_places_and_debug_is_in_the_toolbar(cx: &mut TestAppContext) {
-    let mut rig = common::rig_with(cx, &[("src/a.rs", b"one\ntwo\nthree\n"), ("src/b.rs", b"x\ny\n")]);
+    let mut rig = common::rig_with(cx, &[("src/a.rs", b"one\ntwo\nthree\n"), ("src/b.rs", b"x\ny\n"), ("t.sh", b"echo src/a.rs:3:1: first\necho src/b.rs:2:1: second\nsleep 300\n")]);
     rig.trust();
     let run = run(&rig);
-    start(&mut rig, sh("trace", "echo src/a.rs:3:1: first; echo src/b.rs:2:1: second; sleep 300"));
+    start(&mut rig, sh("trace", "sh t.sh"));
     show_run(&mut rig);
     wait_text(&mut rig, &run, 0, "second");
     rig.cx.run_until_parked();
