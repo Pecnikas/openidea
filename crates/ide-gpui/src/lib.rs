@@ -3,6 +3,7 @@ pub mod backend;
 pub mod breakpoints;
 pub mod carets;
 pub mod commands;
+pub mod ctxmenu;
 pub mod deco_ui;
 pub mod debug;
 pub mod decor;

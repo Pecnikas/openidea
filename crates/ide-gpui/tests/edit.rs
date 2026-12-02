@@ -264,3 +264,36 @@ fn alt_shift_click_adds_and_removes_a_caret(cx: &mut TestAppContext) {
     rig.cx.simulate_mouse_up(at, MouseButton::Left, m);
     assert_eq!(carets(&rig).len(), 1, "a second click removes it");
 }
+
+#[gpui_kit::test]
+fn the_context_menu_lists_the_web_items_in_order_and_each_can_run(cx: &mut TestAppContext) {
+    use ide_gpui::ctxmenu::{Entry, entries};
+    let mut rig = rig_with(cx, &files(&[("a.rs", "ab\ncd\n")]));
+    open(&mut rig, "a.rs");
+    let labels = |list: &[Entry]| list.iter().map(|e| e.label().unwrap_or("-")).collect::<Vec<_>>().join("|");
+    assert_eq!(
+        labels(&entries(true, false)),
+        "Show Context Actions|-|Cut|Copy|Paste|Column Selection Mode|-|Find in Files\u{2026}|Find Usages|Go To|-|Rename\u{2026}"
+    );
+    assert_eq!(
+        labels(&entries(false, false)),
+        "Show Context Actions|-|Paste|Column Selection Mode|-|Find Usages|Go To|-|Rename\u{2026}"
+    );
+    fn leaves(list: Vec<Entry>, out: &mut Vec<Box<dyn gpui_kit::Action>>) {
+        for e in list {
+            match e {
+                Entry::Item(_, a, _) => out.push(a),
+                Entry::Sub(_, l) => leaves(l, out),
+                Entry::Sep => {}
+            }
+        }
+    }
+    let mut all = Vec::new();
+    leaves(entries(true, false), &mut all);
+    rig.cx.run_until_parked();
+    for action in all {
+        let name = action.name();
+        let ok = rig.cx.update(|window, cx| window.is_action_available(action.as_ref(), cx));
+        assert!(ok, "{name} has no handler in the editor");
+    }
+}

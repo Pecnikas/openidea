@@ -218,7 +218,24 @@ impl NativeMenu {
 
         #[cfg(target_os = "macos")]
         {
-            macos::show(self.items, cx.asset_source().clone(), position, window, cx);
+            // OpenIDEA: the key bound to each actionable item, in the order `macos::build_menu` tags them.
+            fn shortcuts(items: &[NativeMenuItem], window: &Window, out: &mut Vec<Option<gpui::Keystroke>>) {
+                for item in items {
+                    match item {
+                        NativeMenuItem::Item { disabled: false, action: Some(action), .. } => out.push(
+                            window
+                                .bindings_for_action(action.as_ref())
+                                .last()
+                                .and_then(|b| b.keystrokes().first().map(|k| k.inner().clone())),
+                        ),
+                        NativeMenuItem::Submenu { items, .. } => shortcuts(items, window, out),
+                        _ => {}
+                    }
+                }
+            }
+            let mut keys = Vec::new();
+            shortcuts(&self.items, window, &mut keys);
+            macos::show(self.items, keys, cx.asset_source().clone(), position, window, cx);
         }
         #[cfg(target_os = "windows")]
         {

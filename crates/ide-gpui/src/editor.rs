@@ -878,6 +878,8 @@ impl DocView {
 impl Render for DocView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let read_only = self.read_only;
+        let state = self.state.clone();
         let bar = self.conflict.map(|deleted| {
             let text = if deleted { "This file was deleted on disk." } else { "This file changed on disk." };
             div()
@@ -973,7 +975,20 @@ impl Render for DocView {
                     .min_h_0()
                     .relative()
                     .capture_any_mouse_down(cx.listener(Self::gutter_click))
-                    .child(Editor::new(&self.state).h(relative(1.)).bordered(false).line_height(metrics::LH_CODE))
+                    .child(
+                        Editor::new(&self.state)
+                            .h(relative(1.))
+                            .bordered(false)
+                            .line_height(metrics::LH_CODE)
+                            .context_menu(move |menu, _, cx| {
+                                let state = state.read(cx);
+                                if matches!(state.context_menu_hit().map(|h| h.area), Some(InputHitArea::Gutter { .. })) {
+                                    return menu;
+                                }
+                                let entries = crate::ctxmenu::entries(!state.selected_range().is_empty(), read_only);
+                                crate::ctxmenu::native(entries, menu)
+                            }),
+                    )
                     .children(signature)
                     .children(deco_ui::overlays(self, cx)),
             )
