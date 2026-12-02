@@ -163,6 +163,16 @@ The lettering in `src-tauri/icons/source/openidea-wordmark*.svg` is outlined fro
 Inter Tight (Copyright 2022 The Inter Project Authors, SIL Open Font License 1.1,
 https://github.com/rsms/inter-tight).
 
+## Native front end (crates/ide-gpui/assets)
+
+`crates/ide-gpui/assets/ui-icons/` holds the subset of `src/ui/expui/**` and `src/ui/openidea/**`
+that the native window draws, copied unmodified; the licences listed above apply to them unchanged.
+
+`crates/ide-gpui/assets/fonts/` bundles Inter (Copyright 2016 The Inter Project Authors,
+https://github.com/rsms/inter) and JetBrains Mono (Copyright 2020 The JetBrains Mono Project Authors,
+https://github.com/JetBrains/JetBrainsMono), both SIL Open Font License 1.1; the licence texts are
+`inter-OFL.txt` and `jetbrains-mono-OFL.txt` next to the fonts.
+
 ### MIT License (Rust and Cargo icons)
 
 The MIT License (MIT)

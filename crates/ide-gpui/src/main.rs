@@ -16,7 +16,7 @@ fn main() {
     }
     let args: Vec<PathBuf> =
         std::env::args_os().skip(1).map(PathBuf::from).map(|p| std::path::absolute(&p).unwrap_or(p)).collect();
-    gpui_kit::application().with_assets(ide_gpui::breakpoints::Assets).run(move |cx| {
+    gpui_kit::application().with_assets(ide_gpui::icons::Assets).run(move |cx| {
         gpui_kit::init(cx);
         if let Err(e) = Backend::init(cx, dirs) {
             eprintln!("cannot start the backend: {e}");
@@ -39,6 +39,7 @@ fn main() {
             KeyBinding::new("up", tree::Up, Some("Tree")),
             KeyBinding::new("down", tree::Down, Some("Tree")),
         ]);
+        ide_gpui::theme::init(cx);
         ide_gpui::lsp::bind_keys(cx);
         let core = Backend::core(cx);
         let ended = ide_gpui::signals::on_terminate(move || {

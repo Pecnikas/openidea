@@ -143,6 +143,7 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(start: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::theme::attach(window, cx);
         let backend = Backend::for_window(cx);
         let intel = cx.new(|cx| Intel::new(&backend, cx));
         let breakpoints = cx.new(|_| Breakpoints::new(backend.clone()));
