@@ -38,6 +38,7 @@ pub fn rig(cx: &mut TestAppContext) -> Rig {
 }
 
 pub fn rig_with(cx: &mut TestAppContext, files: &[(&str, &[u8])]) -> Rig {
+    ide_gpui::signals::restore_defaults();
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");

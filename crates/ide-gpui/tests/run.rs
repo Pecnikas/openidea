@@ -208,3 +208,17 @@ fn deleting_asks_first_and_removes_the_saved_configuration(cx: &mut TestAppConte
     let saved = std::fs::read_to_string(rig.project().join(".openidea/run.toml")).unwrap_or_default();
     assert!(!saved.contains("Doomed"), "{saved}");
 }
+
+#[gpui_kit::test]
+fn a_first_stop_ends_a_run_even_when_the_parent_ignored_sigint(cx: &mut TestAppContext) {
+    // what `app &` in a shell leaves behind; the rig restores the defaults, as main does
+    unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    start(&mut rig, sh("sleeper", "exec sleep 300"));
+    let r = run.clone();
+    rig.until("the run", |cx| r.read_with(cx, |r, _| r.run_id(0).is_some()));
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.stop(0, cx)));
+    wait_exit(&mut rig, &run, 0);
+}

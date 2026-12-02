@@ -7,6 +7,7 @@ use std::path::PathBuf;
 fn main() {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
     // A Finder launch has no shell PATH. Both calls change the environment, so they run before any thread starts.
+    ide_gpui::signals::restore_defaults();
     let dirs = Dirs::from_env();
     let refresh_shell_path = ide_host::shell_env::inherit_login_shell_path(IDENTITY);
     ide_tools::extend_process_path(&dirs.data);
