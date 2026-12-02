@@ -92,6 +92,10 @@ pub fn shift(list: &mut Vec<Bp>, edit: RowEdit) {
         return;
     }
     let (removed, added) = (old_end - start, new_end - start);
+    // As many lines as before, such as Replace All, which reports the whole text: every line keeps its place.
+    if removed == added {
+        return;
+    }
     let whole_lines = edit.start.1 == 0 && edit.old_end.1 == 0 && removed > 0 && edit.new_end == (edit.start.0, 0);
     let inserted_above = edit.start.1 == 0 && removed == 0 && added > 0;
     list.retain_mut(|bp| {
@@ -427,6 +431,11 @@ mod tests {
     #[test]
     fn a_paste_over_several_lines_moves_the_rest() {
         assert_eq!(shifted(&[0, 9], edit((2, 1), (4, 3), (3, 2))), [0, 8]);
+    }
+
+    #[test]
+    fn replacing_the_text_by_as_many_lines_moves_nothing() {
+        assert_eq!(shifted(&[1, 3, 7], edit((0, 0), (9, 0), (9, 0))), [1, 3, 7]);
     }
 
     #[test]
