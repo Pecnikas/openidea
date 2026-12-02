@@ -170,6 +170,8 @@ fn a_broken_session_file_is_ignored(first: &mut TestAppContext, second: &mut Tes
     let mut a = rig(first, dir.path(), &[("a.txt", "one\n")]);
     a.open("a.txt");
     a.cx.update(|_, cx| Workspace::flush_recovery(cx));
+    a.cx.executor().advance_clock(Duration::from_secs(1));
+    a.cx.run_until_parked();
     let saved = a.session_file().expect("a session file");
     std::fs::write(&saved, b"{ not json").unwrap();
     let mut b = rig(second, dir.path(), &[("a.txt", "one\n")]);
