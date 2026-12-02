@@ -688,6 +688,7 @@ fn extend(view: &mut DocView, grow: bool, window: &mut Window, cx: &mut Context<
         view.grown.clear();
     }
     let offsets: Vec<u32> = sels.iter().map(|s| utf16(&text, s.range().start) as u32).collect();
+    let rev = view.decor.rev;
     view.ask(
         move |host, w, _, doc, _| async move {
             let mut all = Vec::new();
@@ -697,6 +698,9 @@ fn extend(view: &mut DocView, grow: bool, window: &mut Window, cx: &mut Context<
             Ok(all)
         },
         move |this, all, _, cx| {
+            if this.decor.rev != rev || selections(this.state.read(cx)) != sels {
+                return;
+            }
             let rope = this.state.read(cx).text().clone();
             let grown: Vec<Sel> = sels
                 .iter()

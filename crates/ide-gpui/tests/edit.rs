@@ -297,3 +297,21 @@ fn the_context_menu_lists_the_web_items_in_order_and_each_can_run(cx: &mut TestA
         assert!(ok, "{name} has no handler in the editor");
     }
 }
+
+#[gpui_kit::test]
+fn a_late_selection_answer_does_not_select_in_newer_text(cx: &mut TestAppContext) {
+    let (mut rig, _) = common::rig_fake(cx, &[("a.fk", b"let abc = 1;\n")]);
+    open(&mut rig, "a.fk");
+    let v = view(&rig);
+    rig.until("synced", |cx| v.read_with(cx, |v, cx| v.text(cx).len() == 13));
+    select(&mut rig, 5..6);
+    rig.cx.simulate_keystrokes("alt-up");
+    rig.cx.simulate_input("x");
+    for _ in 0..20 {
+        rig.cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        rig.cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(text(&rig), "let axc = 1;\n");
+    assert_eq!(selected(&rig), 6..6);
+}
