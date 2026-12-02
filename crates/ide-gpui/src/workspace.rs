@@ -6,7 +6,7 @@
 use crate::backend::{Backend, BackendEvent, WINDOW};
 use crate::debug::DebugPanel;
 use crate::editor::{AreaEvent, DocView, EditorArea};
-use crate::git::GitPanel;
+use crate::git::{Git, GitBar, GitPanel};
 use crate::problems::ProblemsPanel;
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use crate::run::{Run, RunBar};
@@ -53,7 +53,7 @@ impl ToolId {
     }
 
     pub fn is_left(self) -> bool {
-        matches!(self, ToolId::Project | ToolId::Git)
+        matches!(self, ToolId::Project)
     }
 }
 
@@ -74,6 +74,7 @@ pub struct Workspace {
     editors: Entity<EditorArea>,
     overlay: Entity<Overlay>,
     run_bar: Entity<RunBar>,
+    git_bar: Entity<GitBar>,
     panels: Vec<(ToolId, AnyView)>,
     left: Option<ToolId>,
     bottom: Option<ToolId>,
@@ -90,9 +91,11 @@ impl Workspace {
         let welcome = cx.new(Welcome::new);
         let run = cx.new(|cx| Run::new(weak.clone(), cx));
         let run_bar = cx.new(|cx| RunBar::new(run.clone(), weak.clone(), window, cx));
+        let git = cx.new(|cx| Git::new(weak.clone(), cx));
+        let git_bar = cx.new(|cx| GitBar::new(git.clone(), window, cx));
         let panels: Vec<(ToolId, AnyView)> = vec![
             (ToolId::Project, tree.clone().into()),
-            (ToolId::Git, cx.new(|_| GitPanel::new(weak.clone())).into()),
+            (ToolId::Git, cx.new(|cx| GitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
             (ToolId::Problems, cx.new(|_| ProblemsPanel::new(weak.clone())).into()),
             (ToolId::Search, cx.new(|_| SearchPanel::new(weak.clone())).into()),
             (ToolId::Terminal, cx.new(|cx| TermPanel::new(weak.clone(), cx)).into()),
@@ -123,6 +126,7 @@ impl Workspace {
             editors,
             overlay,
             run_bar,
+            git_bar,
             panels,
             left: Some(ToolId::Project),
             bottom: None,
@@ -167,6 +171,10 @@ impl Workspace {
 
     pub fn run_bar(&self) -> &Entity<RunBar> {
         &self.run_bar
+    }
+
+    pub fn git_bar(&self) -> &Entity<GitBar> {
+        &self.git_bar
     }
 
     pub fn active_editor(&self, cx: &App) -> Option<Entity<DocView>> {
@@ -495,6 +503,7 @@ impl Render for Workspace {
             .border_color(theme.border)
             .child(div().font_weight(FontWeight::SEMIBOLD).child(project.name.clone()))
             .child(div().text_color(theme.muted_foreground).text_sm().child(project.root.display().to_string()))
+            .child(self.git_bar.clone())
             .child(div().flex_1())
             .child(self.run_bar.clone())
             .child(

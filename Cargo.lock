@@ -6771,6 +6771,7 @@ dependencies = [
  "ide-run",
  "ide-terminal",
  "ide-text",
+ "ide-vcs",
  "ide-vfs",
  "ide-workspace",
  "rust-embed",
