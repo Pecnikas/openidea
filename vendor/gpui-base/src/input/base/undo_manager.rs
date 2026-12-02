@@ -287,6 +287,12 @@ impl UndoManager {
         }
     }
 
+    pub(super) fn set_selections_after(&mut self, after: Vec<CursorSelection>) {
+        if !self.ignoring {
+            self.record_selections_after(after);
+        }
+    }
+
     fn record_selections_after(&mut self, after: Vec<CursorSelection>) {
         if let Some(pending) = self.pending.as_mut() {
             pending.selections_after = Some(after);

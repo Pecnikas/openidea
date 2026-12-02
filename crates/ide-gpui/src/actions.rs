@@ -1,13 +1,14 @@
 //! Editing commands of the web editor (`editor/core/cm/editing.ts`, `comments.ts`) as pure functions
 //! over the text and the selections. `apply` puts a result into the editor as one undo step.
 //!
-//! shortcut: the kit publishes only the active selection (`selected_range`), so `selections` returns
-//! that one; every function here takes any number of selections and is tested with several.
+//! Every function takes any number of selections (the active one first); the vendored kit exposes them all.
 
 use crate::editor::DocView;
 use crate::prompt::Level;
 use crate::quick::Item;
 use crate::workspace::Workspace;
+use gpui_kit::base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
+use gpui_kit::base::input::{AddCursorAbove, AddCursorBelow};
 use gpui_kit::component::input::{EditorState, IndentInline};
 use gpui_kit::*;
 use std::ops::Range;
@@ -28,6 +29,8 @@ actions!(
         AddNextOccurrence,
         SelectAllOccurrences,
         CaretsToLineEnds,
+        UnselectOccurrence,
+        ToggleColumnMode,
         FindNext,
         FindPrevious,
         FileStructure,
@@ -545,8 +548,8 @@ pub fn line_end_carets(t: &str, main: Sel) -> Vec<usize> {
     out
 }
 
-/// Typing an opening bracket or quote over a selection wraps it and keeps the text selected.
-pub fn surround(t: &str, sel: Sel, ch: char) -> Option<Out> {
+/// Typing an opening bracket or quote over selections wraps each and keeps the text selected.
+pub fn surround(t: &str, sels: &[Sel], ch: char) -> Option<Out> {
     let close = match ch {
         '(' => ')',
         '[' => ']',
@@ -554,14 +557,22 @@ pub fn surround(t: &str, sel: Sel, ch: char) -> Option<Out> {
         '"' | '\'' | '`' => ch,
         _ => return None,
     };
-    let r = sel.range();
-    if r.is_empty() || t[r.clone()].contains('\n') && ch != '{' && ch != '(' && ch != '[' {
-        return None;
-    }
     let open = ch.len_utf8();
-    let edits = vec![(r.start..r.start, ch.to_string()), (r.end..r.end, close.to_string())];
-    let inner = r.start + open..r.end + open;
-    Some(Out { edits, sels: vec![sel.like(inner)] })
+    let ordered = sorted(sels);
+    let (mut edits, mut out, mut added) = (Vec::new(), Vec::new(), 0);
+    for sel in &ordered {
+        let r = sel.range();
+        if r.is_empty() || t[r.clone()].contains('\n') && !matches!(ch, '{' | '(' | '[') {
+            return None;
+        }
+        edits.push((r.start..r.start, ch.to_string()));
+        edits.push((r.end..r.end, close.to_string()));
+        out.push(sel.like(r.start + added + open..r.end + added + open));
+        added += open + close.len_utf8();
+    }
+    let active = ordered.iter().position(|s| s.range() == sels[0].range()).unwrap_or(0);
+    out.swap(0, active);
+    Some(Out { edits, sels: out })
 }
 
 /// Tab between an empty pair steps over the closing character.
@@ -584,38 +595,26 @@ pub fn fold_imports(state: &mut EditorState, cx: &mut Context<EditorState>) {
     }
 }
 
-/// The selections the kit exposes, as one entry.
+/// Every selection of the editor, the active one first.
 pub fn selections(state: &EditorState) -> Vec<Sel> {
-    let r = state.selected_range();
-    if state.is_selection_reversed() { vec![Sel { anchor: r.end, head: r.start }] } else { vec![Sel { anchor: r.start, head: r.end }] }
+    state.selections().into_iter().map(|(r, rev)| if rev { Sel { anchor: r.end, head: r.start } } else { Sel { anchor: r.start, head: r.end } }).collect()
 }
 
 fn utf16(t: &str, at: usize) -> usize {
     t[..at].encode_utf16().count()
 }
 
-/// Puts `out` into the editor as one undo step (one replace over the span of the edits) and selects `out.sels`.
-pub fn apply(state: &mut EditorState, text: &str, out: Out, window: &mut Window, cx: &mut Context<EditorState>) {
-    use gpui_kit::EntityInputHandler as _;
-    if out.edits.is_empty() || !state.is_editable() {
-        return;
-    }
-    let lo = out.edits.iter().map(|e| e.0.start).min().unwrap_or(0);
-    let hi = out.edits.iter().map(|e| e.0.end).max().unwrap_or(0);
-    let after = splice(text, &out.edits);
-    let tail = text.len() - hi;
-    let body = after[lo..after.len() - tail].to_owned();
-    state.replace_text_in_range(Some(utf16(text, lo)..utf16(text, hi)), &body, window, cx);
-    set_selections(state, &out.sels, cx);
+fn pairs(sels: &[Sel]) -> Vec<(Range<usize>, bool)> {
+    sels.iter().map(|s| (s.range(), s.head < s.anchor)).collect()
+}
+
+/// Puts `out` into the editor as one undo step (one transaction over all edits) and selects `out.sels`.
+pub fn apply(state: &mut EditorState, out: Out, window: &mut Window, cx: &mut Context<EditorState>) {
+    state.edit_atomic(&out.edits, &pairs(&out.sels), window, cx);
 }
 
 pub fn set_selections(state: &mut EditorState, sels: &[Sel], cx: &mut Context<EditorState>) {
-    let Some(first) = sels.first() else { return };
-    let r = first.range();
-    state.set_selected_range_with_direction(r, first.head < first.anchor, cx);
-    for s in &sels[1..] {
-        state.add_selection(s.range(), cx);
-    }
+    state.set_selections(&pairs(sels), cx);
 }
 
 fn edit(
@@ -633,7 +632,7 @@ fn edit(
         (s.text().to_string(), selections(s))
     };
     if let Some(out) = f(&text, &sels, &view.language) {
-        state.update(cx, |s, cx| apply(s, &text, out, window, cx));
+        state.update(cx, |s, cx| apply(s, out, window, cx));
     }
 }
 
@@ -646,57 +645,99 @@ fn comment(text: &str, sels: &[Sel], language: &str, block: bool) -> Option<Out>
     }
 }
 
-fn occurrences(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>, all: bool) {
+fn occurrences(view: &mut DocView, cx: &mut Context<DocView>, all: bool) {
     let state = view.state.clone();
-    let (text, main) = {
+    let (text, sels) = {
         let s = state.read(cx);
-        (s.text().to_string(), selections(s)[0])
+        (s.text().to_string(), selections(s))
     };
-    state.update(cx, |s, cx| {
-        if all {
-            let ranges = all_occurrences(&text, main);
-            let sels: Vec<Sel> = ranges.into_iter().map(|r| main.like(r)).collect();
-            set_selections(s, &sels, cx);
-        } else if let Some((r, word)) = next_occurrence(&text, main, &[main.range()], main.range().end) {
-            if word { s.set_selected_range(r, cx) } else { s.add_selection(r, cx) }
-        }
-        let _ = window;
-    });
+    let main = sels[0];
+    let next = if all {
+        let ranges = all_occurrences(&text, main);
+        let at = ranges.iter().position(|r| r.start == main.range().start).unwrap_or(0);
+        let mut list: Vec<Sel> = ranges.into_iter().map(|r| main.like(r)).collect();
+        (!list.is_empty()).then(|| {
+            list.swap(0, at);
+            list
+        })
+    } else {
+        let ranges: Vec<_> = sels.iter().map(Sel::range).collect();
+        next_occurrence(&text, main, &ranges, sels.iter().map(|s| s.range().end).max().unwrap_or(0)).map(|(r, word)| {
+            let mut list = vec![main.like(r)];
+            list.extend(if word { &sels[1..] } else { &sels[..] });
+            list
+        })
+    };
+    if let Some(list) = next {
+        state.update(cx, |s, cx| set_selections(s, &list, cx));
+    }
 }
 
 fn extend(view: &mut DocView, grow: bool, window: &mut Window, cx: &mut Context<DocView>) {
-    let (text, sel) = {
+    let (text, sels) = {
         let s = view.state.read(cx);
-        (s.text().to_string(), s.selected_range())
+        (s.text().to_string(), selections(s))
     };
     if !grow {
         if let Some(prev) = view.grown.pop() {
-            view.state.update(cx, |s, cx| s.set_selected_range(prev, cx));
+            view.state.update(cx, |s, cx| set_selections(s, &prev, cx));
         }
         return;
     }
-    if sel.is_empty() {
+    if sels.iter().all(|s| s.range().is_empty()) {
         view.grown.clear();
     }
-    let offset = utf16(&text, sel.start) as u32;
+    let offsets: Vec<u32> = sels.iter().map(|s| utf16(&text, s.range().start) as u32).collect();
     view.ask(
         move |host, w, _, doc, _| async move {
-            ide_host::ops::doc::doc_selection_ranges(&host, &w, doc, offset).await
+            let mut all = Vec::new();
+            for offset in offsets {
+                all.push(ide_host::ops::doc::doc_selection_ranges(&host, &w, doc, offset).await?);
+            }
+            Ok(all)
         },
-        move |this, ranges, _, cx| {
+        move |this, all, _, cx| {
             let rope = this.state.read(cx).text().clone();
-            let hit = ranges
+            let grown: Vec<Sel> = sels
                 .iter()
-                .map(|r| crate::lsp::offset_of(&rope, r.start)..crate::lsp::offset_of(&rope, r.end))
-                .find(|r| r.start <= sel.start && r.end >= sel.end && *r != sel);
-            if let Some(r) = hit {
-                this.grown.push(sel);
-                this.state.update(cx, |s, cx| s.set_selected_range(r, cx));
+                .zip(all)
+                .map(|(sel, ranges)| {
+                    let r = sel.range();
+                    ranges
+                        .iter()
+                        .map(|x| crate::lsp::offset_of(&rope, x.start)..crate::lsp::offset_of(&rope, x.end))
+                        .find(|x| x.start <= r.start && x.end >= r.end && *x != r)
+                        .map_or(*sel, |x| sel.like(x))
+                })
+                .collect();
+            if grown != sels {
+                this.grown.push(sels);
+                this.state.update(cx, |s, cx| set_selections(s, &grown, cx));
             }
         },
         window,
         cx,
     );
+}
+
+/// shift-arrow in column mode: grows the block by a line or a column.
+fn column_step(view: &mut DocView, d_line: isize, d_col: isize, cx: &mut Context<DocView>) {
+    let state = view.state.clone();
+    let (text, sels) = {
+        let s = state.read(cx);
+        (s.text().to_string(), selections(s))
+    };
+    let tab = view.tab_size;
+    let by_start = |v: &[Sel]| {
+        let mut v = v.to_vec();
+        v.sort_by_key(|s| s.range().start);
+        v
+    };
+    let last = view.block.filter(|b| by_start(&crate::carets::block_sels(&text, *b, tab)) == by_start(&sels));
+    let block = crate::carets::extend_block(&text, tab, last, sels[0], d_line, d_col);
+    view.block = Some(block);
+    let list = crate::carets::block_sels(&text, block, tab);
+    state.update(cx, |s, cx| set_selections(s, &list, cx));
 }
 
 fn optimize_imports(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) {
@@ -721,6 +762,15 @@ fn optimize_imports(view: &mut DocView, window: &mut Window, cx: &mut Context<Do
     );
 }
 
+impl DocView {
+    fn column_key(&mut self, d_line: isize, d_col: isize, cx: &mut Context<Self>) {
+        if self.state.read(cx).is_column_mode() {
+            column_step(self, d_line, d_col, cx);
+            cx.stop_propagation();
+        }
+    }
+}
+
 /// The handlers of the editing commands, on the view that holds the editor.
 pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
     root.on_action(cx.listener(|this, _: &DuplicateLine, w, cx| edit(this, w, cx, |t, s, _| Some(duplicate(t, s)))))
@@ -737,8 +787,38 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
         .on_action(cx.listener(|this, _: &CommentBlock, w, cx| edit(this, w, cx, |t, s, l| comment(t, s, l, true))))
         .on_action(cx.listener(|this, _: &ExtendSelection, w, cx| extend(this, true, w, cx)))
         .on_action(cx.listener(|this, _: &ShrinkSelection, w, cx| extend(this, false, w, cx)))
-        .on_action(cx.listener(|this, _: &AddNextOccurrence, w, cx| occurrences(this, w, cx, false)))
-        .on_action(cx.listener(|this, _: &SelectAllOccurrences, w, cx| occurrences(this, w, cx, true)))
+        .on_action(cx.listener(|this, _: &AddNextOccurrence, _, cx| occurrences(this, cx, false)))
+        .on_action(cx.listener(|this, _: &SelectAllOccurrences, _, cx| occurrences(this, cx, true)))
+        .on_action(cx.listener(|this, _: &UnselectOccurrence, _, cx| {
+            let state = this.state.clone();
+            let sels = selections(state.read(cx));
+            if let Some(list) = crate::carets::unselect(&sels) {
+                state.update(cx, |s, cx| set_selections(s, &list, cx));
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ToggleColumnMode, _, cx| {
+            this.block = None;
+            this.state.update(cx, |s, cx| s.set_column_mode(!s.is_column_mode(), cx));
+        }))
+        .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, _, _| {
+            this.chord.modifiers(ev.modifiers.alt, std::time::Instant::now());
+        }))
+        .capture_action(cx.listener(|this, _: &ExtendSelection, w, cx| {
+            if this.chord.armed() {
+                w.dispatch_action(AddCursorAbove.boxed_clone(), cx);
+                cx.stop_propagation();
+            }
+        }))
+        .capture_action(cx.listener(|this, _: &ShrinkSelection, w, cx| {
+            if this.chord.armed() {
+                w.dispatch_action(AddCursorBelow.boxed_clone(), cx);
+                cx.stop_propagation();
+            }
+        }))
+        .capture_action(cx.listener(|this, _: &SelectUp, _, cx| this.column_key(-1, 0, cx)))
+        .capture_action(cx.listener(|this, _: &SelectDown, _, cx| this.column_key(1, 0, cx)))
+        .capture_action(cx.listener(|this, _: &SelectLeft, _, cx| this.column_key(0, -1, cx)))
+        .capture_action(cx.listener(|this, _: &SelectRight, _, cx| this.column_key(0, 1, cx)))
         .on_action(cx.listener(|this, _: &CaretsToLineEnds, _, cx| {
             let state = this.state.clone();
             let (text, main) = {
@@ -763,23 +843,27 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
             }
             let Some(ch) = ch else { return };
             let state = this.state.clone();
-            let (text, main) = {
+            let (text, sels) = {
                 let s = state.read(cx);
-                (s.text().to_string(), selections(s)[0])
+                (s.text().to_string(), selections(s))
             };
-            if let Some(out) = surround(&text, main, ch) {
-                state.update(cx, |s, cx| apply(s, &text, out, w, cx));
+            if let Some(out) = surround(&text, &sels, ch) {
+                state.update(cx, |s, cx| apply(s, out, w, cx));
                 cx.stop_propagation();
             }
         }))
         .capture_action(cx.listener(|this, _: &IndentInline, _, cx| {
             let state = this.state.clone();
-            let (text, main) = {
+            let (text, sels) = {
                 let s = state.read(cx);
-                (s.text().to_string(), selections(s)[0])
+                (s.text().to_string(), selections(s))
             };
-            if let Some(to) = main.range().is_empty().then(|| tab_out(&text, main.head)).flatten() {
-                state.update(cx, |s, cx| s.set_selected_range(to..to, cx));
+            let to: Option<Vec<Sel>> = sels
+                .iter()
+                .map(|s| s.range().is_empty().then(|| tab_out(&text, s.head).map(Sel::caret)).flatten())
+                .collect();
+            if let Some(list) = to {
+                state.update(cx, |s, cx| set_selections(s, &list, cx));
                 cx.stop_propagation();
             }
         }))
@@ -947,11 +1031,14 @@ mod tests {
 
     #[test]
     fn surround_wraps_and_keeps_the_selection() {
-        let o = surround("a bc d", Sel { anchor: 2, head: 4 }, '(').unwrap();
+        let o = surround("a bc d", &[Sel { anchor: 2, head: 4 }], '(').unwrap();
         assert_eq!(run("a bc d", &o), "a (bc) d");
         assert_eq!(o.sels, vec![Sel { anchor: 3, head: 5 }]);
-        assert!(surround("abc", caret(1), '(').is_none());
-        assert!(surround("abc", Sel { anchor: 0, head: 2 }, 'x').is_none());
+        assert!(surround("abc", &[caret(1)], '(').is_none());
+        assert!(surround("abc", &[Sel { anchor: 0, head: 2 }], 'x').is_none());
+        let two = surround("ab cd", &[Sel { anchor: 3, head: 5 }, Sel { anchor: 0, head: 2 }], '[').unwrap();
+        assert_eq!(run("ab cd", &two), "[ab] [cd]");
+        assert_eq!(two.sels, vec![Sel { anchor: 6, head: 8 }, Sel { anchor: 1, head: 3 }]);
     }
 
     #[test]

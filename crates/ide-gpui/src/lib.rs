@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod backend;
 pub mod breakpoints;
+pub mod carets;
 pub mod commands;
 pub mod deco_ui;
 pub mod debug;

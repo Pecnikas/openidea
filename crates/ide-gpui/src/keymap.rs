@@ -73,7 +73,10 @@ pub fn bind(cx: &mut App) {
         // code.addCaretNextOccurrence, selectAllOccurrences, addCaretsToLineEnds
         KeyBinding::new("ctrl-g", AddNextOccurrence, ed),
         KeyBinding::new("ctrl-cmd-g", SelectAllOccurrences, ed),
+        KeyBinding::new("ctrl-shift-g", UnselectOccurrence, ed),
         KeyBinding::new("alt-shift-g", CaretsToLineEnds, ed),
+        // editor.toggleColumnSelection
+        KeyBinding::new("cmd-shift-8", ToggleColumnMode, ed),
         // editor.cloneCaretAbove / Below is the double Alt press, which a key table cannot hold; the kit's cmd-alt-Up/Down stay
         // refactor.rename
         KeyBinding::new("shift-f6", RenameSymbol, ws),
