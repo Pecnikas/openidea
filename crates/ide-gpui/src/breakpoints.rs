@@ -167,6 +167,8 @@ pub struct Breakpoints {
     replace: bool,
     flusher: Option<Task<()>>,
     live: bool,
+    /// Muted breakpoints stay listed but the host is given none.
+    muted: bool,
 }
 
 impl Breakpoints {
@@ -181,6 +183,7 @@ impl Breakpoints {
             replace: false,
             flusher: None,
             live: false,
+            muted: false,
         }
     }
 
@@ -211,6 +214,9 @@ impl Breakpoints {
 
     /// What the host gets when a session starts.
     pub fn for_host(&self) -> BTreeMap<PathBuf, Vec<ide_dap::Breakpoint>> {
+        if self.muted {
+            return BTreeMap::new();
+        }
         self.files.iter().map(|(p, l)| (p.clone(), l.iter().map(Bp::to_host).collect())).collect()
     }
 
@@ -221,6 +227,20 @@ impl Breakpoints {
             if !live {
                 self.files.values_mut().flatten().for_each(|b| b.state = None);
             }
+            cx.notify();
+        }
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.muted
+    }
+
+    pub fn set_muted(&mut self, muted: bool, cx: &mut Context<Self>) {
+        if self.muted != muted {
+            self.muted = muted;
+            self.replace = true;
+            self.dirty = self.files.keys().cloned().collect();
+            self.flush(cx);
             cx.notify();
         }
     }
@@ -316,7 +336,7 @@ impl Breakpoints {
         let path = self.dirty.pop_first()?;
         let list = self.in_file(&path);
         let sent = list.iter().map(|b| b.line).collect();
-        let list: Vec<_> = list.iter().map(Bp::to_host).collect();
+        let list: Vec<_> = if self.muted { Vec::new() } else { list.iter().map(Bp::to_host).collect() };
         let at = path.clone();
         let task = self.backend.call_trusted(cx, move |host, w| async move {
             ops::debug::debug_set_breakpoints(&host, &w, at, list).await

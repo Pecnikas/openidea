@@ -663,12 +663,56 @@ fn the_breakpoints_list_has_an_edit_button_that_opens_the_editor(cx: &mut TestAp
     rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&file, LOOP_LINE, cx)));
     rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Debug, cx)));
     rig.cx.run_until_parked();
-    let tab = rig.cx.debug_bounds("dbg-tab-bps").expect("the Breakpoints tab");
-    rig.cx.simulate_click(tab.center(), Modifiers::default());
+    let view = rig.cx.debug_bounds("dbg-view-bps").expect("the View Breakpoints button");
+    rig.cx.simulate_click(view.center(), Modifiers::default());
     rig.cx.run_until_parked();
     assert!(!rig.cx.update(|window, cx| window.has_active_dialog(cx)));
     let edit = rig.cx.debug_bounds("dbg-bp-edit-0").expect("an Edit button in the row");
     rig.cx.simulate_click(edit.center(), Modifiers::default());
     rig.cx.run_until_parked();
     assert!(rig.cx.update(|window, cx| window.has_active_dialog(cx)));
+}
+
+#[gpui_kit::test]
+fn the_toolbar_has_icon_buttons_in_the_web_order_and_mute_reaches_the_breakpoints(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    open(&mut rig, &file);
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&file, LOOP_LINE, cx)));
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Debug, cx)));
+    rig.cx.run_until_parked();
+    let order = [
+        "dbg-rerun",
+        "dbg-stop",
+        "dbg-resume",
+        "dbg-pause",
+        "dbg-over",
+        "dbg-into",
+        "dbg-out",
+        "dbg-view-bps",
+        "dbg-mute",
+        "dbg-to",
+        "dbg-point",
+    ];
+    let xs: Vec<_> = order
+        .iter()
+        .map(|id| rig.cx.debug_bounds(id).unwrap_or_else(|| panic!("button {id}")).origin.x)
+        .collect();
+    assert!(xs.windows(2).all(|w| w[0] < w[1]), "{xs:?}");
+    for tab in ["dbg-tab-threads", "dbg-tab-console"] {
+        assert!(rig.cx.debug_bounds(tab).is_some(), "{tab}");
+    }
+    assert_eq!(bps.read_with(&rig.cx, |b, _| b.for_host().len()), 1);
+    let mute = rig.cx.debug_bounds("dbg-mute").expect("mute").center();
+    rig.cx.simulate_click(mute, Modifiers::default());
+    rig.cx.run_until_parked();
+    assert!(bps.read_with(&rig.cx, |b, _| b.is_muted() && b.for_host().is_empty() && b.all().count() == 1));
+    rig.cx.simulate_click(mute, Modifiers::default());
+    assert!(bps.read_with(&rig.cx, |b, _| !b.is_muted() && b.for_host().len() == 1));
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.simulate_keystrokes("cmd-shift-f8");
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("dbg-tab-bps").is_some());
 }
