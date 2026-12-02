@@ -261,6 +261,11 @@ impl InputBaseState<EditorMode> {
             id,
         }
     }
+
+    /// What every collection draws for the buffer rows `rows`.
+    pub fn line_decorations_in(&self, rows: std::ops::Range<usize>, cx: &App) -> Vec<LineDecoration> {
+        self.extras.line_decorations.query(rows, cx)
+    }
 }
 
 #[cfg(test)]

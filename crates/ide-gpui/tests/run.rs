@@ -457,6 +457,15 @@ fn a_finished_test_run_recolours_the_play_icons_of_open_files(cx: &mut TestAppCo
     wait_exit(&mut rig, &run, 0);
     rig.until("the icons", |cx| view.read_with(cx, |v, cx| v.decor.marks.run_look(4, cx).0.ends_with("runError.svg")));
     assert!(look(&rig, 1).ends_with("runSuccess.svg"));
+    let drawn = |rig: &Rig, row: usize| {
+        let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+        rig.cx.read(|cx| {
+            let found = state.read(cx).line_decorations_in(0..6, cx);
+            found.iter().find(|d| d.row() == row).and_then(|d| d.gutter_icon().map(|(i, _)| i.to_string()))
+        })
+    };
+    assert!(drawn(&rig, 4).is_some_and(|i| i.ends_with("runError.svg")), "{:?}", drawn(&rig, 4));
+    assert!(drawn(&rig, 1).is_some_and(|i| i.ends_with("runSuccess.svg")));
 }
 
 #[gpui_kit::test]

@@ -1318,7 +1318,7 @@ impl LineDecorationProvider for Gutter {
         };
         self.marks.for_rows(rows.clone(), |m| {
             let (icon, color) = match m.kind {
-                crate::decor::MarkKind::Run(_) => ("icons/play.svg", theme::palette(cx).success),
+                crate::decor::MarkKind::Run(_) => self.marks.run_look(m.row, cx),
                 crate::decor::MarkKind::Implemented(_) => ("icons/arrow-down.svg", theme::palette(cx).fg_icon),
                 crate::decor::MarkKind::Overrides(_) => ("icons/arrow-up.svg", theme::palette(cx).fg_icon),
             };
