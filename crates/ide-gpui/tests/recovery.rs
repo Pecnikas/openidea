@@ -283,5 +283,86 @@ fn a_delete_is_not_overtaken_by_a_write_in_flight() {
     }
     store.delete(&root, &file);
     assert!(store.sync(Duration::from_secs(10)));
-    assert!(std::fs::read_dir(dir.path().join("recovery")).unwrap().next().is_none());
+    let left = std::fs::read_dir(dir.path().join("recovery")).unwrap().flatten();
+    assert!(left.into_iter().all(|e| e.path().extension().is_some_and(|x| x == "lock")));
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_live_store_is_not_offered_and_a_stopped_one_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let recovery = dir.path().join("recovery");
+    let (root, file) = (dir.path().join("p"), dir.path().join("p/a.txt"));
+    let live = Store::new(recovery.clone());
+    live.write(&root, &file, None, "text".into());
+    assert!(live.sync(Duration::from_secs(5)));
+    let reader = Store::new(recovery.clone());
+    assert!(reader.scan(&root).is_empty());
+    live.stop();
+    let found = reader.scan(&root);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].entry.text, "text");
+}
+
+#[test]
+fn a_leftover_lock_file_nobody_holds_is_dead_and_removed_when_unreferenced() {
+    let dir = tempfile::tempdir().unwrap();
+    let recovery = dir.path().join("recovery");
+    std::fs::create_dir_all(&recovery).unwrap();
+    let root = dir.path().join("p");
+    std::fs::write(recovery.join("old.lock"), "").unwrap();
+    std::fs::write(recovery.join("unused.lock"), "").unwrap();
+    let entry =
+        Entry { root: root.clone(), path: root.join("a.txt"), base: None, text: "t".into(), lock: "old.lock".into() };
+    std::fs::write(recovery.join("1.json"), serde_json::to_vec(&entry).unwrap()).unwrap();
+    // The older format: a pid and an owner, no lock.
+    std::fs::write(
+        recovery.join("2.json"),
+        format!(r#"{{"root":{:?},"path":{:?},"base":null,"text":"old","pid":1,"owner":1}}"#, root, root.join("b.txt")),
+    )
+    .unwrap();
+    let store = Store::new(recovery.clone());
+    assert_eq!(store.scan(&root).len(), 2);
+    assert!(recovery.join("old.lock").exists(), "referenced by an entry");
+    assert!(!recovery.join("unused.lock").exists());
+}
+
+#[test]
+fn holder_process() {
+    let Some(dir) = std::env::var_os("OPENIDEA_RECOVERY_HOLDER") else { return };
+    let dir = PathBuf::from(dir);
+    let store = Store::new(dir.join("recovery"));
+    store.write(&dir.join("p"), &dir.join("p/a.txt"), None, "from the child".into());
+    assert!(store.sync(Duration::from_secs(5)));
+    std::thread::sleep(Duration::from_secs(120));
+}
+
+#[test]
+fn a_killed_process_leaves_files_that_are_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["holder_process", "--exact", "--nocapture"])
+        .env("OPENIDEA_RECOVERY_HOLDER", dir.path())
+        .spawn()
+        .unwrap();
+    let recovery = dir.path().join("recovery");
+    let has_json = || {
+        std::fs::read_dir(&recovery)
+            .map(|d| d.flatten().any(|e| e.path().extension().is_some_and(|x| x == "json")))
+            .unwrap_or(false)
+    };
+    wait_for("the child's file", has_json);
+    let reader = Store::new(recovery.clone());
+    let root = dir.path().join("p");
+    assert!(reader.scan(&root).is_empty(), "the child is alive");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(reader.scan(&root).len(), 1);
 }

@@ -6,7 +6,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -28,8 +27,9 @@ pub struct Entry {
     /// Hash of the disk text the buffer is based on; `None` when that is not known.
     pub base: Option<u64>,
     pub text: String,
-    pub pid: u32,
-    pub owner: u64,
+    /// File name of the lock its writer holds while it lives; empty in files of the older format.
+    #[serde(default)]
+    pub lock: String,
 }
 
 pub struct Found {
@@ -53,25 +53,29 @@ enum Cmd {
     Sync(Sender<()>),
 }
 
-static OWNERS: AtomicU64 = AtomicU64::new(1);
-static LIVE: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+static LOCKS: AtomicU64 = AtomicU64::new(1);
 
+/// A lock file held for the life of the writer: the OS drops the lock when the process dies, however it dies.
 pub struct Store {
     dir: PathBuf,
-    owner: u64,
+    lock: String,
+    held: Mutex<Option<std::fs::File>>,
     tx: Mutex<Option<Sender<Cmd>>>,
 }
 
 impl Store {
     pub fn new(dir: PathBuf) -> Arc<Self> {
-        let owner = OWNERS.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut live) = LIVE.lock() {
-            live.get_or_insert_default().insert(owner);
-        }
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let lock = format!("{}-{nanos:x}-{}.lock", std::process::id(), LOCKS.fetch_add(1, Ordering::Relaxed));
+        let held = std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::File::create(dir.join(&lock)))
+            .and_then(|file| file.try_lock().map(|()| file).map_err(std::io::Error::other))
+            .map_err(|e| tracing::warn!("recovery lock {lock}: {e}"))
+            .ok();
         let (tx, rx) = channel();
         let thread_dir = dir.clone();
         std::thread::Builder::new().name("recovery".into()).spawn(move || run(thread_dir, rx)).ok();
-        Arc::new(Self { dir, owner, tx: Mutex::new(Some(tx)) })
+        Arc::new(Self { dir, lock, held: Mutex::new(held), tx: Mutex::new(Some(tx)) })
     }
 
     fn send(&self, cmd: Cmd) {
@@ -81,14 +85,7 @@ impl Store {
     }
 
     pub fn write(&self, root: &Path, path: &Path, base: Option<u64>, text: String) {
-        let entry = Entry {
-            root: root.to_path_buf(),
-            path: path.to_path_buf(),
-            base,
-            text,
-            pid: std::process::id(),
-            owner: self.owner,
-        };
+        let entry = Entry { root: root.to_path_buf(), path: path.to_path_buf(), base, text, lock: self.lock.clone() };
         self.send(Cmd::Write(self.dir.join(file_name(root, path)), Box::new(entry)));
     }
 
@@ -111,49 +108,55 @@ impl Store {
     pub fn stop(&self) {
         self.sync(Duration::from_secs(5));
         self.tx.lock().ok().and_then(|mut t| t.take());
-        if let Ok(mut live) = LIVE.lock() {
-            live.get_or_insert_default().remove(&self.owner);
-        }
+        self.held.lock().ok().and_then(|mut h| h.take());
     }
 
+    /// Whether some process still holds the lock the entry names.
     fn is_live(&self, entry: &Entry) -> bool {
-        if entry.pid == std::process::id() {
-            return LIVE.lock().ok().and_then(|l| l.as_ref().map(|l| l.contains(&entry.owner))).unwrap_or(false);
-        }
-        let pid = libc::pid_t::try_from(entry.pid).unwrap_or(0);
-        pid > 0
-            && (unsafe { libc::kill(pid, 0) } == 0
-                || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+        !entry.lock.is_empty() && self.held_by_someone(&self.dir.join(&entry.lock))
+    }
+
+    fn held_by_someone(&self, lock: &Path) -> bool {
+        std::fs::File::open(lock)
+            .is_ok_and(|file| matches!(file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock)))
     }
 
     /// The files of `root` that no live editor owns. Damaged ones are skipped.
     pub fn scan(&self, root: &Path) -> Vec<Found> {
         let Ok(dir) = std::fs::read_dir(&self.dir) else { return Vec::new() };
         let mut found = Vec::new();
+        let mut referenced = std::collections::HashSet::new();
+        let mut locks = Vec::new();
         for item in dir.flatten() {
             let file = item.path();
-            if file.extension().is_none_or(|e| e != "json") {
-                continue;
+            match file.extension().and_then(|e| e.to_str()) {
+                Some("json") => {}
+                Some("lock") => {
+                    locks.push(file);
+                    continue;
+                }
+                _ => continue,
             }
             let entry = std::fs::read(&file)
                 .map_err(|e| e.to_string())
                 .and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).map_err(|e| e.to_string()));
+            if let Ok(entry) = &entry {
+                referenced.insert(entry.lock.clone());
+            }
             match entry {
                 Ok(entry) if entry.root == root && !self.is_live(&entry) => found.push(Found { file, entry }),
                 Ok(_) => {}
                 Err(e) => tracing::warn!("recovery file {} skipped: {e}", file.display()),
             }
         }
+        for lock in locks {
+            let name = lock.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if !referenced.contains(&name) && !self.held_by_someone(&lock) {
+                std::fs::remove_file(&lock).ok();
+            }
+        }
         found.sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
         found
-    }
-}
-
-impl Drop for Store {
-    fn drop(&mut self) {
-        if let Ok(mut live) = LIVE.lock() {
-            live.get_or_insert_default().remove(&self.owner);
-        }
     }
 }
 
