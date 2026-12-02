@@ -426,3 +426,19 @@ fn the_update_dialog_rebases_and_says_what_it_did(cx: &mut TestAppContext) {
     assert!(git_cli(&dir, &["log", "--merges", "--format=%s"]).trim().is_empty(), "rebased, not merged");
     assert_eq!(notice(&rig).as_deref(), Some("Updated by rebase"));
 }
+
+#[gpui_kit::test]
+fn cmd_alt_k_commits_the_ticked_files_and_pushes(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, panel) = changed(&mut rig);
+    let bare = rig.dir.path().join("remote.git");
+    git_cli(rig.dir.path(), &["init", "--bare", bare.to_str().unwrap()]);
+    git_cli(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    rig.cx.update(|window, cx| {
+        panel.update(cx, |p, cx| p.message().update(cx, |m, cx| m.set_value("by key", window, cx)))
+    });
+    focus_workspace(&mut rig);
+    rig.cx.simulate_keystrokes("cmd-alt-k");
+    wait(&mut rig, &git, "the commit and the push", |g| g.info.as_ref().is_some_and(|i| i.upstream.is_some()));
+    assert_eq!(git_cli(&dir, &["log", "-1", "--format=%s"]).trim(), "by key");
+}

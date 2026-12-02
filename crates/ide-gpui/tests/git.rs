@@ -596,3 +596,19 @@ fn during_a_rebase_yours_keeps_the_users_own_lines(cx: &mut TestAppContext) {
     let text = std::fs::read_to_string(dir.join("a.txt")).unwrap();
     assert!(text.contains("my work") && !text.contains("upstream"), "{text}");
 }
+
+#[gpui_kit::test]
+fn push_in_the_branch_menu_opens_the_push_dialog(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let bare = rig.dir.path().join("remote.git");
+    git_cli(rig.dir.path(), &["init", "--bare", bare.to_str().unwrap()]);
+    git_cli(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "the branches", |g| g.branches.iter().any(|b| b.current));
+    let current = git.read_with(&rig.cx, |g, _| g.branches.iter().find(|b| b.current).cloned().unwrap());
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.sync_dialog().clone());
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(current, 6, window, cx)));
+    rig.until("the plan", |cx| dialog.read_with(cx, |d, _| d.plan().is_some()));
+    assert_eq!(dialog.read_with(&rig.cx, |d, _| d.mode()), Some(ide_gpui::git::SyncMode::Push));
+}

@@ -77,9 +77,10 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
         this.show_tool(ToolId::Commit, cx);
         this.commit_panel().update(cx, |p, cx| p.focus_message(window, cx));
     });
-    on!(in_repo, GitCommitAndPush, |this, _, cx| {
+    on!(in_repo, GitCommitAndPush, |this, window, cx| {
         this.show_tool(ToolId::Commit, cx);
-        this.commit_panel().update(cx, |p, cx| p.commit_and_push(cx));
+        let panel = this.commit_panel();
+        window.defer(cx, move |_, cx| panel.update(cx, |p, cx| p.commit_and_push(cx)));
     });
     on!(in_repo, GitBranches, |this, _, cx| this.git_bar().update(cx, |b, cx| b.toggle(cx)));
     crate::debug::attach(root, ws, cx)
