@@ -23,6 +23,7 @@ pub mod keymap;
 pub mod launch;
 pub mod lane;
 pub mod lens;
+pub mod links;
 pub mod lsp;
 pub mod menus;
 pub mod nav;

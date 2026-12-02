@@ -5,6 +5,7 @@
 //! in budgeted batches, one repaint per batch; the grid keeps at most [`SCROLLBACK`] lines.
 
 use crate::backend::{Backend, BackendEvent};
+use crate::links::{self, Link};
 use crate::serial::Serial;
 use crate::workspace::Workspace;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
@@ -133,6 +134,10 @@ impl Dimensions for Dims {
 
 pub type Send_ = Box<dyn Fn(String, &mut App)>;
 pub type Resized = Box<dyn Fn(u16, u16, &mut App)>;
+pub type LinkOpened = Rc<dyn Fn(Link, &mut App)>;
+
+/// Columns of a grid that does not wrap: longer lines are scrolled sideways.
+const UNWRAPPED_COLS: u16 = 512;
 
 pub struct TermView {
     term: Term<Proxy>,
@@ -151,6 +156,13 @@ pub struct TermView {
     /// Text the input method is composing; shown at the cursor, sent when committed.
     marked: Option<String>,
     task: Option<Task<()>>,
+    opened: Option<LinkOpened>,
+    /// The link under the pointer: viewport row and column range.
+    hover: Option<(i32, usize, usize)>,
+    down_at: Option<Point<Pixels>>,
+    no_wrap: bool,
+    hscroll: usize,
+    viewport_cols: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -187,6 +199,12 @@ impl TermView {
             scrolled: 0.,
             marked: None,
             task: None,
+            opened: None,
+            hover: None,
+            down_at: None,
+            no_wrap: false,
+            hscroll: 0,
+            viewport_cols: 80,
         }
     }
 
@@ -322,7 +340,117 @@ impl TermView {
     fn set_grid(&mut self, cols: u16, rows: u16, cell: Size2, bounds: Bounds<Pixels>, cx: &mut App) {
         self.cell = cell;
         self.bounds = bounds;
+        self.viewport_cols = cols;
+        self.hscroll = self.hscroll.min(self.max_hscroll());
+        self.resize(if self.no_wrap { cols.max(UNWRAPPED_COLS) } else { cols }, rows, cx);
+    }
+
+    fn max_hscroll(&self) -> usize {
+        if self.no_wrap { (self.term.columns()).saturating_sub(self.viewport_cols as usize) } else { 0 }
+    }
+
+    /// Clicking a link in the output calls `opened`.
+    pub fn on_link(&mut self, opened: LinkOpened) {
+        self.opened = Some(opened);
+    }
+
+    pub fn set_soft_wrap(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.no_wrap == !on {
+            return;
+        }
+        self.no_wrap = !on;
+        self.hscroll = 0;
+        let (_, rows) = self.size();
+        let cols = if on { self.viewport_cols } else { self.viewport_cols.max(UNWRAPPED_COLS) };
         self.resize(cols, rows, cx);
+        cx.notify();
+    }
+
+    pub fn soft_wrap(&self) -> bool {
+        !self.no_wrap
+    }
+
+    pub fn hscroll(&self) -> usize {
+        self.hscroll
+    }
+
+    /// Erases the screen and the scrollback.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.process("\x1bc", cx);
+        cx.notify();
+    }
+
+    /// Window position of the centre of the cell at viewport (`row`, `col`).
+    pub fn position_of(&self, row: usize, col: usize) -> Point<Pixels> {
+        self.bounds.origin + point(self.cell.w * (col as f32 + 0.5), self.cell.h * (row as f32 + 0.5))
+    }
+
+    pub fn unselect(&mut self) {
+        self.term.selection = None;
+    }
+
+    pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
+        self.term.scroll_display(Scroll::Bottom);
+        cx.notify();
+    }
+
+    fn line_text(&self, line: Line) -> String {
+        let grid = self.term.grid();
+        (0..self.term.columns()).map(|c| grid[GridPoint::new(line, Column(c))].c).collect()
+    }
+
+    /// The link under `position`: its viewport row, its column range and the link itself.
+    fn link_at(&self, position: Point<Pixels>) -> Option<(i32, usize, usize, Link)> {
+        self.opened.as_ref()?;
+        let (point, _) = self.cell_at(position);
+        let text = self.line_text(point.line);
+        let col = point.column.0;
+        let row = point.line.0 + self.display_offset() as i32;
+        links::find_links(&text).into_iter().find_map(|l| {
+            let (s, e) = l.range();
+            (s <= col && col < e).then_some((row, s, e, l))
+        })
+    }
+
+    /// Selects the next (or previous) line holding `query`, from the current selection, and scrolls to it.
+    pub fn find(&mut self, query: &str, forward: bool, cx: &mut Context<Self>) -> bool {
+        if query.is_empty() {
+            return false;
+        }
+        let (top, bottom) = (self.term.topmost_line().0, self.term.bottommost_line().0);
+        let from = self.term.selection.as_ref().and_then(|s| s.to_range(&self.term)).map(|r| (r.start.line.0, r.start.column.0));
+        let hit = |line: i32, skip_to: Option<usize>, back: bool| -> Option<usize> {
+            let text = self.line_text(Line(line));
+            let chars: Vec<char> = text.chars().collect();
+            let q: Vec<char> = query.to_lowercase().chars().collect();
+            let lower: Vec<char> = chars.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+            let at = |i: usize| lower.get(i..i + q.len()) == Some(&q[..]);
+            if back {
+                (0..=chars.len().saturating_sub(q.len())).rev().find(|&i| skip_to.is_none_or(|s| i < s) && at(i))
+            } else {
+                (0..chars.len()).find(|&i| skip_to.is_none_or(|s| i > s) && at(i))
+            }
+        };
+        let order: Vec<i32> = if forward { (top..=bottom).collect() } else { (top..=bottom).rev().collect() };
+        let start = from.map_or(if forward { top } else { bottom }, |(l, _)| l);
+        let begin = order.iter().position(|&l| l == start).unwrap_or(0);
+        let len = order.len();
+        for k in 0..=len {
+            let line = order[(begin + k) % len];
+            let skip = (k == 0).then(|| from.map(|(_, c)| c)).flatten();
+            let Some(col) = hit(line, skip, !forward) else { continue };
+            let mut selection = Selection::new(SelectionType::Simple, GridPoint::new(Line(line), Column(col)), Side::Left);
+            selection.update(GridPoint::new(Line(line), Column(col + query.chars().count() - 1)), Side::Right);
+            self.term.selection = Some(selection);
+            let visible = self.term.screen_lines() as i32;
+            let offset = self.display_offset() as i32;
+            if line + offset < 0 || line + offset >= visible {
+                self.term.scroll_display(Scroll::Delta(-(line + offset) + visible / 2));
+            }
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     fn palette(&self, index: usize, cx: &App) -> Rgb {
@@ -351,7 +479,7 @@ impl TermView {
         let local = position - self.bounds.origin;
         let (cols, rows) = self.size();
         let x = (local.x / self.cell.w).max(0.);
-        let column = (x as usize).min(cols as usize - 1);
+        let column = ((x as usize) + self.hscroll).min(cols as usize - 1);
         let row = ((local.y / self.cell.h).max(0.) as usize).min(rows as usize - 1);
         let side = if x.fract() < 0.5 { Side::Left } else { Side::Right };
         let line = Line(row as i32 - self.display_offset() as i32);
@@ -382,6 +510,7 @@ impl TermView {
         if event.button != MouseButton::Left {
             return;
         }
+        self.down_at = Some(event.position);
         let ty = match event.click_count {
             1 => SelectionType::Simple,
             2 => SelectionType::Semantic,
@@ -394,6 +523,13 @@ impl TermView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.opened.is_some() && event.pressed_button.is_none() {
+            let hover = self.link_at(event.position).map(|(row, s, e, _)| (row, s, e));
+            if hover != self.hover {
+                self.hover = hover;
+                cx.notify();
+            }
+        }
         if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
             return;
         }
@@ -405,8 +541,16 @@ impl TermView {
     }
 
     fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        let clicked = self.down_at.take().is_some_and(|d| (d - event.position).magnitude() < 4.);
         if self.selecting {
             self.selecting = false;
+            if clicked && let Some((.., link)) = self.link_at(event.position) {
+                self.term.selection = None;
+                if let Some(opened) = self.opened.clone() {
+                    opened(link, cx);
+                }
+                cx.notify();
+            }
         } else if !event.modifiers.shift {
             let button = match event.button {
                 MouseButton::Left => 0,
@@ -418,6 +562,12 @@ impl TermView {
     }
 
     fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let sideways = event.delta.pixel_delta(self.cell.w).x / self.cell.w;
+        if self.no_wrap && sideways.abs() >= 1. {
+            self.hscroll = (self.hscroll as i32 - sideways as i32).clamp(0, self.max_hscroll() as i32) as usize;
+            cx.notify();
+            return;
+        }
         self.scrolled += event.delta.pixel_delta(self.cell.h).y / self.cell.h;
         let lines = self.scrolled as i32;
         if lines == 0 {
@@ -527,9 +677,10 @@ impl TermView {
                 continue;
             }
             let (row, col) = (indexed.point.line.0 + offset, indexed.point.column.0);
-            if row < 0 || row >= self.term.screen_lines() as i32 {
+            if row < 0 || row >= self.term.screen_lines() as i32 || col < self.hscroll {
                 continue;
             }
+            let col = col - self.hscroll;
             let wide = cell.flags.contains(Flags::WIDE_CHAR);
             let (mut fg, mut bg) = (self.hsla(cell.fg, cx), self.hsla(cell.bg, cx));
             let bold_named = matches!(cell.fg, Color::Named(n) if n as usize <= 7) && cell.flags.contains(Flags::BOLD);
@@ -592,6 +743,13 @@ impl TermView {
             window.paint_quad(fill(rect, color));
         }
         run.paint_all(origin, (&family, size, ch, cw), window, cx);
+        if let Some((row, start, end)) = self.hover {
+            let (s, e) = (start.max(self.hscroll) - self.hscroll, end.saturating_sub(self.hscroll));
+            if e > s {
+                let at = origin(row, s) + point(px(0.), ch - px(1.));
+                window.paint_quad(fill(Bounds { origin: at, size: size_of(cw * (e - s) as f32, px(1.)) }, foreground));
+            }
+        }
 
         if let Some(cursor) = cursor {
             let row = cursor.line.0 + offset;

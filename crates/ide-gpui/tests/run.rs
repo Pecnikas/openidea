@@ -5,7 +5,8 @@ mod common;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use common::{Rig, rig};
-use gpui_kit::{Entity, TestAppContext};
+use gpui_kit::{Entity, Modifiers, TestAppContext};
+use ide_gpui::workspace::ToolId;
 use ide_gpui::run::Run;
 use ide_run::RunConfig;
 
@@ -221,4 +222,79 @@ fn a_first_stop_ends_a_run_even_when_the_parent_ignored_sigint(cx: &mut TestAppC
     rig.until("the run", |cx| r.read_with(cx, |r, _| r.run_id(0).is_some()));
     rig.cx.update(|_, cx| run.update(cx, |r, cx| r.stop(0, cx)));
     wait_exit(&mut rig, &run, 0);
+}
+
+fn show_run(rig: &mut Rig) {
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ToolId::Run, cx)));
+    rig.cx.run_until_parked();
+}
+
+fn click(rig: &mut Rig, selector: &'static str) {
+    let at = rig.cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}"));
+    rig.cx.simulate_click(at.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_clicked_file_link_in_the_output_opens_the_file_at_its_line(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("src/a.rs", b"one\ntwo\nthree\n")]);
+    rig.trust();
+    let run = run(&rig);
+    start(&mut rig, sh("link", "echo src/a.rs:2:1: boom; echo https://example.com/x"));
+    show_run(&mut rig);
+    wait_text(&mut rig, &run, 0, "boom");
+    rig.cx.run_until_parked();
+    let (row, view) = run.read_with(&rig.cx, |r, cx| {
+        let v = r.view(0).unwrap().clone();
+        (v.read(cx).text().lines().position(|l| l.starts_with("src/a.rs:2")).unwrap(), v)
+    });
+    let at = view.read_with(&rig.cx, |v, _| v.position_of(row, 3));
+    rig.cx.simulate_click(at, Modifiers::default());
+    let ws = rig.ws.clone();
+    rig.until("the file", |cx| {
+        ws.read_with(cx, |w, cx| {
+            w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/a.rs"))
+        })
+    });
+    let line = rig.ws.read_with(&rig.cx, |w, cx| {
+        let v = w.editors().read(cx).active().unwrap().read(cx);
+        let s = v.state.read(cx);
+        ide_gpui::lsp::pos_at(s.text(), s.cursor()).line
+    });
+    assert_eq!(line, 1);
+}
+
+#[gpui_kit::test]
+fn the_toolbar_clears_finds_wraps_and_the_tabs_reorder(cx: &mut TestAppContext) {
+    let mut rig = common::rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    start(&mut rig, sh("first", "echo alpha-output; sleep 300"));
+    show_run(&mut rig);
+    wait_text(&mut rig, &run, 0, "alpha-output");
+    start(&mut rig, sh("second", "exit 2"));
+    wait_exit(&mut rig, &run, 1);
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("run-tab-0").is_some() && rig.cx.debug_bounds("run-tab-1").is_some());
+
+    run.update(&mut rig.cx, |r, cx| r.move_tab(1, 0, cx));
+    assert_eq!(run.read_with(&rig.cx, |r, _| (r.tab_name(0).map(str::to_owned), r.active_tab())), (Some("second".into()), 0));
+    click(&mut rig, "run-tab-1");
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.active_tab()), 1);
+
+    click(&mut rig, "run-soft-wrap");
+    assert!(run.read_with(&rig.cx, |r, _| r.soft_wrap()));
+    rig.cx.run_until_parked();
+    assert!(run.read_with(&rig.cx, |r, cx| r.view(1).unwrap().read(cx).soft_wrap()));
+
+    click(&mut rig, "run-find");
+    assert!(run.read_with(&rig.cx, |r, _| r.find_open()));
+    let view = run.read_with(&rig.cx, |r, _| r.view(1).unwrap().clone());
+    assert!(view.update(&mut rig.cx, |v, cx| v.find("alpha", true, cx)));
+
+    click(&mut rig, "run-clear");
+    assert!(!text(&rig, &run, 1).contains("alpha-output"), "{:?}", text(&rig, &run, 1));
+    click(&mut rig, "run-stop");
+    click(&mut rig, "run-close-1");
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.tab_count()), 1);
 }

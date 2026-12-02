@@ -8,6 +8,7 @@ use crate::backend::{Backend, BackendEvent};
 use crate::debug::Debugger;
 use crate::prompt::{Choice, Prompt};
 use crate::icons;
+use crate::links::{self, Link};
 use crate::serial::Serial;
 use crate::theme::{self, metrics};
 use crate::term::{Feed, TermView, pipe};
@@ -15,17 +16,17 @@ use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_core::{IdeEvent, RunId};
+use ide_core::{IdeEvent, Pos, RunId};
 use ide_host::ops::{self, Channel};
 use ide_run::import::split_args;
 use ide_run::{OutputChunk, RunConfig};
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 const RESTRICTED: &str = "Running is off in restricted mode. Trust the project to run configurations.";
@@ -50,10 +51,24 @@ pub struct Run {
     /// Exits that arrived before `run_start` returned the id.
     early: Vec<(RunId, Option<i32>)>,
     key: Option<(PathBuf, bool)>,
+    soft_wrap: bool,
+    window: Rc<Cell<Option<AnyWindowHandle>>>,
+    find: Option<(Entity<InputState>, Subscription)>,
+    find_open: bool,
     _events: Subscription,
 }
 
 impl EventEmitter<()> for Run {}
+
+#[derive(Clone)]
+struct DraggedTab(usize, String);
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        div().px(px(8.)).py(px(3.)).rounded(metrics::TAB_RADIUS).bg(p.tab_selected).child(self.1.clone())
+    }
+}
 
 impl Run {
     pub fn new(workspace: WeakEntity<Workspace>, backend: Backend, cx: &mut Context<Self>) -> Self {
@@ -62,6 +77,17 @@ impl Run {
                 this.exited(*run, *code, cx);
             }
         });
+        let wrap = backend.call(cx, |host, _| async move { Ok(ops::project::settings_get_global(&host).console.soft_wrap) });
+        cx.spawn(async move |this, cx| {
+            if let Ok(on) = wrap.await {
+                this.update(cx, |this, cx| {
+                    this.soft_wrap = on;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
         Self {
             workspace,
             backend,
@@ -73,8 +99,69 @@ impl Run {
             serial: 0,
             early: Vec::new(),
             key: None,
+            soft_wrap: false,
+            window: Rc::new(Cell::new(None)),
+            find: None,
+            find_open: false,
             _events: events,
         }
+    }
+
+    pub fn soft_wrap(&self) -> bool {
+        self.soft_wrap
+    }
+
+    pub fn find_open(&self) -> bool {
+        self.find_open
+    }
+
+    pub fn tab_name(&self, tab: usize) -> Option<&str> {
+        self.tabs.get(tab).map(|t| t.config.name.as_str())
+    }
+
+    pub fn active_tab(&self) -> usize {
+        self.active
+    }
+
+    pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let active_serial = self.tabs.get(self.active).map(|t| t.serial);
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.tabs.iter().position(|t| Some(t.serial) == active_serial).unwrap_or(0);
+        cx.notify();
+    }
+
+    /// Erases the output of a tab (the process goes on).
+    pub fn clear(&mut self, tab: usize, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.get(tab) {
+            t.view.update(cx, |v, cx| v.clear(cx));
+        }
+    }
+
+    pub fn toggle_find(&mut self, cx: &mut Context<Self>) {
+        self.find_open = !self.find_open;
+        cx.notify();
+    }
+
+    pub fn scroll_to_end(&mut self, tab: usize, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.get(tab) {
+            t.view.update(cx, |v, cx| v.scroll_to_end(cx));
+        }
+    }
+
+    /// The soft wrap toggle is one setting for every tab, as in the web console.
+    pub fn set_soft_wrap(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.soft_wrap = on;
+        self.backend
+            .call(cx, move |host, w| async move {
+                ops::project::settings_set(&host, &w, ide_workspace::settings::SettingsScope::Global, "console.softWrap".into(), on.to_string())
+                    .map(|_| ())
+            })
+            .detach();
+        cx.notify();
     }
 
     /// The configuration the picker shows; the debugger starts from it too.
@@ -237,7 +324,8 @@ impl Run {
         let pty = config.extras.emulate_terminal;
         let id = Rc::new(Cell::new(None::<RunId>));
         let (sink, feed) = pipe();
-        let view = self.output_view(id.clone(), feed, pty, cx);
+        let cwd = config.cwd.clone().map(|p| p.0);
+        let view = self.output_view(id.clone(), feed, pty, cwd, cx);
         self.serial += 1;
         let serial = self.serial;
         let tab = RunTab { view: view.clone(), id: id.clone(), config: config.clone(), serial, exit: None };
@@ -298,9 +386,11 @@ impl Run {
         id: Rc<Cell<Option<RunId>>>,
         feed: Feed,
         pty: bool,
+        cwd: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Entity<TermView> {
         let backend = self.backend.clone();
+        let (workspace, link_backend, handle) = (self.workspace.clone(), self.backend.clone(), self.window.clone());
         let resize_id = id.clone();
         let resize_backend = backend.clone();
         cx.new(|cx| {
@@ -325,6 +415,7 @@ impl Run {
                 cx,
             );
             view.attach(feed, cx);
+            view.on_link(Rc::new(move |link, cx| open_link(link, &workspace, handle.get(), &link_backend, cwd.clone(), cx)));
             view
         })
     }
@@ -401,75 +492,250 @@ fn render_chunk(chunk: OutputChunk, pty: bool) -> String {
     }
 }
 
+fn show(workspace: WeakEntity<Workspace>, window: Option<AnyWindowHandle>, path: PathBuf, pos: Option<Pos>, cx: &mut App) {
+    cx.defer(move |cx| {
+        let (Some(window), Some(entity)) = (window, workspace.upgrade()) else { return };
+        window.update(cx, |_, window, cx| entity.update(cx, |w, cx| w.open_file(path, pos, window, cx))).ok();
+    });
+}
+
+/// Opens what the user clicked in the output: a URL in the browser, a file at its line. A frame of a JVM stack or a
+/// path that is not under the run directory is looked up in the project index.
+fn open_link(
+    link: Link,
+    workspace: &WeakEntity<Workspace>,
+    window: Option<AnyWindowHandle>,
+    backend: &Backend,
+    cwd: Option<PathBuf>,
+    cx: &mut App,
+) {
+    let target = match link {
+        Link::Url { url, .. } => return cx.open_url(&url),
+        Link::File { target, .. } => target,
+    };
+    let root = workspace.read_with(cx, |w, _| w.project().map(|p| p.root.clone())).ok().flatten();
+    let base = cwd.map(|c| if c.is_absolute() { c } else { root.clone().unwrap_or_default().join(c) }).or(root);
+    let pos = target.line.map(|l| Pos::new(l.saturating_sub(1), target.col.unwrap_or(1).saturating_sub(1)));
+    let direct = PathBuf::from(links::join_path(&base.unwrap_or_default().to_string_lossy(), &target.path));
+    if !target.by_name && direct.exists() {
+        return show(workspace.clone(), window, direct, pos, cx);
+    }
+    let Some(name) = Path::new(&target.path).file_name().map(|n| n.to_string_lossy().into_owned()) else { return };
+    let found = backend.call(cx, move |host, w| async move { ops::nav::find_files_named(&host, &w, name).await });
+    let workspace = workspace.clone();
+    cx.spawn(async move |cx| {
+        let Ok(paths) = found.await else { return };
+        let suffix = target.path.replace('\\', "/");
+        let best = paths.iter().map(|p| p.0.clone()).find(|p| p.to_string_lossy().ends_with(&suffix));
+        if let Some(path) = best.or_else(|| paths.into_iter().next().map(|p| p.0)) {
+            cx.update(|cx| show(workspace, window, path, pos, cx));
+        }
+    })
+    .detach();
+}
+
+impl Run {
+    fn tool(
+        &self,
+        id: &'static str,
+        icon: &str,
+        tip: &str,
+        pressed: bool,
+        enabled: bool,
+        tint: Option<Hsla>,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let p = theme::palette(cx);
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .size(px(22.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(metrics::CONTROL_RADIUS)
+            .when(pressed, |d| d.bg(p.tab_selected))
+            .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(p.toolbar_hover)))
+            .when(!enabled, |d| d.opacity(0.4))
+            .child(icons::icon_tinted(icon, metrics::ICON, tint, cx))
+            .tooltip(theme::tooltip(tip.to_owned()))
+    }
+
+    fn find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if self.find.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
+            let sub = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
+                let query = input.read(cx).value().to_string();
+                let Some(view) = this.tabs.get(this.active).map(|t| t.view.clone()) else { return };
+                match event {
+                    InputEvent::Change => view.update(cx, |v, cx| {
+                        v.unselect();
+                        v.find(&query, true, cx);
+                    }),
+                    InputEvent::PressEnter { .. } => {
+                        view.update(cx, |v, cx| v.find(&query, true, cx));
+                    }
+                    _ => {}
+                }
+            });
+            self.find = Some((input, sub));
+        }
+        self.find.as_ref().unwrap().0.clone()
+    }
+}
+
 impl Render for Run {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let wrap = self.soft_wrap;
+        self.window.set(Some(window.window_handle()));
+        if let Some(tab) = self.tabs.get(self.active) {
+            tab.view.update(cx, |v, cx| v.set_soft_wrap(wrap, cx));
+        }
+        let find = if self.find_open { Some(self.find_bar(window, cx)) } else { None };
         let theme = cx.theme();
-        let tabs = self.tabs.iter().enumerate().map(|(i, tab)| {
-            let label = match tab.exit {
-                Some(Some(code)) => format!("{} (exit {code})", tab.config.name),
-                Some(None) => format!("{} (finished)", tab.config.name),
-                None => tab.config.name.clone(),
-            };
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .child(Button::new(("run-tab", i)).ghost().small().selected(i == self.active).label(label).on_click(
-                    cx.listener(move |this, _, _, cx| {
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, tab)| {
+                let failed = matches!(tab.exit, Some(Some(code)) if code != 0);
+                let icon = match tab.exit {
+                    None if tab.config.is_test => "check",
+                    None => "run",
+                    Some(_) if failed => "error",
+                    Some(_) if tab.config.is_test => "check",
+                    Some(_) => "config",
+                };
+                let name = tab.config.name.clone();
+                let ghost = DraggedTab(i, name.clone());
+                div()
+                    .id(("run-tab", i))
+                    .debug_selector(move || format!("run-tab-{i}"))
+                    .flex_none()
+                    .h(px(22.))
+                    .px(px(6.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .rounded(metrics::TAB_RADIUS)
+                    .cursor_pointer()
+                    .when(i == self.active, |d| d.bg(p.tab_selected))
+                    .when(i != self.active, |d| d.hover(|d| d.bg(p.tab_hover)))
+                    .on_drag(ghost, |d, _, _, cx| cx.new(|_| d.clone()))
+                    .on_drop(cx.listener(move |this, d: &DraggedTab, _, cx| this.move_tab(d.0, i, cx)))
+                    .child(icons::icon(icon, px(14.), cx))
+                    .child(name)
+                    .child(
+                        div()
+                            .id(("run-close", i))
+                            .debug_selector(move || format!("run-close-{i}"))
+                            .size(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(metrics::CONTROL_RADIUS)
+                            .hover(|d| d.bg(p.toolbar_hover))
+                            .child(icons::icon("close", px(12.), cx))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(i, cx)
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.active = i;
                         cx.notify();
-                    }),
-                ))
-                .child(
-                    Button::new(("run-close", i))
-                        .ghost()
-                        .small()
-                        .label("\u{00d7}")
-                        .on_click(cx.listener(move |this, _, _, cx| this.close_tab(i, cx))),
-                )
-        });
+                    }))
+            })
+            .collect();
         let active = self.tabs.get(self.active);
         let running = active.is_some_and(|t| t.exit.is_none());
+        let has = active.is_some();
+        let at_end = active.is_some_and(|t| t.view.read(cx).display_offset() == 0);
         let rerun = active.map(|t| t.config.clone());
         let empty = self.message.clone().unwrap_or_else(|| "Pick a configuration and press Run.".into());
+        let toolbar = div()
+            .flex_none()
+            .w(px(32.))
+            .py(px(4.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(1.))
+            .overflow_hidden()
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                self.tool("run-rerun", "rerun", "Rerun", false, has && !running, None, cx).when(has && !running, |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(config) = rerun.clone() {
+                            this.start(config, cx)
+                        }
+                    }))
+                }),
+            )
+            .child(
+                self.tool("run-stop", "stop", "Stop", false, running, running.then_some(p.danger), cx)
+                    .when(running, |d| d.on_click(cx.listener(|this, _, _, cx| this.stop(this.active, cx)))),
+            )
+            .child(div().w(px(16.)).h(px(1.)).my(px(3.)).bg(p.border))
+            .child(
+                self.tool("run-find", "search", "Find\u{2026}", self.find_open, has, None, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_find(cx))),
+            )
+            .child(
+                self.tool("run-scroll-end", "scroll-to-end", "Scroll to End", at_end, has, None, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.scroll_to_end(this.active, cx))),
+            )
+            .child(
+                self.tool("run-soft-wrap", "soft-wrap", "Soft-Wrap", wrap, true, None, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_soft_wrap(!this.soft_wrap, cx))),
+            )
+            .child(
+                self.tool("run-clear", "trash", "Clear All", false, has, None, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.clear(this.active, cx))),
+            );
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_1()
                     .px_2()
+                    .py(px(2.))
                     .border_b_1()
                     .border_color(theme.border)
-                    .children(tabs)
-                    .child(div().flex_1())
-                    .when_some(rerun, |d, config| {
-                        d.child(
-                            Button::new("run-rerun")
-                                .ghost()
-                                .small()
-                                .label("Rerun")
-                                .disabled(running)
-                                .on_click(cx.listener(move |this, _, _, cx| this.start(config.clone(), cx))),
-                        )
-                        .child(
-                            Button::new("run-stop")
-                                .ghost()
-                                .small()
-                                .label("Stop")
-                                .disabled(!running)
-                                .on_click(cx.listener(|this, _, _, cx| this.stop(this.active, cx))),
-                        )
-                    }),
+                    .children(tabs),
             )
-            .child(div().flex_1().min_h_0().p_1().map(|d| match active {
-                Some(tab) => d.child(tab.view.clone()),
-                None => d.text_color(theme.muted_foreground).child(empty),
-            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .child(toolbar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .when_some(find, |d, input| {
+                                d.child(div().flex_none().p_1().border_b_1().border_color(theme.border).child(Input::new(&input)))
+                            })
+                            .child(div().flex_1().min_h_0().p_1().map(|d| match active {
+                                Some(tab) => d.child(tab.view.clone()),
+                                None => d.text_color(theme.muted_foreground).child(empty),
+                            })),
+                    ),
+            )
     }
 }
 
