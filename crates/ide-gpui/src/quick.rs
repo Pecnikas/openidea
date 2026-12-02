@@ -1,6 +1,6 @@
 //! Quick open: files, symbols, go to line and short pick lists in one popup.
 
-use crate::backend::{Backend, BackendEvent, WINDOW};
+use crate::backend::{Backend, BackendEvent};
 use crate::lsp::Intel;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -72,14 +72,13 @@ pub struct QuickOpen {
 }
 
 impl QuickOpen {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(backend: Backend, intel: Entity<Intel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx));
         let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => this.refresh(window, cx),
             InputEvent::PressEnter { .. } => this.choose(this.selected, window, cx),
             _ => {}
         });
-        let backend = Backend::get(cx);
         // A query asked while the index was still filling came back empty: ask again when it is done.
         let indexed = cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, window, cx| {
             if let BackendEvent::Ide(IdeEvent::IndexState { indexing: false, .. }) = event
@@ -101,7 +100,7 @@ impl QuickOpen {
             task: None,
             restore: None,
             focus_pending: false,
-            intel: Intel::get(cx),
+            intel,
             backend,
             _subscriptions: vec![subscription, indexed],
         }
@@ -168,13 +167,13 @@ impl QuickOpen {
             Mode::Files => {
                 let (name, line) = split_line(&query);
                 let (name, pos) = (name.to_owned(), line.map(|l| Pos::new(l, 0)));
-                let call = backend.call(cx, move |host| async move {
-                    let root = host.project(WINDOW)?.root.clone();
+                let call = backend.call(cx, move |host, w| async move {
+                    let root = host.project(&w)?.root.clone();
                     let found = if name.is_empty() {
-                        let recent = ops::nav::recent_files(&host, WINDOW)?;
+                        let recent = ops::nav::recent_files(&host, &w)?;
                         recent.into_iter().take(LIMIT as usize).map(|p| (p.to_path_buf(), String::new())).collect()
                     } else {
-                        let found = ops::nav::find_files(&host, WINDOW, name, LIMIT).await?;
+                        let found = ops::nav::find_files(&host, &w, name, LIMIT).await?;
                         found.into_iter().map(|m| (m.path.to_path_buf(), m.rel_path)).collect::<Vec<_>>()
                     };
                     Ok(found
@@ -194,8 +193,8 @@ impl QuickOpen {
                 (true, Some(call))
             }
             Mode::Symbols if !query.is_empty() => {
-                let call = backend.call(cx, move |host| async move {
-                    let found = ops::nav::find_symbols(&host, WINDOW, query, SymbolFilter::All, LIMIT).await?;
+                let call = backend.call(cx, move |host, w| async move {
+                    let found = ops::nav::find_symbols(&host, &w, query, SymbolFilter::All, LIMIT).await?;
                     Ok(found
                         .into_iter()
                         .map(|m| Item {

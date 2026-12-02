@@ -5,7 +5,7 @@
 //! Stepping, resuming and the other session keys are global actions handled here, so the workspace needs
 //! no wiring of its own. Starting needs a trusted project; a failed start shows the host's message.
 
-use crate::backend::{Backend, BackendEvent, WINDOW};
+use crate::backend::{Backend, BackendEvent};
 use crate::breakpoints::{self, Breakpoints, Verified};
 use crate::launch;
 use crate::lsp::Intel;
@@ -183,14 +183,11 @@ pub struct Finished {
     pub console: Vec<Line>,
 }
 
-struct Shared(Entity<Debugger>);
-
-impl Global for Shared {}
-
 pub struct Debugger {
     backend: Backend,
     workspace: Option<WeakEntity<Workspace>>,
     breakpoints: Entity<Breakpoints>,
+    intel: Entity<Intel>,
     sessions: Vec<Session>,
     active: Option<DebugSessionId>,
     message: Option<String>,
@@ -201,33 +198,30 @@ pub struct Debugger {
 }
 
 impl Debugger {
-    pub fn get(cx: &mut App) -> Entity<Debugger> {
-        if let Some(shared) = cx.try_global::<Shared>() {
-            return shared.0.clone();
-        }
-        let breakpoints = Breakpoints::get(cx);
-        let this = cx.new(|cx: &mut Context<Debugger>| {
-            let backend = Backend::get(cx);
-            let events = cx.subscribe(&backend.events.clone(), |this: &mut Debugger, _, event: &BackendEvent, cx| {
-                if let BackendEvent::Ide(IdeEvent::Debug { session, event }) = event {
-                    this.on_event(*session, event, cx);
-                }
-            });
-            Debugger {
-                backend,
-                workspace: None,
-                breakpoints,
-                sessions: Vec::new(),
-                active: None,
-                message: None,
-                finished: None,
-                watch_exprs: Vec::new(),
-                key: None,
-                _events: events,
+    pub fn new(
+        backend: Backend,
+        breakpoints: Entity<Breakpoints>,
+        intel: Entity<Intel>,
+        cx: &mut Context<Self>,
+    ) -> Debugger {
+        let events = cx.subscribe(&backend.events.clone(), |this: &mut Debugger, _, event: &BackendEvent, cx| {
+            if let BackendEvent::Ide(IdeEvent::Debug { session, event }) = event {
+                this.on_event(*session, event, cx);
             }
         });
-        cx.set_global(Shared(this.clone()));
-        this
+        Debugger {
+            backend,
+            workspace: None,
+            breakpoints,
+            intel,
+            sessions: Vec::new(),
+            active: None,
+            message: None,
+            finished: None,
+            watch_exprs: Vec::new(),
+            key: None,
+            _events: events,
+        }
     }
 
     pub fn bind(cx: &mut App) {
@@ -237,28 +231,38 @@ impl Debugger {
             return;
         }
         cx.set_global(Bound);
+        let ws = Some("Workspace");
         cx.bind_keys([
-            KeyBinding::new("cmd-f8", ToggleBreakpoint, None),
-            KeyBinding::new("shift-f9", StartDebug, None),
-            KeyBinding::new("f8", StepOver, None),
-            KeyBinding::new("f7", StepInto, None),
-            KeyBinding::new("shift-f8", StepOut, None),
-            KeyBinding::new("f9", Resume, None),
-            KeyBinding::new("cmd-f2", StopDebug, None),
-            KeyBinding::new("alt-f9", RunToCursor, None),
+            KeyBinding::new("cmd-f8", ToggleBreakpoint, ws),
+            KeyBinding::new("shift-f9", StartDebug, ws),
+            KeyBinding::new("f8", StepOver, ws),
+            KeyBinding::new("f7", StepInto, ws),
+            KeyBinding::new("shift-f8", StepOut, ws),
+            KeyBinding::new("f9", Resume, ws),
+            KeyBinding::new("cmd-f2", StopDebug, ws),
+            KeyBinding::new("alt-f9", RunToCursor, ws),
         ]);
-        fn on<A: Action>(cx: &mut App, f: impl Fn(&mut Debugger, &mut Context<Debugger>) + 'static) {
-            cx.on_action(move |_: &A, cx| Debugger::get(cx).update(cx, |d, cx| f(d, cx)));
+    }
+
+    /// The session actions of one window, handled on its workspace root so only the focused window's debugger acts.
+    pub fn attach_actions(root: Div, debugger: &Entity<Debugger>) -> Div {
+        fn on<A: Action>(
+            root: Div,
+            debugger: &Entity<Debugger>,
+            f: impl Fn(&mut Debugger, &mut Context<Debugger>) + 'static,
+        ) -> Div {
+            let debugger = debugger.clone();
+            root.on_action(move |_: &A, _, cx| debugger.update(cx, |d, cx| f(d, cx)))
         }
-        on::<ToggleBreakpoint>(cx, |d, cx| d.toggle_at_cursor(cx));
-        on::<StartDebug>(cx, |d, cx| d.start(cx));
-        on::<StepOver>(cx, |d, cx| d.step(StepKind::Over, cx));
-        on::<StepInto>(cx, |d, cx| d.step(StepKind::Into, cx));
-        on::<StepOut>(cx, |d, cx| d.step(StepKind::Out, cx));
-        on::<Resume>(cx, |d, cx| d.resume(cx));
-        on::<PauseDebug>(cx, |d, cx| d.pause(cx));
-        on::<StopDebug>(cx, |d, cx| d.stop(cx));
-        on::<RunToCursor>(cx, |d, cx| d.run_to_cursor(cx));
+        let root = on::<ToggleBreakpoint>(root, debugger, |d, cx| d.toggle_at_cursor(cx));
+        let root = on::<StartDebug>(root, debugger, |d, cx| d.start(cx));
+        let root = on::<StepOver>(root, debugger, |d, cx| d.step(StepKind::Over, cx));
+        let root = on::<StepInto>(root, debugger, |d, cx| d.step(StepKind::Into, cx));
+        let root = on::<StepOut>(root, debugger, |d, cx| d.step(StepKind::Out, cx));
+        let root = on::<Resume>(root, debugger, |d, cx| d.resume(cx));
+        let root = on::<PauseDebug>(root, debugger, |d, cx| d.pause(cx));
+        let root = on::<StopDebug>(root, debugger, |d, cx| d.stop(cx));
+        on::<RunToCursor>(root, debugger, |d, cx| d.run_to_cursor(cx))
     }
 
     pub fn attach(&mut self, workspace: WeakEntity<Workspace>) {
@@ -375,7 +379,7 @@ impl Debugger {
     }
 
     fn show(&self, cx: &mut Context<Self>) {
-        Intel::get(cx).update(cx, |i, cx| i.show(ToolId::Debug, cx));
+        self.intel.update(cx, |i, cx| i.show(ToolId::Debug, cx));
     }
 
     // --- events -------------------------------------------------------------------------------
@@ -444,7 +448,7 @@ impl Debugger {
 
     fn fetch_stack(&mut self, id: DebugSessionId, thread: i64, cx: &mut Context<Self>) {
         let epoch = self.session_mut(id).epoch;
-        let task = self.backend.call_trusted(cx, move |host| async move {
+        let task = self.backend.call_trusted(cx, move |host, _| async move {
             let threads = ops::debug::debug_threads(&host, id).await.unwrap_or_default();
             let frames = ops::debug::debug_stack_trace(&host, id, thread).await?;
             Ok((threads, frames))
@@ -489,14 +493,14 @@ impl Debugger {
         s.epoch += 1;
         let epoch = s.epoch;
         if let Some(path) = &frame.path {
-            Intel::get(cx).update(cx, |i, cx| i.open(path.to_path_buf(), Some(Pos::new(frame.line, 0)), cx));
+            self.intel.update(cx, |i, cx| i.open(path.to_path_buf(), Some(Pos::new(frame.line, 0)), cx));
         }
         let scopes = self
             .backend
-            .call_trusted(cx, move |host| async move { ops::debug::debug_scopes(&host, id, frame.id).await });
+            .call_trusted(cx, move |host, _| async move { ops::debug::debug_scopes(&host, id, frame.id).await });
         let exprs = self.watch_exprs.clone();
         let frame_id = frame.id;
-        let watches = self.backend.call_trusted(cx, move |host| async move {
+        let watches = self.backend.call_trusted(cx, move |host, _| async move {
             let mut out = Vec::new();
             for expr in exprs {
                 let node = match ops::debug::debug_evaluate(&host, id, Some(frame_id), expr.clone()).await {
@@ -561,7 +565,7 @@ impl Debugger {
             let reference = node.reference;
             let task = self
                 .backend
-                .call_trusted(cx, move |host| async move { ops::debug::debug_variables(&host, id, reference).await });
+                .call_trusted(cx, move |host, _| async move { ops::debug::debug_variables(&host, id, reference).await });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 this.update(cx, |this, cx| {
@@ -601,7 +605,7 @@ impl Debugger {
         let asked = expr.clone();
         let task = self
             .backend
-            .call_trusted(cx, move |host| async move { ops::debug::debug_evaluate(&host, id, frame, asked).await });
+            .call_trusted(cx, move |host, _| async move { ops::debug::debug_evaluate(&host, id, frame, asked).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -645,7 +649,7 @@ impl Debugger {
     pub fn hover_value(&self, expr: String, cx: &mut Context<Self>) -> Option<Task<Option<String>>> {
         let id = self.active.filter(|_| self.is_stopped())?;
         let frame = self.frame_id();
-        let task = self.backend.call_trusted(cx, move |host| async move {
+        let task = self.backend.call_trusted(cx, move |host, _| async move {
             ops::debug::debug_evaluate(&host, id, frame, expr.clone()).await
         });
         Some(cx.spawn(async move |_, _| task.await.ok().map(|v| v.value)))
@@ -671,7 +675,7 @@ impl Debugger {
         if let Some((id, thread)) = self.stopped() {
             let task = self
                 .backend
-                .call_trusted(cx, move |host| async move { ops::debug::debug_step(&host, id, thread, kind).await });
+                .call_trusted(cx, move |host, _| async move { ops::debug::debug_step(&host, id, thread, kind).await });
             self.report(task, cx);
         }
     }
@@ -680,7 +684,7 @@ impl Debugger {
         if let Some((id, thread)) = self.stopped() {
             let task = self
                 .backend
-                .call_trusted(cx, move |host| async move { ops::debug::debug_resume(&host, id, thread).await });
+                .call_trusted(cx, move |host, _| async move { ops::debug::debug_resume(&host, id, thread).await });
             self.report(task, cx);
         }
     }
@@ -688,7 +692,7 @@ impl Debugger {
     pub fn pause(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.current().filter(|s| s.running) else { return };
         let (id, thread) = (s.id, s.thread);
-        let task = self.backend.call_trusted(cx, move |host| async move {
+        let task = self.backend.call_trusted(cx, move |host, _| async move {
             let thread = match thread {
                 Some(t) => t,
                 None => ops::debug::debug_threads(&host, id).await?.first().map_or(1, |t| t.id),
@@ -700,14 +704,14 @@ impl Debugger {
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.active {
-            let task = self.backend.call(cx, move |host| async move { ops::debug::debug_stop(&host, id).await });
+            let task = self.backend.call(cx, move |host, _| async move { ops::debug::debug_stop(&host, id).await });
             self.report(task, cx);
         }
     }
 
     pub fn run_to_cursor(&mut self, cx: &mut Context<Self>) {
         let (Some((id, thread)), Some((path, line))) = (self.stopped(), self.cursor_line(cx)) else { return };
-        let task = self.backend.call_trusted(cx, move |host| async move {
+        let task = self.backend.call_trusted(cx, move |host, _| async move {
             ops::debug::debug_run_to(&host, id, thread, path, line, false).await
         });
         self.report(task, cx);
@@ -742,7 +746,7 @@ impl Debugger {
         };
         let files = self.breakpoints.read(cx).for_host();
         self.show(cx);
-        let task = self.backend.call_trusted(cx, move |host| async move {
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
             let mut config = config;
             let env_files: Vec<PathBuf> =
                 config.extras.env_files.iter().filter(|f| !f.trim().is_empty()).map(|f| root.join(f)).collect();
@@ -753,8 +757,8 @@ impl Debugger {
             }
             let launch = launch::launch_config(&config, &root.to_string_lossy()).map_err(IdeError::unavailable)?;
             // The session starts with exactly this window's list, even if a push is still on its way.
-            ops::debug::debug_replace_breakpoints(&host, WINDOW, files).await?;
-            ops::debug::debug_start(&host, WINDOW, launch).await
+            ops::debug::debug_replace_breakpoints(&host, &w, files).await?;
+            ops::debug::debug_start(&host, &w, launch).await
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -814,14 +818,25 @@ impl LineDecorationProvider for Gutter {
 }
 
 /// Paints breakpoints and the current-line band in `state`'s gutter.
-pub fn install_gutter(state: &mut EditorState, path: PathBuf, cx: &mut Context<EditorState>) {
-    let provider = Rc::new(Gutter { path, breakpoints: Breakpoints::get(cx), debugger: Debugger::get(cx) });
+pub fn install_gutter(
+    state: &mut EditorState,
+    path: PathBuf,
+    breakpoints: Entity<Breakpoints>,
+    debugger: Entity<Debugger>,
+    cx: &mut Context<EditorState>,
+) {
+    let provider = Rc::new(Gutter { path, breakpoints, debugger });
     state.create_line_decorations_collection(provider, cx);
 }
 
 /// The popup of a gutter right click: condition, hit count, log message, enable and remove.
-pub fn edit_breakpoint(path: PathBuf, line: u32, window: &mut Window, cx: &mut App) {
-    let breakpoints = Breakpoints::get(cx);
+pub fn edit_breakpoint(
+    breakpoints: Entity<Breakpoints>,
+    path: PathBuf,
+    line: u32,
+    window: &mut Window,
+    cx: &mut App,
+) {
     if !breakpoints.read(cx).in_file(&path).iter().any(|b| b.line == line) {
         breakpoints.update(cx, |b, cx| b.toggle(&path, line, cx));
     }
@@ -912,11 +927,15 @@ pub struct DebugPanel {
 }
 
 impl DebugPanel {
-    pub fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        workspace: WeakEntity<Workspace>,
+        debugger: Entity<Debugger>,
+        breakpoints: Entity<Breakpoints>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Debugger::bind(cx);
-        let debugger = Debugger::get(cx);
         debugger.update(cx, |d, _| d.attach(workspace));
-        let breakpoints = Breakpoints::get(cx);
         let expr = cx.new(|cx| InputState::new(window, cx).placeholder("Evaluate an expression, Enter to run"));
         let subscriptions = vec![
             cx.observe(&debugger, |_, _, cx| cx.notify()),
@@ -1151,7 +1170,9 @@ impl Render for DebugPanel {
             Tab::Breakpoints => {
                 let rows: Vec<_> = self.breakpoints.read(cx).all().map(|(p, b)| (p.to_path_buf(), b.clone())).collect();
                 let live = self.breakpoints.read(cx).is_live();
+                let intel = self.debugger.read(cx).intel.clone();
                 let list = rows.into_iter().enumerate().map(|(i, (path, bp))| {
+                    let intel = intel.clone();
                     let (goto_path, remove_path, toggle_path) = (path.clone(), path.clone(), path.clone());
                     let (breakpoints, toggle_bps, line) = (self.breakpoints.clone(), self.breakpoints.clone(), bp.line);
                     let note = match &bp.state {
@@ -1188,7 +1209,7 @@ impl Render for DebugPanel {
                                 .child(format!("{}:{}", short(&path), line + 1))
                                 .on_click(move |_, _, cx| {
                                     let (p, pos) = (goto_path.clone(), Pos::new(line, 0));
-                                    Intel::get(cx).update(cx, |i, cx| i.open(p, Some(pos), cx))
+                                    intel.update(cx, |i, cx| i.open(p, Some(pos), cx))
                                 }),
                         )
                         .children(note.map(|n| div().text_color(theme.warning).truncate().child(n)))

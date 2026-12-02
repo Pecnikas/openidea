@@ -4,7 +4,7 @@
 //! when the UI falls behind, so a flood (`yes`) costs time, not memory. The view drains the pipe
 //! in budgeted batches, one repaint per batch; the grid keeps at most [`SCROLLBACK`] lines.
 
-use crate::backend::{Backend, BackendEvent, WINDOW};
+use crate::backend::{Backend, BackendEvent};
 use crate::workspace::Workspace;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Grid, Scroll};
@@ -898,8 +898,7 @@ pub struct TermPanel {
 }
 
 impl TermPanel {
-    pub fn new(workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
-        let backend = Backend::get(cx);
+    pub fn new(workspace: WeakEntity<Workspace>, backend: Backend, cx: &mut Context<Self>) -> Self {
         let events = cx.subscribe(&backend.events.clone(), |this, _, event: &BackendEvent, cx| {
             if let BackendEvent::Ide(IdeEvent::TerminalExited { terminal, code }) = event {
                 this.exited(*terminal, *code, cx);
@@ -964,14 +963,14 @@ impl TermPanel {
                 Box::new(move |text, cx| {
                     if let Some(id) = send_id.get() {
                         send_backend
-                            .call(cx, move |host| async move { ops::term::term_write(&host, id, text) })
+                            .call(cx, move |host, _| async move { ops::term::term_write(&host, id, text) })
                             .detach();
                     }
                 }),
                 Box::new(move |cols, rows, cx| {
                     if let Some(id) = resize_id.get() {
                         resize_backend
-                            .call(cx, move |host| async move { ops::term::term_resize(&host, id, cols, rows) })
+                            .call(cx, move |host, _| async move { ops::term::term_resize(&host, id, cols, rows) })
                             .detach();
                     }
                 }),
@@ -993,9 +992,9 @@ impl TermPanel {
             rows,
             shell_integration: false,
         };
-        let spawned = self.backend.call(cx, move |host| async move {
+        let spawned = self.backend.call(cx, move |host, w| async move {
             let channel = Channel::new(move |chunk: String| host_sink.send(chunk));
-            ops::term::term_spawn(&host, WINDOW, options, channel).await
+            ops::term::term_spawn(&host, &w, options, channel).await
         });
         let serial = self.count;
         self.tabs.push(Tab_ {
@@ -1021,7 +1020,7 @@ impl TermPanel {
                     }
                     let (cols, rows) = view.read(cx).size();
                     this.backend
-                        .call(cx, move |host| async move { ops::term::term_resize(&host, info.id, cols, rows) })
+                        .call(cx, move |host, _| async move { ops::term::term_resize(&host, info.id, cols, rows) })
                         .detach();
                     cx.notify();
                 }
@@ -1045,7 +1044,7 @@ impl TermPanel {
         }
         let tab = self.tabs.remove(index);
         if let Some(id) = tab.id.get() {
-            self.backend.call(cx, move |host| async move { ops::term::term_kill(&host, id) }).detach();
+            self.backend.call(cx, move |host, _| async move { ops::term::term_kill(&host, id) }).detach();
         }
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
         cx.notify();

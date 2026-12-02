@@ -1,11 +1,12 @@
 //! Editor tabs. One tab is one backend document; [`DocSync`] keeps its text and the editor's in step.
 
-use crate::backend::{Backend, BackendEvent, WINDOW};
+use crate::backend::{Backend, BackendEvent};
 use crate::breakpoints::{Breakpoints, RowEdit};
-use crate::debug::{self, Debugger};
+use crate::debug;
 use crate::docsync::{DocSync, Replace, Request};
 use crate::lsp::{self, Diag, FindReferences, FormatDocument, Intel, IntelEvent, Provider, RenameSymbol};
 use crate::prompt::{Choice, Level, Overlay, Prompt};
+use crate::workspace::Services;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -43,6 +44,7 @@ pub struct DocView {
     focus_pending: bool,
     overlay: Entity<Overlay>,
     intel: Entity<Intel>,
+    breakpoints: Entity<Breakpoints>,
     backend_dirty: bool,
     save_wanted: bool,
     saving: bool,
@@ -52,9 +54,14 @@ pub struct DocView {
 }
 
 impl DocView {
-    fn new(info: DocumentInfo, overlay: Entity<Overlay>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let backend = Backend::get(cx);
-        let intel = Intel::get(cx);
+    fn new(
+        info: DocumentInfo,
+        overlay: Entity<Overlay>,
+        services: Services,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let Services { backend, intel, breakpoints, debugger } = services;
         let plain = info.too_large || info.large;
         let language = info.language.0.clone();
         let state = cx.new(|cx| {
@@ -71,14 +78,13 @@ impl DocView {
         if info.read_only || info.too_large {
             state.update(cx, |state, cx| state.set_readonly(true, cx));
         }
-        let provider = (!plain).then(|| Provider::new(cx.weak_entity(), info.id, backend.clone(), intel.clone()));
+        let provider = (!plain).then(|| Provider::new(cx.weak_entity(), info.id, backend.clone(), intel.clone(), debugger.clone()));
         if let Some(provider) = &provider {
             state.update(cx, |state, _| provider.install(state));
         }
         let path = info.path.to_path_buf();
-        state.update(cx, |state, cx| debug::install_gutter(state, path, cx));
+        state.update(cx, |state, cx| debug::install_gutter(state, path, breakpoints.clone(), debugger.clone(), cx));
         let events = backend.events.clone();
-        let (breakpoints, debugger) = (Breakpoints::get(cx), Debugger::get(cx));
         let subscriptions = vec![
             cx.observe(&breakpoints, |this, _, cx| this.state.update(cx, |_, cx| cx.notify())),
             cx.observe(&debugger, |this, _, cx| this.state.update(cx, |_, cx| cx.notify())),
@@ -110,6 +116,7 @@ impl DocView {
             focus_pending: true,
             overlay,
             intel,
+            breakpoints: breakpoints.clone(),
             backend_dirty: info.dirty,
             save_wanted: false,
             saving: false,
@@ -171,7 +178,7 @@ impl DocView {
     /// Runs `call` on the host once it holds the editor's text, then hands the answer to `done`.
     fn ask<T, F>(
         &mut self,
-        call: impl FnOnce(std::sync::Arc<ide_host::Host>, ide_core::RequestId, DocId, Pos) -> F + Send + 'static,
+        call: impl FnOnce(std::sync::Arc<ide_host::Host>, std::sync::Arc<str>, ide_core::RequestId, DocId, Pos) -> F + Send + 'static,
         done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -182,7 +189,7 @@ impl DocView {
         let Some(provider) = self.provider.clone() else { return };
         let state = self.state.read(cx);
         let (len, pos) = (state.text().len(), lsp::pos_at(state.text(), state.cursor()));
-        let task = provider.ask(&provider.action, len, cx, move |host, id, doc| call(host, id, doc, pos));
+        let task = provider.ask(&provider.action, len, cx, move |host, w, id, doc| call(host, w, id, doc, pos));
         cx.spawn_in(window, async move |this, cx| match task.await {
             Ok(value) => {
                 this.update_in(cx, |this, window, cx| done(this, value, window, cx)).ok();
@@ -202,9 +209,9 @@ impl DocView {
         let intel = self.intel.clone();
         let word = self.word(cx);
         self.ask(
-            |host, id, doc, pos| async move {
+            |host, w, id, doc, pos| async move {
                 let sink = ide_host::ops::Channel::new(|_| {});
-                ide_host::ops::lsp::lsp_references(&host, WINDOW, id, doc, pos, true, false, false, sink).await
+                ide_host::ops::lsp::lsp_references(&host, &w, id, doc, pos, true, false, false, sink).await
             },
             move |this, found, _, cx| {
                 if found.locations.is_empty() {
@@ -246,10 +253,10 @@ impl DocView {
 
     fn apply_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.ask(
-            move |host, id, doc, pos| async move {
-                let renamed = ide_host::ops::lsp::lsp_rename(&host, WINDOW, id, doc, pos, name).await?;
+            move |host, w, id, doc, pos| async move {
+                let renamed = ide_host::ops::lsp::lsp_rename(&host, &w, id, doc, pos, name).await?;
                 let files = renamed.edit.files.len();
-                ide_host::ops::lsp::apply_workspace_edit(&host, WINDOW, renamed.edit).await?;
+                ide_host::ops::lsp::apply_workspace_edit(&host, &w, renamed.edit).await?;
                 Ok(files)
             },
             |this, files, _, cx| {
@@ -263,15 +270,15 @@ impl DocView {
     fn format_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.path.clone();
         self.ask(
-            move |host, _, doc, _| async move {
+            move |host, w, _, doc, _| async move {
                 let options =
                     ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
-                let edits = ide_host::ops::lsp::lsp_format(&host, WINDOW, doc, None, options).await?;
+                let edits = ide_host::ops::lsp::lsp_format(&host, &w, doc, None, options).await?;
                 let edit = WorkspaceEdit {
                     files: vec![FileEdit::Edit { path: path.into(), edits, version: None }],
                     preconditions: Vec::new(),
                 };
-                ide_host::ops::lsp::apply_workspace_edit(&host, WINDOW, edit).await
+                ide_host::ops::lsp::apply_workspace_edit(&host, &w, edit).await
             },
             |_, (), _, _| {},
             window,
@@ -291,9 +298,9 @@ impl DocView {
         cx.stop_propagation();
         let (path, line) = (self.path.clone(), row as u32);
         if event.button == MouseButton::Left {
-            Breakpoints::get(cx).update(cx, |b, cx| b.toggle(&path, line, cx));
+            self.breakpoints.update(cx, |b, cx| b.toggle(&path, line, cx));
         } else {
-            debug::edit_breakpoint(path, line, window, cx);
+            debug::edit_breakpoint(self.breakpoints.clone(), path, line, window, cx);
         }
     }
 
@@ -338,7 +345,7 @@ impl DocView {
     fn on_edits(&mut self, event: &InputEditsEvent, window: &mut Window, cx: &mut Context<Self>) {
         let mut normalized = false;
         let mut last = None;
-        let breakpoints = Breakpoints::get(cx);
+        let breakpoints = self.breakpoints.clone();
         for (edit, after) in event.edits() {
             let row_edit = RowEdit {
                 start: (edit.start_position.row, edit.start_position.column),
@@ -490,12 +497,12 @@ impl DocView {
     fn pump(&mut self, cx: &mut Context<Self>) {
         let doc = self.doc;
         match self.sync.next_request() {
-            Some(Request::Edit { base_version, changes }) => self.backend.call_ordered(move |host| async move {
-                let result = ops::doc::doc_edit(&host, WINDOW, doc, base_version, changes).await;
+            Some(Request::Edit { base_version, changes }) => self.backend.call_ordered(move |host, w| async move {
+                let result = ops::doc::doc_edit(&host, &w, doc, base_version, changes).await;
                 BackendEvent::Edited { doc, result }
             }),
-            Some(Request::Snapshot) => self.backend.call_ordered(move |host| async move {
-                let result = Box::new(ops::doc::doc_snapshot(&host, WINDOW, doc).await);
+            Some(Request::Snapshot) => self.backend.call_ordered(move |host, w| async move {
+                let result = Box::new(ops::doc::doc_snapshot(&host, &w, doc).await);
                 BackendEvent::Snapshot { doc, result }
             }),
             None => {}
@@ -513,15 +520,15 @@ impl DocView {
         }
         if self.reload_wanted {
             self.reload_wanted = false;
-            self.backend.call_ordered(move |host| async move {
-                let result = ops::doc::doc_reload_from_disk(&host, WINDOW, doc).await;
+            self.backend.call_ordered(move |host, w| async move {
+                let result = ops::doc::doc_reload_from_disk(&host, &w, doc).await;
                 BackendEvent::Reloaded { doc, result }
             });
         } else if self.save_wanted {
             self.save_wanted = false;
             self.saving = true;
-            self.backend.call_ordered(move |host| async move {
-                let result = ops::doc::doc_save(&host, WINDOW, doc).await;
+            self.backend.call_ordered(move |host, w| async move {
+                let result = ops::doc::doc_save(&host, &w, doc).await;
                 BackendEvent::Saved { doc, result }
             });
         }
@@ -591,18 +598,20 @@ pub struct EditorArea {
     wanted: Option<PathBuf>,
     overlay: Entity<Overlay>,
     backend: Backend,
+    services: Services,
     close_when_clean: Vec<Entity<DocView>>,
     when_clean: Option<Then>,
 }
 
 impl EditorArea {
-    pub fn new(overlay: Entity<Overlay>, cx: &mut Context<Self>) -> Self {
+    pub fn new(overlay: Entity<Overlay>, services: Services, _: &mut Context<Self>) -> Self {
         Self {
             tabs: Vec::new(),
             active: 0,
             wanted: None,
             overlay,
-            backend: Backend::get(cx),
+            backend: services.backend.clone(),
+            services,
             close_when_clean: Vec::new(),
             when_clean: None,
         }
@@ -655,7 +664,7 @@ impl EditorArea {
         }
         let task = self.backend.call(cx, {
             let path = path.clone();
-            move |host| async move { ops::doc::doc_open(&host, WINDOW, path).await }
+            move |host, w| async move { ops::doc::doc_open(&host, &w, path).await }
         });
         cx.spawn_in(window, async move |this, cx| {
             match task.await {
@@ -665,8 +674,8 @@ impl EditorArea {
                         if this.tabs.iter().any(|t| t.read(cx).doc == info.id) {
                             return;
                         }
-                        let overlay = this.overlay.clone();
-                        let view = cx.new(|cx| DocView::new(info, overlay, window, cx));
+                        let (overlay, services) = (this.overlay.clone(), this.services.clone());
+                        let view = cx.new(|cx| DocView::new(info, overlay, services, window, cx));
                         cx.subscribe_in(&view, window, Self::on_doc_event).detach();
                         cx.observe(&view, |_, _, cx| cx.notify()).detach();
                         this.tabs.push(view.clone());
@@ -778,7 +787,7 @@ impl EditorArea {
         let doc = self.tabs.remove(i).read(cx).doc;
         self.close_when_clean.retain(|v| v != view);
         self.active = self.active.saturating_sub(usize::from(i <= self.active && self.active > 0));
-        self.backend.call(cx, move |host| async move { ops::doc::doc_close(&host, WINDOW, doc).await }).detach();
+        self.backend.call(cx, move |host, w| async move { ops::doc::doc_close(&host, &w, doc).await }).detach();
         self.changed(cx);
     }
 

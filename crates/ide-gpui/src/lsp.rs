@@ -270,6 +270,7 @@ pub struct Provider {
     doc: DocId,
     backend: Backend,
     intel: Entity<Intel>,
+    debugger: Entity<crate::debug::Debugger>,
     pub extras: Rc<Extras>,
     completion: Slot,
     hover: Slot,
@@ -279,12 +280,19 @@ pub struct Provider {
 }
 
 impl Provider {
-    pub fn new(view: WeakEntity<DocView>, doc: DocId, backend: Backend, intel: Entity<Intel>) -> Rc<Self> {
+    pub fn new(
+        view: WeakEntity<DocView>,
+        doc: DocId,
+        backend: Backend,
+        intel: Entity<Intel>,
+        debugger: Entity<crate::debug::Debugger>,
+    ) -> Rc<Self> {
         Rc::new(Self {
             view,
             doc,
             backend,
             intel,
+            debugger,
             extras: Rc::default(),
             completion: Slot::default(),
             hover: Slot::default(),
@@ -337,7 +345,7 @@ impl Provider {
         slot: &Slot,
         len: usize,
         cx: &mut App,
-        call: impl FnOnce(Arc<Host>, RequestId, DocId) -> F + Send + 'static,
+        call: impl FnOnce(Arc<Host>, Arc<str>, RequestId, DocId) -> F + Send + 'static,
     ) -> Task<Result<T>>
     where
         T: Send + 'static,
@@ -350,7 +358,7 @@ impl Provider {
                 return Err(ide_core::IdeError::cancelled().into());
             }
             let id = guard.id;
-            let task = cx.update(|cx| backend.call_trusted(cx, move |host| call(host, id, doc)));
+            let task = cx.update(|cx| backend.call_trusted(cx, move |host, w| call(host, w, id, doc)));
             let result = task.await;
             guard.finish();
             Ok(result?)
@@ -401,8 +409,8 @@ impl CompletionProvider for Provider {
             .trigger_character
             .filter(|_| trigger.trigger_kind == lsp_types::CompletionTriggerKind::TRIGGER_CHARACTER)
             .filter(|t| t.chars().count() == 1 && !t.chars().all(char::is_alphanumeric));
-        let ask = self.ask(&self.completion, text.len(), cx, move |host, id, doc| async move {
-            ide_host::ops::lsp::lsp_completion(&host, crate::backend::WINDOW, id, doc, pos, character).await
+        let ask = self.ask(&self.completion, text.len(), cx, move |host, w, id, doc| async move {
+            ide_host::ops::lsp::lsp_completion(&host, &w, id, doc, pos, character).await
         });
         let extras_cell = self.extras.clone();
         cx.spawn(async move |_| {
@@ -442,14 +450,14 @@ impl HoverProvider for Provider {
         cx: &mut App,
     ) -> Task<Result<Option<lsp_types::Hover>>> {
         let (text, pos) = (text.clone(), pos_at(text, offset));
-        let ask = self.ask(&self.hover, text.len(), cx, move |host, id, doc| async move {
-            ide_host::ops::lsp::lsp_hover(&host, crate::backend::WINDOW, id, doc, pos).await
+        let ask = self.ask(&self.hover, text.len(), cx, move |host, w, id, doc| async move {
+            ide_host::ops::lsp::lsp_hover(&host, &w, id, doc, pos).await
         });
         // A stopped debug session answers first with the value of the word; any failure falls back to the server.
         let word = text.word_range(offset).filter(|r| !r.is_empty());
         let value = word.clone().and_then(|r| {
             let name = text.slice(r.clone()).to_string();
-            crate::debug::Debugger::get(cx).update(cx, |d, cx| d.hover_value(name.clone(), cx)).map(|t| (name, r, t))
+            self.debugger.update(cx, |d, cx| d.hover_value(name.clone(), cx)).map(|t| (name, r, t))
         });
         cx.spawn(async move |_| {
             if let Some((name, range, task)) = value
@@ -491,8 +499,8 @@ impl DefinitionProvider for Provider {
         cx: &mut App,
     ) -> Task<Result<Vec<lsp_types::LocationLink>>> {
         let (text, pos) = (text.clone(), pos_at(text, offset));
-        let ask = self.ask(&self.definition, text.len(), cx, move |host, _, doc| async move {
-            ide_host::ops::lsp::lsp_goto(&host, crate::backend::WINDOW, doc, pos, GotoKind::Definition).await
+        let ask = self.ask(&self.definition, text.len(), cx, move |host, w, _, doc| async move {
+            ide_host::ops::lsp::lsp_goto(&host, &w, doc, pos, GotoKind::Definition).await
         });
         let cell = self.definitions.clone();
         cx.spawn(async move |_| {
@@ -547,24 +555,10 @@ pub struct Intel {
     warnings: Vec<String>,
 }
 
-struct Shared(Entity<Intel>);
-
-impl Global for Shared {}
-
 impl Intel {
-    /// The one store of the app, made on first use.
-    pub fn get(cx: &mut App) -> Entity<Intel> {
-        if let Some(shared) = cx.try_global::<Shared>() {
-            return shared.0.clone();
-        }
-        let intel = cx.new(Intel::subscribe);
-        cx.set_global(Shared(intel.clone()));
-        intel
-    }
-
-    fn subscribe(cx: &mut Context<Self>) -> Self {
-        let events = Backend::get(cx).events.clone();
-        cx.subscribe(&events, |this, _, event: &BackendEvent, cx| this.on_backend(event, cx)).detach();
+    /// The store of one window, fed by that window's events.
+    pub fn new(backend: &Backend, cx: &mut Context<Self>) -> Self {
+        cx.subscribe(&backend.events, |this, _, event: &BackendEvent, cx| this.on_backend(event, cx)).detach();
         Self::default()
     }
 

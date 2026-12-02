@@ -4,8 +4,8 @@
 //! the Debug window change them here. The host keeps them across sessions but not across restarts, so the
 //! file under the config directory is the record; it holds every project's breakpoints, keyed by root.
 
-use crate::backend::{Backend, WINDOW};
-use gpui_kit::{App, AppContext as _, AssetSource, Context, Entity, EventEmitter, Global, SharedString, Task};
+use crate::backend::{Backend};
+use gpui_kit::{AssetSource, Context, EventEmitter, SharedString, Task};
 use ide_host::ops;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -151,10 +151,6 @@ pub struct Changed;
 
 impl EventEmitter<Changed> for Breakpoints {}
 
-struct Shared(Entity<Breakpoints>);
-
-impl Global for Shared {}
-
 pub struct Breakpoints {
     backend: Backend,
     store: PathBuf,
@@ -170,12 +166,8 @@ pub struct Breakpoints {
 }
 
 impl Breakpoints {
-    pub fn get(cx: &mut App) -> Entity<Breakpoints> {
-        if let Some(shared) = cx.try_global::<Shared>() {
-            return shared.0.clone();
-        }
-        let backend = Backend::get(cx);
-        let this = cx.new(|_| Breakpoints {
+    pub fn new(backend: Backend) -> Self {
+        Breakpoints {
             store: backend.dirs.config.join("breakpoints.json"),
             backend,
             root: None,
@@ -185,9 +177,7 @@ impl Breakpoints {
             replace: false,
             flusher: None,
             live: false,
-        });
-        cx.set_global(Shared(this.clone()));
-        this
+        }
     }
 
     /// Switches to a project (and its trust): loads its breakpoints and gives them to the host.
@@ -314,8 +304,8 @@ impl Breakpoints {
     ) -> Option<(PathBuf, Vec<u32>, Task<ide_core::IdeResult<Vec<ide_dap::BreakpointState>>>)> {
         if std::mem::take(&mut self.replace) {
             let files = self.for_host();
-            let task = self.backend.call_trusted(cx, move |host| async move {
-                ops::debug::debug_replace_breakpoints(&host, WINDOW, files).await.map(|()| Vec::new())
+            let task = self.backend.call_trusted(cx, move |host, w| async move {
+                ops::debug::debug_replace_breakpoints(&host, &w, files).await.map(|()| Vec::new())
             });
             return Some((PathBuf::new(), Vec::new(), task));
         }
@@ -324,8 +314,8 @@ impl Breakpoints {
         let sent = list.iter().map(|b| b.line).collect();
         let list: Vec<_> = list.iter().map(Bp::to_host).collect();
         let at = path.clone();
-        let task = self.backend.call_trusted(cx, move |host| async move {
-            ops::debug::debug_set_breakpoints(&host, WINDOW, at, list).await
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            ops::debug::debug_set_breakpoints(&host, &w, at, list).await
         });
         Some((path, sent, task))
     }
@@ -366,7 +356,7 @@ impl Breakpoints {
     pub fn refresh_states(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let at = path.clone();
         let task =
-            self.backend.call_trusted(cx, move |host| async move { ops::debug::debug_breakpoint_states(&host, at) });
+            self.backend.call_trusted(cx, move |host, _| async move { ops::debug::debug_breakpoint_states(&host, at) });
         let lines: Vec<u32> = self.in_file(&path).iter().map(|b| b.line).collect();
         cx.spawn(async move |this, cx| {
             if let Ok(states) = task.await {

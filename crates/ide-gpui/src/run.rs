@@ -4,7 +4,7 @@
 //! Output goes into a [`TermView`]: pty runs are raw terminal data, plain runs are lines written
 //! into the same view, stderr in red. Starting needs a trusted project.
 
-use crate::backend::{Backend, BackendEvent, WINDOW};
+use crate::backend::{Backend, BackendEvent};
 use crate::debug::Debugger;
 use crate::prompt::{Choice, Prompt};
 use crate::term::{Feed, TermView, pipe};
@@ -54,8 +54,7 @@ pub struct Run {
 impl EventEmitter<()> for Run {}
 
 impl Run {
-    pub fn new(workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
-        let backend = Backend::get(cx);
+    pub fn new(workspace: WeakEntity<Workspace>, backend: Backend, cx: &mut Context<Self>) -> Self {
         let events = cx.subscribe(&backend.events.clone(), |this, _, event: &BackendEvent, cx| {
             if let BackendEvent::Ide(IdeEvent::RunExited { run, code }) = event {
                 this.exited(*run, *code, cx);
@@ -156,7 +155,7 @@ impl Run {
             return;
         }
         self.message = None;
-        let task = self.backend.call_trusted(cx, |host| async move { ops::run::run_configs(&host, WINDOW).await });
+        let task = self.backend.call_trusted(cx, |host, w| async move { ops::run::run_configs(&host, &w).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -187,7 +186,7 @@ impl Run {
         self.selected = Some(config.id);
         let task = self
             .backend
-            .call_trusted(cx, move |host| async move { ops::run::run_save_configs(&host, WINDOW, user, None).await });
+            .call_trusted(cx, move |host, w| async move { ops::run::run_save_configs(&host, &w, user, None).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| match result {
@@ -206,7 +205,7 @@ impl Run {
         let user: Vec<RunConfig> = self.configs.iter().filter(|c| !c.detected && c.id != id).cloned().collect();
         let task = self
             .backend
-            .call_trusted(cx, move |host| async move { ops::run::run_save_configs(&host, WINDOW, user, hidden).await });
+            .call_trusted(cx, move |host, w| async move { ops::run::run_save_configs(&host, &w, user, hidden).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| match result {
@@ -253,9 +252,9 @@ impl Run {
             }
         }
         let output = sink.clone();
-        let started = self.backend.call_trusted(cx, move |host| async move {
+        let started = self.backend.call_trusted(cx, move |host, w| async move {
             let channel = Channel::new(move |chunk: OutputChunk| output.send(render_chunk(chunk, pty)));
-            ops::run::run_start(&host, WINDOW, config, channel, None).await
+            ops::run::run_start(&host, &w, config, channel, None).await
         });
         cx.spawn(async move |this, cx| {
             let result = started.await;
@@ -271,7 +270,7 @@ impl Run {
                         this.backend
                             .call_trusted(
                                 cx,
-                                move |host| async move { ops::run::run_resize(&host, info.id, cols, rows) },
+                                move |host, _| async move { ops::run::run_resize(&host, info.id, cols, rows) },
                             )
                             .detach();
                     }
@@ -307,14 +306,14 @@ impl Run {
                 Box::new(move |text, cx| {
                     if let Some(id) = id.get() {
                         backend
-                            .call_trusted(cx, move |host| async move { ops::run::run_stdin(&host, id, text) })
+                            .call_trusted(cx, move |host, _| async move { ops::run::run_stdin(&host, id, text) })
                             .detach();
                     }
                 }),
                 Box::new(move |cols, rows, cx| {
                     if let Some(id) = resize_id.get().filter(|_| pty) {
                         resize_backend
-                            .call_trusted(cx, move |host| async move { ops::run::run_resize(&host, id, cols, rows) })
+                            .call_trusted(cx, move |host, _| async move { ops::run::run_resize(&host, id, cols, rows) })
                             .detach();
                     }
                 }),
@@ -338,7 +337,7 @@ impl Run {
 
     pub fn stop(&mut self, tab: usize, cx: &mut Context<Self>) {
         if let Some(id) = self.tabs.get(tab).filter(|t| t.exit.is_none()).and_then(|t| t.id.get()) {
-            self.backend.call(cx, move |host| async move { ops::run::run_stop(&host, WINDOW, id) }).detach();
+            self.backend.call(cx, move |host, w| async move { ops::run::run_stop(&host, &w, id) }).detach();
         }
     }
 
@@ -493,6 +492,7 @@ pub struct RunBar {
     run: Entity<Run>,
     select: Entity<SelectState<Vec<Item>>>,
     workspace: WeakEntity<Workspace>,
+    debugger: Entity<Debugger>,
     form: Option<Entity<ConfigForm>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -501,6 +501,7 @@ impl RunBar {
     pub fn new(
         run: Entity<Run>,
         workspace: WeakEntity<Workspace>,
+        debugger: Entity<Debugger>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -527,7 +528,7 @@ impl RunBar {
                 cx.notify();
             }),
         ];
-        Self { run, select, workspace, form: None, _subscriptions: subscriptions }
+        Self { run, select, workspace, debugger, form: None, _subscriptions: subscriptions }
     }
 
     pub fn run(&self) -> &Entity<Run> {
@@ -598,7 +599,7 @@ impl RunBar {
 impl Render for RunBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.run.update(cx, |run, cx| run.sync(cx));
-        Debugger::get(cx).update(cx, |d, cx| d.sync(cx));
+        self.debugger.update(cx, |d, cx| d.sync(cx));
         let run = self.run.read(cx);
         let selected = run.selected_config().map(|c| c.id.clone());
         let running = selected.as_deref().is_some_and(|id| run.is_running(id));
@@ -623,7 +624,10 @@ impl Render for RunBar {
                         .ghost()
                         .small()
                         .label("Debug")
-                        .on_click(|_, _, cx| Debugger::get(cx).update(cx, |d, cx| d.start(cx))),
+                        .on_click({
+                            let debugger = self.debugger.clone();
+                            move |_, _, cx| debugger.update(cx, |d, cx| d.start(cx))
+                        }),
                 ),
             )
             .child(

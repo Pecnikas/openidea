@@ -14,8 +14,9 @@ use std::rc::Rc;
 
 fn panel(rig: &mut Rig) -> Entity<TermPanel> {
     let weak = rig.ws.downgrade();
+    let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
     let (panel, ()) = rig.cx.update(|window, cx| {
-        let panel = cx.new(|cx| TermPanel::new(weak, cx));
+        let panel = cx.new(|cx| TermPanel::new(weak, backend, cx));
         panel.update(cx, |p, cx| p.new_tab(Some("/bin/sh".into()), window, cx));
         (panel, ())
     });
@@ -358,7 +359,7 @@ fn shutting_the_backend_down_kills_the_shells(cx: &mut TestAppContext) {
         !pid.is_empty()
     });
     assert!(alive(&pid));
-    let backend = rig.cx.update(|_, cx| ide_gpui::backend::Backend::get(cx));
+    let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
     std::thread::spawn(move || futures::executor::block_on(backend.shutdown()));
     rig.until("the shell to die", |_| !alive(&pid));
 }

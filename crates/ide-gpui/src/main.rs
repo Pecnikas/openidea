@@ -1,7 +1,7 @@
 use gpui_kit::*;
 use ide_gpui::backend::{Backend, Dirs, IDENTITY};
 use ide_gpui::tree;
-use ide_gpui::workspace::{CloseTab, NextTab, OpenFolder, PrevTab, Quit, Save, SaveAll, Workspace};
+use ide_gpui::workspace::{CloseTab, NewWindow, NextTab, OpenFolder, PrevTab, Quit, Save, SaveAll};
 use std::path::PathBuf;
 
 fn main() {
@@ -14,7 +14,8 @@ fn main() {
     if let Some(refresh) = refresh_shell_path {
         refresh();
     }
-    let start = std::env::args_os().nth(1).map(PathBuf::from).map(|p| std::path::absolute(&p).unwrap_or(p));
+    let args: Vec<PathBuf> =
+        std::env::args_os().skip(1).map(PathBuf::from).map(|p| std::path::absolute(&p).unwrap_or(p)).collect();
     gpui_kit::application().with_assets(ide_gpui::breakpoints::Assets).run(move |cx| {
         gpui_kit::init(cx);
         if let Err(e) = Backend::init(cx, dirs) {
@@ -29,6 +30,7 @@ fn main() {
             KeyBinding::new("cmd-shift-]", NextTab, Some("Workspace")),
             KeyBinding::new("cmd-shift-[", PrevTab, Some("Workspace")),
             KeyBinding::new("cmd-o", OpenFolder, Some("Workspace")),
+            KeyBinding::new("cmd-shift-n", NewWindow, Some("Workspace")),
             KeyBinding::new("cmd-q", Quit, Some("Workspace")),
             KeyBinding::new("enter", tree::Open, Some("Tree")),
             KeyBinding::new("f2", tree::Rename, Some("Tree")),
@@ -38,9 +40,9 @@ fn main() {
             KeyBinding::new("down", tree::Down, Some("Tree")),
         ]);
         ide_gpui::lsp::bind_keys(cx);
-        let backend = Backend::get(cx);
+        let core = Backend::core(cx);
         let ended = ide_gpui::signals::on_terminate(move || {
-            futures::executor::block_on(backend.shutdown());
+            futures::executor::block_on(core.shutdown());
             std::process::exit(143);
         });
         if let Err(e) = ended {
@@ -54,10 +56,10 @@ fn main() {
             }
         })
         .detach();
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Workspace::new(start, window, cx))
-        })
-        .expect("open the window");
+        ide_gpui::commands::open_arguments(args, cx);
+        if let Some(file) = std::env::var_os(ide_gpui::commands::ENV_COMMANDS).map(PathBuf::from) {
+            ide_gpui::commands::watch(file, cx);
+        }
         cx.activate(true);
     });
 }

@@ -6,18 +6,19 @@
 
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
-use gpui_kit::{App, AppContext as _, Entity, EventEmitter, Global, Task};
+use gpui_kit::{App, AppContext as _, Entity, EventEmitter, Global, Task, WeakEntity};
 use ide_core::{DocId, IdeError, IdeEvent, IdeResult};
 use ide_host::{Host, HostConfig};
 use ide_workspace::DocumentInfo;
 use ide_workspace::recent::RecentProjects;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 pub const IDENTITY: &str = "ai.l0ng.openidea.gpui";
-/// The one window label this front end uses.
-pub const WINDOW: &str = "main";
 
 pub const ENV_CONFIG_DIR: &str = "OPENIDEA_GPUI_CONFIG_DIR";
 pub const ENV_DATA_DIR: &str = "OPENIDEA_GPUI_DATA_DIR";
@@ -58,21 +59,58 @@ pub struct Events;
 
 impl EventEmitter<BackendEvent> for Events {}
 
+type Tagged = (Arc<str>, BackendEvent);
+
+/// What every window shares and that may be used from any thread.
+pub struct Core {
+    host: Arc<Host>,
+    runtime: Arc<tokio::runtime::Runtime>,
+    labels: Mutex<BTreeSet<Arc<str>>>,
+}
+
+impl Core {
+    /// Closes the project of every window, then stops the host.
+    pub async fn shutdown(self: &Arc<Self>) {
+        let core = self.clone();
+        let (done, finished) = futures::channel::oneshot::channel();
+        self.runtime.spawn(async move {
+            let labels = core.labels.lock().map(|l| l.clone()).unwrap_or_default();
+            labels.iter().for_each(|label| core.host.close_project_detached(label));
+            core.host.shutdown().await;
+            done.send(()).ok();
+        });
+        finished.await.ok();
+    }
+}
+
+/// The app-wide part, reached only to make window handles.
+struct Shared {
+    recent: Arc<RecentProjects>,
+    dirs: Dirs,
+    core: Arc<Core>,
+    tx: UnboundedSender<Tagged>,
+    routes: Rc<RefCell<HashMap<Arc<str>, WeakEntity<Events>>>>,
+    next: Cell<u64>,
+}
+
+impl Global for Shared {}
+
+/// One window's view of the host: its label, its event stream and the shared host.
 #[derive(Clone)]
 pub struct Backend {
     pub host: Arc<Host>,
     pub recent: Arc<RecentProjects>,
     pub dirs: Dirs,
+    /// Unique per window and never reused.
+    pub window: Arc<str>,
     pub events: Entity<Events>,
-    runtime: Arc<tokio::runtime::Runtime>,
-    tx: UnboundedSender<BackendEvent>,
+    core: Arc<Core>,
+    tx: UnboundedSender<Tagged>,
 }
 
-impl Global for Backend {}
-
 impl Backend {
-    /// Builds the host and installs the backend as a global. No plugin host is attached.
-    pub fn init(cx: &mut App, dirs: Dirs) -> IdeResult<Backend> {
+    /// Builds the host and installs the shared part. No plugin host is attached.
+    pub fn init(cx: &mut App, dirs: Dirs) -> IdeResult<()> {
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(4)
@@ -85,65 +123,112 @@ impl Backend {
             std::fs::create_dir_all(dir)?;
         }
         let languages = Arc::new(ide_language::LanguageRegistry::load(Some(&dirs.config.join("languages")))?);
-        let (tx, mut rx) = unbounded::<BackendEvent>();
+        let (tx, mut rx) = unbounded::<Tagged>();
         let sink_tx = tx.clone();
-        let sink: ide_core::SharedSink = Arc::new(move |event| {
-            sink_tx.unbounded_send(BackendEvent::Ide(event)).ok();
-        });
         let host = Arc::new(Host::new(HostConfig {
             config_dir: dirs.config.clone(),
             data_dir: dirs.data.clone(),
             local_data_dir: dirs.data.clone(),
             languages,
             syntax: Arc::default(),
-            sink_for: Box::new(move |_| sink.clone()),
+            sink_for: Box::new(move |label| {
+                let (tx, label): (_, Arc<str>) = (sink_tx.clone(), label.into());
+                Arc::new(move |event| {
+                    tx.unbounded_send((label.clone(), BackendEvent::Ide(event))).ok();
+                })
+            }),
             owner: |w| w,
             runtime: runtime.handle().clone(),
             project_environment: false,
         }));
-        let events = cx.new(|_| Events);
-        let backend = Backend {
-            host,
-            recent: Arc::new(RecentProjects::load(&dirs.config)),
-            dirs,
-            events: events.clone(),
-            runtime,
-            tx,
-        };
+        let core = Arc::new(Core { host, runtime, labels: Mutex::default() });
+        let routes: Rc<RefCell<HashMap<Arc<str>, WeakEntity<Events>>>> = Rc::default();
+        let router = routes.clone();
         cx.spawn(async move |cx| {
             while let Some(first) = rx.next().await {
                 let mut batch = vec![first];
                 while let Ok(next) = rx.try_recv() {
                     batch.push(next);
                 }
-                events.update(cx, |_, cx| batch.into_iter().for_each(|event| cx.emit(event)));
+                let mut runs: Vec<(Arc<str>, Vec<BackendEvent>)> = Vec::new();
+                for (label, event) in batch {
+                    match runs.last_mut() {
+                        Some((last, events)) if *last == label => events.push(event),
+                        _ => runs.push((label, vec![event])),
+                    }
+                }
+                for (label, events) in runs {
+                    let target = router.borrow().get(&label).cloned();
+                    if let Some(target) = target {
+                        target.update(cx, |_, cx| events.into_iter().for_each(|event| cx.emit(event))).ok();
+                    }
+                }
             }
         })
         .detach();
-        let on_quit = backend.clone();
+        let on_quit = core.clone();
         cx.on_app_quit(move |_| {
-            let backend = on_quit.clone();
-            async move { backend.shutdown().await }
+            let core = on_quit.clone();
+            async move { core.shutdown().await }
         })
         .detach();
-        cx.set_global(backend.clone());
-        Ok(backend)
+        cx.set_global(Shared {
+            recent: Arc::new(RecentProjects::load(&dirs.config)),
+            dirs,
+            core,
+            tx,
+            routes,
+            next: Cell::new(0),
+        });
+        Ok(())
     }
 
-    pub fn get(cx: &App) -> Backend {
-        cx.global::<Backend>().clone()
+    /// A handle for a new window. The window is registered here, so no event raised for it is lost.
+    pub fn for_window(cx: &mut App) -> Backend {
+        let shared = cx.global::<Shared>();
+        let label: Arc<str> = format!("w{}", shared.next.replace(shared.next.get() + 1)).into();
+        let (recent, dirs, core, tx, routes) =
+            (shared.recent.clone(), shared.dirs.clone(), shared.core.clone(), shared.tx.clone(), shared.routes.clone());
+        let events = cx.new(|_| Events);
+        routes.borrow_mut().insert(label.clone(), events.downgrade());
+        if let Ok(mut labels) = core.labels.lock() {
+            labels.insert(label.clone());
+        }
+        Backend { host: core.host.clone(), recent, dirs, window: label, events, core, tx }
+    }
+
+    pub fn core(cx: &App) -> Arc<Core> {
+        cx.global::<Shared>().core.clone()
+    }
+
+    /// Raises an event for this window the way the host's sink does.
+    pub fn emit(&self, event: IdeEvent) {
+        self.tx.unbounded_send((self.window.clone(), BackendEvent::Ide(event))).ok();
+    }
+
+    /// The window is gone: stops its project (terminals, runs, debug sessions, language servers).
+    pub fn close_window(&self, cx: &App) {
+        cx.global::<Shared>().routes.borrow_mut().remove(&self.window);
+        if let Ok(mut labels) = self.core.labels.lock() {
+            labels.remove(&self.window);
+        }
+        self.host.close_project_detached(&self.window);
     }
 
     /// Runs `f` on the host runtime and hands the result to the UI thread.
-    pub fn call<T, Fut>(&self, cx: &App, f: impl FnOnce(Arc<Host>) -> Fut + Send + 'static) -> Task<IdeResult<T>>
+    pub fn call<T, Fut>(
+        &self,
+        cx: &App,
+        f: impl FnOnce(Arc<Host>, Arc<str>) -> Fut + Send + 'static,
+    ) -> Task<IdeResult<T>>
     where
         T: Send + 'static,
         Fut: Future<Output = IdeResult<T>> + Send + 'static,
     {
         let (done, result) = futures::channel::oneshot::channel();
-        let host = self.host.clone();
-        self.runtime.spawn(async move {
-            done.send(f(host).await).ok();
+        let (host, window) = (self.host.clone(), self.window.clone());
+        self.core.runtime.spawn(async move {
+            done.send(f(host, window).await).ok();
         });
         cx.spawn(async move |_| {
             result.await.unwrap_or_else(|_| Err(IdeError::new(ide_core::error::ErrorKind::Cancelled, "host stopped")))
@@ -155,38 +240,33 @@ impl Backend {
     pub fn call_trusted<T, Fut>(
         &self,
         cx: &App,
-        f: impl FnOnce(Arc<Host>) -> Fut + Send + 'static,
+        f: impl FnOnce(Arc<Host>, Arc<str>) -> Fut + Send + 'static,
     ) -> Task<IdeResult<T>>
     where
         T: Send + 'static,
         Fut: Future<Output = IdeResult<T>> + Send + 'static,
     {
-        self.call(cx, move |host| async move {
-            host.require_trust(WINDOW)?;
-            f(host).await
+        self.call(cx, move |host, window| async move {
+            host.require_trust(&window)?;
+            f(host, window).await
         })
     }
 
     /// Like [`call`](Self::call), but the reply is emitted from [`Events`] right behind the events
     /// the host raised while it ran, so a listener sees them in the order they happened.
-    pub fn call_ordered<Fut>(&self, f: impl FnOnce(Arc<Host>) -> Fut + Send + 'static)
+    pub fn call_ordered<Fut>(&self, f: impl FnOnce(Arc<Host>, Arc<str>) -> Fut + Send + 'static)
     where
         Fut: Future<Output = BackendEvent> + Send + 'static,
     {
-        let (host, tx) = (self.host.clone(), self.tx.clone());
-        self.runtime.spawn(async move {
-            tx.unbounded_send(f(host).await).ok();
+        let (host, window, tx) = (self.host.clone(), self.window.clone(), self.tx.clone());
+        self.core.runtime.spawn(async move {
+            let event = f(host, window.clone()).await;
+            tx.unbounded_send((window, event)).ok();
         });
     }
 
+    /// Closes the projects of all windows and stops the host.
     pub async fn shutdown(&self) {
-        let host = self.host.clone();
-        let (done, finished) = futures::channel::oneshot::channel();
-        self.runtime.spawn(async move {
-            host.close_project_detached(WINDOW);
-            host.shutdown().await;
-            done.send(()).ok();
-        });
-        finished.await.ok();
+        self.core.shutdown().await
     }
 }

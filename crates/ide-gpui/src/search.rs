@@ -1,6 +1,6 @@
 //! Find and replace in files; also lists the references the editor asks for.
 
-use crate::backend::{Backend, WINDOW};
+use crate::backend::{Backend};
 use crate::lsp::{self, Intel, IntelEvent};
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use futures::StreamExt as _;
@@ -77,7 +77,13 @@ pub struct SearchPanel {
 }
 
 impl SearchPanel {
-    pub fn new(overlay: Entity<Overlay>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        overlay: Entity<Overlay>,
+        backend: Backend,
+        intel: Entity<Intel>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let field = |hint: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(hint))
         };
@@ -87,7 +93,6 @@ impl SearchPanel {
             field("Files to exclude", window, cx),
             field("Replace with", window, cx),
         );
-        let intel = Intel::get(cx);
         let subscriptions = vec![
             cx.subscribe_in(&query, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => this.dirty = true,
@@ -109,7 +114,7 @@ impl SearchPanel {
         Self {
             intel,
             overlay,
-            backend: Backend::get(cx),
+            backend,
             query,
             include,
             exclude,
@@ -222,11 +227,11 @@ impl SearchPanel {
         let (id, query) = (RequestId::next(), self.query_for(cx));
         self.request = Some(id);
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        let call = self.backend.call(cx, move |host| async move {
+        let call = self.backend.call(cx, move |host, w| async move {
             let sink = Channel::new(move |event| {
                 tx.unbounded_send(event).ok();
             });
-            ops::search::search_start(&host, WINDOW, id, query, sink).await
+            ops::search::search_start(&host, &w, id, query, sink).await
         });
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             while let Some(event) = rx.next().await {
@@ -290,7 +295,7 @@ impl SearchPanel {
     ) {
         self.cancel();
         self.reset();
-        let root = self.backend.host.project(WINDOW).map(|p| p.root.clone()).unwrap_or_default();
+        let root = self.backend.host.project(&self.backend.window).map(|p| p.root.clone()).unwrap_or_default();
         let read = cx.background_spawn(async move { references_in(&root, locations) });
         self.title = Some(title);
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -373,13 +378,13 @@ impl SearchPanel {
             self.groups.iter().map(|g| ReplaceTarget { path: g.path.clone().into(), only: None, skip: None }).collect();
         let all = self.limit_hit;
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        let call = self.backend.call_trusted(cx, move |host| async move {
+        let call = self.backend.call_trusted(cx, move |host, w| async move {
             let sink = Channel::new(move |event| {
                 tx.unbounded_send(event).ok();
             });
             ops::search::commands::replace_in_files(
                 &host,
-                WINDOW,
+                &w,
                 RequestId::next(),
                 query,
                 with,

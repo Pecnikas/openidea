@@ -5,16 +5,17 @@ mod common;
 use common::rig_with;
 use gpui_kit::{AppContext as _, TestAppContext};
 use ide_core::IdeEvent;
-use ide_gpui::backend::{Backend, BackendEvent};
+use ide_gpui::backend::BackendEvent;
 use ide_gpui::quick::{Mode, QuickOpen};
 
 #[gpui_kit::test]
 fn quick_open_asks_again_when_the_index_is_ready(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("main.rs", b"fn main() {}\n")]);
-    let quick = rig.cx.update(|window, cx| cx.new(|cx| QuickOpen::new(window, cx)));
+    let (backend, intel) = rig.ws.read_with(&rig.cx, |w, _| (w.backend().clone(), w.intel().clone()));
+    let quick = rig.cx.update(|window, cx| cx.new(|cx| QuickOpen::new(backend, intel, window, cx)));
     rig.cx.update(|window, cx| quick.update(cx, |q, cx| q.show(Mode::Files, None, window, cx)));
     let before = quick.read_with(&rig.cx, |q, _| q.generation());
-    let events = rig.cx.update(|_, cx| Backend::get(cx).events);
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
     let index_state = |indexing| BackendEvent::Ide(IdeEvent::IndexState { indexing, files: 1, symbols: 0 });
 
     rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(index_state(true))));

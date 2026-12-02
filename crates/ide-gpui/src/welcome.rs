@@ -16,18 +16,19 @@ pub enum WelcomeEvent {
 impl EventEmitter<WelcomeEvent> for Welcome {}
 
 pub struct Welcome {
+    backend: Backend,
     recent: Vec<RecentProject>,
 }
 
 impl Welcome {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let mut this = Self { recent: Vec::new() };
+    pub fn new(backend: Backend, cx: &mut Context<Self>) -> Self {
+        let mut this = Self { backend, recent: Vec::new() };
         this.refresh(cx);
         this
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.recent = Backend::get(cx).recent.list_live();
+        self.recent = self.backend.recent.list_live();
         cx.notify();
     }
 }

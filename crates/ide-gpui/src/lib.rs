@@ -1,5 +1,6 @@
 pub mod backend;
 pub mod breakpoints;
+pub mod commands;
 pub mod debug;
 pub mod docsync;
 pub mod editor;

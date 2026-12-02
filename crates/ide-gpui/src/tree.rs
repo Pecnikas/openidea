@@ -1,6 +1,6 @@
 //! The project tree: directories load one level at a time and reload when the host reports a change.
 
-use crate::backend::{Backend, BackendEvent, WINDOW};
+use crate::backend::{Backend, BackendEvent};
 use crate::editor::EditorArea;
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use gpui_kit::component::ActiveTheme as _;
@@ -48,10 +48,10 @@ impl Tree {
     pub fn new(
         overlay: Entity<Overlay>,
         editors: Entity<EditorArea>,
+        backend: Backend,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let backend = Backend::get(cx);
         let subscription = cx.subscribe_in(&backend.events.clone(), window, |this, _, event, window, cx| {
             if let BackendEvent::Ide(IdeEvent::FsChanged { created, modified, removed, .. }) = event {
                 let changed: HashSet<PathBuf> = created
@@ -114,7 +114,7 @@ impl Tree {
     fn load(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let task = self.backend.call(cx, {
             let dir = dir.clone();
-            move |host| async move { ops::fs::fs_read_dir(&host, WINDOW, dir).await }
+            move |host, w| async move { ops::fs::fs_read_dir(&host, &w, dir).await }
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -244,14 +244,14 @@ impl Tree {
         let path = dir.join(&name);
         let task = self.backend.call(cx, {
             let path = path.clone();
-            move |host| async move {
+            move |host, w| async move {
                 if path.exists() {
                     return Err(ide_core::IdeError::new(
                         ide_core::error::ErrorKind::AlreadyExists,
                         format!("{} already exists", path.display()),
                     ));
                 }
-                if folder { ops::fs::fs_create_dir(path) } else { ops::fs::fs_create_file(&host, WINDOW, path) }
+                if folder { ops::fs::fs_create_dir(path) } else { ops::fs::fs_create_file(&host, &w, path) }
             }
         });
         self.after(task, dir.clone(), window, cx, move |this, window, cx| {
@@ -337,14 +337,14 @@ impl Tree {
         }
         let task = self.backend.call(cx, {
             let (from, to) = (from.clone(), to.clone());
-            move |host| async move {
+            move |host, w| async move {
                 if to.exists() {
                     return Err(ide_core::IdeError::new(
                         ide_core::error::ErrorKind::AlreadyExists,
                         format!("{} already exists", to.display()),
                     ));
                 }
-                ops::fs::fs_rename(&host, WINDOW, from, to).await
+                ops::fs::fs_rename(&host, &w, from, to).await
             }
         });
         let editors = self.editors.clone();
@@ -381,7 +381,7 @@ impl Tree {
         let Some(parent) = path.parent().map(Path::to_path_buf) else { return };
         let task = self.backend.call(cx, {
             let path = path.clone();
-            move |host| async move { ops::fs::fs_delete(&host, WINDOW, path).await }
+            move |host, w| async move { ops::fs::fs_delete(&host, &w, path).await }
         });
         let editors = self.editors.clone();
         self.after(task, parent.clone(), window, cx, move |this, window, cx| {

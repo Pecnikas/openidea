@@ -3,8 +3,9 @@
 //! Panels reach it through its public API (`open_file`, `active_editor`, `show_tool`, `notify`)
 //! and the entity handles they are given; none of them needs the others.
 
-use crate::backend::{Backend, BackendEvent, WINDOW};
-use crate::debug::DebugPanel;
+use crate::backend::{Backend, BackendEvent};
+use crate::breakpoints::Breakpoints;
+use crate::debug::{DebugPanel, Debugger};
 use crate::editor::{AreaEvent, DocView, EditorArea};
 use crate::git::{Git, GitBar, GitPanel};
 use crate::lsp::{self, Intel, IntelEvent};
@@ -24,9 +25,45 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::{IdeEvent, Pos};
 use ide_host::ops;
-use std::path::PathBuf;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-actions!(ide, [Save, SaveAll, CloseTab, NextTab, PrevTab, OpenFolder, Quit]);
+actions!(ide, [Save, SaveAll, CloseTab, NextTab, PrevTab, OpenFolder, Quit, NewWindow, OpenInNewWindow]);
+
+/// What one window owns and hands to the views it creates.
+#[derive(Clone)]
+pub struct Services {
+    pub backend: Backend,
+    pub intel: Entity<Intel>,
+    pub breakpoints: Entity<Breakpoints>,
+    pub debugger: Entity<Debugger>,
+}
+
+#[derive(Default)]
+struct Windows {
+    list: Vec<(AnyWindowHandle, WeakEntity<Workspace>)>,
+    opened: usize,
+    /// A quit is asking window by window.
+    quitting: bool,
+    quit: Option<Rc<dyn Fn(&mut App)>>,
+}
+
+impl Global for Windows {}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The project folder a start path stands for, and the file to open in it.
+fn resolve_start(start: PathBuf) -> (PathBuf, Option<PathBuf>) {
+    if start.is_dir() {
+        return (start, None);
+    }
+    let parent = start.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let repo = parent.ancestors().find(|dir| dir.join(".git").exists());
+    (repo.map_or(parent.clone(), |dir| dir.to_path_buf()), Some(start))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToolId {
@@ -71,7 +108,15 @@ pub struct ProjectState {
 pub struct Workspace {
     focus: FocusHandle,
     backend: Backend,
+    intel: Entity<Intel>,
+    breakpoints: Entity<Breakpoints>,
+    debugger: Entity<Debugger>,
     project: Option<ProjectState>,
+    /// The folder being opened or open (canonical), so a second request for it finds this window.
+    claim: Option<PathBuf>,
+    loading: bool,
+    /// Files asked for while the project was still loading.
+    pending: Vec<PathBuf>,
     welcome: Entity<Welcome>,
     tree: Entity<Tree>,
     editors: Entity<EditorArea>,
@@ -90,26 +135,30 @@ pub struct Workspace {
 
 impl Workspace {
     pub fn new(start: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let backend = Backend::get(cx);
+        let backend = Backend::for_window(cx);
+        let intel = cx.new(|cx| Intel::new(&backend, cx));
+        let breakpoints = cx.new(|_| Breakpoints::new(backend.clone()));
+        let debugger = cx.new(|cx| Debugger::new(backend.clone(), breakpoints.clone(), intel.clone(), cx));
+        let services =
+            Services { backend: backend.clone(), intel: intel.clone(), breakpoints: breakpoints.clone(), debugger: debugger.clone() };
         let weak = cx.entity().downgrade();
         let overlay = cx.new(Overlay::new);
-        let editors = cx.new(|cx| EditorArea::new(overlay.clone(), cx));
-        let tree = cx.new(|cx| Tree::new(overlay.clone(), editors.clone(), window, cx));
-        let welcome = cx.new(Welcome::new);
-        let run = cx.new(|cx| Run::new(weak.clone(), cx));
-        let run_bar = cx.new(|cx| RunBar::new(run.clone(), weak.clone(), window, cx));
-        let quick = cx.new(|cx| QuickOpen::new(window, cx));
-        let intel = Intel::get(cx);
-        let git = cx.new(|cx| Git::new(weak.clone(), cx));
+        let editors = cx.new(|cx| EditorArea::new(overlay.clone(), services, cx));
+        let tree = cx.new(|cx| Tree::new(overlay.clone(), editors.clone(), backend.clone(), window, cx));
+        let welcome = cx.new(|cx| Welcome::new(backend.clone(), cx));
+        let run = cx.new(|cx| Run::new(weak.clone(), backend.clone(), cx));
+        let run_bar = cx.new(|cx| RunBar::new(run.clone(), weak.clone(), debugger.clone(), window, cx));
+        let quick = cx.new(|cx| QuickOpen::new(backend.clone(), intel.clone(), window, cx));
+        let git = cx.new(|cx| Git::new(weak.clone(), backend.clone(), cx));
         let git_bar = cx.new(|cx| GitBar::new(git.clone(), window, cx));
         let panels: Vec<(ToolId, AnyView)> = vec![
             (ToolId::Project, tree.clone().into()),
             (ToolId::Git, cx.new(|cx| GitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
-            (ToolId::Problems, cx.new(ProblemsPanel::new).into()),
-            (ToolId::Search, cx.new(|cx| SearchPanel::new(overlay.clone(), window, cx)).into()),
-            (ToolId::Terminal, cx.new(|cx| TermPanel::new(weak.clone(), cx)).into()),
+            (ToolId::Problems, cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), cx)).into()),
+            (ToolId::Search, cx.new(|cx| SearchPanel::new(overlay.clone(), backend.clone(), intel.clone(), window, cx)).into()),
+            (ToolId::Terminal, cx.new(|cx| TermPanel::new(weak.clone(), backend.clone(), cx)).into()),
             (ToolId::Run, run.clone().into()),
-            (ToolId::Debug, cx.new(|cx| DebugPanel::new(weak.clone(), window, cx)).into()),
+            (ToolId::Debug, cx.new(|cx| DebugPanel::new(weak.clone(), debugger.clone(), breakpoints.clone(), window, cx)).into()),
         ];
         let subscriptions = vec![
             cx.subscribe_in(&tree, window, |this, _, event: &TreeEvent, window, cx| match event {
@@ -138,10 +187,16 @@ impl Workspace {
             }),
             cx.subscribe(&editors, |_, _, _: &AreaEvent, cx| cx.notify()),
         ];
-        let this = Self {
+        let mut this = Self {
             focus: cx.focus_handle(),
             backend,
+            intel,
+            breakpoints,
+            debugger,
             project: None,
+            claim: None,
+            loading: false,
+            pending: Vec::new(),
             welcome,
             tree,
             editors,
@@ -161,14 +216,14 @@ impl Workspace {
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |this, cx| this.should_close(window, cx)).unwrap_or(true)
         });
+        let me = (window.window_handle(), cx.weak_entity());
+        let windows = cx.default_global::<Windows>();
+        windows.list.retain(|(_, w)| w.upgrade().is_some());
+        windows.list.push(me);
+        cx.on_release(|this, cx| this.backend.close_window(cx)).detach();
         if let Some(start) = start {
-            let (root, file) = if start.is_dir() {
-                (start, None)
-            } else {
-                let parent = start.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-                let repo = parent.ancestors().find(|dir| dir.join(".git").exists());
-                (repo.map_or(parent.clone(), |dir| dir.to_path_buf()), Some(start))
-            };
+            let (root, file) = resolve_start(start);
+            this.claim = Some(canonical(&root));
             let workspace = cx.entity();
             window.defer(cx, move |window, cx| {
                 workspace.update(cx, |w, cx| w.open_project(root, file, window, cx));
@@ -179,6 +234,22 @@ impl Workspace {
 
     pub fn project(&self) -> Option<&ProjectState> {
         self.project.as_ref()
+    }
+
+    pub fn backend(&self) -> &Backend {
+        &self.backend
+    }
+
+    pub fn intel(&self) -> &Entity<Intel> {
+        &self.intel
+    }
+
+    pub fn debugger(&self) -> &Entity<Debugger> {
+        &self.debugger
+    }
+
+    pub fn breakpoints(&self) -> &Entity<Breakpoints> {
+        &self.breakpoints
     }
 
     pub fn tree(&self) -> &Entity<Tree> {
@@ -315,37 +386,211 @@ impl Workspace {
         self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
-    pub fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.guard_unsaved(|_, cx| cx.quit(), window, cx);
+    pub fn request_quit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn(async move |_, cx| {
+            cx.update(Workspace::quit);
+        })
+        .detach();
+    }
+
+    /// Asks window by window about unsaved files, then quits. Cancel (or Escape) anywhere ends the
+    /// chain and nothing is lost; a second quit while a prompt is up does nothing.
+    pub fn quit(cx: &mut App) {
+        let windows = Workspace::live(cx);
+        let asking = windows.iter().any(|(_, ws)| ws.read_with(cx, |w, cx| w.overlay.read(cx).is_open()).unwrap_or(false));
+        let state = cx.default_global::<Windows>();
+        if state.quitting && asking {
+            return;
+        }
+        state.quitting = true;
+        Workspace::ask_next(windows.into_iter().collect(), cx);
+    }
+
+    fn ask_next(mut queue: VecDeque<(AnyWindowHandle, WeakEntity<Workspace>)>, cx: &mut App) {
+        while let Some((handle, ws)) = queue.pop_front() {
+            if ws.read_with(cx, |w, cx| w.editors.read(cx).dirty(cx).is_empty()).unwrap_or(true) {
+                continue;
+            }
+            handle
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    ws.update(cx, |w, cx| {
+                        w.guard_unsaved(move |_, cx| Workspace::ask_next(queue, cx), window, cx)
+                    })
+                })
+                .ok();
+            return;
+        }
+        match cx.default_global::<Windows>().quit.clone() {
+            Some(quit) => quit(cx),
+            None => cx.quit(),
+        }
+    }
+
+    /// Replaces what the end of a quit does; the headless test platform ignores `App::quit`.
+    pub fn on_quit(cx: &mut App, quit: impl Fn(&mut App) + 'static) {
+        cx.default_global::<Windows>().quit = Some(Rc::new(quit));
+    }
+
+    /// The windows that are open, oldest first.
+    pub fn open_windows(cx: &App) -> Vec<WeakEntity<Workspace>> {
+        Workspace::live(cx).into_iter().map(|(_, ws)| ws).collect()
+    }
+
+    fn live(cx: &App) -> Vec<(AnyWindowHandle, WeakEntity<Workspace>)> {
+        cx.try_global::<Windows>()
+            .map(|w| w.list.iter().filter(|(_, ws)| ws.upgrade().is_some()).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// The window that has (or is opening) this folder, other than `except`.
+    fn find_window(
+        root: &Path,
+        except: Option<EntityId>,
+        cx: &App,
+    ) -> Option<(AnyWindowHandle, WeakEntity<Workspace>)> {
+        let root = canonical(root);
+        Workspace::live(cx).into_iter().find(|(_, ws)| {
+            Some(ws.entity_id()) != except
+                && ws.read_with(cx, |w, _| w.claim.as_ref() == Some(&root)).unwrap_or(false)
+        })
+    }
+
+    /// The window whose folder contains `path`.
+    pub fn find_containing(path: &Path, cx: &App) -> Option<WeakEntity<Workspace>> {
+        let path = canonical(path);
+        Workspace::live(cx)
+            .into_iter()
+            .find(|(_, ws)| ws.read_with(cx, |w, _| w.claim.as_ref().is_some_and(|c| path.starts_with(c))).unwrap_or(false))
+            .map(|(_, ws)| ws)
+    }
+
+    /// The window opened last.
+    pub fn last_opened(cx: &App) -> Option<WeakEntity<Workspace>> {
+        Workspace::live(cx).pop().map(|(_, ws)| ws)
+    }
+
+    /// Opens a window for `start` (a folder, or a file with its repository or folder), or brings the
+    /// window that already has that folder to the front.
+    pub fn open_target(start: PathBuf, cx: &mut App) -> Option<WeakEntity<Workspace>> {
+        let (root, file) = resolve_start(start.clone());
+        if let Some((handle, ws)) = Workspace::find_window(&root, None, cx) {
+            Workspace::show(handle, &ws, file, cx);
+            return Some(ws);
+        }
+        Workspace::open_new(Some(start), cx)
+    }
+
+    fn show(handle: AnyWindowHandle, ws: &WeakEntity<Workspace>, file: Option<PathBuf>, cx: &mut App) {
+        handle
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                if let Some(file) = file {
+                    ws.update(cx, |w, cx| w.open_in_project(file, window, cx)).ok();
+                }
+            })
+            .ok();
+    }
+
+    /// Runs `f` on a workspace with its window, without raising the window.
+    pub fn update_in_window(
+        target: &WeakEntity<Workspace>,
+        cx: &mut App,
+        f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>),
+    ) {
+        let handle = Workspace::live(cx).into_iter().find(|(_, w)| w.entity_id() == target.entity_id());
+        if let Some((handle, _)) = handle {
+            handle.update(cx, |_, window, cx| target.update(cx, |w, cx| f(w, window, cx)).ok()).ok();
+        }
+    }
+
+    /// Closes every tab the way the tab's close button does: a tab with unsaved work asks first.
+    pub fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editors.update(cx, |area, cx| {
+            for view in area.tabs().to_vec() {
+                area.close(&view, window, cx);
+            }
+        });
+    }
+
+    /// A new window, cascaded so that it does not cover the others exactly.
+    pub fn open_new(start: Option<PathBuf>, cx: &mut App) -> Option<WeakEntity<Workspace>> {
+        let windows = cx.default_global::<Windows>();
+        let step = px(28. * (windows.opened % 8) as f32);
+        windows.opened += 1;
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                point(px(60.) + step, px(60.) + step),
+                size(px(1200.), px(800.)),
+            ))),
+            ..WindowOptions::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(start, window, cx))).ok()?;
+        Workspace::last_opened(cx)
+    }
+
+    /// Opens a file as a tab, after the project when it is still loading; without a project, in the
+    /// folder the file belongs to.
+    pub fn open_in_project(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project.is_some() && !self.loading {
+            self.open_file(file, None, window, cx);
+        } else if self.loading || self.claim.is_some() {
+            self.pending.push(file);
+        } else {
+            let (root, file) = resolve_start(file);
+            self.open_project(root, file, window, cx);
+        }
     }
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.editors.read(cx).dirty(cx).is_empty() {
             return true;
         }
-        self.request_quit(window, cx);
+        self.guard_unsaved(|window, _| window.remove_window(), window, cx);
         false
     }
 
-    pub fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_folder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(PathBuf, &mut Window, &mut App) + 'static,
+    ) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             prompt: Some("Open".into()),
         });
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn_in(window, async move |_, cx| {
             if let Ok(Ok(Some(paths))) = chosen.await
                 && let Some(path) = paths.into_iter().next()
             {
-                this.update_in(cx, |this, window, cx| this.open_project(path, None, window, cx)).ok();
+                cx.update(|window, cx| then(path, window, cx)).ok();
             }
         })
         .detach();
     }
 
+    pub fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        self.pick_folder(window, cx, move |path, window, cx| {
+            this.update(cx, |this, cx| this.open_project(path, None, window, cx)).ok();
+        });
+    }
+
+    fn browse_new_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_folder(window, cx, |path, _, cx| {
+            Workspace::open_target(path, cx);
+        });
+    }
+
     /// Opens a folder as the project (after dealing with unsaved work) and then an optional file.
+    /// A folder another window has open is brought to the front instead.
     pub fn open_project(&mut self, root: PathBuf, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((handle, other)) = Workspace::find_window(&root, Some(cx.entity_id()), cx) {
+            return window.defer(cx, move |_, cx| Workspace::show(handle, &other, file, cx));
+        }
         let this = cx.entity();
         self.guard_unsaved(
             move |window, cx| this.update(cx, |this, cx| this.load_project(root, file, window, cx)),
@@ -355,35 +600,43 @@ impl Workspace {
     }
 
     fn load_project(&mut self, root: PathBuf, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.claim = Some(canonical(&root));
+        self.loading = true;
         let task = self.backend.call(cx, {
             let root = root.clone();
-            move |host| async move { ops::project::open_project(&host, WINDOW, root).await }
+            move |host, w| async move { ops::project::open_project(&host, &w, root).await }
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            this.update_in(cx, |this, window, cx| match result {
-                Ok(info) => {
-                    let root = info.root.to_path_buf();
-                    this.editors.update(cx, |a, cx| a.close_all(window, cx));
-                    if let Err(e) = this.backend.recent.touch(&root, None) {
-                        tracing::warn!("recent projects: {e}");
+            this.update_in(cx, |this, window, cx| {
+                this.loading = false;
+                match result {
+                    Ok(info) => {
+                        let root = info.root.to_path_buf();
+                        this.claim = Some(canonical(&root));
+                        this.editors.update(cx, |a, cx| a.close_all(window, cx));
+                        if let Err(e) = this.backend.recent.touch(&root, None) {
+                            tracing::warn!("recent projects: {e}");
+                        }
+                        window.set_window_title(&format!("{} \u{2014} OpenIDEA", info.name));
+                        this.project = Some(ProjectState {
+                            root: root.clone(),
+                            name: info.name,
+                            trusted: info.trusted,
+                            banner_dismissed: false,
+                        });
+                        this.tree.update(cx, |t, cx| t.set_root(Some(root), window, cx));
+                        for file in file.into_iter().chain(std::mem::take(&mut this.pending)) {
+                            this.open_file(file, None, window, cx);
+                        }
+                        cx.notify();
                     }
-                    window.set_window_title(&format!("{} \u{2014} OpenIDEA", info.name));
-                    this.project = Some(ProjectState {
-                        root: root.clone(),
-                        name: info.name,
-                        trusted: info.trusted,
-                        banner_dismissed: false,
-                    });
-                    this.tree.update(cx, |t, cx| t.set_root(Some(root), window, cx));
-                    if let Some(file) = file {
-                        this.open_file(file, None, window, cx);
+                    Err(e) => {
+                        this.claim = this.project.as_ref().map(|p| canonical(&p.root));
+                        this.pending.clear();
+                        let text = format!("Cannot open {}: {}", root.display(), e.message);
+                        this.notify(Level::Error, text, cx);
                     }
-                    cx.notify();
-                }
-                Err(e) => {
-                    let text = format!("Cannot open {}: {}", root.display(), e.message);
-                    this.notify(Level::Error, text, cx);
                 }
             })
             .ok();
@@ -395,7 +648,7 @@ impl Workspace {
         let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
         let task = self.backend.call(cx, {
             let root = root.clone();
-            move |host| async move { ops::project::project_trust_set(&host, root, true, false).await }
+            move |host, _| async move { ops::project::project_trust_set(&host, root, true, false).await }
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -476,7 +729,7 @@ impl Workspace {
             }))
             .children(restricted.then(|| div().text_color(theme.warning).child("Restricted mode")))
             .children(parts.into_iter().filter(|p| !p.is_empty()).map(|p| div().child(p)))
-            .child(lsp::status_item(&Intel::get(cx), cx))
+            .child(lsp::status_item(&self.intel, cx))
     }
 }
 
@@ -515,11 +768,18 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.quick_open(Mode::Line, window, cx)))
                 .on_action(cx.listener(|this, _: &FindInFiles, _, cx| {
                     this.show_tool(ToolId::Search, cx);
-                    Intel::get(cx).update(cx, |i, cx| i.focus_search(cx));
+                    this.intel.update(cx, |i, cx| i.focus_search(cx));
                 }))
                 .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.browse(window, cx)))
+                .on_action(cx.listener(|this, _: &OpenInNewWindow, window, cx| this.browse_new_window(window, cx)))
+                .on_action(cx.listener(|_, _: &NewWindow, window, cx| {
+                    window.defer(cx, |_, cx| {
+                        Workspace::open_new(None, cx);
+                    })
+                }))
                 .on_action(cx.listener(|this, _: &Quit, window, cx| this.request_quit(window, cx)));
         let root = crate::menus::attach(root, self, cx);
+        let root = Debugger::attach_actions(root, &self.debugger);
         let Some(project) = &self.project else {
             return root.child(self.welcome.clone()).child(self.overlay.clone());
         };

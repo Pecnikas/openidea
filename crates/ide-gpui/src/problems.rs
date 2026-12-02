@@ -1,6 +1,6 @@
 //! The problems tool window: diagnostics of every file, grouped by file.
 
-use crate::backend::{Backend, WINDOW};
+use crate::backend::Backend;
 use crate::lsp::{Intel, IntelEvent};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -12,19 +12,19 @@ use std::path::{Path, PathBuf};
 const MAX_ROWS: usize = 500;
 
 pub struct ProblemsPanel {
+    backend: Backend,
     intel: Entity<Intel>,
     _subscription: Subscription,
 }
 
 impl ProblemsPanel {
-    pub fn new(cx: &mut Context<Self>) -> Self {
-        let intel = Intel::get(cx);
+    pub fn new(backend: Backend, intel: Entity<Intel>, cx: &mut Context<Self>) -> Self {
         let subscription = cx.subscribe(&intel, |_, _, event: &IntelEvent, cx| {
             if matches!(event, IntelEvent::Diagnostics(_)) {
                 cx.notify();
             }
         });
-        Self { intel, _subscription: subscription }
+        Self { backend, intel, _subscription: subscription }
     }
 }
 
@@ -65,7 +65,7 @@ fn mark(severity: Severity) -> &'static str {
 
 impl Render for ProblemsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = Backend::get(cx).host.project(WINDOW).ok().map(|p| p.root.clone());
+        let root = self.backend.host.project(&self.backend.window).ok().map(|p| p.root.clone());
         let theme = cx.theme();
         let (files, (errors, warnings)) = {
             let intel = self.intel.read(cx);

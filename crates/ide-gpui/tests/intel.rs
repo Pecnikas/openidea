@@ -3,8 +3,8 @@
 use gpui_kit::component::input::{GoToDefinition, Position};
 use gpui_kit::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, WindowOptions};
 use ide_core::{Diagnostic, IdeEvent, Pos, Range, Severity};
-use ide_gpui::backend::{Backend, BackendEvent, Dirs, WINDOW};
-use ide_gpui::lsp::{Intel, IntelEvent};
+use ide_gpui::backend::{Backend, BackendEvent, Dirs};
+use ide_gpui::lsp::IntelEvent;
 use ide_gpui::quick::{Mode, QuickOpen};
 use ide_gpui::search::SearchPanel;
 use ide_gpui::workspace::{PrevTab, Workspace};
@@ -59,7 +59,7 @@ impl Rig {
     fn events(&mut self) -> Opened {
         let seen = Rc::new(RefCell::new(Vec::new()));
         let sink = seen.clone();
-        let intel = self.cx.update(|_, cx| Intel::get(cx));
+        let intel = self.ws.read_with(&self.cx, |w, _| w.intel().clone());
         self.cx.update(|_, cx| {
             cx.subscribe(&intel, move |_, event: &IntelEvent, _| {
                 if let IntelEvent::Open(path, pos) = event {
@@ -129,7 +129,7 @@ fn fake_diagnostic(rig: &mut Rig, path: &Path, start: Pos, end: Pos) {
         deprecated: false,
         server: None,
     };
-    let events = rig.cx.update(|_, cx| Backend::get(cx).events.clone());
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
     let event = IdeEvent::Diagnostics { path: path.to_path_buf().into(), source: "test".into(), items: vec![item] };
     rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
     rig.cx.run_until_parked();
@@ -143,7 +143,7 @@ fn diagnostics_reach_the_editor_and_follow_edits(cx: &mut TestAppContext) {
     fake_diagnostic(&mut rig, &file, Pos::new(0, 8), Pos::new(0, 11));
     let view = rig.view();
     assert_eq!(view.read_with(&rig.cx, |v, cx| v.diagnostics_shown(cx)), 1);
-    let (errors, _) = rig.cx.update(|_, cx| Intel::get(cx).read(cx).counts());
+    let (errors, _) = rig.ws.read_with(&rig.cx, |w, cx| w.intel().read(cx).counts());
     assert_eq!(errors, 1);
     let state = view.read_with(&rig.cx, |v, _| v.state.clone());
     let range =
@@ -166,7 +166,8 @@ fn search_streams_highlights_and_replaces(cx: &mut TestAppContext) {
         &[("a.txt", "one needle\n\u{1F600} needle needle\n"), ("sub/b.txt", "needle\nhay\n"), ("c.md", "needle\n")],
     );
     let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
-    let panel = rig.cx.update(|window, cx| cx.new(|cx| SearchPanel::new(overlay.clone(), window, cx)));
+    let (backend, intel) = rig.ws.read_with(&rig.cx, |w, _| (w.backend().clone(), w.intel().clone()));
+    let panel = rig.cx.update(|window, cx| cx.new(|cx| SearchPanel::new(overlay.clone(), backend, intel, window, cx)));
     let type_in = |rig: &mut Rig, input: Entity<gpui_kit::component::input::InputState>, text: &str| {
         let text = text.to_owned();
         rig.cx.update(|window, cx| input.update(cx, |s, cx| s.set_value(text, window, cx)));
@@ -223,7 +224,8 @@ fn a_new_search_cancels_the_old_one_and_the_list_is_capped(cx: &mut TestAppConte
     let big: String = "x\n".repeat(3000);
     let mut rig = rig(cx, &[("big.txt", &big)]);
     let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
-    let panel = rig.cx.update(|window, cx| cx.new(|cx| SearchPanel::new(overlay, window, cx)));
+    let (backend, intel) = rig.ws.read_with(&rig.cx, |w, _| (w.backend().clone(), w.intel().clone()));
+    let panel = rig.cx.update(|window, cx| cx.new(|cx| SearchPanel::new(overlay, backend, intel, window, cx)));
     let query = panel.read_with(&rig.cx, |p, _| p.query_input().clone());
     rig.cx.update(|window, cx| query.update(cx, |s, cx| s.set_value("x", window, cx)));
     rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.start(window, cx)));
@@ -245,7 +247,8 @@ fn a_new_search_cancels_the_old_one_and_the_list_is_capped(cx: &mut TestAppConte
 fn quick_open_finds_files_symbols_and_lines(cx: &mut TestAppContext) {
     let mut rig =
         rig(cx, &[("src/main.rs", "fn main() {}\nstruct Widget;\n"), ("src/util.rs", "pub fn helper() {}\n")]);
-    let quick = rig.cx.update(|window, cx| cx.new(|cx| QuickOpen::new(window, cx)));
+    let (backend, intel) = rig.ws.read_with(&rig.cx, |w, _| (w.backend().clone(), w.intel().clone()));
+    let quick = rig.cx.update(|window, cx| cx.new(|cx| QuickOpen::new(backend, intel, window, cx)));
     let opened = rig.events();
     let main = rig.project().join("src/main.rs");
 
@@ -298,7 +301,7 @@ fn rust_analyzer_drives_diagnostics_completion_and_definition(cx: &mut TestAppCo
     rig.open(&file, 1);
     let view = rig.view();
 
-    let intel = rig.cx.update(|_, cx| Intel::get(cx));
+    let intel = rig.ws.read_with(&rig.cx, |w, _| w.intel().clone());
     let (i, f) = (intel.clone(), file.clone());
     let mut last = String::new();
     rig.until_for(180, "the type error", move |cx| {
@@ -348,11 +351,11 @@ fn rust_analyzer_drives_diagnostics_completion_and_definition(cx: &mut TestAppCo
     assert!(editor_text.contains("p.alpha\n"), "{editor_text}");
     let at = editor_text.find("Point {").unwrap() + 1;
     let doc = view.read_with(&rig.cx, |v, _| v.doc);
-    let backend = rig.cx.update(|_, cx| Backend::get(cx));
+    let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
     let host = backend.host.clone();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rig.until("the backend text", move |_| {
-        let snapshot = runtime.block_on(ide_host::ops::doc::doc_snapshot(&host, WINDOW, doc));
+        let snapshot = runtime.block_on(ide_host::ops::doc::doc_snapshot(&host, &backend.window, doc));
         snapshot.is_ok_and(|i| i.text == editor_text)
     });
 

@@ -8,7 +8,7 @@ mod panel;
 
 pub use panel::{GitBar, GitPanel};
 
-use crate::backend::{Backend, BackendEvent, WINDOW};
+use crate::backend::{Backend, BackendEvent};
 use crate::prompt::{Choice, Prompt};
 use crate::workspace::Workspace;
 use futures::StreamExt as _;
@@ -84,8 +84,7 @@ pub struct Git {
 }
 
 impl Git {
-    pub fn new(workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
-        let backend = Backend::get(cx);
+    pub fn new(workspace: WeakEntity<Workspace>, backend: Backend, cx: &mut Context<Self>) -> Self {
         let events = cx.subscribe(&backend.events.clone(), |this, _, event: &BackendEvent, cx| match event {
             BackendEvent::Ide(IdeEvent::VcsChanged { .. }) | BackendEvent::Saved { result: Ok(()), .. } => {
                 this.refresh(cx)
@@ -176,10 +175,10 @@ impl Git {
             return;
         }
         self.refreshing = true;
-        let task = self.backend.call(cx, |host| async move {
-            let status = ops::vcs::vcs_status(&host, WINDOW).await?;
-            let info = vcs::vcs_branch_info(&host, WINDOW, None).await?;
-            let branches = vcs::vcs_branches(&host, WINDOW, None).await?;
+        let task = self.backend.call(cx, |host, w| async move {
+            let status = ops::vcs::vcs_status(&host, &w).await?;
+            let info = vcs::vcs_branch_info(&host, &w, None).await?;
+            let branches = vcs::vcs_branches(&host, &w, None).await?;
             Ok((status, info, branches))
         });
         cx.spawn(async move |this, cx| {
@@ -241,17 +240,17 @@ impl Git {
 
     pub fn init_repository(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.key.clone() else { return };
-        let task = self.backend.call(cx, move |host| async move { vcs::vcs_init(&host, WINDOW, root).await });
+        let task = self.backend.call(cx, move |host, w| async move { vcs::vcs_init(&host, &w, root).await });
         self.exec("Initializing\u{2026}", task, cx, |_, (), _| {});
     }
 
     pub fn stage(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let task = self.backend.call(cx, move |host| async move { vcs::vcs_stage(&host, WINDOW, paths).await });
+        let task = self.backend.call(cx, move |host, w| async move { vcs::vcs_stage(&host, &w, paths).await });
         self.exec("Staging\u{2026}", task, cx, |_, (), _| {});
     }
 
     pub fn unstage(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let task = self.backend.call(cx, move |host| async move { vcs::vcs_unstage(&host, WINDOW, paths).await });
+        let task = self.backend.call(cx, move |host, w| async move { vcs::vcs_unstage(&host, &w, paths).await });
         self.exec("Unstaging\u{2026}", task, cx, |_, (), _| {});
     }
 
@@ -284,7 +283,7 @@ impl Git {
     }
 
     fn revert(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let task = self.backend.call(cx, move |host| async move { vcs::vcs_discard(&host, WINDOW, vec![path]).await });
+        let task = self.backend.call(cx, move |host, w| async move { vcs::vcs_discard(&host, &w, vec![path]).await });
         self.exec("Reverting\u{2026}", task, cx, |_, (), _| {});
     }
 
@@ -295,7 +294,7 @@ impl Git {
         let options = CommitOptions { amend, run_hooks: true, ..Default::default() };
         let task = self
             .backend
-            .call(cx, move |host| async move { vcs::vcs_commit(&host, WINDOW, None, message, options).await });
+            .call(cx, move |host, w| async move { vcs::vcs_commit(&host, &w, None, message, options).await });
         self.exec("Committing\u{2026}", task, cx, |this, _, cx| {
             this.log_wanted.then(|| this.load_log(true, cx));
             cx.emit(GitEvent::Committed);
@@ -306,8 +305,8 @@ impl Git {
         if self.busy.is_some() {
             return;
         }
-        let task = self.backend.call(cx, move |host| async move {
-            vcs::vcs_checkout(&host, WINDOW, None, branch, false, None, None).await
+        let task = self.backend.call(cx, move |host, w| async move {
+            vcs::vcs_checkout(&host, &w, None, branch, false, None, None).await
         });
         self.exec("Checking out\u{2026}", task, cx, |this, outcome, _| this.output = blocked(&outcome));
     }
@@ -317,8 +316,8 @@ impl Git {
         if self.busy.is_some() || name.is_empty() {
             return;
         }
-        let task = self.backend.call(cx, move |host| async move {
-            vcs::vcs_create_branch(&host, WINDOW, None, name, None, true, None, None, None, None).await
+        let task = self.backend.call(cx, move |host, w| async move {
+            vcs::vcs_create_branch(&host, &w, None, name, None, true, None, None, None, None).await
         });
         self.exec("Creating the branch\u{2026}", task, cx, |this, made, _| this.output = blocked(&made.checkout));
     }
@@ -346,11 +345,11 @@ impl Git {
             return;
         }
         let (tx, mut lines) = futures::channel::mpsc::unbounded::<String>();
-        let task = self.backend.call(cx, move |host| async move {
+        let task = self.backend.call(cx, move |host, w| async move {
             let out = Channel::new(move |line: String| {
                 tx.unbounded_send(line).ok();
             });
-            vcs::vcs_remote(&host, WINDOW, None, RequestId::next(), op, out, None).await.map(|_| ())
+            vcs::vcs_remote(&host, &w, None, RequestId::next(), op, out, None).await.map(|_| ())
         });
         self.progress.clear();
         cx.spawn(async move |this, cx| {
@@ -382,12 +381,12 @@ impl Git {
         let depth = Path::new(&rel).components().count();
         let base = path.ancestors().nth(depth).unwrap_or(&path).to_path_buf();
         let target = path.clone();
-        let task = self.backend.call(cx, move |host| async move {
-            let patch = vcs::vcs_diff_text(&host, WINDOW, target.clone(), staged).await?;
+        let task = self.backend.call(cx, move |host, w| async move {
+            let patch = vcs::vcs_diff_text(&host, &w, target.clone(), staged).await?;
             let hunks = if staged {
                 Vec::new()
             } else {
-                let old = vcs::vcs_file_at(&host, WINDOW, target.clone(), Some(":0".into())).await?.unwrap_or_default();
+                let old = vcs::vcs_file_at(&host, &w, target.clone(), Some(":0".into())).await?.unwrap_or_default();
                 let new = std::fs::read_to_string(&target).unwrap_or_default();
                 vcs::vcs_diff_hunks(old, new).await
             };
@@ -456,7 +455,7 @@ impl Git {
             return;
         };
         let task =
-            self.backend.call(cx, move |host| async move { vcs::vcs_stage_hunks(&host, WINDOW, path, indices).await });
+            self.backend.call(cx, move |host, w| async move { vcs::vcs_stage_hunks(&host, &w, path, indices).await });
         self.exec("Staging the hunk\u{2026}", task, cx, |_, (), _| {});
     }
 
@@ -466,7 +465,7 @@ impl Git {
         self.log_wanted = true;
         let Some((generation, skip)) = self.log_gate.begin(reset, self.log.len() as u32) else { return };
         let query = LogQuery { skip, limit: PAGE, ..Default::default() };
-        let task = self.backend.call(cx, move |host| async move { vcs::vcs_log(&host, WINDOW, None, query).await });
+        let task = self.backend.call(cx, move |host, w| async move { vcs::vcs_log(&host, &w, None, query).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -498,9 +497,9 @@ impl Git {
         let shown = Shown::Commit(id.clone());
         self.shown = Some(shown.clone());
         let title = self.log.iter().find(|c| c.id == id).map_or_else(|| id.clone(), |c| c.summary.clone());
-        let task = self.backend.call(cx, move |host| async move {
+        let task = self.backend.call(cx, move |host, w| async move {
             let source = PatchSource::Commits { commits: vec![id], reverse: false };
-            vcs::vcs_create_patch(&host, WINDOW, None, source, None).await
+            vcs::vcs_create_patch(&host, &w, None, source, None).await
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;

@@ -41,11 +41,11 @@ fn open(rig: &mut Rig, file: &Path) {
 }
 
 fn breakpoints(rig: &mut Rig) -> Entity<Breakpoints> {
-    rig.cx.update(|_, cx| Breakpoints::get(cx))
+    rig.ws.read_with(&rig.cx, |w, _| w.breakpoints().clone())
 }
 
 fn debugger(rig: &mut Rig) -> Entity<Debugger> {
-    rig.cx.update(|_, cx| Debugger::get(cx))
+    rig.ws.read_with(&rig.cx, |w, _| w.debugger().clone())
 }
 
 fn lines(rig: &mut Rig, file: &Path) -> Vec<u32> {
@@ -108,7 +108,7 @@ fn the_gutter_toggles_breakpoints_and_they_follow_edits_and_restarts(cx: &mut Te
     assert_eq!(lines(&mut rig, &file), [1, 6]);
 
     // The host got them too.
-    let host = rig.cx.update(|_, cx| ide_gpui::backend::Backend::get(cx).host);
+    let host = rig.ws.read_with(&rig.cx, |w, _| w.backend().host.clone());
     let at = file.clone();
     rig.until("the host's list", |_| {
         ide_host::ops::debug::debug_breakpoint_states(&host, at.clone())
@@ -255,7 +255,7 @@ fn a_real_session_stops_steps_evaluates_and_ends(cx: &mut TestAppContext) {
 
     // Remove the breakpoint and let it run to the end: the exit code arrives and everything clears.
     rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.remove(&file, LOOP_LINE, cx)));
-    let host = rig.cx.update(|_, cx| ide_gpui::backend::Backend::get(cx).host);
+    let host = rig.ws.read_with(&rig.cx, |w, _| w.backend().host.clone());
     let at = file.clone();
     rig.until("the removal to reach the host", |_| {
         ide_host::ops::debug::debug_breakpoint_states(&host, at.clone()).is_ok_and(|s| s.is_empty())
