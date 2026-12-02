@@ -559,3 +559,40 @@ fn a_tree_rollback_names_untracked_files_and_spares_ignored_ones(cx: &mut TestAp
         assert!(o.body().is_some_and(|b| b.contains("untracked")), "{:?}", o.body());
     });
 }
+
+#[gpui_kit::test]
+fn during_a_rebase_yours_keeps_the_users_own_lines(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    let edit = |line: &str| {
+        let text: String = (1..=40).map(|i| if i == 5 { format!("{line}\n") } else { format!("line {i}\n") }).collect();
+        std::fs::write(dir.join("a.txt"), text).unwrap();
+    };
+    git_cli(&dir, &["checkout", "-q", "-b", "mine"]);
+    edit("my work");
+    git_cli(&dir, &["commit", "-qam", "mine"]);
+    git_cli(&dir, &["checkout", "-q", &base]);
+    edit("upstream");
+    git_cli(&dir, &["commit", "-qam", "upstream"]);
+    git_cli(&dir, &["checkout", "-q", "mine"]);
+    let rebased = Command::new("git")
+        .args(["rebase", &base])
+        .current_dir(&dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(!rebased.status.success());
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "the conflict", |g| !ide_gpui::git::ConflictsDialog::conflicted(g).is_empty());
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.conflicts().clone());
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.show(window, cx)));
+    rig.until("the three panes", |cx| dialog.read_with(cx, |d, _| d.result().is_some()));
+
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.resolve(Some(0), ide_gpui::git::How::Ours, window, cx)));
+    rig.cx.update(|_, cx| dialog.update(cx, |d, cx| d.apply(cx)));
+    wait(&mut rig, &git, "the file resolved", |g| ide_gpui::git::ConflictsDialog::conflicted(g).is_empty());
+    let text = std::fs::read_to_string(dir.join("a.txt")).unwrap();
+    assert!(text.contains("my work") && !text.contains("upstream"), "{text}");
+}

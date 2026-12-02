@@ -83,9 +83,9 @@ pub fn parse(text: &str) -> Vec<Block> {
     out
 }
 
-/// What replaces `block`; with `reversed` (a rebase) git wrote the sides the other way round.
-pub fn resolution(block: &Block, how: How, reversed: bool) -> String {
-    let (yours, theirs) = if reversed { (&block.theirs, &block.ours) } else { (&block.ours, &block.theirs) };
+/// What replaces `block`; the blocks come from `MergeVersions::merged`, whose sides are already the user's.
+pub fn resolution(block: &Block, how: How) -> String {
+    let (yours, theirs) = (&block.ours, &block.theirs);
     match how {
         How::Ours => yours.clone(),
         How::Theirs => theirs.clone(),
@@ -95,16 +95,16 @@ pub fn resolution(block: &Block, how: How, reversed: bool) -> String {
     }
 }
 
-pub fn resolve_block(text: &str, block: &Block, how: How, reversed: bool) -> String {
-    format!("{}{}{}", &text[..block.from], resolution(block, how, reversed), &text[block.to..])
+pub fn resolve_block(text: &str, block: &Block, how: How) -> String {
+    format!("{}{}{}", &text[..block.from], resolution(block, how), &text[block.to..])
 }
 
-pub fn resolve_all(text: &str, how: How, reversed: bool) -> String {
+pub fn resolve_all(text: &str, how: How) -> String {
     let mut out = String::new();
     let mut at = 0;
     for b in parse(text) {
         out.push_str(&text[at..b.from]);
-        out.push_str(&resolution(&b, how, reversed));
+        out.push_str(&resolution(&b, how));
         at = b.to;
     }
     out + &text[at..]
@@ -246,14 +246,13 @@ impl ConflictsDialog {
     /// Resolves one block (`Some`) or every block of the result the way `how` says.
     pub fn resolve(&mut self, block: Option<usize>, how: How, window: &mut Window, cx: &mut Context<Self>) {
         let Some(loaded) = &self.loaded else { return };
-        let reversed = loaded.versions.sides.reversed;
         let text = self.text(cx);
         let next = match block {
             Some(i) => match parse(&text).get(i) {
-                Some(b) => resolve_block(&text, b, how, reversed),
+                Some(b) => resolve_block(&text, b, how),
                 None => return,
             },
-            None => resolve_all(&text, how, reversed),
+            None => resolve_all(&text, how),
         };
         loaded.result.update(cx, |r, cx| r.set_value(next, window, cx));
         cx.notify();
@@ -545,12 +544,11 @@ mod tests {
     fn a_block_or_all_resolve_to_a_side_and_a_rebase_swaps_them() {
         let blocks = parse(TEXT);
         assert_eq!(
-            resolve_block(TEXT, &blocks[0], How::Theirs, false),
+            resolve_block(TEXT, &blocks[0], How::Theirs),
             TEXT.replacen(&TEXT[blocks[0].from..blocks[0].to], "theirs\n", 1)
         );
-        assert_eq!(resolve_all(TEXT, How::Ours, false), "top\nmine\nmiddle\na\nend\n");
-        assert_eq!(resolve_all(TEXT, How::Ours, true), "top\ntheirs\nmiddle\nb\nend\n");
-        assert_eq!(resolve_all(TEXT, How::Both, false), "top\nmine\ntheirs\nmiddle\na\nb\nend\n");
-        assert_eq!(resolve_all(TEXT, How::Base, false), "top\norig\nmiddle\nend\n");
+        assert_eq!(resolve_all(TEXT, How::Ours), "top\nmine\nmiddle\na\nend\n");
+        assert_eq!(resolve_all(TEXT, How::Both), "top\nmine\ntheirs\nmiddle\na\nb\nend\n");
+        assert_eq!(resolve_all(TEXT, How::Base), "top\norig\nmiddle\nend\n");
     }
 }

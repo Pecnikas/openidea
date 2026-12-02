@@ -347,7 +347,9 @@ impl Git {
     /// paths that have a change are rolled back, so an ignored or clean file is never touched.
     /// Cancel changes nothing.
     pub fn confirm_rollback(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let hit: Vec<&FileStatus> = self.changes.iter().filter(|c| paths.iter().any(|p| c.path.0.starts_with(p))).collect();
+        let canon: Vec<PathBuf> = paths.iter().map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())).collect();
+        let hit: Vec<&FileStatus> =
+            self.changes.iter().filter(|c| paths.iter().chain(&canon).any(|p| c.path.0.starts_with(p))).collect();
         if hit.is_empty() {
             return;
         }
