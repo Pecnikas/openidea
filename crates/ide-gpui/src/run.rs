@@ -5,6 +5,7 @@
 //! into the same view, stderr in red. Starting needs a trusted project.
 
 use crate::backend::{Backend, BackendEvent, WINDOW};
+use crate::debug::Debugger;
 use crate::term::{Feed, Sink, TermView, pipe};
 use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
@@ -456,7 +457,7 @@ impl SelectItem for Item {
     }
 }
 
-/// The title bar widget: configuration picker, Run, Stop, a slot for Debug, and the editor dialog.
+/// The title bar widget: configuration picker, Run, Stop, Debug, and the editor dialog.
 pub struct RunBar {
     run: Entity<Run>,
     select: Entity<SelectState<Vec<Item>>>,
@@ -541,6 +542,7 @@ impl RunBar {
 impl Render for RunBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.run.update(cx, |run, cx| run.sync(cx));
+        Debugger::get(cx).update(cx, |d, cx| d.sync(cx));
         let run = self.run.read(cx);
         let selected = run.selected_config().map(|c| c.id.clone());
         let running = selected.as_deref().is_some_and(|id| run.is_running(id));
@@ -558,7 +560,13 @@ impl Render for RunBar {
                     .label("Run")
                     .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
             )
-            .child(Button::new("run-debug").ghost().small().label("Debug").disabled(true))
+            .child(
+                Button::new("run-debug")
+                    .ghost()
+                    .small()
+                    .label("Debug")
+                    .on_click(cx.listener(|_, _, _, cx| Debugger::get(cx).update(cx, |d, cx| d.start(cx)))),
+            )
             .child(
                 Button::new("run-stop-bar")
                     .ghost()

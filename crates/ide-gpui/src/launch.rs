@@ -1,0 +1,615 @@
+//! Run configuration -> DAP launch configuration. A port of the rules of `src/features/debugger/launch.ts`
+//! for the adapters this front end supports: native programs and cargo (lldb-dap, codelldb, gdb), debugpy,
+//! js-debug (Node) and delve. Everything else answers with a message instead of a guess.
+
+use ide_dap::LaunchConfig;
+use ide_run::RunConfig;
+use serde_json::{Map, Value, json};
+
+fn is_absolute(p: &str) -> bool {
+    let b = p.as_bytes();
+    p.starts_with('/') || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
+}
+
+fn join(base: &str, p: &str) -> String {
+    if is_absolute(p) {
+        return p.to_owned();
+    }
+    let rel = p.strip_prefix("./").unwrap_or(p);
+    if rel == "." || rel.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{}/{rel}", base.strip_suffix('/').unwrap_or(base))
+    }
+}
+
+/// A command with a directory part is resolved against `cwd`; a bare name stays for the PATH lookup.
+fn resolve_command(cmd: &str, cwd: &str) -> String {
+    if cmd.contains(['/', '\\']) { join(cwd, cmd) } else { cmd.to_owned() }
+}
+
+fn command_name(cmd: &str) -> &str {
+    let name = cmd.rsplit(['/', '\\']).next().unwrap_or(cmd);
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".exe") || lower.ends_with(".cmd") { &name[..name.len() - 4] } else { name }
+}
+
+fn split_at_dash_dash(args: &[String]) -> (&[String], &[String]) {
+    match args.iter().position(|a| a == "--") {
+        Some(i) => (&args[..i], &args[i + 1..]),
+        None => (args, &[]),
+    }
+}
+
+fn base(rc: &RunConfig, adapter: &str, cwd: &str) -> LaunchConfig {
+    LaunchConfig {
+        name: rc.name.clone(),
+        adapter: adapter.to_owned(),
+        request: "launch".into(),
+        program: None,
+        args: Vec::new(),
+        cwd: Some(std::path::PathBuf::from(cwd).into()),
+        env: rc.env.clone(),
+        extra_json: None,
+    }
+}
+
+fn env_strings(rc: &RunConfig) -> Vec<String> {
+    rc.env.iter().map(|(k, v)| format!("{k}={v}")).collect()
+}
+
+fn cargo_launch(rc: &RunConfig, cwd: &str, adapter: &str) -> LaunchConfig {
+    let (cargo_args, program_args) = split_at_dash_dash(&rc.args);
+    let (sub, rest) = cargo_args.split_first().map_or(("", &[][..]), |(s, r)| (s.as_str(), r));
+    let cargo = if sub == "test" || sub == "nextest" {
+        let args: Vec<&str> = ["test", "--no-run"]
+            .into_iter()
+            .chain(rest.iter().map(String::as_str).filter(|a| *a != "--no-run"))
+            .collect();
+        json!({ "args": args })
+    } else {
+        let after = |flag: &str| rest.iter().position(|a| a == flag).and_then(|i| rest.get(i + 1));
+        let filter = if let Some(name) = after("--bin") {
+            json!({ "name": name, "kind": "bin" })
+        } else if let Some(name) = after("--example") {
+            json!({ "name": name, "kind": "example" })
+        } else {
+            json!({ "kind": "bin" })
+        };
+        let args: Vec<&str> = ["build"].into_iter().chain(rest.iter().map(String::as_str)).collect();
+        json!({ "args": args, "filter": filter })
+    };
+    let mut extra = json!({ "cargo": cargo });
+    if adapter == "codelldb" {
+        extra["sourceLanguages"] = json!(["rust"]);
+    }
+    if adapter == "lldb-dap" {
+        extra["env"] = json!(env_strings(rc));
+    }
+    LaunchConfig { args: program_args.to_vec(), extra_json: Some(extra.to_string()), ..base(rc, adapter, cwd) }
+}
+
+fn native_launch(rc: &RunConfig, cwd: &str, adapter: &str) -> LaunchConfig {
+    let mut out = base(rc, adapter, cwd);
+    out.program = Some(resolve_command(&rc.command, cwd));
+    out.args = rc.args.clone();
+    if adapter == "lldb-dap" {
+        out.extra_json = Some(json!({ "env": env_strings(rc) }).to_string());
+    }
+    out
+}
+
+fn is_python(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.strip_prefix("python").is_some_and(|rest| rest.chars().all(|c| c.is_ascii_digit() || c == '.'))
+}
+
+fn system_python() -> &'static str {
+    if cfg!(windows) { "python" } else { "python3" }
+}
+
+fn python_for(rc: &RunConfig, cwd: &str) -> String {
+    let cmd = &rc.command;
+    if is_python(command_name(cmd)) {
+        return resolve_command(cmd, cwd);
+    }
+    // A venv tool such as `.venv/bin/pytest`: the interpreter next to it.
+    let dir_end = cmd.rfind(['/', '\\']).map_or(0, |i| i + 1);
+    if dir_end > 0 {
+        let python = if cfg!(windows) { "python.exe" } else { "python" };
+        return resolve_command(&format!("{}{python}", &cmd[..dir_end]), cwd);
+    }
+    system_python().to_owned()
+}
+
+const PYTHON_RUNNERS: [&str; 6] = ["uv", "poetry", "pdm", "pipenv", "hatch", "rye"];
+
+const RUNNER_VALUE_OPTIONS: [&str; 12] = [
+    "--with",
+    "--with-editable",
+    "--with-requirements",
+    "--project",
+    "--directory",
+    "--python",
+    "--package",
+    "--extra",
+    "--group",
+    "--env-file",
+    "--index",
+    "--index-url",
+];
+
+/// Index of what `run` runs, past the manager's own options (`run --with rich --no-sync app.py`).
+fn runner_options_end(args: &[String]) -> usize {
+    let mut i = 1;
+    while i < args.len() && args[i].starts_with('-') && args[i] != "-m" && args[i] != "--module" {
+        i += if RUNNER_VALUE_OPTIONS.contains(&args[i].as_str()) { 2 } else { 1 };
+    }
+    i.min(args.len())
+}
+
+fn debugpy_launch(rc: &RunConfig, cwd: &str) -> LaunchConfig {
+    let mut out = base(rc, "debugpy", cwd);
+    let mut extra = Map::new();
+    extra.insert("python".into(), json!(python_for(rc, cwd)));
+    extra.insert("console".into(), json!("integratedTerminal"));
+    extra.insert("justMyCode".into(), json!(true));
+    extra.insert("subProcess".into(), json!(true));
+    let name = command_name(&rc.command);
+    let mut args = rc.args.clone();
+    let mut tool = (!is_python(name)).then(|| name.to_owned());
+    let at = if PYTHON_RUNNERS.contains(&name) && args.first().is_some_and(|a| a == "run") {
+        runner_options_end(&args)
+    } else {
+        0
+    };
+    if at > 0 && at < args.len() {
+        // The debuggee runs through the manager to get the project's environment; the adapter's
+        // own launcher needs a plain interpreter.
+        let named = is_python(&args[at]);
+        let mut python = vec![resolve_command(&rc.command, cwd)];
+        python.extend(args[..at].iter().cloned());
+        python.push(if named { args[at].clone() } else { "python".to_owned() });
+        extra.insert("python".into(), json!(python));
+        extra.insert("debugLauncherPython".into(), json!(system_python()));
+        args.drain(..if named { at + 1 } else { at });
+        if args.first().is_some_and(|a| a == "--module") {
+            args[0] = "-m".into();
+        }
+        tool = match args.first() {
+            Some(first) if !named && first != "-m" && !first.ends_with(".py") => Some(first.clone()),
+            _ => None,
+        };
+        if tool.is_some() {
+            args.remove(0);
+        }
+    }
+    if let Some(tool) = tool {
+        extra.insert("module".into(), json!(if tool == "django-admin" { "django" } else { &tool }));
+        out.args = args;
+    } else if args.first().is_some_and(|a| a == "-m") && args.len() > 1 {
+        extra.insert("module".into(), json!(args[1]));
+        out.args = args[2..].to_vec();
+    } else if let Some(script) = args.first() {
+        out.program = Some(join(cwd, script));
+        if script.ends_with("manage.py") {
+            extra.insert("django".into(), json!(true));
+        }
+        out.args = args[1..].to_vec();
+    }
+    if extra.get("module") == Some(&json!("django")) {
+        extra.insert("django".into(), json!(true));
+    }
+    out.extra_json = Some(Value::Object(extra).to_string());
+    out
+}
+
+fn js_debug_launch(rc: &RunConfig, cwd: &str) -> LaunchConfig {
+    let mut out = base(rc, "js-debug", cwd);
+    let mut extra = json!({
+        "type": "pwa-node",
+        "console": "integratedTerminal",
+        "skipFiles": ["<node_internals>/**", "**/node_modules/**"],
+        "autoAttachChildProcesses": true,
+    });
+    let name = command_name(&rc.command);
+    match rc.args.first() {
+        Some(script) if name == "node" && !script.starts_with('-') => {
+            out.program = Some(join(cwd, script));
+            out.args = rc.args[1..].to_vec();
+            // The Node.js the configuration picked, not PATH's.
+            if rc.command != name {
+                extra["runtimeExecutable"] = json!(resolve_command(&rc.command, cwd));
+            }
+        }
+        _ => {
+            extra["runtimeExecutable"] = json!(rc.command);
+            extra["runtimeArgs"] = json!(rc.args);
+        }
+    }
+    out.extra_json = Some(extra.to_string());
+    out
+}
+
+const BOOL_FLAGS: [&str; 14] = [
+    "-a",
+    "-n",
+    "-race",
+    "-msan",
+    "-asan",
+    "-cover",
+    "-linkshared",
+    "-modcacherw",
+    "-buildvcs",
+    "-trimpath",
+    "-v",
+    "-work",
+    "-x",
+    "-json",
+];
+
+fn format_args(args: &[String]) -> String {
+    let quote = |a: &String| match a {
+        a if a.is_empty() => "''".to_owned(),
+        a if a.contains(|c: char| c.is_whitespace() || "'\"\\$`".contains(c)) => {
+            format!("'{}'", a.replace('\'', "'\\''"))
+        }
+        a => a.clone(),
+    };
+    args.iter().map(quote).collect::<Vec<_>>().join(" ")
+}
+
+fn delve_launch(rc: &RunConfig, cwd: &str) -> LaunchConfig {
+    let mut out = base(rc, "delve", cwd);
+    let (sub, rest) = rc.args.split_first().map_or(("", &[][..]), |(s, r)| (s.as_str(), r));
+    let test = sub == "test";
+    let (mut flags, mut test_flags, mut targets, mut program_args) =
+        (Vec::new(), Vec::new(), Vec::<String>::new(), Vec::new());
+    let mut i = 0;
+    while i < rest.len() {
+        let a = &rest[i];
+        i += 1;
+        if a == "--" || (test && a == "-args") {
+            program_args = rest[i..].to_vec();
+            break;
+        }
+        let body = a.strip_prefix('-').map(|b| b.strip_prefix("test.").unwrap_or(b));
+        let (name, value) = body.map_or(("", None), |b| match b.split_once('=') {
+            Some((n, v)) => (n, Some(v)),
+            None => (b, None),
+        });
+        if test
+            && matches!(name, "short" | "failfast" | "benchmem" | "fullpath" | "v")
+            && value.is_none_or(|_| a.contains('='))
+        {
+            test_flags.push(if a.starts_with("-test.") { a.clone() } else { a.replacen('-', "-test.", 1) });
+        } else if test
+            && matches!(
+                name,
+                "run"
+                    | "skip"
+                    | "bench"
+                    | "benchtime"
+                    | "count"
+                    | "timeout"
+                    | "parallel"
+                    | "cpu"
+                    | "list"
+                    | "fuzz"
+                    | "fuzztime"
+                    | "fuzzminimizetime"
+            )
+        {
+            let value = value.map(str::to_owned).or_else(|| {
+                i += 1;
+                rest.get(i - 1).cloned()
+            });
+            if let Some(value) = value {
+                test_flags.extend([format!("-test.{name}"), value]);
+            }
+        } else if a.starts_with('-') {
+            if test && (a == "-json" || a == "-c") {
+                continue;
+            }
+            flags.push(a.clone());
+            if !a.contains('=') && !BOOL_FLAGS.contains(&a.as_str()) && a != "-c" && i < rest.len() {
+                flags.push(rest[i].clone());
+                i += 1;
+            }
+        } else if sub == "run"
+            && !targets.is_empty()
+            && !(a.ends_with(".go") && targets.iter().all(|t| t.ends_with(".go")))
+        {
+            program_args = rest[i - 1..].to_vec();
+            break;
+        } else {
+            targets.push(a.clone());
+        }
+    }
+    let target = targets.first().cloned().unwrap_or_else(|| ".".into());
+    out.program = Some(if !target.starts_with('.') && !is_absolute(&target) && !target.ends_with(".go") {
+        target
+    } else {
+        join(cwd, &target)
+    });
+    out.args = test_flags.into_iter().chain(program_args).collect();
+    let mut extra = json!({
+        "mode": if test { "test" } else { "debug" },
+        "__goToolArgs": flags,
+        "__goTargets": if targets.is_empty() { vec![".".to_owned()] } else { targets },
+        "__goBuildDir": cwd,
+        "__goExecutable": resolve_command(&rc.command, cwd),
+        "__goUseTags": rc.extras.params.get("useTags").is_none_or(|v| v != "false"),
+    });
+    if !flags.is_empty() {
+        extra["buildFlags"] = json!(format_args(&flags));
+    }
+    out.extra_json = Some(extra.to_string());
+    out
+}
+
+/// Why `rc` cannot be debugged though it names a debugger, or `None`.
+fn unsupported_reason(rc: &RunConfig, adapter: &str) -> Option<String> {
+    let name = command_name(&rc.command);
+    let unsupported = |what: &str| Some(format!("Debugging {what} is not supported yet in this editor."));
+    if adapter == "java-debug" {
+        return unsupported("Java configurations");
+    }
+    if adapter == "js-debug" && (rc.kind == "bun" || (name == "bun" && rc.kind != "npm")) {
+        return Some(
+            "Bun's inspector speaks the WebKit Inspector protocol, which the JavaScript debugger (vscode-js-debug) can't attach to."
+                .into(),
+        );
+    }
+    if adapter == "js-debug" && (rc.kind == "deno" || name == "deno") {
+        return unsupported("Deno");
+    }
+    if adapter == "delve" && rc.extras.params.contains_key("goKind") {
+        return unsupported("Go configurations with their own build form");
+    }
+    None
+}
+
+/// The launch configuration that debugs `rc`, or the message to show when it cannot be. `root` is the project root.
+pub fn launch_config(rc: &RunConfig, root: &str) -> Result<LaunchConfig, String> {
+    let Some(adapter) = rc.debug_adapter.as_deref() else {
+        return Err(format!(
+            "\"{}\" has no debugger. Debugging is not supported yet for this kind of configuration.",
+            rc.name
+        ));
+    };
+    if let Some(reason) = unsupported_reason(rc, adapter) {
+        return Err(reason);
+    }
+    let cwd = rc.cwd.as_ref().map_or_else(|| root.to_owned(), |c| join(root, &c.0.to_string_lossy()));
+    Ok(match adapter {
+        "codelldb" | "lldb-dap" | "gdb" if rc.kind == "cargo" => cargo_launch(rc, &cwd, adapter),
+        "codelldb" | "lldb-dap" | "gdb" => native_launch(rc, &cwd, adapter),
+        "debugpy" => debugpy_launch(rc, &cwd),
+        "js-debug" => js_debug_launch(rc, &cwd),
+        "delve" => delve_launch(rc, &cwd),
+        other => return Err(format!("Debugging with {other} is not supported yet in this editor.")),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rc(kind: &str, command: &str, args: &[&str], adapter: Option<&str>) -> RunConfig {
+        RunConfig {
+            id: "x".into(),
+            name: "cfg".into(),
+            kind: kind.into(),
+            command: command.into(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            cwd: None,
+            env: Default::default(),
+            detected: true,
+            is_test: false,
+            debug_adapter: adapter.map(str::to_owned),
+            allow_parallel: false,
+            extras: Default::default(),
+        }
+    }
+
+    fn launch(rc: &RunConfig) -> LaunchConfig {
+        launch_config(rc, "/p").unwrap()
+    }
+
+    fn extra(l: &LaunchConfig) -> Value {
+        l.extra_json.as_deref().map_or(json!({}), |e| serde_json::from_str(e).unwrap())
+    }
+
+    fn cwd(l: &LaunchConfig) -> String {
+        l.cwd.as_ref().unwrap().0.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn no_adapter_or_an_unknown_one_says_not_supported() {
+        assert!(launch_config(&rc("shell", "true", &[], None), "/p").unwrap_err().contains("no debugger"));
+        let e = launch_config(&rc("php", "php", &[], Some("php-debug")), "/p").unwrap_err();
+        assert!(e.contains("php-debug") && e.contains("not supported yet"), "{e}");
+    }
+
+    #[test]
+    fn cargo_run_builds_through_the_adapters_cargo_integration() {
+        let l =
+            launch(&rc("cargo", "cargo", &["run", "-p", "app", "--bin", "app", "--", "--port", "1"], Some("codelldb")));
+        assert_eq!((l.adapter.as_str(), l.program.as_deref(), cwd(&l).as_str()), ("codelldb", None, "/p"));
+        assert_eq!(l.args, ["--port", "1"]);
+        assert_eq!(
+            extra(&l),
+            json!({
+                "cargo": { "args": ["build", "-p", "app", "--bin", "app"], "filter": { "name": "app", "kind": "bin" } },
+                "sourceLanguages": ["rust"],
+            })
+        );
+    }
+
+    #[test]
+    fn cargo_under_lldb_dap_passes_the_environment_as_strings() {
+        let mut config = rc("cargo", "cargo", &["run"], Some("lldb-dap"));
+        config.env.insert("RUST_LOG".into(), "debug".into());
+        assert_eq!(
+            extra(&launch(&config)),
+            json!({ "cargo": { "args": ["build"], "filter": { "kind": "bin" } }, "env": ["RUST_LOG=debug"] })
+        );
+    }
+
+    #[test]
+    fn cargo_test_builds_test_binaries_without_running() {
+        let l = launch(&rc("cargo", "cargo", &["test", "--workspace"], Some("codelldb")));
+        assert_eq!(extra(&l)["cargo"], json!({ "args": ["test", "--no-run", "--workspace"] }));
+        let l = launch(&rc("cargo", "cargo", &["run", "--example", "demo"], Some("codelldb")));
+        assert_eq!(extra(&l)["cargo"]["filter"], json!({ "name": "demo", "kind": "example" }));
+    }
+
+    #[test]
+    fn native_programs_get_program_args_cwd_and_env() {
+        let mut config = rc("shell", "./build/app", &["-v"], Some("codelldb"));
+        config.cwd = Some(std::path::PathBuf::from("c").into());
+        config.env.insert("K".into(), "v".into());
+        let l = launch(&config);
+        assert_eq!((l.program.as_deref(), cwd(&l).as_str()), (Some("/p/c/build/app"), "/p/c"));
+        assert_eq!((l.args.as_slice(), l.env.get("K").map(String::as_str)), (&["-v".to_owned()][..], Some("v")));
+        assert!(l.extra_json.is_none());
+        config.debug_adapter = Some("lldb-dap".into());
+        assert_eq!(extra(&launch(&config)), json!({ "env": ["K=v"] }));
+    }
+
+    #[test]
+    fn debugpy_runs_a_script_a_module_or_a_console_script() {
+        let script = launch(&rc("python", ".venv/bin/python", &["manage.py", "runserver"], Some("debugpy")));
+        assert_eq!(
+            (script.program.as_deref(), script.args.as_slice()),
+            (Some("/p/manage.py"), &["runserver".to_owned()][..])
+        );
+        let e = extra(&script);
+        assert_eq!(
+            (&e["python"], &e["django"], &e["console"]),
+            (&json!("/p/.venv/bin/python"), &json!(true), &json!("integratedTerminal"))
+        );
+
+        let module = launch(&rc("python", "python3", &["-m", "app", "-v"], Some("debugpy")));
+        assert_eq!((module.program.as_deref(), module.args.as_slice()), (None, &["-v".to_owned()][..]));
+        assert_eq!((&extra(&module)["module"], &extra(&module)["python"]), (&json!("app"), &json!("python3")));
+
+        let pytest = launch(&rc("pytest", ".venv/bin/pytest", &["-x"], Some("debugpy")));
+        assert_eq!(
+            (&extra(&pytest)["module"], &extra(&pytest)["python"]),
+            (&json!("pytest"), &json!("/p/.venv/bin/python"))
+        );
+        assert_eq!(pytest.args, ["-x"]);
+
+        let global = launch(&rc("pytest", "pytest", &[], Some("debugpy")));
+        assert_eq!(extra(&global)["python"], json!(system_python()));
+    }
+
+    #[test]
+    fn debugpy_runs_through_a_project_manager() {
+        let debug = |command: &str, args: &[&str]| launch(&rc("python", command, args, Some("debugpy")));
+        let script = debug("uv", &["run", "python", "main.py", "-v"]);
+        assert_eq!((script.program.as_deref(), script.args.as_slice()), (Some("/p/main.py"), &["-v".to_owned()][..]));
+        assert_eq!(extra(&script)["python"], json!(["uv", "run", "python"]));
+        assert_eq!(extra(&script)["debugLauncherPython"], json!(system_python()));
+        assert!(extra(&script).get("module").is_none());
+
+        let tool = debug("uv", &["run", "pytest", "-x"]);
+        assert_eq!(
+            (&extra(&tool)["module"], &extra(&tool)["python"]),
+            (&json!("pytest"), &json!(["uv", "run", "python"]))
+        );
+        assert_eq!(tool.args, ["-x"]);
+
+        let admin = debug("uv", &["run", "django-admin", "runserver"]);
+        assert_eq!((&extra(&admin)["module"], &extra(&admin)["django"]), (&json!("django"), &json!(true)));
+
+        let options = debug("uv", &["run", "--with", "rich", "--no-sync", "main.py", "-v"]);
+        assert_eq!(options.program.as_deref(), Some("/p/main.py"));
+        assert_eq!(extra(&options)["python"], json!(["uv", "run", "--with", "rich", "--no-sync", "python"]));
+
+        let module = debug("uv", &["run", "--project", "member", "--module", "app", "x"]);
+        assert_eq!((&extra(&module)["module"], module.args.as_slice()), (&json!("app"), &["x".to_owned()][..]));
+        assert_eq!(extra(&module)["python"], json!(["uv", "run", "--project", "member", "python"]));
+    }
+
+    #[test]
+    fn js_debug_runs_node_scripts_directly_and_everything_else_through_the_runtime() {
+        let mut npm = rc("npm", "pnpm", &["run", "dev"], Some("js-debug"));
+        npm.cwd = Some(std::path::PathBuf::from("web").into());
+        let l = launch(&npm);
+        assert_eq!((cwd(&l).as_str(), l.program.as_deref()), ("/p/web", None));
+        let e = extra(&l);
+        assert_eq!(
+            (&e["type"], &e["runtimeExecutable"], &e["runtimeArgs"]),
+            (&json!("pwa-node"), &json!("pnpm"), &json!(["run", "dev"]))
+        );
+
+        let node = launch(&rc("shell", "node", &["server.js", "--x"], Some("js-debug")));
+        assert_eq!((node.program.as_deref(), node.args.as_slice()), (Some("/p/server.js"), &["--x".to_owned()][..]));
+        assert!(extra(&node).get("runtimeExecutable").is_none());
+
+        let located = launch(&rc("shell", "/opt/node22/bin/node", &["a.ts"], Some("js-debug")));
+        assert_eq!(
+            (located.program.as_deref(), &extra(&located)["runtimeExecutable"]),
+            (Some("/p/a.ts"), &json!("/opt/node22/bin/node"))
+        );
+
+        let flag = launch(&rc("node", "/bin/node", &["--experimental-strip-types", "a.ts"], Some("js-debug")));
+        assert_eq!(
+            (flag.program.as_deref(), &extra(&flag)["runtimeArgs"]),
+            (None, &json!(["--experimental-strip-types", "a.ts"]))
+        );
+    }
+
+    #[test]
+    fn deno_and_bun_cannot_be_debugged_with_a_reason() {
+        let bun = launch_config(&rc("bun", "/bin/bun", &["run", "a.ts"], Some("js-debug")), "/p").unwrap_err();
+        assert!(bun.contains("WebKit"), "{bun}");
+        let deno = launch_config(&rc("deno", "deno", &["task", "dev"], Some("js-debug")), "/p").unwrap_err();
+        assert!(deno.contains("not supported yet"), "{deno}");
+        assert!(launch_config(&rc("npm", "bun", &["run", "dev"], Some("js-debug")), "/p").is_ok());
+        let java = launch_config(&rc("gradle", "./gradlew", &["build"], Some("java-debug")), "/p").unwrap_err();
+        assert!(java.contains("not supported yet"), "{java}");
+    }
+
+    #[test]
+    fn delve_debugs_run_and_test() {
+        let run = launch(&rc("go", "go", &["run", "."], Some("delve")));
+        assert_eq!(run.program.as_deref(), Some("/p"));
+        let e = extra(&run);
+        assert_eq!(
+            (&e["mode"], &e["__goTargets"], &e["__goExecutable"], &e["__goToolArgs"], &e["__goUseTags"]),
+            (&json!("debug"), &json!(["."]), &json!("go"), &json!([]), &json!(true))
+        );
+        assert_eq!(
+            launch(&rc("go", "go", &["run", "./cmd/api"], Some("delve"))).program.as_deref(),
+            Some("/p/cmd/api")
+        );
+
+        let test = launch(&rc("go", "go", &["test", "./..."], Some("delve")));
+        assert_eq!(
+            (&extra(&test)["mode"], &extra(&test)["__goTargets"], test.program.as_deref()),
+            (&json!("test"), &json!(["./..."]), Some("/p/..."))
+        );
+
+        let one = launch(&rc("go", "go", &["test", "./calc", "-run", "^TestSub$/^zero_case$"], Some("delve")));
+        assert_eq!(
+            (one.program.as_deref(), one.args.as_slice()),
+            (Some("/p/calc"), &["-test.run".to_owned(), "^TestSub$/^zero_case$".to_owned()][..])
+        );
+        let eq = launch(&rc("go", "go", &["test", "-run=^TestA$", "."], Some("delve")));
+        assert_eq!(
+            (eq.program.as_deref(), eq.args.as_slice()),
+            (Some("/p"), &["-test.run".to_owned(), "^TestA$".to_owned()][..])
+        );
+
+        let flags = launch(&rc("go", "go", &["run", "-race", "-tags", "a b", "main.go", "--", "x"], Some("delve")));
+        assert_eq!(
+            (flags.args.as_slice(), &extra(&flags)["__goToolArgs"]),
+            (&["x".to_owned()][..], &json!(["-race", "-tags", "a b"]))
+        );
+        assert_eq!(extra(&flags)["buildFlags"], json!("-race -tags 'a b'"));
+    }
+}

@@ -1,0 +1,483 @@
+//! Line breakpoints: the list per file, shifting with edits, the JSON file they live in and the push to the host.
+//!
+//! The editor reads them through [`Breakpoints`] (a global entity, like `Intel`); clicks in its gutter and
+//! the Debug window change them here. The host keeps them across sessions but not across restarts, so the
+//! file under the config directory is the record; it holds every project's breakpoints, keyed by root.
+
+use crate::backend::{Backend, WINDOW};
+use gpui_kit::{App, AppContext as _, AssetSource, Context, Entity, EventEmitter, Global, SharedString, Task};
+use ide_host::ops;
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+pub const DOT: &str = "icons/breakpoint.svg";
+const DOT_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="currentColor"/></svg>"#;
+
+/// The kit's icons plus the filled dot the stock set lacks (every stock icon is an outline).
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if path == DOT {
+            return Ok(Some(Cow::Borrowed(DOT_SVG.as_bytes())));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+        gpui_kit::assets::Assets.list(path)
+    }
+}
+
+/// What the adapter said about a breakpoint of the live session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Verified {
+    pub ok: bool,
+    pub message: Option<String>,
+}
+
+/// A breakpoint on a 0-based line.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bp {
+    pub line: u32,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub condition: Option<String>,
+    #[serde(default)]
+    pub hit_condition: Option<String>,
+    #[serde(default)]
+    pub log_message: Option<String>,
+    #[serde(skip)]
+    pub state: Option<Verified>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Bp {
+    pub fn new(line: u32) -> Self {
+        Self { line, enabled: true, condition: None, hit_condition: None, log_message: None, state: None }
+    }
+
+    fn to_host(&self) -> ide_dap::Breakpoint {
+        let text = |t: &Option<String>| t.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+        ide_dap::Breakpoint {
+            line: self.line,
+            condition: text(&self.condition),
+            hit_condition: text(&self.hit_condition),
+            log_message: text(&self.log_message),
+            enabled: self.enabled,
+        }
+    }
+}
+
+/// One edit in rows: it replaced `start..old_end` with text that now ends at `new_end` (row, column).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RowEdit {
+    pub start: (usize, usize),
+    pub old_end: (usize, usize),
+    pub new_end: (usize, usize),
+}
+
+/// Moves the breakpoints of one file with an edit: a breakpoint follows its line, and one whose line is
+/// removed or merged into the one above goes away.
+pub fn shift(list: &mut Vec<Bp>, edit: RowEdit) {
+    let (start, old_end, new_end) = (edit.start.0 as i64, edit.old_end.0 as i64, edit.new_end.0 as i64);
+    if start == old_end && start == new_end {
+        return;
+    }
+    let (removed, added) = (old_end - start, new_end - start);
+    let whole_lines = edit.start.1 == 0 && edit.old_end.1 == 0 && removed > 0 && edit.new_end == (edit.start.0, 0);
+    let inserted_above = edit.start.1 == 0 && removed == 0 && added > 0;
+    list.retain_mut(|bp| {
+        let line = i64::from(bp.line);
+        let moved = if whole_lines {
+            match line {
+                l if l < start => l,
+                l if l < old_end => return false,
+                l => l - removed,
+            }
+        } else {
+            match line {
+                l if l < start => l,
+                l if l == start => l + if inserted_above { added } else { 0 },
+                l if l <= old_end => return false,
+                l => l + added - removed,
+            }
+        };
+        bp.line = moved as u32;
+        true
+    });
+    list.sort_by_key(|b| b.line);
+    list.dedup_by_key(|b| b.line);
+}
+
+type Files = BTreeMap<PathBuf, Vec<Bp>>;
+
+/// The breakpoints of `root` in the file at `path`; a missing or broken file has none.
+pub fn load(path: &Path, root: &Path) -> Files {
+    let all: BTreeMap<String, Files> =
+        std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut files = all.get(root.to_string_lossy().as_ref()).cloned().unwrap_or_default();
+    files.retain(|_, list| !list.is_empty());
+    files
+}
+
+/// Stores `files` as the breakpoints of `root`, leaving the other projects' alone.
+pub fn save(path: &Path, root: &Path, files: &Files) -> std::io::Result<()> {
+    let mut all: BTreeMap<String, Files> =
+        std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let key = root.to_string_lossy().into_owned();
+    let files: Files = files.iter().filter(|(_, l)| !l.is_empty()).map(|(p, l)| (p.clone(), l.clone())).collect();
+    if files.is_empty() {
+        all.remove(&key);
+    } else {
+        all.insert(key, files);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, serde_json::to_vec_pretty(&all)?)?;
+    std::fs::rename(temp, path)
+}
+
+pub struct Changed;
+
+impl EventEmitter<Changed> for Breakpoints {}
+
+struct Shared(Entity<Breakpoints>);
+
+impl Global for Shared {}
+
+pub struct Breakpoints {
+    backend: Backend,
+    store: PathBuf,
+    root: Option<PathBuf>,
+    trusted: bool,
+    files: Files,
+    /// Files whose list the host has not been given yet.
+    dirty: BTreeSet<PathBuf>,
+    /// The host holds files this window no longer lists, or none of this project's: replace its whole list first.
+    replace: bool,
+    flusher: Option<Task<()>>,
+    live: bool,
+}
+
+impl Breakpoints {
+    pub fn get(cx: &mut App) -> Entity<Breakpoints> {
+        if let Some(shared) = cx.try_global::<Shared>() {
+            return shared.0.clone();
+        }
+        let backend = Backend::get(cx);
+        let this = cx.new(|_| Breakpoints {
+            store: backend.dirs.config.join("breakpoints.json"),
+            backend,
+            root: None,
+            trusted: false,
+            files: Files::new(),
+            dirty: BTreeSet::new(),
+            replace: false,
+            flusher: None,
+            live: false,
+        });
+        cx.set_global(Shared(this.clone()));
+        this
+    }
+
+    /// Switches to a project (and its trust): loads its breakpoints and gives them to the host.
+    pub fn set_project(&mut self, root: Option<PathBuf>, trusted: bool, cx: &mut Context<Self>) {
+        if self.root != root {
+            self.files = root.as_deref().map(|r| load(&self.store, r)).unwrap_or_default();
+            self.root = root;
+            self.replace = true;
+        } else if trusted && !self.trusted {
+            self.replace = true;
+        }
+        self.trusted = trusted;
+        if self.replace {
+            self.dirty = self.files.keys().cloned().collect();
+            self.flush(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn in_file(&self, path: &Path) -> &[Bp] {
+        self.files.get(path).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = (&Path, &Bp)> {
+        self.files.iter().flat_map(|(p, l)| l.iter().map(move |b| (p.as_path(), b)))
+    }
+
+    /// What the host gets when a session starts.
+    pub fn for_host(&self) -> BTreeMap<PathBuf, Vec<ide_dap::Breakpoint>> {
+        self.files.iter().map(|(p, l)| (p.clone(), l.iter().map(Bp::to_host).collect())).collect()
+    }
+
+    /// Whether a live session is judging them; without one, no breakpoint is shown as unverified.
+    pub fn set_live(&mut self, live: bool, cx: &mut Context<Self>) {
+        if self.live != live {
+            self.live = live;
+            if !live {
+                self.files.values_mut().flatten().for_each(|b| b.state = None);
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.live
+    }
+
+    pub fn toggle(&mut self, path: &Path, line: u32, cx: &mut Context<Self>) {
+        let list = self.files.entry(path.to_path_buf()).or_default();
+        match list.iter().position(|b| b.line == line) {
+            Some(i) => {
+                list.remove(i);
+            }
+            None => {
+                list.push(Bp::new(line));
+                list.sort_by_key(|b| b.line);
+            }
+        }
+        self.changed(path, cx);
+    }
+
+    pub fn update(&mut self, path: &Path, line: u32, f: impl FnOnce(&mut Bp), cx: &mut Context<Self>) {
+        if let Some(bp) = self.files.get_mut(path).and_then(|l| l.iter_mut().find(|b| b.line == line)) {
+            f(bp);
+            self.changed(path, cx);
+        }
+    }
+
+    pub fn remove(&mut self, path: &Path, line: u32, cx: &mut Context<Self>) {
+        if let Some(list) = self.files.get_mut(path) {
+            list.retain(|b| b.line != line);
+            self.changed(path, cx);
+        }
+    }
+
+    pub fn shift(&mut self, path: &Path, edit: RowEdit, cx: &mut Context<Self>) {
+        let Some(list) = self.files.get_mut(path) else { return };
+        let before: Vec<u32> = list.iter().map(|b| b.line).collect();
+        shift(list, edit);
+        if list.iter().map(|b| b.line).ne(before) {
+            self.changed(path, cx);
+        }
+    }
+
+    fn changed(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.files.get(path).is_some_and(Vec::is_empty) {
+            self.files.remove(path);
+            // The host needs the empty list to drop the file.
+            self.dirty.insert(path.to_path_buf());
+        } else {
+            self.files.get_mut(path).into_iter().flatten().for_each(|b| b.state = None);
+            self.dirty.insert(path.to_path_buf());
+        }
+        if let Some(root) = &self.root
+            && let Err(e) = save(&self.store, root, &self.files)
+        {
+            tracing::warn!("breakpoints not saved: {e}");
+        }
+        self.flush(cx);
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    /// Sends what is dirty, one file at a time; an edit that comes in meanwhile is sent after.
+    fn flush(&mut self, cx: &mut Context<Self>) {
+        if self.flusher.is_some() || !self.trusted || self.root.is_none() {
+            return;
+        }
+        self.flusher = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let Ok(next) = this.update(cx, |t, cx| t.next_call(cx)) else { return };
+                let Some((path, sent, task)) = next else { break };
+                let result = task.await;
+                this.update(cx, |t, cx| t.sent(path, sent, result, cx)).ok();
+            }
+            this.update(cx, |t, _| t.flusher = None).ok();
+        }));
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn next_call(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(PathBuf, Vec<u32>, Task<ide_core::IdeResult<Vec<ide_dap::BreakpointState>>>)> {
+        if std::mem::take(&mut self.replace) {
+            let files = self.for_host();
+            let task = self.backend.call_trusted(cx, move |host| async move {
+                ops::debug::debug_replace_breakpoints(&host, WINDOW, files).await.map(|()| Vec::new())
+            });
+            return Some((PathBuf::new(), Vec::new(), task));
+        }
+        let path = self.dirty.pop_first()?;
+        let list = self.in_file(&path);
+        let sent = list.iter().map(|b| b.line).collect();
+        let list: Vec<_> = list.iter().map(Bp::to_host).collect();
+        let at = path.clone();
+        let task = self.backend.call_trusted(cx, move |host| async move {
+            ops::debug::debug_set_breakpoints(&host, WINDOW, at, list).await
+        });
+        Some((path, sent, task))
+    }
+
+    fn sent(
+        &mut self,
+        path: PathBuf,
+        lines: Vec<u32>,
+        result: ide_core::IdeResult<Vec<ide_dap::BreakpointState>>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(states) if !path.as_os_str().is_empty() => self.apply_states(&path, &lines, &states, cx),
+            Ok(_) => {}
+            Err(e) => tracing::warn!("breakpoints not sent: {e}"),
+        }
+    }
+
+    /// States come back in the order the list was sent; they are dropped when the list moved on since.
+    fn apply_states(
+        &mut self,
+        path: &Path,
+        lines: &[u32],
+        states: &[ide_dap::BreakpointState],
+        cx: &mut Context<Self>,
+    ) {
+        let Some(list) = self.files.get_mut(path) else { return };
+        if list.iter().map(|b| b.line).ne(lines.iter().copied()) {
+            return;
+        }
+        for (bp, state) in list.iter_mut().zip(states) {
+            bp.state = Some(Verified { ok: state.verified, message: state.message.clone() });
+        }
+        cx.notify();
+    }
+
+    /// The host re-judged a file (`BreakpointsChanged`).
+    pub fn refresh_states(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let at = path.clone();
+        let task =
+            self.backend.call_trusted(cx, move |host| async move { ops::debug::debug_breakpoint_states(&host, at) });
+        let lines: Vec<u32> = self.in_file(&path).iter().map(|b| b.line).collect();
+        cx.spawn(async move |this, cx| {
+            if let Ok(states) = task.await {
+                this.update(cx, |t, cx| t.apply_states(&path, &lines, &states, cx)).ok();
+            }
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(lines: &[u32]) -> Vec<Bp> {
+        lines.iter().map(|l| Bp::new(*l)).collect()
+    }
+
+    fn lines(list: &[Bp]) -> Vec<u32> {
+        list.iter().map(|b| b.line).collect()
+    }
+
+    fn edit(start: (usize, usize), old_end: (usize, usize), new_end: (usize, usize)) -> RowEdit {
+        RowEdit { start, old_end, new_end }
+    }
+
+    fn shifted(list: &[u32], e: RowEdit) -> Vec<u32> {
+        let mut list = at(list);
+        shift(&mut list, e);
+        lines(&list)
+    }
+
+    #[test]
+    fn typing_on_a_line_moves_nothing() {
+        assert_eq!(shifted(&[1, 5], edit((3, 2), (3, 2), (3, 6))), [1, 5]);
+    }
+
+    #[test]
+    fn a_line_break_inside_a_line_moves_the_lines_below() {
+        assert_eq!(shifted(&[1, 3, 5], edit((3, 4), (3, 4), (4, 0))), [1, 3, 6]);
+    }
+
+    #[test]
+    fn a_line_break_at_the_start_of_a_line_takes_its_breakpoint_along() {
+        assert_eq!(shifted(&[3, 5], edit((3, 0), (3, 0), (4, 0))), [4, 6]);
+    }
+
+    #[test]
+    fn deleting_whole_lines_removes_their_breakpoints() {
+        assert_eq!(shifted(&[1, 3, 4, 7], edit((3, 0), (5, 0), (3, 0))), [1, 5]);
+    }
+
+    #[test]
+    fn joining_lines_drops_the_breakpoint_of_the_absorbed_one() {
+        assert_eq!(shifted(&[3, 4, 6], edit((3, 5), (4, 0), (3, 5))), [3, 5]);
+    }
+
+    #[test]
+    fn a_paste_over_several_lines_moves_the_rest() {
+        assert_eq!(shifted(&[0, 9], edit((2, 1), (4, 3), (3, 2))), [0, 8]);
+    }
+
+    #[test]
+    fn colliding_lines_keep_one() {
+        let mut list = at(&[3, 4]);
+        shift(&mut list, edit((2, 0), (4, 0), (2, 0)));
+        assert_eq!(lines(&list), [2]);
+    }
+
+    #[test]
+    fn breakpoints_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config/breakpoints.json");
+        let (a, b) = (Path::new("/proj/a"), Path::new("/proj/b"));
+        let mut files = Files::new();
+        let mut bp = Bp::new(4);
+        bp.condition = Some("i == 2".into());
+        bp.hit_condition = Some("3".into());
+        bp.log_message = Some("hit {i}".into());
+        bp.enabled = false;
+        bp.state = Some(Verified { ok: false, message: Some("not yet".into()) });
+        files.insert(PathBuf::from("/proj/src/main.rs"), vec![bp.clone(), Bp::new(9)]);
+        save(&file, a, &files).unwrap();
+        save(&file, b, &Files::new()).unwrap();
+        let loaded = load(&file, a);
+        bp.state = None;
+        assert_eq!(loaded[Path::new("/proj/src/main.rs")], [bp, Bp::new(9)]);
+        assert!(load(&file, b).is_empty());
+        save(&file, a, &Files::new()).unwrap();
+        assert!(load(&file, a).is_empty());
+        std::fs::write(&file, "not json").unwrap();
+        assert!(load(&file, a).is_empty());
+    }
+
+    #[test]
+    fn a_save_keeps_other_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("breakpoints.json");
+        let files = Files::from([(PathBuf::from("/x/a.rs"), at(&[1]))]);
+        save(&file, Path::new("/x"), &files).unwrap();
+        save(&file, Path::new("/y"), &Files::from([(PathBuf::from("/y/b.rs"), at(&[2]))])).unwrap();
+        assert_eq!(lines(&load(&file, Path::new("/x"))[Path::new("/x/a.rs")]), [1]);
+        assert_eq!(lines(&load(&file, Path::new("/y"))[Path::new("/y/b.rs")]), [2]);
+    }
+
+    #[test]
+    fn the_host_gets_trimmed_text_and_no_empty_conditions() {
+        let mut bp = Bp::new(2);
+        bp.condition = Some("  ".into());
+        bp.hit_condition = Some(" 3 ".into());
+        let host = bp.to_host();
+        assert_eq!((host.condition, host.hit_condition, host.enabled), (None, Some("3".into()), true));
+    }
+}

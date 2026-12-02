@@ -1,13 +1,17 @@
 //! Editor tabs. One tab is one backend document; [`DocSync`] keeps its text and the editor's in step.
 
 use crate::backend::{Backend, BackendEvent, WINDOW};
+use crate::breakpoints::{Breakpoints, RowEdit};
+use crate::debug::{self, Debugger};
 use crate::docsync::{DocSync, Replace, Request};
 use crate::lsp::{self, Diag, FindReferences, FormatDocument, Intel, IntelEvent, Provider, RenameSymbol};
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, InputEditsEvent, Position, RopeExt as _};
+use gpui_kit::component::input::{
+    Editor, EditorState, GutterColumn, InputEditsEvent, InputHitArea, Position, RopeExt as _,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::{DocId, FileEdit, IdeEvent, Pos, Severity, WorkspaceEdit};
@@ -71,8 +75,13 @@ impl DocView {
         if let Some(provider) = &provider {
             state.update(cx, |state, _| provider.install(state));
         }
+        let path = info.path.to_path_buf();
+        state.update(cx, |state, cx| debug::install_gutter(state, path, cx));
         let events = backend.events.clone();
+        let (breakpoints, debugger) = (Breakpoints::get(cx), Debugger::get(cx));
         let subscriptions = vec![
+            cx.observe(&breakpoints, |this, _, cx| this.state.update(cx, |_, cx| cx.notify())),
+            cx.observe(&debugger, |this, _, cx| this.state.update(cx, |_, cx| cx.notify())),
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, _, cx| {
                 if matches!(event, IntelEvent::Diagnostics(path) if *path == this.path) {
                     this.refresh_diags(cx);
@@ -270,6 +279,24 @@ impl DocView {
         );
     }
 
+    /// The kit has no gutter click event, so a capturing handler over the editor asks the editor
+    /// what the pointer is over: a click on the line numbers or the icon column toggles a
+    /// breakpoint, a right click opens its popup. Everything else reaches the editor untouched.
+    fn gutter_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hit) = self.state.read(cx).hit_test(event.position) else { return };
+        let (InputHitArea::Gutter { column, .. }, Some(row)) = (hit.area, hit.row) else { return };
+        if column == Some(GutterColumn::FoldIcons) || !matches!(event.button, MouseButton::Left | MouseButton::Right) {
+            return;
+        }
+        cx.stop_propagation();
+        let (path, line) = (self.path.clone(), row as u32);
+        if event.button == MouseButton::Left {
+            Breakpoints::get(cx).update(cx, |b, cx| b.toggle(&path, line, cx));
+        } else {
+            debug::edit_breakpoint(path, line, window, cx);
+        }
+    }
+
     pub fn name(&self) -> String {
         self.path.file_name().map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into_owned())
     }
@@ -311,7 +338,15 @@ impl DocView {
     fn on_edits(&mut self, event: &InputEditsEvent, window: &mut Window, cx: &mut Context<Self>) {
         let mut normalized = false;
         let mut last = None;
+        let breakpoints = Breakpoints::get(cx);
         for (edit, after) in event.edits() {
+            let row_edit = RowEdit {
+                start: (edit.start_position.row, edit.start_position.column),
+                old_end: (edit.old_end_position.row, edit.old_end_position.column),
+                new_end: (edit.new_end_position.row, edit.new_end_position.column),
+            };
+            let path = self.path.clone();
+            breakpoints.update(cx, |b, cx| b.shift(&path, row_edit, cx));
             let insert = after.slice(edit.start_byte..edit.new_end_byte).to_string();
             for d in &mut self.diags {
                 d.range = lsp::shift(d.range.clone(), edit.start_byte, edit.old_end_byte, edit.new_end_byte);
@@ -531,7 +566,13 @@ impl Render for DocView {
             .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| this.rename_symbol(window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
             .children(bar)
-            .child(div().flex_1().min_h_0().child(Editor::new(&self.state).h(relative(1.)).bordered(false)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .capture_any_mouse_down(cx.listener(Self::gutter_click))
+                    .child(Editor::new(&self.state).h(relative(1.)).bordered(false)),
+            )
     }
 }
 

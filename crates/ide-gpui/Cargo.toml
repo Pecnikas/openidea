@@ -19,6 +19,7 @@ dirs.workspace = true
 futures.workspace = true
 gpui-kit = { version = "=0.12.0", features = ["tree-sitter-languages"] }
 ide-core.workspace = true
+ide-dap.workspace = true
 ide-host.workspace = true
 ide-index.workspace = true
 ide-language.workspace = true
@@ -32,6 +33,8 @@ ide-vcs.workspace = true
 ide-vfs.workspace = true
 ide-workspace.workspace = true
 lsp-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 # gpui-kit embeds its icons through this crate; without the feature a debug build reads them from the cargo registry at run time.
 rust-embed = { version = "8", features = ["debug-embed"] }
 tokio.workspace = true

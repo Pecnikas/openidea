@@ -1,8 +1,10 @@
 pub mod backend;
+pub mod breakpoints;
 pub mod debug;
 pub mod docsync;
 pub mod editor;
 pub mod git;
+pub mod launch;
 pub mod lsp;
 pub mod problems;
 pub mod prompt;

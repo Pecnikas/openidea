@@ -105,7 +105,7 @@ impl Workspace {
             (ToolId::Search, cx.new(|cx| SearchPanel::new(overlay.clone(), window, cx)).into()),
             (ToolId::Terminal, cx.new(|cx| TermPanel::new(weak.clone(), cx)).into()),
             (ToolId::Run, run.into()),
-            (ToolId::Debug, cx.new(|_| DebugPanel::new(weak.clone())).into()),
+            (ToolId::Debug, cx.new(|cx| DebugPanel::new(weak.clone(), window, cx)).into()),
         ];
         let subscriptions = vec![
             cx.subscribe_in(&tree, window, |this, _, event: &TreeEvent, window, cx| match event {
