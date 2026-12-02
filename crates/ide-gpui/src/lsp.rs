@@ -399,9 +399,60 @@ fn lsp_item(item: &CompletionItem, text: &Rope, offset: usize) -> lsp_types::Com
         detail: item.detail.clone(),
         filter_text: item.filter_text.clone(),
         sort_text: item.sort_text.clone(),
+        kind: item.kind.map(completion_kind),
+        documentation: documentation(item),
+        deprecated: item.deprecated.then_some(true),
+        commit_characters: Some(item.commit_characters.clone()).filter(|c| !c.is_empty()),
         preselect: Some(item.preselect),
         text_edit: Some(lsp_types::CompletionTextEdit::Edit(lsp_types::TextEdit { range, new_text })),
         ..Default::default()
+    }
+}
+
+fn documentation(item: &CompletionItem) -> Option<lsp_types::Documentation> {
+    let doc = item.documentation.as_ref().filter(|d| !d.value.is_empty());
+    let signature = item.detail.as_ref().filter(|d| !d.is_empty()).map(|d| format!("```\n{d}\n```"));
+    let body = match (signature, doc) {
+        (Some(s), Some(d)) => format!("{s}\n\n{}", d.value),
+        (Some(s), None) => s,
+        (None, Some(d)) => d.value.clone(),
+        (None, None) => return None,
+    };
+    Some(lsp_types::Documentation::MarkupContent(lsp_types::MarkupContent {
+        kind: lsp_types::MarkupKind::Markdown,
+        value: body,
+    }))
+}
+
+pub fn completion_kind(kind: ide_lsp::types::CompletionKind) -> lsp_types::CompletionItemKind {
+    use ide_lsp::types::CompletionKind as K;
+    use lsp_types::CompletionItemKind as L;
+    match kind {
+        K::Text => L::TEXT,
+        K::Method => L::METHOD,
+        K::Function => L::FUNCTION,
+        K::Constructor => L::CONSTRUCTOR,
+        K::Field => L::FIELD,
+        K::Variable => L::VARIABLE,
+        K::Class => L::CLASS,
+        K::Interface => L::INTERFACE,
+        K::Module => L::MODULE,
+        K::Property => L::PROPERTY,
+        K::Unit => L::UNIT,
+        K::Value => L::VALUE,
+        K::Enum => L::ENUM,
+        K::Keyword => L::KEYWORD,
+        K::Snippet => L::SNIPPET,
+        K::Color => L::COLOR,
+        K::File => L::FILE,
+        K::Reference => L::REFERENCE,
+        K::Folder => L::FOLDER,
+        K::EnumMember => L::ENUM_MEMBER,
+        K::Constant => L::CONSTANT,
+        K::Struct => L::STRUCT,
+        K::Event => L::EVENT,
+        K::Operator => L::OPERATOR,
+        K::TypeParameter => L::TYPE_PARAMETER,
     }
 }
 
@@ -766,6 +817,37 @@ mod tests {
         assert_eq!(text(super::with_diagnostics(Some(md.clone()), &["bad".into()])), "bad\n\n---\n\nfn f()");
         assert_eq!(text(super::with_diagnostics(None, &["bad".into(), "worse".into()])), "bad\n\nworse");
         assert!(super::with_diagnostics(None, &[]).is_none());
+    }
+
+    #[test]
+    fn completion_items_keep_kind_documentation_and_commit_characters() {
+        let item = ide_lsp::types::CompletionItem {
+            label: "len".into(),
+            label_detail: None,
+            label_description: None,
+            detail: Some("fn() -> usize".into()),
+            kind: Some(ide_lsp::types::CompletionKind::Method),
+            documentation: Some(ide_lsp::types::Markup { kind: "markdown".into(), value: "Length.".into() }),
+            sort_text: None,
+            filter_text: None,
+            preselect: false,
+            deprecated: true,
+            insert_text: "len".into(),
+            is_snippet: false,
+            replace_range: None,
+            replace_range_tab: None,
+            additional_edits: Vec::new(),
+            commit_characters: vec![".".into()],
+            command: None,
+            data: None,
+            server: ide_core::ServerId(0),
+        };
+        let got = super::lsp_item(&item, &Rope::from("x.le"), 4);
+        assert_eq!(got.kind, Some(lsp_types::CompletionItemKind::METHOD));
+        assert_eq!(got.deprecated, Some(true));
+        assert_eq!(got.commit_characters, Some(vec![".".to_owned()]));
+        let Some(lsp_types::Documentation::MarkupContent(doc)) = got.documentation else { panic!("no documentation") };
+        assert_eq!(doc.value, "```\nfn() -> usize\n```\n\nLength.");
     }
 
     #[test]
