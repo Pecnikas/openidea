@@ -94,3 +94,27 @@ fn a_tab_with_errors_is_marked(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     assert_eq!(editors.read_with(&rig.cx, |a, cx| a.tab_marks(cx)), vec![(None, true)]);
 }
+
+#[gpui_kit::test]
+fn notifications_are_balloons_that_fade_and_a_log_behind_the_bell(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[]);
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    rig.cx.update(|_, cx| {
+        overlay.update(cx, |o, cx| {
+            o.notify(ide_gpui::prompt::Level::Info, "saved", cx);
+            o.notify(ide_gpui::prompt::Level::Error, "broken", cx);
+        })
+    });
+    rig.cx.run_until_parked();
+    assert_eq!(overlay.read_with(&rig.cx, |o, _| o.balloons().len()), 2);
+    assert!(rig.cx.debug_bounds("notifications-bell").is_some());
+    assert_eq!(overlay.read_with(&rig.cx, |o, _| o.unread()), 2);
+    rig.cx.executor().advance_clock(std::time::Duration::from_millis(11_000));
+    rig.cx.run_until_parked();
+    let left: Vec<_> = overlay.read_with(&rig.cx, |o, _| o.balloons().iter().map(|e| e.text.clone()).collect());
+    assert_eq!(left, ["broken"], "an info balloon fades after ten seconds, an error stays");
+    let bell = rig.cx.debug_bounds("notifications-bell").unwrap().center();
+    rig.cx.simulate_click(bell, Modifiers::default());
+    rig.cx.run_until_parked();
+    assert!(overlay.read_with(&rig.cx, |o, _| o.log_open() && o.unread() == 0 && o.log().len() == 2));
+}

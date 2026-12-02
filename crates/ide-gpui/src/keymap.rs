@@ -4,7 +4,7 @@
 //! (`term.rs`, "Tree") stay with their views.
 
 use crate::actions::*;
-use crate::debug::{Resume, RunToCursor, StartDebug, StepInto, StepOut, StepOver, StopDebug, ToggleBreakpoint};
+use crate::debug::{EvaluateDialog, RerunDebug, Resume, ShowExecutionPoint, ViewBreakpoints, RunToCursor, StartDebug, StepInto, StepOut, StepOver, StopDebug, ToggleBreakpoint};
 use crate::lsp::{FindReferences, FormatDocument, GotoImplementation, GotoTypeDeclaration, NavBack, NavForward, GotoSuperMethod, NextProblem, ParameterInfo, PrevProblem, ShowUsages, RenameSymbol};
 use crate::menus::*;
 use crate::quick::{GoToLine, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
@@ -20,6 +20,7 @@ pub const EDITOR: &str = "Input && mode == editor";
 const WS: &str = "Workspace";
 
 pub fn bind(cx: &mut App) {
+    crate::exprfield::bind_keys(cx);
     crate::indent::install_rules(cx);
     let (ws, ed) = (Some(WS), Some(EDITOR));
     cx.bind_keys([
@@ -124,6 +125,11 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("shift-f8", StepOut, ws),
         KeyBinding::new("f9", Resume, ws),
         KeyBinding::new("alt-f9", RunToCursor, ws),
+        KeyBinding::new("cmd-r", RerunDebug, ws),
+        KeyBinding::new("cmd-alt-r", Resume, ws),
+        KeyBinding::new("cmd-shift-f8", ViewBreakpoints, ws),
+        KeyBinding::new("alt-f10", ShowExecutionPoint, ws),
+        KeyBinding::new("alt-f8", EvaluateDialog, ws),
         // vcs.update, vcs.push, vcs.commit
         KeyBinding::new("cmd-t", GitPull, ws),
         KeyBinding::new("cmd-shift-k", GitPush, ws),

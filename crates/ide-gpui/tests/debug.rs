@@ -195,6 +195,12 @@ fn a_real_session_stops_steps_evaluates_and_ends(cx: &mut TestAppContext) {
     let (frames, location, vars) = dbg.read_with(&rig.cx, |d, _| (d.frames(), d.location(), d.variable_rows()));
     assert_eq!(location, Some((file.clone(), LOOP_LINE)), "{frames:?}");
     assert!(frames[0].0.contains("main"), "{frames:?}");
+    let (states, list) = dbg.read_with(&rig.cx, |d, _| (d.thread_states(), d.frame_list()));
+    assert!(states.iter().any(|t| t.2 == ide_gpui::debug::ThreadState::AtBreakpoint), "{states:?}");
+    assert!(!list[0].library, "the program's own frame is not library code");
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.copy_stack(cx)));
+    let copied = rig.cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert!(copied.is_some_and(|t| t.contains("main") && t.contains("main.rs")), "the stack is on the clipboard");
     let value = |name: &str| vars.iter().find(|v| v.1 == name).map(|v| v.2.clone());
     assert_eq!(value("i").as_deref(), Some("3"), "{vars:?}");
     assert_eq!(value("total").as_deref(), Some("6"), "{vars:?}");
@@ -261,9 +267,17 @@ fn a_real_session_stops_steps_evaluates_and_ends(cx: &mut TestAppContext) {
     rig.until("the removal to reach the host", |_| {
         ide_host::ops::debug::debug_breakpoint_states(&host, at.clone()).is_ok_and(|s| s.is_empty())
     });
+    let shown = |rig: &Rig| {
+        let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).expect("the editor");
+        let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+        state.read_with(&rig.cx, |s, _| s.inlay_hints().iter().map(|h| h.label.to_string()).collect::<Vec<_>>())
+    };
+    let values = shown(&rig);
+    assert!(values.iter().any(|v| v.contains("total: ")), "the locals sit at the line ends: {values:?}");
     rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.resume(cx)));
     let d = dbg.clone();
     rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live() && d.finished().is_some()));
+    assert!(shown(&rig).is_empty(), "no values once the program runs on");
     dbg.read_with(&rig.cx, |d, _| {
         let finished = d.finished().unwrap();
         assert_eq!(finished.code, Some(7));
@@ -450,6 +464,17 @@ fn run_to_cursor_stops_at_the_cursor_line(cx: &mut TestAppContext) {
     });
     let vars = dbg.read_with(&rig.cx, |d, _| d.variable_rows());
     assert_eq!(vars.iter().find(|v| v.1 == "total").map(|v| v.2.as_str()), Some("20"), "{vars:?}");
+    use gpui_kit::component::WindowExt as _;
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.simulate_keystrokes("alt-f8");
+    rig.cx.run_until_parked();
+    assert!(rig.cx.update(|window, cx| window.has_active_dialog(cx)), "alt-F8 opens the Evaluate dialog");
+    rig.cx.simulate_input("total");
+    rig.cx.simulate_keystrokes("enter");
+    let d = dbg.clone();
+    rig.until("the result tree", |cx| d.read_with(cx, |d, _| !d.eval_rows().is_empty()));
+    let rows = dbg.read_with(&rig.cx, |d, _| d.eval_rows());
+    assert!(rows[0].3.ends_with("20"), "{rows:?}");
     rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
     let d = dbg.clone();
     rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live()));
@@ -663,12 +688,79 @@ fn the_breakpoints_list_has_an_edit_button_that_opens_the_editor(cx: &mut TestAp
     rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&file, LOOP_LINE, cx)));
     rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Debug, cx)));
     rig.cx.run_until_parked();
-    let tab = rig.cx.debug_bounds("dbg-tab-bps").expect("the Breakpoints tab");
-    rig.cx.simulate_click(tab.center(), Modifiers::default());
+    let view = rig.cx.debug_bounds("dbg-view-bps").expect("the View Breakpoints button");
+    rig.cx.simulate_click(view.center(), Modifiers::default());
     rig.cx.run_until_parked();
     assert!(!rig.cx.update(|window, cx| window.has_active_dialog(cx)));
     let edit = rig.cx.debug_bounds("dbg-bp-edit-0").expect("an Edit button in the row");
     rig.cx.simulate_click(edit.center(), Modifiers::default());
     rig.cx.run_until_parked();
     assert!(rig.cx.update(|window, cx| window.has_active_dialog(cx)));
+}
+
+#[gpui_kit::test]
+fn the_toolbar_has_icon_buttons_in_the_web_order_and_mute_reaches_the_breakpoints(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    open(&mut rig, &file);
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&file, LOOP_LINE, cx)));
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Debug, cx)));
+    rig.cx.run_until_parked();
+    let order = [
+        "dbg-rerun",
+        "dbg-stop",
+        "dbg-resume",
+        "dbg-pause",
+        "dbg-over",
+        "dbg-into",
+        "dbg-out",
+        "dbg-view-bps",
+        "dbg-mute",
+        "dbg-to",
+        "dbg-point",
+    ];
+    let xs: Vec<_> = order
+        .iter()
+        .map(|id| rig.cx.debug_bounds(id).unwrap_or_else(|| panic!("button {id}")).origin.x)
+        .collect();
+    assert!(xs.windows(2).all(|w| w[0] < w[1]), "{xs:?}");
+    for tab in ["dbg-tab-threads", "dbg-tab-console"] {
+        assert!(rig.cx.debug_bounds(tab).is_some(), "{tab}");
+    }
+    assert_eq!(bps.read_with(&rig.cx, |b, _| b.for_host().len()), 1);
+    let mute = rig.cx.debug_bounds("dbg-mute").expect("mute").center();
+    rig.cx.simulate_click(mute, Modifiers::default());
+    rig.cx.run_until_parked();
+    assert!(bps.read_with(&rig.cx, |b, _| b.is_muted() && b.for_host().is_empty() && b.all().count() == 1));
+    rig.cx.simulate_click(mute, Modifiers::default());
+    assert!(bps.read_with(&rig.cx, |b, _| !b.is_muted() && b.for_host().len() == 1));
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.simulate_keystrokes("cmd-shift-f8");
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("dbg-tab-bps").is_some());
+}
+
+#[gpui_kit::test]
+fn watches_are_edited_removed_and_kept_for_the_project(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let dbg = debugger(&mut rig);
+    rig.cx.run_until_parked();
+    let names = |rig: &Rig, dbg: &Entity<Debugger>| {
+        dbg.read_with(&rig.cx, |d, _| d.watch_rows().into_iter().map(|r| r.0).collect::<Vec<_>>())
+    };
+    rig.cx.update(|_, cx| {
+        dbg.update(cx, |d, cx| {
+            d.add_watch("x + 1".into(), cx);
+            d.add_watch("y".into(), cx);
+            d.edit_watch(0, "x + 2".into(), cx);
+        })
+    });
+    assert_eq!(names(&rig, &dbg), ["x + 2", "y"]);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.remove_watch(1, cx)));
+    let root = rig.ws.read_with(&rig.cx, |w, _| w.project().unwrap().root.clone());
+    let saved = ide_gpui::dbgdata::load(&rig.dir.path().join("config/debugger.json"), &root);
+    assert_eq!(saved.watches, ["x + 2"]);
 }

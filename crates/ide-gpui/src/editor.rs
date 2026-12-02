@@ -28,7 +28,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
-    Editor, EditorState, GutterColumn, IndentInline, InputEditsEvent, InputHitArea, OutdentInline, Position,
+    Editor, EditorState, GutterColumn, IndentInline, InlayHint, InputEditsEvent, InputHitArea, OutdentInline, Position,
     RopeExt as _, TabSize,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -341,6 +341,23 @@ impl DocView {
 
     pub fn hints_mut(&mut self) -> &mut Hints {
         &mut self.hints
+    }
+
+    /// Shows `label` after the end of each 0-based line of `values` (painted, not in the buffer); empty clears them.
+    pub fn set_debug_values(&mut self, values: Vec<(u32, String)>, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let text = state.read(cx).text().to_string();
+        let mut ends = Vec::new();
+        let mut at = 0;
+        for line in text.split('\n') {
+            ends.push(at + line.trim_end_matches('\r').len());
+            at += line.len() + 1;
+        }
+        let hints = values
+            .into_iter()
+            .filter_map(|(line, label)| Some(InlayHint { offset: *ends.get(line as usize)?, label: label.into() }))
+            .collect();
+        self.hints.set_values(hints, &state, cx);
     }
 
     /// The messages of the diagnostics that cover `offset`, for the hover popup.
