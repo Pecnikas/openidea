@@ -61,6 +61,7 @@ pub struct SearchPanel {
     case: bool,
     word: bool,
     dirty: bool,
+    listed: Option<SearchQuery>,
     groups: Vec<Group>,
     rows: Vec<Row>,
     matches: u32,
@@ -95,6 +96,16 @@ impl SearchPanel {
                 InputEvent::PressEnter { .. } => this.start(window, cx),
                 _ => {}
             }),
+            cx.subscribe_in(&include, window, |this, _, event: &InputEvent, _, _| {
+                if matches!(event, InputEvent::Change) {
+                    this.dirty = true;
+                }
+            }),
+            cx.subscribe_in(&exclude, window, |this, _, event: &InputEvent, _, _| {
+                if matches!(event, InputEvent::Change) {
+                    this.dirty = true;
+                }
+            }),
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| match event {
                 IntelEvent::References(title, locations) => {
                     this.show_references(title.clone(), locations.clone(), window, cx)
@@ -118,6 +129,7 @@ impl SearchPanel {
             case: false,
             word: false,
             dirty: true,
+            listed: None,
             groups: Vec::new(),
             rows: Vec::new(),
             matches: 0,
@@ -200,6 +212,13 @@ impl SearchPanel {
         self.limit_hit = false;
         self.selected = 0;
         self.title = None;
+        self.listed = None;
+    }
+
+    /// The list was not made by what the fields hold now, or is still being made.
+    fn stale(&self, cx: &App) -> bool {
+        let same = |a: &SearchQuery, b: &SearchQuery| serde_json::to_value(a).ok() == serde_json::to_value(b).ok();
+        self.running || self.dirty || self.listed.as_ref().is_none_or(|q| !same(q, &self.query_for(cx)))
     }
 
     pub fn cancel(&mut self) {
@@ -220,6 +239,7 @@ impl SearchPanel {
         self.dirty = false;
         self.running = true;
         let (id, query) = (RequestId::next(), self.query_for(cx));
+        self.listed = Some(query.clone());
         self.request = Some(id);
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let call = self.backend.call(cx, move |host| async move {
@@ -342,12 +362,16 @@ impl SearchPanel {
         if self.groups.is_empty() || self.title.is_some() {
             return;
         }
+        if self.stale(cx) {
+            let text = "The search fields changed since the list was made. Search again first.";
+            return self.overlay.update(cx, |o, cx| o.notify(Level::Warning, text, cx));
+        }
         let with = self.replace.read(cx).value().to_string();
         let more = if self.limit_hit { "at least " } else { "" };
         let prompt = Prompt {
             title: "Replace in files?".into(),
             body: format!(
-                "Replace {more}{} matches in {}{} files with \"{with}\"? Open files stay unsaved.",
+                "Replace {more}{} matches in {}{} files with \"{with}\"? Open files without unsaved changes are saved; files that already have unsaved changes stay unsaved.",
                 self.matches,
                 if self.limit_hit { "at least " } else { "" },
                 self.groups.len()
@@ -368,7 +392,10 @@ impl SearchPanel {
     }
 
     fn do_replace(&mut self, with: String, window: &mut Window, cx: &mut Context<Self>) {
-        let query = self.query_for(cx);
+        let Some(query) = self.listed.clone().filter(|_| !self.stale(cx)) else {
+            let text = "The search fields changed since the list was made. Search again first.";
+            return self.overlay.update(cx, |o, cx| o.notify(Level::Warning, text, cx));
+        };
         let targets: Vec<ReplaceTarget> =
             self.groups.iter().map(|g| ReplaceTarget { path: g.path.clone().into(), only: None, skip: None }).collect();
         let all = self.limit_hit;

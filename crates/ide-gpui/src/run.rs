@@ -7,6 +7,7 @@
 use crate::backend::{Backend, BackendEvent, WINDOW};
 use crate::debug::Debugger;
 use crate::prompt::{Choice, Prompt};
+use crate::serial::Serial;
 use crate::term::{Feed, TermView, pipe};
 use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
@@ -303,12 +304,14 @@ impl Run {
         let resize_id = id.clone();
         let resize_backend = backend.clone();
         cx.new(|cx| {
+            let input = Serial::new(backend, cx, |host, (id, text): (RunId, String)| async move {
+                host.require_trust(WINDOW)?;
+                ops::run::run_stdin(&host, id, text)
+            });
             let mut view = TermView::new(
-                Box::new(move |text, cx| {
+                Box::new(move |text, _| {
                     if let Some(id) = id.get() {
-                        backend
-                            .call_trusted(cx, move |host| async move { ops::run::run_stdin(&host, id, text) })
-                            .detach();
+                        input.push((id, text));
                     }
                 }),
                 Box::new(move |cols, rows, cx| {

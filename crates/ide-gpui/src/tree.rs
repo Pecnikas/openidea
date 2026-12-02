@@ -411,6 +411,7 @@ impl Render for Tree {
         let toolbar = div()
             .flex()
             .flex_row()
+            .flex_wrap()
             .gap_1()
             .p_1()
             .border_b_1()

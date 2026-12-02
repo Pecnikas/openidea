@@ -9,7 +9,7 @@ mod panel;
 pub use panel::{GitBar, GitPanel};
 
 use crate::backend::{Backend, BackendEvent, WINDOW};
-use crate::prompt::{Choice, Prompt};
+use crate::prompt::{Choice, Level, Prompt};
 use crate::workspace::Workspace;
 use futures::StreamExt as _;
 use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffMode, DiffSide, DiffState};
@@ -229,7 +229,7 @@ impl Git {
                 this.busy = None;
                 match result {
                     Ok(value) => then(this, value, cx),
-                    Err(e) => this.output = e.message,
+                    Err(e) => this.fail(e.message, cx),
                 }
                 this.refresh(cx);
                 cx.notify();
@@ -239,6 +239,26 @@ impl Git {
         .detach();
     }
 
+    /// Keeps what a failed or blocked operation said in full and raises its first line as a notice.
+    fn fail(&mut self, text: String, cx: &mut Context<Self>) {
+        let line = text.lines().find(|l| !l.trim().is_empty()).map(|l| l.trim().to_owned());
+        self.output = text;
+        if let (Some(line), Ok(overlay)) = (line, self.workspace.read_with(cx, |w, _| w.overlay().clone())) {
+            overlay.update(cx, |o, cx| o.notify(Level::Warning, line, cx));
+        }
+    }
+
+    /// Saves every unsaved tab first, as the desktop does: git sees the files, not the buffers. When a
+    /// save fails nothing runs and the editor says why.
+    fn after_saving(&mut self, run: impl FnOnce(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) {
+        let editors = self.workspace.read_with(cx, |w, _| w.editors().clone()).ok();
+        let Some(editors) = editors.filter(|e| !e.read(cx).dirty(cx).is_empty()) else {
+            return run(self, cx);
+        };
+        let git = cx.entity();
+        editors.update(cx, |a, cx| a.save_all_then(move |_, cx| git.update(cx, |g, cx| run(g, cx)), cx));
+    }
+
     pub fn init_repository(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.key.clone() else { return };
         let task = self.backend.call(cx, move |host| async move { vcs::vcs_init(&host, WINDOW, root).await });
@@ -246,12 +266,17 @@ impl Git {
     }
 
     pub fn stage(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let task = self.backend.call(cx, move |host| async move { vcs::vcs_stage(&host, WINDOW, paths).await });
+        self.after_saving(|this, cx| this.do_stage(paths, cx), cx);
+    }
+
+    fn do_stage(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let task = self.backend.call_trusted(cx, move |host| async move { vcs::vcs_stage(&host, WINDOW, paths).await });
         self.exec("Staging\u{2026}", task, cx, |_, (), _| {});
     }
 
     pub fn unstage(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let task = self.backend.call(cx, move |host| async move { vcs::vcs_unstage(&host, WINDOW, paths).await });
+        let task =
+            self.backend.call_trusted(cx, move |host| async move { vcs::vcs_unstage(&host, WINDOW, paths).await });
         self.exec("Unstaging\u{2026}", task, cx, |_, (), _| {});
     }
 
@@ -284,7 +309,8 @@ impl Git {
     }
 
     fn revert(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let task = self.backend.call(cx, move |host| async move { vcs::vcs_discard(&host, WINDOW, vec![path]).await });
+        let task =
+            self.backend.call_trusted(cx, move |host| async move { vcs::vcs_discard(&host, WINDOW, vec![path]).await });
         self.exec("Reverting\u{2026}", task, cx, |_, (), _| {});
     }
 
@@ -292,10 +318,14 @@ impl Git {
         if self.commit_block(&message, amend).is_some() {
             return;
         }
+        self.after_saving(move |this, cx| this.do_commit(message, amend, cx), cx);
+    }
+
+    fn do_commit(&mut self, message: String, amend: bool, cx: &mut Context<Self>) {
         let options = CommitOptions { amend, run_hooks: true, ..Default::default() };
         let task = self
             .backend
-            .call(cx, move |host| async move { vcs::vcs_commit(&host, WINDOW, None, message, options).await });
+            .call_trusted(cx, move |host| async move { vcs::vcs_commit(&host, WINDOW, None, message, options).await });
         self.exec("Committing\u{2026}", task, cx, |this, _, cx| {
             this.log_wanted.then(|| this.load_log(true, cx));
             cx.emit(GitEvent::Committed);
@@ -306,10 +336,24 @@ impl Git {
         if self.busy.is_some() {
             return;
         }
-        let task = self.backend.call(cx, move |host| async move {
+        self.after_saving(move |this, cx| this.do_checkout(branch, cx), cx);
+    }
+
+    fn do_checkout(&mut self, branch: String, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let task = self.backend.call_trusted(cx, move |host| async move {
             vcs::vcs_checkout(&host, WINDOW, None, branch, false, None, None).await
         });
-        self.exec("Checking out\u{2026}", task, cx, |this, outcome, _| this.output = blocked(&outcome));
+        self.exec("Checking out\u{2026}", task, cx, |this, outcome, cx| {
+            let text = blocked(&outcome);
+            if text.is_empty() {
+                this.output.clear();
+            } else {
+                this.fail(text, cx);
+            }
+        });
     }
 
     pub fn create_branch(&mut self, name: String, cx: &mut Context<Self>) {
@@ -317,10 +361,24 @@ impl Git {
         if self.busy.is_some() || name.is_empty() {
             return;
         }
-        let task = self.backend.call(cx, move |host| async move {
+        self.after_saving(move |this, cx| this.do_create_branch(name, cx), cx);
+    }
+
+    fn do_create_branch(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let task = self.backend.call_trusted(cx, move |host| async move {
             vcs::vcs_create_branch(&host, WINDOW, None, name, None, true, None, None, None, None).await
         });
-        self.exec("Creating the branch\u{2026}", task, cx, |this, made, _| this.output = blocked(&made.checkout));
+        self.exec("Creating the branch\u{2026}", task, cx, |this, made, cx| {
+            let text = blocked(&made.checkout);
+            if text.is_empty() {
+                this.output.clear();
+            } else {
+                this.fail(text, cx);
+            }
+        });
     }
 
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
@@ -332,6 +390,10 @@ impl Git {
     }
 
     pub fn pull(&mut self, cx: &mut Context<Self>) {
+        self.after_saving(|this, cx| this.do_pull(cx), cx);
+    }
+
+    fn do_pull(&mut self, cx: &mut Context<Self>) {
         self.remote("Pulling\u{2026}", RemoteOp::Pull { rebase: false, expected_branch: None }, cx);
     }
 
@@ -346,7 +408,7 @@ impl Git {
             return;
         }
         let (tx, mut lines) = futures::channel::mpsc::unbounded::<String>();
-        let task = self.backend.call(cx, move |host| async move {
+        let task = self.backend.call_trusted(cx, move |host| async move {
             let out = Channel::new(move |line: String| {
                 tx.unbounded_send(line).ok();
             });
@@ -455,8 +517,9 @@ impl Git {
         else {
             return;
         };
-        let task =
-            self.backend.call(cx, move |host| async move { vcs::vcs_stage_hunks(&host, WINDOW, path, indices).await });
+        let task = self
+            .backend
+            .call_trusted(cx, move |host| async move { vcs::vcs_stage_hunks(&host, WINDOW, path, indices).await });
         self.exec("Staging the hunk\u{2026}", task, cx, |_, (), _| {});
     }
 
@@ -498,7 +561,7 @@ impl Git {
         let shown = Shown::Commit(id.clone());
         self.shown = Some(shown.clone());
         let title = self.log.iter().find(|c| c.id == id).map_or_else(|| id.clone(), |c| c.summary.clone());
-        let task = self.backend.call(cx, move |host| async move {
+        let task = self.backend.call_trusted(cx, move |host| async move {
             let source = PatchSource::Commits { commits: vec![id], reverse: false };
             vcs::vcs_create_patch(&host, WINDOW, None, source, None).await
         });
@@ -510,7 +573,7 @@ impl Git {
                 }
                 match result {
                     Ok(patch) => this.set_diff(title, strip_mail_header(&patch), base, None, &[], cx),
-                    Err(e) => this.output = e.message,
+                    Err(e) => this.fail(e.message, cx),
                 }
                 cx.notify();
             })

@@ -294,6 +294,7 @@ impl Render for QuickOpen {
             .child(
                 div()
                     .occlude()
+                    .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close(window, cx)))
                     .w(px(560.))
                     .p_2()
                     .gap_1()
