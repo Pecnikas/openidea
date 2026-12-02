@@ -1,7 +1,6 @@
 use gpui_kit::*;
 use ide_gpui::backend::{Backend, Dirs, IDENTITY};
-use ide_gpui::tree;
-use ide_gpui::workspace::{CloseTab, NewWindow, NextTab, OpenFolder, PrevTab, Quit, Save, SaveAll, Workspace};
+use ide_gpui::workspace::Workspace;
 use std::path::PathBuf;
 
 fn main() {
@@ -23,24 +22,8 @@ fn main() {
             cx.quit();
             return;
         }
-        cx.bind_keys([
-            KeyBinding::new("cmd-s", Save, Some("Workspace")),
-            KeyBinding::new("cmd-alt-s", SaveAll, Some("Workspace")),
-            KeyBinding::new("cmd-w", CloseTab, Some("Workspace")),
-            KeyBinding::new("cmd-shift-]", NextTab, Some("Workspace")),
-            KeyBinding::new("cmd-shift-[", PrevTab, Some("Workspace")),
-            KeyBinding::new("cmd-o", OpenFolder, Some("Workspace")),
-            KeyBinding::new("cmd-shift-n", NewWindow, Some("Workspace")),
-            KeyBinding::new("cmd-q", Quit, Some("Workspace")),
-            KeyBinding::new("enter", tree::Open, Some("Tree")),
-            KeyBinding::new("f2", tree::Rename, Some("Tree")),
-            KeyBinding::new("cmd-backspace", tree::Delete, Some("Tree")),
-            KeyBinding::new("delete", tree::Delete, Some("Tree")),
-            KeyBinding::new("up", tree::Up, Some("Tree")),
-            KeyBinding::new("down", tree::Down, Some("Tree")),
-        ]);
         ide_gpui::theme::init(cx);
-        ide_gpui::lsp::bind_keys(cx);
+        ide_gpui::keymap::bind(cx);
         let core = Backend::core(cx);
         let ended = ide_gpui::signals::on_terminate(move || {
             futures::executor::block_on(core.shutdown(ide_gpui::backend::SHUTDOWN_LIMIT));
@@ -49,7 +32,6 @@ fn main() {
         if let Err(e) = ended {
             tracing::warn!("cannot handle SIGTERM: {e}");
         }
-        ide_gpui::menus::bind_keys(cx);
         cx.set_menus(ide_gpui::menus::menus());
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {

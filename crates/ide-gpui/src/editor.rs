@@ -53,6 +53,9 @@ pub struct DocView {
     sync: DocSync,
     provider: Option<Rc<Provider>>,
     pub(crate) diags: Vec<Diag>,
+    pub(crate) grown: Vec<std::ops::Range<usize>>,
+    /// The import block folds once, when the parser has found the folds.
+    fold_open: bool,
     pub decor: Decor,
     focus_pending: bool,
     overlay: Entity<Overlay>,
@@ -101,6 +104,13 @@ impl DocView {
             }
             state
         });
+        let chip = theme::palette(cx).fold_placeholder;
+        state.update(cx, |state, cx| {
+            state.set_fold_placeholder_renderer(
+                Some(Rc::new(move |_| div().mx(px(4.)).px(px(4.)).rounded(px(4.)).bg(chip).child("\u{2026}").into_any_element())),
+                cx,
+            );
+        });
         if info.read_only || info.too_large {
             state.update(cx, |state, cx| state.set_readonly(true, cx));
         }
@@ -140,9 +150,9 @@ impl DocView {
             line_ending: info.line_ending.name().to_owned(),
             read_only: info.read_only || info.too_large,
             note: if info.too_large {
-                Some("File too large to edit, shown read-only")
+                Some("The file is too large: editing and code insight are disabled.")
             } else if info.read_only {
-                Some(if info.text.is_empty() { "Binary file, not shown" } else { "Read-only file" })
+                Some(if info.text.is_empty() { "This file appears to be binary and is shown read-only." } else { "The file is read-only." })
             } else {
                 None
             },
@@ -150,6 +160,8 @@ impl DocView {
             sync: DocSync::new(&info.text, info.version),
             provider,
             diags: Vec::new(),
+            grown: Vec::new(),
+            fold_open: !plain,
             decor,
             focus_pending: true,
             overlay,
@@ -233,7 +245,7 @@ impl DocView {
     }
 
     /// Runs `call` on the host once it holds the editor's text, then hands the answer to `done`.
-    fn ask<T, F>(
+    pub(crate) fn ask<T, F>(
         &mut self,
         call: impl FnOnce(std::sync::Arc<ide_host::Host>, std::sync::Arc<str>, ide_core::RequestId, DocId, Pos) -> F
         + Send
@@ -260,7 +272,7 @@ impl DocView {
         .detach();
     }
 
-    fn say(&self, level: Level, text: String, cx: &mut Context<Self>) {
+    pub(crate) fn say(&self, level: Level, text: String, cx: &mut Context<Self>) {
         self.overlay.update(cx, |o, cx| o.notify(level, text, cx));
     }
 
@@ -331,13 +343,18 @@ impl DocView {
     }
 
     fn format_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let range = {
+            let s = self.state.read(cx);
+            let r = s.selected_range();
+            (!r.is_empty()).then(|| ide_core::Range { start: lsp::pos_at(s.text(), r.start), end: lsp::pos_at(s.text(), r.end) })
+        };
         let path = self.path.clone();
         self.ask(
             move |host, w, _, doc, _| async move {
                 let options =
                     ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
                 let version = ops::doc::doc_snapshot(&host, &w, doc).await?.version;
-                let edits = ide_host::ops::lsp::lsp_format(&host, &w, doc, None, options).await?;
+                let edits = ide_host::ops::lsp::lsp_format(&host, &w, doc, range, options).await?;
                 apply_format(&host, &w, path, edits, version).await
             },
             |_, (), _, _| {},
@@ -812,10 +829,26 @@ impl Render for DocView {
                         .on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))),
                 )
         });
-        let note =
-            self.note.map(|text| div().px_3().py_1().bg(theme.muted).text_color(theme.muted_foreground).child(text));
+        let note = self.note.map(|text| {
+            let name = if text.contains("too large") { "info" } else { "lock" };
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .bg(theme.muted)
+                .text_color(theme.muted_foreground)
+                .child(icons::icon(name, px(16.), cx))
+                .child(text)
+        });
         if std::mem::take(&mut self.focus_pending) {
             self.state.read(cx).focus_handle(cx).focus(window, cx);
+        }
+        if self.fold_open && !self.state.read(cx).fold_candidates().is_empty() {
+            self.fold_open = false;
+            self.state.update(cx, |s, cx| crate::actions::fold_imports(s, cx));
         }
         decor::tick(self, cx);
         let crumbs = deco_ui::breadcrumbs(self, cx);
@@ -828,6 +861,7 @@ impl Render for DocView {
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
             .children(note)
             .children(bar)
+            .map(|d| crate::actions::attach(d, cx))
             .child(
                 div()
                     .flex_1()

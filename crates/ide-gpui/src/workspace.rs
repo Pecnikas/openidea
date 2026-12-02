@@ -217,6 +217,11 @@ impl Workspace {
                 this.on_backend(event, cx)
             }),
             cx.observe(&editors, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.sync_from_disk(cx);
+                }
+            }),
             cx.observe(&overlay, |_, _, cx| cx.notify()),
             cx.observe(&quick, |_, _, cx| cx.notify()),
             cx.observe(&run, |_, _, cx| cx.notify()),
@@ -378,6 +383,21 @@ impl Workspace {
 
     pub fn open_file(&mut self, path: PathBuf, pos: Option<Pos>, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.update(cx, |area, cx| area.open(path, pos, window, cx));
+    }
+
+    /// A window that comes to the front asks the host for external changes its watchers missed.
+    fn sync_from_disk(&mut self, cx: &mut Context<Self>) {
+        let backend = self.backend.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            let call = this.update(cx, |_, cx| {
+                backend.call(cx, |host, w| async move { ide_host::ops::doc::doc_sync_from_disk(&host, &w).await })
+            });
+            if let Ok(call) = call {
+                call.await.ok();
+            }
+        })
+        .detach();
     }
 
     fn quick_open(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -1029,6 +1049,9 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.quick_open(Mode::Files, window, cx)))
                 .on_action(cx.listener(|this, _: &OpenSymbol, window, cx| this.quick_open(Mode::Symbols, window, cx)))
                 .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.quick_open(Mode::Line, window, cx)))
+                .on_action(cx.listener(|this, _: &crate::actions::FileStructure, window, cx| {
+                    crate::actions::file_structure(this, window, cx)
+                }))
                 .on_action(cx.listener(|this, _: &FindInFiles, _, cx| {
                     this.show_tool(ToolId::Search, cx);
                     this.intel.update(cx, |i, cx| i.focus_search(cx));

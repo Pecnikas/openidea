@@ -1,3 +1,4 @@
+pub mod actions;
 pub mod backend;
 pub mod breakpoints;
 pub mod commands;
@@ -8,6 +9,7 @@ pub mod docsync;
 pub mod editor;
 pub mod git;
 pub mod icons;
+pub mod keymap;
 pub mod launch;
 pub mod lsp;
 pub mod menus;

@@ -15,24 +15,13 @@ actions!(quick, [OpenFile, OpenSymbol, GoToLine, QuickUp, QuickDown, QuickClose]
 
 const LIMIT: u32 = 50;
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-p", OpenFile, Some("Workspace")),
-        KeyBinding::new("cmd-shift-o", OpenFile, Some("Workspace")),
-        KeyBinding::new("cmd-alt-o", OpenSymbol, Some("Workspace")),
-        KeyBinding::new("cmd-l", GoToLine, Some("Workspace")),
-        KeyBinding::new("up", QuickUp, Some("QuickOpen > Input")),
-        KeyBinding::new("down", QuickDown, Some("QuickOpen > Input")),
-        KeyBinding::new("escape", QuickClose, Some("QuickOpen > Input")),
-    ]);
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
     Files,
     Symbols,
     Line,
     List,
+    Structure,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +49,9 @@ pub struct QuickOpen {
     title: String,
     open: bool,
     items: Vec<Item>,
+    icons: Vec<&'static str>,
+    /// The symbols of the file Structure filters.
+    all: Vec<(Item, &'static str)>,
     selected: usize,
     active: Option<PathBuf>,
     generation: u64,
@@ -94,6 +86,8 @@ impl QuickOpen {
             title: String::new(),
             open: false,
             items: Vec::new(),
+            icons: Vec::new(),
+            all: Vec::new(),
             selected: 0,
             active: None,
             generation: 0,
@@ -130,6 +124,7 @@ impl QuickOpen {
             Mode::Symbols => "Go to symbol",
             Mode::Line => "Go to line (line or line:column)",
             Mode::List => "",
+            Mode::Structure => "File structure",
         }
         .into();
         self.mode = mode;
@@ -148,6 +143,12 @@ impl QuickOpen {
         cx.notify();
     }
 
+    /// The symbols of a file in one filtered list; a choice jumps to the symbol.
+    pub fn structure(&mut self, symbols: Vec<(Item, &'static str)>, window: &mut Window, cx: &mut Context<Self>) {
+        self.all = symbols;
+        self.show(Mode::Structure, None, window, cx);
+    }
+
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open = false;
         self.task = None;
@@ -161,6 +162,13 @@ impl QuickOpen {
         self.generation += 1;
         self.selected = 0;
         let query = self.input.read(cx).value().to_string();
+        if self.mode == Mode::Structure {
+            let q = query.to_lowercase();
+            (self.items, self.icons) =
+                self.all.iter().filter(|(i, _)| i.label.to_lowercase().contains(&q)).cloned().unzip();
+            return cx.notify();
+        }
+        self.icons.clear();
         let generation = self.generation;
         let backend = self.backend.clone();
         let (root, call) = match self.mode {
@@ -276,6 +284,7 @@ impl Render for QuickOpen {
                 .overflow_hidden()
                 .when(i == self.selected, |d| d.bg(p.selected))
                 .when(i != self.selected, |d| d.hover(|d| d.bg(p.hover)))
+                .children(self.icons.get(i).map(|name| crate::icons::icon(name, metrics::ICON, cx)))
                 .child(item.label.clone())
                 .child(div().text_size(metrics::FS_SMALL).text_color(p.fg_secondary).child(item.detail.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(i, window, cx)))

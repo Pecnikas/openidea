@@ -381,13 +381,13 @@ fn a_reopened_file_does_not_attach_to_the_discarded_buffer(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn closing_the_last_tab_keeps_the_shortcuts_working(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &files(&[("a.txt", "hello\n")]));
-    rig.cx.update(|_, cx| ide_gpui::quick::bind_keys(cx));
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
     open(&mut rig, "a.txt", 1);
     rig.cx.dispatch_action(CloseTab);
     rig.cx.run_until_parked();
     assert_eq!(rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).tabs().len()), 0);
     assert!(rig.cx.update(|window, cx| window.is_action_available(&OpenFile, cx)));
-    rig.cx.simulate_keystrokes("cmd-p");
+    rig.cx.simulate_keystrokes("cmd-shift-o");
     let quick = rig.ws.read_with(&rig.cx, |w, _| w.quick().clone());
     assert!(quick.read_with(&rig.cx, |q, _| q.is_open()));
     rig.cx.simulate_keystrokes("escape");
@@ -474,8 +474,8 @@ fn a_restricted_project_cannot_show_a_commit(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_click_outside_closes_quick_open(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &files(&[("a.txt", "hello\n")]));
-    rig.cx.update(|_, cx| ide_gpui::quick::bind_keys(cx));
-    rig.cx.simulate_keystrokes("cmd-p");
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.simulate_keystrokes("cmd-shift-o");
     let quick = rig.ws.read_with(&rig.cx, |w, _| w.quick().clone());
     assert!(quick.read_with(&rig.cx, |q, _| q.is_open()));
     rig.cx.simulate_click(gpui_kit::point(gpui_kit::px(900.), gpui_kit::px(500.)), gpui_kit::Modifiers::none());
@@ -507,7 +507,7 @@ fn the_active_tab_stays_in_view_with_many_tabs(cx: &mut TestAppContext) {
 fn a_binary_file_says_why_it_is_empty(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("pic.bin", &[0u8, 159, 146, 150, 0, 1, 2, 0][..])]);
     open(&mut rig, "pic.bin", 1);
-    assert_eq!(view(&rig).read_with(&rig.cx, |v, _| v.note()), Some("Binary file, not shown"));
+    assert_eq!(view(&rig).read_with(&rig.cx, |v, _| v.note()), Some("This file appears to be binary and is shown read-only."));
 }
 
 #[gpui_kit::test]

@@ -26,18 +26,6 @@ use std::time::Duration;
 
 actions!(lsp, [FindReferences, RenameSymbol, FormatDocument]);
 
-pub fn bind_keys(cx: &mut App) {
-    crate::search::bind_keys(cx);
-    crate::quick::bind_keys(cx);
-    use gpui_kit::component::input::GoToDefinition;
-    cx.bind_keys([
-        KeyBinding::new("f12", GoToDefinition, Some("Workspace")),
-        KeyBinding::new("shift-f12", FindReferences, Some("Workspace")),
-        KeyBinding::new("f2", RenameSymbol, Some("Workspace")),
-        KeyBinding::new("cmd-alt-l", FormatDocument, Some("Workspace")),
-    ]);
-}
-
 /// The host column (UTF-16 units) of byte `offset`.
 pub fn pos_at(text: &Rope, offset: usize) -> Pos {
     let offset = offset.min(text.len());

@@ -1,6 +1,7 @@
 //! The application menus. A menu item is available while some view in the focus path handles its
 //! action, so actions that cannot run now are simply not handled (and the menu disables them).
 
+use crate::actions::*;
 use crate::lsp::{FindReferences, FormatDocument, RenameSymbol};
 use crate::quick::{GoToLine, OpenFile, OpenSymbol};
 use crate::search::FindInFiles;
@@ -35,23 +36,6 @@ actions!(
         GitBranches,
     ]
 );
-
-pub fn bind_keys(cx: &mut App) {
-    let ws = Some("Workspace");
-    cx.bind_keys([
-        KeyBinding::new("cmd-1", ViewProject, ws),
-        KeyBinding::new("cmd-6", ViewProblems, ws),
-        KeyBinding::new("cmd-4", ViewRun, ws),
-        KeyBinding::new("cmd-5", ViewDebug, ws),
-        KeyBinding::new("cmd-9", ViewGit, ws),
-        KeyBinding::new("alt-f12", ViewTerminal, ws),
-        KeyBinding::new("cmd-r", RunSelected, ws),
-        KeyBinding::new("cmd-f2", StopSelected, ws),
-        KeyBinding::new("cmd-t", GitPull, ws),
-        KeyBinding::new("cmd-shift-k", GitPush, ws),
-        KeyBinding::new("cmd-k", GitCommit, ws),
-    ]);
-}
 
 /// Handlers for the actions that act on the workspace; each exists only while it can run.
 pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
@@ -175,6 +159,7 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Go to File\u{2026}", OpenFile),
                 MenuItem::action("Go to Symbol\u{2026}", OpenSymbol),
                 MenuItem::action("Go to Line\u{2026}", GoToLine),
+                MenuItem::action("File Structure", FileStructure),
                 MenuItem::separator(),
                 MenuItem::action("Go to Definition", GoToDefinition),
                 MenuItem::action("Find References", FindReferences),
@@ -188,7 +173,22 @@ pub fn menus() -> Vec<Menu> {
             vec![
                 MenuItem::action("Rename\u{2026}", RenameSymbol),
                 MenuItem::action("Reformat Code", FormatDocument),
+                MenuItem::action("Optimize Imports", OptimizeImports),
                 MenuItem::action("Completion", ShowCompletions),
+                MenuItem::separator(),
+                MenuItem::action("Comment with Line Comment", CommentLine),
+                MenuItem::action("Comment with Block Comment", CommentBlock),
+                MenuItem::action("Duplicate Line or Selection", DuplicateLine),
+                MenuItem::action("Delete Line", DeleteLine),
+                MenuItem::action("Move Line Up", MoveLineUp),
+                MenuItem::action("Move Line Down", MoveLineDown),
+                MenuItem::action("Move Statement Up", MoveStatementUp),
+                MenuItem::action("Move Statement Down", MoveStatementDown),
+                MenuItem::separator(),
+                MenuItem::action("Extend Selection", ExtendSelection),
+                MenuItem::action("Shrink Selection", ShrinkSelection),
+                MenuItem::action("Add Selection for Next Occurrence", AddNextOccurrence),
+                MenuItem::action("Select All Occurrences", SelectAllOccurrences),
             ],
         ),
         menu("Run", run),

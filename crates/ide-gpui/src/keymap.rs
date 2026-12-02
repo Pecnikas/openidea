@@ -1,0 +1,119 @@
+//! Every key binding of the app in one table, in the order of the web keymap
+//! (`src/platform/keymaps/intellij-macos.ts`); the web action id stands in the comment of each group.
+//! A command that the web keymap leaves unbound has no key here either. Terminal and tree bindings
+//! (`term.rs`, "Tree") stay with their views.
+
+use crate::actions::*;
+use crate::debug::{Resume, RunToCursor, StartDebug, StepInto, StepOut, StepOver, StopDebug, ToggleBreakpoint};
+use crate::lsp::{FindReferences, FormatDocument, RenameSymbol};
+use crate::menus::*;
+use crate::quick::{GoToLine, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
+use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
+use crate::tree;
+use crate::workspace::{CloseTab, NextTab, OpenFolder, PrevTab, Quit, Save};
+use gpui_kit::component::input::{GoToDefinition, Replace};
+use gpui_kit::*;
+
+/// The editor text field, without the single-line fields of dialogs and search boxes.
+pub const EDITOR: &str = "Input && mode == editor";
+const WS: &str = "Workspace";
+
+pub fn bind(cx: &mut App) {
+    let (ws, ed) = (Some(WS), Some(EDITOR));
+    cx.bind_keys([
+        // navigate.back / forward (Meta+[ Meta+]) belong to history; the kit's indent on those keys is gone.
+        KeyBinding::new("cmd-[", Unbind("input::Outdent".into()), Some("Input")),
+        KeyBinding::new("cmd-]", Unbind("input::Indent".into()), Some("Input")),
+        // navigate.gotoFile, gotoSymbol, gotoLine
+        KeyBinding::new("cmd-shift-o", OpenFile, ws),
+        KeyBinding::new("cmd-alt-o", OpenSymbol, ws),
+        KeyBinding::new("cmd-l", GoToLine, ws),
+        // navigate.declaration
+        KeyBinding::new("cmd-b", GoToDefinition, ws),
+        // editor.nextTab / prevTab
+        KeyBinding::new("cmd-shift-]", NextTab, ws),
+        KeyBinding::new("cmd-shift-[", PrevTab, ws),
+        KeyBinding::new("ctrl-right", NextTab, ws),
+        KeyBinding::new("ctrl-left", PrevTab, ws),
+        // navigate.fileStructure
+        KeyBinding::new("cmd-f12", FileStructure, ws),
+        // find.inFile (kit), find.replaceInFile, find.next / previous, find.inPath, find.usages
+        KeyBinding::new("cmd-r", Replace, Some("Input")),
+        KeyBinding::new("cmd-g", FindNext, ed),
+        KeyBinding::new("cmd-shift-g", FindPrevious, ed),
+        KeyBinding::new("cmd-shift-f", FindInFiles, Some("Input")),
+        KeyBinding::new("cmd-shift-f", FindInFiles, ws),
+        KeyBinding::new("alt-f7", FindReferences, ws),
+        // code.reformat, code.optimizeImports
+        KeyBinding::new("cmd-alt-l", FormatDocument, ws),
+        KeyBinding::new("ctrl-alt-o", OptimizeImports, ws),
+        // code.commentLine / commentBlock
+        KeyBinding::new("cmd-/", CommentLine, ed),
+        KeyBinding::new("cmd-alt-/", CommentBlock, ed),
+        KeyBinding::new("ctrl-shift-/", CommentBlock, ed),
+        // code.extendSelection / shrinkSelection
+        KeyBinding::new("alt-up", ExtendSelection, ed),
+        KeyBinding::new("alt-down", ShrinkSelection, ed),
+        // code.duplicateLine, deleteLine, moveLine, moveStatement
+        KeyBinding::new("cmd-d", DuplicateLine, ed),
+        KeyBinding::new("cmd-backspace", DeleteLine, ed),
+        KeyBinding::new("alt-shift-up", MoveLineUp, ed),
+        KeyBinding::new("alt-shift-down", MoveLineDown, ed),
+        KeyBinding::new("cmd-shift-up", MoveStatementUp, ed),
+        KeyBinding::new("cmd-shift-down", MoveStatementDown, ed),
+        // code.addCaretNextOccurrence, selectAllOccurrences, addCaretsToLineEnds
+        KeyBinding::new("ctrl-g", AddNextOccurrence, ed),
+        KeyBinding::new("ctrl-cmd-g", SelectAllOccurrences, ed),
+        KeyBinding::new("alt-shift-g", CaretsToLineEnds, ed),
+        // editor.cloneCaretAbove / Below is the double Alt press, which a key table cannot hold; the kit's cmd-alt-Up/Down stay
+        // refactor.rename
+        KeyBinding::new("shift-f6", RenameSymbol, ws),
+        // file.save, file.openProject, editor.closeTab
+        KeyBinding::new("cmd-s", Save, ws),
+        KeyBinding::new("cmd-shift-alt-o", OpenFolder, ws),
+        KeyBinding::new("cmd-w", CloseTab, ws),
+        KeyBinding::new("cmd-q", Quit, ws),
+        // toolwindow.project, run, debug, problems, git, terminal
+        KeyBinding::new("cmd-1", ViewProject, ws),
+        KeyBinding::new("cmd-4", ViewRun, ws),
+        KeyBinding::new("cmd-5", ViewDebug, ws),
+        KeyBinding::new("cmd-6", ViewProblems, ws),
+        KeyBinding::new("cmd-9", ViewGit, ws),
+        KeyBinding::new("alt-f12", ViewTerminal, ws),
+        // run.run, run.debug, run.stop; a terminal keeps ctrl-r and ctrl-d for the shell
+        KeyBinding::new("ctrl-r", RunSelected, ws),
+        KeyBinding::new("ctrl-d", StartDebug, ws),
+        KeyBinding::new("ctrl-r", NoAction, Some("Terminal")),
+        KeyBinding::new("ctrl-d", NoAction, Some("Terminal")),
+        KeyBinding::new("cmd-f2", StopSelected, ws),
+        KeyBinding::new("cmd-f2", StopDebug, ws),
+        // debug.toggleBreakpoint, stepOver, stepInto, stepOut, resume, runToCursor
+        KeyBinding::new("cmd-f8", ToggleBreakpoint, ws),
+        KeyBinding::new("f8", StepOver, ws),
+        KeyBinding::new("f7", StepInto, ws),
+        KeyBinding::new("shift-f8", StepOut, ws),
+        KeyBinding::new("f9", Resume, ws),
+        KeyBinding::new("alt-f9", RunToCursor, ws),
+        // vcs.update, vcs.push, vcs.commit
+        KeyBinding::new("cmd-t", GitPull, ws),
+        KeyBinding::new("cmd-shift-k", GitPush, ws),
+        KeyBinding::new("cmd-k", GitCommit, ws),
+        // project view: project.rename, project.open, project.delete
+        KeyBinding::new("enter", tree::Open, Some("Tree")),
+        KeyBinding::new("f4", tree::Open, Some("Tree")),
+        KeyBinding::new("cmd-down", tree::Open, Some("Tree")),
+        KeyBinding::new("shift-f6", tree::Rename, Some("Tree")),
+        KeyBinding::new("cmd-backspace", tree::Delete, Some("Tree")),
+        KeyBinding::new("delete", tree::Delete, Some("Tree")),
+        KeyBinding::new("backspace", tree::Delete, Some("Tree")),
+        KeyBinding::new("up", tree::Up, Some("Tree")),
+        KeyBinding::new("down", tree::Down, Some("Tree")),
+        // lists of the quick open and the search results
+        KeyBinding::new("up", QuickUp, Some("QuickOpen > Input")),
+        KeyBinding::new("down", QuickDown, Some("QuickOpen > Input")),
+        KeyBinding::new("escape", QuickClose, Some("QuickOpen > Input")),
+        KeyBinding::new("up", ResultUp, Some("SearchResults")),
+        KeyBinding::new("down", ResultDown, Some("SearchResults")),
+        KeyBinding::new("enter", ResultOpen, Some("SearchResults")),
+    ]);
+}
