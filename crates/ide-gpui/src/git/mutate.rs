@@ -5,6 +5,7 @@ use crate::prompt::{Choice, Prompt};
 use gpui_kit::*;
 use ide_core::RequestId;
 use ide_host::ops::Channel;
+use ide_host::ops::doc;
 use ide_host::ops::vcs::commands::{self as vcs, GitOperation};
 use ide_vcs::{ConflictSide, MergeOutcome, ResetMode};
 use std::path::PathBuf;
@@ -209,19 +210,44 @@ impl Git {
         self.exec("Resolving\u{2026}", task, cx, |_, (), _| {});
     }
 
-    /// Writes the merged text of `path` and marks it resolved.
+    /// Writes the merged text of `path` through the host's document, so its encoding, BOM and line endings stay and
+    /// an open tab shows the result; then marks the file resolved.
     pub fn apply_merge(&mut self, path: PathBuf, text: String, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
+        let events = self.backend.clone();
         let task = self.backend.call_trusted(cx, move |host, w| async move {
-            let file = path.clone();
-            tokio::task::spawn_blocking(move || std::fs::write(file, text))
-                .await
-                .map_err(|e| ide_core::IdeError::internal(e.to_string()))?
-                .map_err(|e| ide_core::IdeError::internal(e.to_string()))?;
+            let info = doc::doc_open(&host, &w, path.clone()).await?;
+            let written = write_document(&host, &w, &info, text, &events).await;
+            doc::doc_close(&host, &w, info.id).await?;
+            written?;
             vcs::vcs_mark_resolved(&host, &w, vec![path]).await
         });
         self.exec("Applying the merge\u{2026}", task, cx, |_, (), _| {});
     }
+}
+
+async fn write_document(
+    host: &ide_host::Host,
+    window: &str,
+    info: &ide_workspace::DocumentInfo,
+    text: String,
+    events: &crate::backend::Backend,
+) -> ide_core::IdeResult<()> {
+    let insert = text.replace("\r\n", "\n");
+    let changes = ide_core::ChangeSet {
+        changes: vec![ide_core::TextChange { from: 0, to: info.text.encode_utf16().count() as u32, insert }],
+    };
+    let version = doc::doc_edit(host, window, info.id, info.version, changes.clone()).await?;
+    doc::doc_save(host, window, info.id).await?;
+    // A plain edit raises no event: tell the tabs that show the file.
+    events.emit(ide_core::IdeEvent::DocPatched {
+        doc: info.id,
+        base_version: info.version,
+        version,
+        changes: changes.changes,
+        workspace_edit: false,
+    });
+    Ok(())
 }

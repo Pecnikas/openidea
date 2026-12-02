@@ -459,3 +459,48 @@ fn accept_theirs_resolves_the_whole_file(cx: &mut TestAppContext) {
     wait(&mut rig, &git, "the file resolved", |g| ide_gpui::git::ConflictsDialog::conflicted(g).is_empty());
     assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("from side"));
 }
+
+fn latin1(lines: impl Iterator<Item = String>) -> Vec<u8> {
+    lines.flat_map(|l| l.chars().map(|c| c as u8).chain(*b"\r\n").collect::<Vec<_>>()).collect()
+}
+
+#[gpui_kit::test]
+fn applying_a_merge_keeps_the_encoding_and_line_endings_and_updates_the_open_tab(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    let file = |mid: &str| latin1((1..=40).map(|i| if i == 5 { mid.to_owned() } else { format!("caf\u{e9} {i}") }));
+    std::fs::write(dir.join("a.txt"), file("caf\u{e9} base")).unwrap();
+    git_cli(&dir, &["commit", "-qam", "latin1"]);
+    git_cli(&dir, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(dir.join("a.txt"), file("side \u{e9}")).unwrap();
+    git_cli(&dir, &["commit", "-qam", "side edit"]);
+    git_cli(&dir, &["checkout", "-q", &base]);
+    std::fs::write(dir.join("a.txt"), file("main \u{e9}")).unwrap();
+    git_cli(&dir, &["commit", "-qam", "main edit"]);
+    let merged = Command::new("git")
+        .args(["merge", "side"])
+        .current_dir(&dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(!merged.status.success());
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "the conflict", |g| !ide_gpui::git::ConflictsDialog::conflicted(g).is_empty());
+    let path = dir.join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(path.clone(), None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.active_editor(cx).is_some_and(|v| v.read(cx).path == path)));
+
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.conflicts().clone());
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.show(window, cx)));
+    rig.until("the three panes", |cx| dialog.read_with(cx, |d, _| d.result().is_some()));
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.resolve(Some(0), ide_gpui::git::How::Theirs, window, cx)));
+    rig.cx.update(|_, cx| dialog.update(cx, |d, cx| d.apply(cx)));
+    wait(&mut rig, &git, "the file resolved", |g| ide_gpui::git::ConflictsDialog::conflicted(g).is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), file("side \u{e9}"));
+    rig.until("the tab shows the result", |cx| {
+        ws.read_with(cx, |w, cx| w.active_editor(cx).is_some_and(|v| v.read(cx).text(cx).contains("side \u{e9}\n")))
+    });
+}
