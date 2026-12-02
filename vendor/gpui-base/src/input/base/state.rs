@@ -1281,6 +1281,20 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// while rendering.
     ///
     /// [`EditorScrollbarContext`]: crate::input::EditorScrollbarContext
+    /// OpenIDEA: whether the byte at `offset` is inside a string or a comment, by the syntax tree the highlighter holds.
+    pub fn in_string_or_comment(&self, offset: usize) -> bool {
+        let Some(rc) = self.mode.highlighter() else { return false };
+        rc.borrow().as_ref().is_some_and(|h| h.is_string_or_comment(offset))
+    }
+
+    /// OpenIDEA: the open and the close tag name of the HTML / JSX element whose tag `at` touches.
+    pub fn tag_names_at(
+        &self,
+        at: std::ops::Range<usize>,
+    ) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+        self.mode.highlighter()?.borrow().as_ref()?.tag_names_at(at)
+    }
+
     /// OpenIDEA: width of the overview marks' track, independent of the theme's scrollbar track.
     pub fn set_overview_lane_width(&mut self, width: Option<Pixels>) {
         self.overview_lane_width = width;

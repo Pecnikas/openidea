@@ -112,6 +112,7 @@ pub struct Decor {
     pub run_menu: Option<(u32, Target)>,
     occurrences: RangeDecorationCollection,
     brackets: RangeDecorationCollection,
+    bold: TextDecorationCollection,
     seen: Option<(Range<usize>, u64, bool)>,
     pub marks: Rc<Marks>,
     pub outline: Outline,
@@ -148,6 +149,7 @@ impl Decor {
             run_menu: None,
             occurrences: state.create_range_decorations_collection(Vec::new(), cx),
             brackets: state.create_range_decorations_collection(Vec::new(), cx),
+            bold: state.create_decorations_collection(Vec::new(), cx),
             seen: None,
             marks: Rc::default(),
             outline: Outline::default(),
@@ -159,6 +161,10 @@ impl Decor {
 
     fn put(&mut self, slot: Slot, task: Task<()>) {
         self.tasks[slot as usize] = Some(task);
+    }
+
+    pub fn bold_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        self.bold.get_ranges(cx)
     }
 
     pub fn bracket_ranges(&self, cx: &App) -> Vec<Range<usize>> {
@@ -479,33 +485,50 @@ fn partner(c: char) -> Option<(char, bool)> {
 }
 
 /// Walks `chars` until the bracket that closes the one before the walk; returns the bytes passed before it and its length.
-/// shortcut: brackets in strings and comments count, a quote does not hide them; upgrade with the syntax tree.
-fn scan(chars: impl Iterator<Item = char>, same: char, other: char) -> Option<(usize, usize)> {
+/// `inert(passed, len)` says that the character at that distance is no bracket (it sits in a string or a comment).
+fn scan(
+    chars: impl Iterator<Item = char>,
+    same: char,
+    other: char,
+    inert: &dyn Fn(usize, usize) -> bool,
+) -> Option<(usize, usize)> {
     let (mut depth, mut passed) = (0usize, 0usize);
     for c in chars.take(BRACKET_SCAN) {
-        if c == same {
-            depth += 1;
-        } else if c == other {
-            if depth == 0 {
+        if (c == same || c == other) && !inert(passed, c.len_utf8()) {
+            if c == same {
+                depth += 1;
+            } else if depth == 0 {
                 return Some((passed, c.len_utf8()));
+            } else {
+                depth -= 1;
             }
-            depth -= 1;
         }
         passed += c.len_utf8();
     }
     None
 }
 
-/// The bracket before or after `caret` and its partner (the one before wins, as in the web editor).
-pub fn brace_at(text: &gpui_kit::component::input::Rope, caret: usize) -> Option<Brace> {
+/// The bracket before or after `caret` and its partner (the one before wins, as in the web editor); `inert(offset)`
+/// marks the bytes inside strings and comments, which are no brackets.
+pub fn brace_at(
+    text: &gpui_kit::component::input::Rope,
+    caret: usize,
+    inert: &dyn Fn(usize) -> bool,
+) -> Option<Brace> {
     let before = text.chars_at(caret).reversed().next().map(|c| (caret - c.len_utf8(), c));
     let after = text.chars_at(caret).next().map(|c| (caret, c));
     [before, after].into_iter().flatten().find_map(|(at, c)| {
         let (other, open) = partner(c)?;
+        if inert(at) {
+            return None;
+        }
         let found = if open {
-            scan(text.chars_at(at + c.len_utf8()), c, other).map(|(passed, _)| at + c.len_utf8() + passed)
+            let from = at + c.len_utf8();
+            scan(text.chars_at(from), c, other, &|passed, _| inert(from + passed))
+                .map(|(passed, _)| from + passed)
         } else {
-            scan(text.chars_at(at).reversed(), c, other).map(|(passed, len)| at - passed - len)
+            scan(text.chars_at(at).reversed(), c, other, &|passed, len| inert(at - passed - len))
+                .map(|(passed, len)| at - passed - len)
         };
         Some(found.map_or(Brace::Lone(at), |m| Brace::Pair(at.min(m), at.max(m))))
     })
@@ -513,17 +536,27 @@ pub fn brace_at(text: &gpui_kit::component::input::Rope, caret: usize) -> Option
 
 fn brackets(view: &mut DocView, cx: &mut Context<DocView>) {
     let p = *theme::palette(cx);
+    let dark = theme::is_dark(cx);
     let (text, caret, empty) = {
         let s = view.state.read(cx);
         (s.text().clone(), s.cursor(), s.selected_range().is_empty())
     };
+    let state = view.state.read(cx);
     let fill = |r: Range<usize>, c: Hsla| RangeDecoration::new(r).with_style(RangeDecorationStyle::Fill).with_color(c);
-    let marks = match empty.then(|| brace_at(&text, caret)).flatten() {
-        Some(Brace::Pair(a, b)) => vec![fill(a..a + 1, p.matched_brace), fill(b..b + 1, p.matched_brace)],
-        Some(Brace::Lone(a)) => vec![fill(a..a + 1, p.danger.opacity(0.14))],
-        None => Vec::new(),
+    let brace = empty.then(|| brace_at(&text, caret, &|at| state.in_string_or_comment(at))).flatten();
+    let tags = brace.is_none().then(|| state.tag_names_at(caret..caret)).flatten().filter(|_| empty);
+    let marks = match &brace {
+        Some(Brace::Pair(a, b)) => vec![fill(*a..a + 1, p.matched_brace), fill(*b..b + 1, p.matched_brace)],
+        Some(Brace::Lone(a)) => vec![fill(*a..a + 1, p.danger.opacity(0.14))],
+        None => tags.into_iter().flat_map(|(open, close)| [fill(open, p.matched_brace), fill(close, p.matched_brace)]).collect(),
+    };
+    let bold = gpui::HighlightStyle { font_weight: Some(gpui::FontWeight::BOLD), ..Default::default() };
+    let bolds = match brace {
+        Some(Brace::Pair(a, b)) if dark => vec![TextDecoration::new(a..a + 1, bold), TextDecoration::new(b..b + 1, bold)],
+        _ => Vec::new(),
     };
     view.decor.brackets.set(marks, cx);
+    view.decor.bold.set(bolds, cx);
 }
 
 // --- occurrences of the symbol under the caret, or of the selected text ---
@@ -689,9 +722,11 @@ mod tests {
 
     #[test]
     fn scan_pairs_nested_brackets_in_both_directions() {
-        assert_eq!(scan("a(b)c) x".chars(), '(', ')'), Some((5, 1)));
-        assert_eq!(scan("a(b)c) x".chars(), '[', ']'), None);
-        assert_eq!(scan("x(a(b)".chars().rev(), ')', '('), Some((4, 1)));
+        let none = |_: usize, _: usize| false;
+        assert_eq!(scan("a(b)c) x".chars(), '(', ')', &none), Some((5, 1)));
+        assert_eq!(scan("a(b)c) x".chars(), '[', ']', &none), None);
+        assert_eq!(scan("x(a(b)".chars().rev(), ')', '(', &none), Some((4, 1)));
+        assert_eq!(scan("a)b)".chars(), '(', ')', &|passed, _| passed == 1), Some((3, 1)));
     }
 
     #[test]

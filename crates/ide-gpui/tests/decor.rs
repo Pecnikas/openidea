@@ -145,6 +145,29 @@ fn the_bracket_at_the_caret_gets_its_partner_marked(cx: &mut TestAppContext) {
     view.read_with(&rig.cx, |v, cx| assert!(v.decor.bracket_ranges(cx).is_empty()));
 }
 
+fn caret_marks(file: &str, text: &str, at: usize, want: Vec<std::ops::Range<usize>>, cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[(file, text.as_bytes())]);
+    let view = open(&mut rig, file);
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    wait(&mut rig, "the marks after the parse", |cx| {
+        state.update_in(cx, |s, window, cx| s.set_cursor_position(Position::new(0, at as u32), window, cx));
+        view.read_with(cx, |v, cx| v.decor.bracket_ranges(cx) == want)
+    });
+}
+
+#[gpui_kit::test]
+fn brackets_in_strings_do_not_count(cx: &mut TestAppContext) {
+    let code = "fn a() { let x = (\")\", 1); }\n";
+    let open = code.find("(\"").unwrap();
+    let close = code.find(", 1)").unwrap() + 3;
+    caret_marks("a.rs", code, open + 1, vec![open..open + 1, close..close + 1], cx);
+}
+
+#[gpui_kit::test]
+fn the_names_of_an_html_tag_pair_are_marked(cx: &mut TestAppContext) {
+    caret_marks("b.html", "<div><p>x</p></div>\n", 2, vec![1..4, 15..18], cx);
+}
+
 #[gpui_kit::test]
 fn a_selection_marks_its_other_occurrences_after_the_debounce(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("a.txt", b"alpha beta alpha gamma alpha\n")]);
