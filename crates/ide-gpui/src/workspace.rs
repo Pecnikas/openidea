@@ -237,6 +237,9 @@ impl Workspace {
                     let items = items.iter().map(|(label, path, pos)| lsp::pick_item(label, path, *pos)).collect();
                     this.quick.update(cx, |q, cx| q.pick(title.clone(), items, window, cx));
                 }
+                IntelEvent::PickItems(title, items) => {
+                    this.quick.update(cx, |q, cx| q.pick(title.clone(), items.clone(), window, cx));
+                }
                 _ => {}
             }),
             cx.subscribe(&editors, |this, _, event: &AreaEvent, cx| {

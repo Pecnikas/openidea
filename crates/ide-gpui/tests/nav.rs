@@ -96,6 +96,13 @@ fn cmd_u_goes_to_the_super_method_and_cmd_alt_f7_lists_usages(cx: &mut TestAppCo
         cx.executor().advance_clock(std::time::Duration::from_millis(200));
         quick.read_with(cx, |q, _| q.is_open())
     });
+    quick.read_with(&rig.cx, |q, _| {
+        let items = q.items();
+        assert_eq!(items[0].label, "Open in Find window");
+        assert!(items[0].find.is_some());
+        assert_eq!(items[1].label, "class Base", "the text of the usage's line");
+        assert_eq!(items[1].detail, "a.fk:1");
+    });
     rig.cx.executor().advance_clock(std::time::Duration::from_secs(1));
 }
 

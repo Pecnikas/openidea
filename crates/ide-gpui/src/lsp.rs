@@ -658,6 +658,8 @@ pub enum IntelEvent {
     Show(ToolId),
     /// A short list to choose from: label, file, position.
     Pick(String, Vec<(String, PathBuf, Pos)>),
+    /// A choice whose rows are made already.
+    PickItems(String, Vec<crate::quick::Item>),
     Diagnostics(PathBuf),
     /// Where a symbol is used: shown in the Search window.
     References(String, Vec<(PathBuf, ide_core::Range)>),
@@ -766,13 +768,17 @@ impl Intel {
         cx.emit(IntelEvent::FocusSearch);
     }
 
+    pub fn pick_items(&mut self, title: &str, items: Vec<crate::quick::Item>, cx: &mut Context<Self>) {
+        cx.emit(IntelEvent::PickItems(title.to_owned(), items));
+    }
+
     pub fn pick(&mut self, title: &str, items: Vec<(String, PathBuf, Pos)>, cx: &mut Context<Self>) {
         cx.emit(IntelEvent::Pick(title.to_owned(), items));
     }
 }
 
 pub fn pick_item(label: &str, path: &Path, pos: Pos) -> crate::quick::Item {
-    crate::quick::Item { label: label.to_owned(), detail: String::new(), path: path.to_path_buf(), pos: Some(pos) }
+    crate::quick::Item { label: label.to_owned(), detail: String::new(), path: path.to_path_buf(), pos: Some(pos), find: None }
 }
 
 pub fn server_text(name: &str, status: ServerStatus, message: Option<&str>) -> String {

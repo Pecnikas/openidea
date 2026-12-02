@@ -881,7 +881,7 @@ pub fn file_structure(ws: &mut Workspace, window: &mut Window, cx: &mut Context<
             fn walk(items: &[ide_core::OutlineItem], path: &std::path::Path, depth: usize, out: &mut Vec<(Item, &'static str)>) {
                 for i in items {
                     let detail = format!("{}{}", "  ".repeat(depth), i.detail.clone().unwrap_or_default()).trim_end().to_owned();
-                    let item = Item { label: i.name.clone(), detail, path: path.to_path_buf(), pos: Some(i.selection_range.start) };
+                    let item = Item { label: i.name.clone(), detail, path: path.to_path_buf(), pos: Some(i.selection_range.start), find: None };
                     out.push((item, crate::deco_ui::symbol_icon(i.kind)));
                     walk(&i.children, path, depth + 1, out);
                 }

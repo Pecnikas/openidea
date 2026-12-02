@@ -403,11 +403,23 @@ impl DocView {
         self.ask(
             |host, w, id, doc, pos| async move {
                 let sink = ide_host::ops::Channel::new(|_| {});
-                ide_host::ops::lsp::lsp_references(&host, &w, id, doc, pos, true, false, false, sink).await
+                let found = ide_host::ops::lsp::lsp_references(&host, &w, id, doc, pos, true, false, false, sink).await?;
+                Ok(hints::usage_items(&found.locations))
             },
-            move |this, found, _, cx| match found.locations.as_slice() {
-                [] => this.say(Level::Info, format!("No usages of {word}"), cx),
-                locations => intel.update(cx, |i, cx| i.pick(&format!("Usages of {word}"), hints::goto_items(locations), cx)),
+            move |this, items, _, cx| match items.len() {
+                0 => this.say(Level::Info, format!("No usages of {word}"), cx),
+                n => {
+                    let title = format!("Usages of {word} ({n})");
+                    let places = items.iter().map(|i| (i.path.clone(), ide_core::Range::new(i.pos.unwrap_or_default(), i.pos.unwrap_or_default()))).collect();
+                    let find = crate::quick::Item {
+                        label: "Open in Find window".into(),
+                        detail: format!("{n} usages"),
+                        path: items[0].path.clone(),
+                        pos: items[0].pos,
+                        find: Some((format!("Usages of {word}"), places)),
+                    };
+                    intel.update(cx, |i, cx| i.pick_items(&title, std::iter::once(find).chain(items).collect(), cx));
+                }
             },
             window,
             cx,

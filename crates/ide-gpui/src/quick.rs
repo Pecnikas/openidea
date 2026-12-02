@@ -30,6 +30,8 @@ pub struct Item {
     pub detail: String,
     pub path: PathBuf,
     pub pos: Option<Pos>,
+    /// An item that moves these locations to the Find window instead of opening one: title and places.
+    pub find: Option<(String, Vec<(PathBuf, ide_core::Range)>)>,
 }
 
 /// `name:12` is the file `name` at line 12.
@@ -194,7 +196,7 @@ impl QuickOpen {
                             };
                             let label =
                                 path.file_name().map_or_else(|| rel.clone(), |n| n.to_string_lossy().into_owned());
-                            Item { label, detail: rel, path, pos }
+                            Item { label, detail: rel, path, pos, find: None }
                         })
                         .collect::<Vec<_>>())
                 });
@@ -210,6 +212,7 @@ impl QuickOpen {
                             detail: format!("{} {}", m.container.unwrap_or_default(), m.rel_path).trim().to_owned(),
                             path: m.path.to_path_buf(),
                             pos: Some(m.range.start),
+                            find: None,
                         })
                         .collect::<Vec<_>>())
                 });
@@ -256,7 +259,11 @@ impl QuickOpen {
             self.items.get(index).map(|i| (i.path.clone(), i.pos))
         };
         let Some((path, pos)) = target else { return };
+        let find = self.items.get(index).and_then(|i| i.find.clone()).filter(|_| self.mode != Mode::Line);
         self.close(window, cx);
+        if let Some((title, places)) = find {
+            return self.intel.update(cx, |i, cx| i.references(title, places, cx));
+        }
         self.intel.update(cx, |i, cx| i.open(path, pos, cx));
     }
 }

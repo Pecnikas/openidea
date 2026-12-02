@@ -465,6 +465,24 @@ pub fn goto_items(found: &[ide_core::Location]) -> Vec<(String, std::path::PathB
         .collect()
 }
 
+/// The usages as chooser rows: the text of the line, then file and line; the files are read once each.
+pub fn usage_items(found: &[ide_core::Location]) -> Vec<crate::quick::Item> {
+    let mut files: std::collections::HashMap<std::path::PathBuf, Vec<String>> = Default::default();
+    found
+        .iter()
+        .take(500)
+        .map(|l| {
+            let path = l.path.to_path_buf();
+            let lines = files
+                .entry(path.clone())
+                .or_insert_with(|| std::fs::read_to_string(&path).map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default());
+            let label = lines.get(l.range.start.line as usize).map_or(String::new(), |t| t.trim().to_owned());
+            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            crate::quick::Item { label, detail: format!("{name}:{}", l.range.start.line + 1), path, pos: Some(l.range.start), find: None }
+        })
+        .collect()
+}
+
 /// Where the supertype `s` declares `method`: a line of its range with `method(` in it.
 pub fn method_in(s: &ide_lsp::types::HierarchyItem, method: &str) -> Option<(String, std::path::PathBuf, Pos)> {
     let text = std::fs::read_to_string(s.path.to_path_buf()).ok()?;
