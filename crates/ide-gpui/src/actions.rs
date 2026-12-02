@@ -763,6 +763,10 @@ fn optimize_imports(view: &mut DocView, window: &mut Window, cx: &mut Context<Do
 }
 
 impl DocView {
+    pub(crate) fn focused(&self, w: &Window, cx: &App) -> bool {
+        self.state.read(cx).focus_handle(cx).is_focused(w)
+    }
+
     fn column_key(&mut self, d_line: isize, d_col: isize, cx: &mut Context<Self>) {
         if self.state.read(cx).is_column_mode() {
             column_step(self, d_line, d_col, cx);
@@ -804,21 +808,47 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
             this.chord.modifiers(ev.modifiers.alt, std::time::Instant::now());
         }))
         .capture_action(cx.listener(|this, _: &ExtendSelection, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
             if this.chord.armed() {
                 w.dispatch_action(AddCursorAbove.boxed_clone(), cx);
                 cx.stop_propagation();
             }
         }))
         .capture_action(cx.listener(|this, _: &ShrinkSelection, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
             if this.chord.armed() {
                 w.dispatch_action(AddCursorBelow.boxed_clone(), cx);
                 cx.stop_propagation();
             }
         }))
-        .capture_action(cx.listener(|this, _: &SelectUp, _, cx| this.column_key(-1, 0, cx)))
-        .capture_action(cx.listener(|this, _: &SelectDown, _, cx| this.column_key(1, 0, cx)))
-        .capture_action(cx.listener(|this, _: &SelectLeft, _, cx| this.column_key(0, -1, cx)))
-        .capture_action(cx.listener(|this, _: &SelectRight, _, cx| this.column_key(0, 1, cx)))
+        .capture_action(cx.listener(|this, _: &SelectUp, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
+            this.column_key(-1, 0, cx)
+        }))
+        .capture_action(cx.listener(|this, _: &SelectDown, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
+            this.column_key(1, 0, cx)
+        }))
+        .capture_action(cx.listener(|this, _: &SelectLeft, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
+            this.column_key(0, -1, cx)
+        }))
+        .capture_action(cx.listener(|this, _: &SelectRight, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
+            this.column_key(0, 1, cx)
+        }))
         .on_action(cx.listener(|this, _: &CaretsToLineEnds, _, cx| {
             let state = this.state.clone();
             let (text, main) = {
@@ -834,6 +864,9 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
         .on_action(cx.listener(|this, _: &crate::find::ReplaceInFile, w, cx| crate::find::open(this, true, w, cx)))
         .on_action(cx.listener(|this, _: &OptimizeImports, w, cx| optimize_imports(this, w, cx)))
         .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
             let m = ev.keystroke.modifiers;
             let ch = ev.keystroke.key_char.as_deref().and_then(|c| c.chars().next());
             if m.control || m.alt || m.platform || this.read_only {
@@ -850,7 +883,10 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
                 cx.stop_propagation();
             }
         }))
-        .capture_action(cx.listener(|this, _: &IndentInline, _, cx| {
+        .capture_action(cx.listener(|this, _: &IndentInline, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
             let state = this.state.clone();
             let (text, sels) = {
                 let s = state.read(cx);

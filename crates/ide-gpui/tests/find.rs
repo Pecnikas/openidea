@@ -119,3 +119,17 @@ fn replace_puts_the_next_match_under_the_selection(cx: &mut TestAppContext) {
     assert_eq!(text(&rig), "b+1 a-2 a-3\n");
     assert_eq!(selected(&rig), 4..6);
 }
+
+#[gpui_kit::test]
+fn typing_and_undo_in_the_find_bar_leave_the_document_alone(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"foo bar\n")]);
+    open(&mut rig, "a.txt");
+    let state = view(&rig).read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(0..3, cx)));
+    press(&mut rig, "cmd-f");
+    rig.cx.simulate_input("(");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig), "foo bar\n");
+    press(&mut rig, "cmd-z");
+    assert_eq!(text(&rig), "foo bar\n");
+}

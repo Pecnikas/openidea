@@ -1203,21 +1203,45 @@ impl Render for DocView {
                     this.hints.show_signature(&provider, &state, cx);
                 }
             }))
-            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Enter, w, cx| this.rename_key(true, w, cx)))
-            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Escape, w, cx| this.rename_key(false, w, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Enter, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
+                this.rename_key(true, w, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Escape, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
+                this.rename_key(false, w, cx)
+            }))
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Undo, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
                 this.rename_key(false, w, cx);
                 this.history_key(false, cx)
             }))
-            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Redo, _, cx| this.history_key(true, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Redo, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
+                this.history_key(true, cx)
+            }))
             .capture_action(cx.listener(|this, _: &IndentInline, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
                 if this.snippet_step(true, cx) {
                     cx.stop_propagation();
                 } else {
                     this.rename_key(true, w, cx);
                 }
             }))
-            .capture_action(cx.listener(|this, _: &OutdentInline, _, cx| {
+            .capture_action(cx.listener(|this, _: &OutdentInline, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
                 if this.snippet_step(false, cx) {
                     cx.stop_propagation();
                 }
