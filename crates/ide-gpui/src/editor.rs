@@ -6,7 +6,9 @@ use crate::debug;
 use crate::docsync::{DocSync, Replace, Request};
 use crate::lsp::{self, Diag, FindReferences, FormatDocument, Intel, IntelEvent, Provider, RenameSymbol};
 use crate::prompt::{Choice, Level, Overlay, Prompt};
+use crate::serial::Serial;
 use crate::workspace::Services;
+use gpui_kit::EntityInputHandler as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -36,6 +38,8 @@ pub struct DocView {
     pub encoding: String,
     pub line_ending: String,
     pub read_only: bool,
+    /// Why the editor cannot be typed in, when the file is not simply read-only by choice.
+    note: Option<&'static str>,
     /// The file changed (`Some(false)`) or vanished (`Some(true)`) on disk under unsaved edits.
     pub conflict: Option<bool>,
     sync: DocSync,
@@ -49,6 +53,9 @@ pub struct DocView {
     save_wanted: bool,
     saving: bool,
     reload_wanted: bool,
+    /// Backend events that arrived while an input method was composing, in order.
+    held: Vec<BackendEvent>,
+    watching: Option<Task<()>>,
     backend: Backend,
     _subscriptions: Vec<Subscription>,
 }
@@ -110,6 +117,13 @@ impl DocView {
             encoding: info.encoding,
             line_ending: info.line_ending.name().to_owned(),
             read_only: info.read_only || info.too_large,
+            note: if info.too_large {
+                Some("File too large to edit, shown read-only")
+            } else if info.read_only {
+                Some(if info.text.is_empty() { "Binary file, not shown" } else { "Read-only file" })
+            } else {
+                None
+            },
             conflict: None,
             sync: DocSync::new(&info.text, info.version),
             provider,
@@ -122,6 +136,8 @@ impl DocView {
             save_wanted: false,
             saving: false,
             reload_wanted: false,
+            held: Vec::new(),
+            watching: None,
             backend,
             _subscriptions: subscriptions,
         };
@@ -133,6 +149,14 @@ impl DocView {
     /// `None`: the text moved on, or edits cannot reach the host.
     pub fn sync_state(&self, len: usize) -> Option<bool> {
         (self.sync.len_bytes() == len && self.sync.failure().is_none()).then(|| self.sync.is_idle())
+    }
+
+    pub fn note(&self) -> Option<&'static str> {
+        self.note
+    }
+
+    pub fn sync_failure(&self) -> Option<&str> {
+        self.sync.failure()
     }
 
     pub fn diagnostics_shown(&self, cx: &App) -> usize {
@@ -263,7 +287,11 @@ impl DocView {
                 Ok(files)
             },
             |this, files, _, cx| {
-                this.say(Level::Info, format!("Renamed in {files} file(s); open files are unsaved"), cx)
+                this.say(
+                    Level::Info,
+                    format!("Renamed in {files} file(s); open files without unsaved changes were saved"),
+                    cx,
+                )
             },
             window,
             cx,
@@ -276,12 +304,9 @@ impl DocView {
             move |host, w, _, doc, _| async move {
                 let options =
                     ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
+                let version = ops::doc::doc_snapshot(&host, &w, doc).await?.version;
                 let edits = ide_host::ops::lsp::lsp_format(&host, &w, doc, None, options).await?;
-                let edit = WorkspaceEdit {
-                    files: vec![FileEdit::Edit { path: path.into(), edits, version: None }],
-                    preconditions: Vec::new(),
-                };
-                ide_host::ops::lsp::apply_workspace_edit(&host, &w, edit).await
+                apply_format(&host, &w, path, edits, version).await
             },
             |_, (), _, _| {},
             window,
@@ -332,6 +357,7 @@ impl DocView {
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
         self.save_wanted = true;
+        self.sync.retry();
         self.pump(cx);
     }
 
@@ -346,8 +372,8 @@ impl DocView {
     }
 
     fn on_edits(&mut self, event: &InputEditsEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let mut normalized = false;
         let mut last = None;
+        let mut pasted_cr = false;
         let breakpoints = self.breakpoints.clone();
         for (edit, after) in event.edits() {
             let row_edit = RowEdit {
@@ -365,30 +391,42 @@ impl DocView {
             if let Some(edits) = extra {
                 self.add_edits(edits, edit.start_byte, after, window, cx);
             }
-            if insert.contains('\r') {
-                // The editor keeps what was pasted; the backend holds `\n` only.
-                let clean = ide_text::normalize_line_endings(&insert).into_owned();
-                self.sync.local_edit(edit.start_byte, edit.old_end_byte, &clean);
-                let end = edit.start_byte + insert.len();
-                self.sync.expect_echo(Replace { start: edit.start_byte, end, text: clean.clone() });
-                self.state.update(cx, |state, cx| {
-                    state.set_selected_range(edit.start_byte..end, cx);
-                    state.replace(clean, window, cx);
-                });
-                normalized = true;
-            } else {
-                self.sync.local_edit(edit.start_byte, edit.old_end_byte, &insert);
-            }
+            pasted_cr |= insert.contains('\r');
+            // The backend holds `\n` only; the editor is fixed up below. Edits arrive from the highest
+            // offset down, so the lines the paste adds do not move the offsets still to come.
+            let insert = ide_text::normalize_line_endings(&insert);
+            self.sync.local_edit(edit.start_byte, edit.old_end_byte, &insert);
             last = Some(after);
         }
         if let Some(after) = last
-            && !normalized
+            && pasted_cr
+        {
+            // The editor keeps what was pasted; the backend holds `\n` only. One replace over the span
+            // of the final text that holds every `\r`, so no position depends on an earlier fix.
+            let text = after.to_string();
+            let lo = text.find('\r').unwrap_or(0);
+            let last_cr = text.rfind('\r').unwrap_or(lo);
+            let hi = last_cr + if text[last_cr + 1..].starts_with('\n') { 2 } else { 1 };
+            let clean = ide_text::normalize_line_endings(&text[lo..hi]).into_owned();
+            self.sync.expect_echo(Replace { start: lo, end: hi, text: clean.clone() });
+            let units = |bytes: usize| text[..bytes].encode_utf16().count();
+            self.state.update(cx, |state, cx| {
+                // One cursor only: a replace acts on every cursor the paste left behind.
+                let at = state.cursor_position();
+                state.set_cursor_position(at, window, cx);
+                state.replace_text_in_range(Some(units(lo)..units(hi)), &clean, window, cx);
+            });
+        }
+        if let Some(after) = last
+            && !self.sync.has_echoes()
             && after.len() != self.sync.len_bytes()
         {
             self.sync.replace_local(&after.to_string());
         }
+        self.settle_echoes(window, cx);
         self.push_diags(cx);
         self.pump(cx);
+        self.release_held(window, cx);
         cx.notify();
     }
 
@@ -416,6 +454,54 @@ impl DocView {
     }
 
     fn on_backend(&mut self, event: &BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ours = match event {
+            BackendEvent::Ide(IdeEvent::DocPatched { doc, .. })
+            | BackendEvent::Edited { doc, .. }
+            | BackendEvent::Snapshot { doc, .. } => *doc == self.doc,
+            _ => false,
+        };
+        if ours && (self.state.read(cx).is_composing() || !self.held.is_empty()) {
+            self.held.push(event.clone());
+            return self.watch_composition(window, cx);
+        }
+        self.apply_backend(event, window, cx);
+    }
+
+    /// Marked text is not in the mirror yet, so a patch now would land at the wrong offsets: it waits
+    /// until the composition ends, ends by being cancelled, or the tab is saved.
+    fn watch_composition(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.watching.is_some() {
+            return;
+        }
+        self.watching = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(20)).await;
+                let done = this.update_in(cx, |this, window, cx| {
+                    let release = !this.state.read(cx).is_composing() || this.save_wanted;
+                    if release {
+                        this.watching = None;
+                        this.release_held(window, cx);
+                    }
+                    release
+                });
+                if done.unwrap_or(true) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn release_held(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.held.is_empty() || (self.state.read(cx).is_composing() && !self.save_wanted) {
+            return;
+        }
+        self.watching = None;
+        for event in std::mem::take(&mut self.held) {
+            self.apply_backend(&event, window, cx);
+        }
+    }
+
+    fn apply_backend(&mut self, event: &BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             BackendEvent::Ide(IdeEvent::DocPatched { doc, base_version, version, changes, .. }) if *doc == self.doc => {
                 let replaces =
@@ -450,7 +536,7 @@ impl DocView {
                     let replaces = self.sync.snapshot(&info.text, info.version);
                     self.show(replaces, window, cx);
                 }
-                Err(e) => self.sync.edit_failed(ide_core::error::ErrorKind::Internal, e.message.clone()),
+                Err(e) => self.sync.snapshot_failed(e.message.clone()),
             },
             BackendEvent::Saved { doc, result } if *doc == self.doc => {
                 self.saving = false;
@@ -473,6 +559,26 @@ impl DocView {
         cx.notify();
     }
 
+    /// An echo the editor never reported (it normalised the text, or a replace changed nothing) would
+    /// switch the length check off and swallow a later equal edit: once the events are in, take the
+    /// editor's text as it is.
+    fn settle_echoes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.sync.has_echoes() {
+            return;
+        }
+        let view = cx.entity();
+        window.defer(cx, move |_, cx| {
+            view.update(cx, |this, cx| {
+                if this.sync.has_echoes() {
+                    let text = this.state.read(cx).text().to_string();
+                    this.sync.replace_local(&text);
+                    this.pump(cx);
+                    cx.notify();
+                }
+            })
+        });
+    }
+
     /// Puts what the backend changed into the editor, keeping the selection where it was.
     fn show(&mut self, replaces: Vec<Replace>, window: &mut Window, cx: &mut Context<Self>) {
         if replaces.is_empty() {
@@ -493,6 +599,7 @@ impl DocView {
             }
             state.set_selected_range(start..end, cx);
         });
+        self.settle_echoes(window, cx);
     }
 
     /// Sends what is due: the next sync request, then a wanted reload or save once the backend has
@@ -565,6 +672,8 @@ impl Render for DocView {
                         .on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))),
                 )
         });
+        let note =
+            self.note.map(|text| div().px_3().py_1().bg(theme.muted).text_color(theme.muted_foreground).child(text));
         if std::mem::take(&mut self.focus_pending) {
             self.state.read(cx).focus_handle(cx).focus(window, cx);
         }
@@ -575,6 +684,7 @@ impl Render for DocView {
             .on_action(cx.listener(|this, _: &FindReferences, window, cx| this.find_references(window, cx)))
             .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| this.rename_symbol(window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
+            .children(note)
             .children(bar)
             .child(
                 div()
@@ -584,6 +694,32 @@ impl Render for DocView {
                     .child(Editor::new(&self.state).h(relative(1.)).bordered(false)),
             )
     }
+}
+
+/// Applies formatter edits computed for document `version`; refused when the text moved on since.
+pub async fn apply_format(
+    host: &ide_host::Host,
+    window: &str,
+    path: PathBuf,
+    edits: Vec<ide_core::TextEdit>,
+    version: u32,
+) -> ide_core::IdeResult<()> {
+    let edit = WorkspaceEdit {
+        files: vec![FileEdit::Edit { path: path.into(), edits, version: Some(version as i32) }],
+        preconditions: Vec::new(),
+    };
+    ide_host::ops::lsp::apply_workspace_edit(host, window, edit).await.map_err(|e| {
+        if e.kind == ide_core::error::ErrorKind::OutOfSync {
+            ide_core::IdeError::new(e.kind, "The file changed while formatting, try again")
+        } else {
+            e
+        }
+    })
+}
+
+enum DocOp {
+    Open(PathBuf, futures::channel::oneshot::Sender<ide_core::IdeResult<DocumentInfo>>),
+    Close(DocId),
 }
 
 type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
@@ -600,21 +736,34 @@ pub struct EditorArea {
     /// The file the user asked for last: a slower earlier open must not take the focus from it.
     wanted: Option<PathBuf>,
     overlay: Entity<Overlay>,
-    backend: Backend,
     services: Services,
+    /// Opens and closes of documents run in the order they were asked: a reopen must see the close before it.
+    docs: Serial<DocOp>,
+    tab_scroll: ScrollHandle,
+    reveal: bool,
     close_when_clean: Vec<Entity<DocView>>,
     when_clean: Option<Then>,
 }
 
 impl EditorArea {
-    pub fn new(overlay: Entity<Overlay>, services: Services, _: &mut Context<Self>) -> Self {
+    pub fn new(overlay: Entity<Overlay>, services: Services, cx: &mut Context<Self>) -> Self {
         Self {
             tabs: Vec::new(),
             active: 0,
             wanted: None,
             overlay,
-            backend: services.backend.clone(),
+            docs: Serial::new(services.backend.clone(), cx, |host, w, op| async move {
+                match op {
+                    DocOp::Open(path, reply) => {
+                        reply.send(ops::doc::doc_open(&host, &w, path).await).ok();
+                        Ok(())
+                    }
+                    DocOp::Close(doc) => ops::doc::doc_close(&host, &w, doc).await,
+                }
+            }),
             services,
+            tab_scroll: ScrollHandle::new(),
+            reveal: true,
             close_when_clean: Vec::new(),
             when_clean: None,
         }
@@ -622,6 +771,13 @@ impl EditorArea {
 
     pub fn tabs(&self) -> &[Entity<DocView>] {
         &self.tabs
+    }
+
+    /// Whether the active tab lies inside the visible part of the tab strip.
+    pub fn active_tab_visible(&self) -> bool {
+        let (strip, shift) = (self.tab_scroll.bounds(), self.tab_scroll.offset().x);
+        let tab = self.tab_scroll.bounds_for_item(self.active);
+        tab.is_some_and(|tab| tab.left() + shift >= strip.left() && tab.right() + shift <= strip.right() + px(1.))
     }
 
     pub fn active(&self) -> Option<&Entity<DocView>> {
@@ -644,6 +800,7 @@ impl EditorArea {
     pub fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.tabs.len() {
             self.active = index;
+            self.reveal = true;
             self.tabs[index].update(cx, |v, cx| v.request_focus(cx));
             self.changed(cx);
         }
@@ -665,16 +822,23 @@ impl EditorArea {
             }
             return;
         }
-        let task = self.backend.call(cx, {
-            let path = path.clone();
-            move |host, w| async move { ops::doc::doc_open(&host, &w, path).await }
-        });
+        let (reply, answer) = futures::channel::oneshot::channel();
+        self.docs.push(DocOp::Open(path.clone(), reply));
         cx.spawn_in(window, async move |this, cx| {
-            match task.await {
+            let opened = answer.await.unwrap_or_else(|_| Err(ide_core::IdeError::cancelled()));
+            match opened {
                 Ok(info) => {
                     this.update_in(cx, |this, window, cx| {
-                        // Two opens of one file raced: keep the first tab.
-                        if this.tabs.iter().any(|t| t.read(cx).doc == info.id) {
+                        // The file is open already (two opens raced, or a link to it): the host counted this
+                        // open as one more reference, give it back and show the tab that exists.
+                        if let Some(i) = this.tabs.iter().position(|t| t.read(cx).doc == info.id) {
+                            this.docs.push(DocOp::Close(info.id));
+                            if this.wanted.as_ref() == Some(&path) {
+                                this.activate(i, cx);
+                            }
+                            if let Some(pos) = pos {
+                                this.tabs[i].update(cx, |view, cx| view.goto(pos, window, cx));
+                            }
                             return;
                         }
                         let (overlay, services) = (this.overlay.clone(), this.services.clone());
@@ -684,6 +848,7 @@ impl EditorArea {
                         this.tabs.push(view.clone());
                         if this.wanted.as_ref() == Some(&path) {
                             this.active = this.tabs.len() - 1;
+                            this.reveal = true;
                         }
                         if let Some(pos) = pos {
                             view.update(cx, |view, cx| view.goto(pos, window, cx));
@@ -702,9 +867,16 @@ impl EditorArea {
         .detach();
     }
 
-    fn on_doc_event(&mut self, _: &Entity<DocView>, event: &DocEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_doc_event(&mut self, view: &Entity<DocView>, event: &DocEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            DocEvent::Saved => self.after_save(window, cx),
+            DocEvent::Saved => {
+                // Typed again while saving: what was asked for is not true any more.
+                if view.read(cx).is_dirty() {
+                    self.when_clean = None;
+                    self.close_when_clean.retain(|v| v != view);
+                }
+                self.after_save(window, cx)
+            }
             DocEvent::SaveFailed(message) => {
                 self.close_when_clean.clear();
                 self.when_clean = None;
@@ -790,22 +962,25 @@ impl EditorArea {
         let doc = self.tabs.remove(i).read(cx).doc;
         self.close_when_clean.retain(|v| v != view);
         self.active = self.active.saturating_sub(usize::from(i <= self.active && self.active > 0));
-        self.backend.call(cx, move |host, w| async move { ops::doc::doc_close(&host, &w, doc).await }).detach();
+        self.docs.push(DocOp::Close(doc));
         self.changed(cx);
     }
 
     /// Closes the tabs under `path` (deleted or moved on disk).
     pub fn forget_under(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         for view in self.tabs.clone() {
-            if view.read(cx).path.starts_with(path) {
+            if view.read(cx).path.starts_with(path) && !view.read(cx).is_dirty() {
                 self.remove(&view, window, cx);
             }
         }
     }
 
+    /// Closes the tabs for a project switch; one typed in since the check keeps its text.
     pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for view in self.tabs.clone() {
-            self.remove(&view, window, cx);
+            if !view.read(cx).is_dirty() {
+                self.remove(&view, window, cx);
+            }
         }
     }
 
@@ -818,6 +993,13 @@ impl EditorArea {
 
 impl Render for EditorArea {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.reveal {
+            if self.active_tab_visible() {
+                self.reveal = false;
+            } else {
+                self.tab_scroll.scroll_to_item(self.active);
+            }
+        }
         let theme = cx.theme();
         let tabs = self.tabs.iter().enumerate().map(|(i, view)| {
             let v = view.read(cx);
@@ -827,6 +1009,7 @@ impl Render for EditorArea {
             div()
                 .id(("tab", i))
                 .flex()
+                .flex_none()
                 .flex_row()
                 .items_center()
                 .gap_2()
@@ -871,8 +1054,17 @@ impl Render for EditorArea {
                     .border_b_1()
                     .border_color(theme.border)
                     .bg(theme.muted)
-                    .children(tabs)
-                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("tab-strip")
+                            .flex()
+                            .flex_row()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_x_scroll()
+                            .track_scroll(&self.tab_scroll)
+                            .children(tabs),
+                    )
                     .children(others),
             )
             .child(match self.active() {

@@ -198,6 +198,10 @@ impl Workspace {
                 _ => {}
             }),
             cx.subscribe(&editors, |_, _, _: &AreaEvent, cx| cx.notify()),
+            cx.on_focus_lost(window, |this, window, cx| match this.editors.read(cx).active().cloned() {
+                Some(view) => view.update(cx, |v, cx| v.request_focus(cx)),
+                None => this.focus.focus(window, cx),
+            }),
         ];
         let mut this = Self {
             focus: cx.focus_handle(),
@@ -270,6 +274,10 @@ impl Workspace {
 
     pub fn editors(&self) -> &Entity<EditorArea> {
         &self.editors
+    }
+
+    pub fn quick(&self) -> &Entity<QuickOpen> {
+        &self.quick
     }
 
     pub fn overlay(&self) -> &Entity<Overlay> {

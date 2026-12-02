@@ -5,6 +5,7 @@
 //! in budgeted batches, one repaint per batch; the grid keeps at most [`SCROLLBACK`] lines.
 
 use crate::backend::{Backend, BackendEvent};
+use crate::serial::Serial;
 use crate::workspace::Workspace;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Grid, Scroll};
@@ -958,13 +959,14 @@ impl TermPanel {
         let backend = self.backend.clone();
         let view = cx.new(|cx| {
             let (send_id, resize_id) = (id.clone(), id.clone());
-            let (send_backend, resize_backend) = (backend.clone(), backend.clone());
+            let resize_backend = backend.clone();
+            let input = Serial::new(backend.clone(), cx, |host, _, (id, text): (TerminalId, String)| async move {
+                ops::term::term_write(&host, id, text)
+            });
             let mut view = TermView::new(
-                Box::new(move |text, cx| {
+                Box::new(move |text, _| {
                     if let Some(id) = send_id.get() {
-                        send_backend
-                            .call(cx, move |host, _| async move { ops::term::term_write(&host, id, text) })
-                            .detach();
+                        input.push((id, text));
                     }
                 }),
                 Box::new(move |cols, rows, cx| {
