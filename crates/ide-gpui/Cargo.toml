@@ -1,0 +1,14 @@
+[package]
+name = "ide-gpui"
+description = "Native GPUI front end for the IDE backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "openidea-gpui"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = { version = "=0.12.0", features = ["tree-sitter-languages"] }
+ide-host.workspace = true

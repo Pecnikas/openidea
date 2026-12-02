@@ -76,7 +76,7 @@ impl KindTable {
         if open == 0 || first.is_named() {
             return None;
         }
-        let last = node.child(count - 1)?;
+        let last = node.child((count - 1) as u32)?;
         if last.is_named() || last.is_missing() {
             return None;
         }
@@ -179,7 +179,7 @@ fn go_compact_end(node: &Node, text: &str) -> Option<usize> {
         "expression_case" | "type_case" | "communication_case" | "default_case" => false,
         _ => return None,
     };
-    let body = node.named_child(node.named_child_count().checked_sub(1)?)?;
+    let body = node.named_child(node.named_child_count().checked_sub(1)? as u32)?;
     if body.kind() != "statement_list" || body.named_child_count() != 1 {
         return None;
     }
@@ -350,7 +350,7 @@ pub(crate) fn bracket_pair<'t>(node: &Node<'t>) -> Option<(Node<'t>, Node<'t>)> 
         return None;
     }
     let first = node.child(0)?;
-    let last = node.child(count - 1)?;
+    let last = node.child((count - 1) as u32)?;
     if first.is_named() || last.is_named() || last.is_missing() {
         return None;
     }
