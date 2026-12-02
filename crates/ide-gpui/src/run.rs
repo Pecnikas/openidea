@@ -5,7 +5,7 @@
 //! into the same view, stderr in red. Starting needs a trusted project.
 
 use crate::backend::{Backend, BackendEvent, WINDOW};
-use crate::term::{Feed, Sink, TermView, pipe};
+use crate::term::{Feed, TermView, pipe};
 use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -28,7 +28,6 @@ const RESTRICTED: &str = "Running is off in restricted mode. Trust the project t
 struct RunTab {
     view: Entity<TermView>,
     id: Rc<Cell<Option<RunId>>>,
-    sink: Sink,
     config: RunConfig,
     serial: usize,
     exit: Option<Option<i32>>,
@@ -218,14 +217,7 @@ impl Run {
         let view = self.output_view(id.clone(), feed, pty, cx);
         self.serial += 1;
         let serial = self.serial;
-        let tab = RunTab {
-            view: view.clone(),
-            id: id.clone(),
-            sink: sink.clone(),
-            config: config.clone(),
-            serial,
-            exit: None,
-        };
+        let tab = RunTab { view: view.clone(), id: id.clone(), config: config.clone(), serial, exit: None };
         // A finished run of the same configuration is replaced; a running one is left alone.
         let reuse = self.tabs.iter().position(|t| t.config.id == config.id && t.exit.is_some());
         match reuse {
@@ -318,11 +310,6 @@ impl Run {
             return;
         };
         tab.exit = Some(code);
-        let text = match code {
-            Some(code) => format!("\r\n\x1b[2mProcess finished with exit code {code}\x1b[0m\r\n"),
-            None => "\r\n\x1b[2mProcess finished\x1b[0m\r\n".into(),
-        };
-        tab.sink.try_send(text);
         cx.emit(());
         cx.notify();
     }

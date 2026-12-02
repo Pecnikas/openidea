@@ -59,6 +59,7 @@ fn stdout_stderr_and_exit_code_are_shown(cx: &mut TestAppContext) {
     assert_eq!(wait_exit(&mut rig, &run, 0), Some(3));
     wait_text(&mut rig, &run, 0, "Process finished with exit code 3");
     let shown = text(&rig, &run, 0);
+    assert_eq!(shown.matches("exit code 3").count(), 1, "the host already says it: {shown}");
     assert!(shown.contains("to-out") && shown.contains("to-err"), "{shown}");
     run.read_with(&rig.cx, |r, cx| {
         let view = r.view(0).unwrap().read(cx);
