@@ -626,6 +626,7 @@ pub struct InputBaseState<M: InputModeKind> {
 
     /// A flag to indicate if we are currently inserting a completion item.
     pub(super) completion_inserting: bool,
+    pub(super) committed_by_char: bool,
     pub(super) overlay_action_handler: Option<
         Rc<
             dyn Fn(
@@ -1134,6 +1135,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             context_menu_hit: None,
             enable_context_menu: true,
             completion_inserting: false,
+            committed_by_char: false,
             overlay_action_handler: None,
             silent_replace_text: false,
             emit_events: true,

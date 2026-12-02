@@ -745,6 +745,7 @@ impl DocView {
         let breakpoints = self.breakpoints.clone();
         let mut inside = None;
         self.block = None;
+        let by_char = self.state.update(cx, |s, _| s.take_committed_by_char());
         for (edit, after) in event.edits() {
             let own = self.mirrored > 0;
             self.mirrored = self.mirrored.saturating_sub(1);
@@ -770,7 +771,9 @@ impl DocView {
             }
             let extra = self.provider.as_ref().and_then(|p| p.extras.take(edit.start_byte, &insert));
             if let Some(taken) = extra {
-                self.start_snippet(&taken.snippet, edit.start_byte, cx);
+                if !by_char {
+                    self.start_snippet(&taken.snippet, edit.start_byte, cx);
+                }
                 if !taken.edits.is_empty() {
                     self.add_edits(taken.edits, edit.start_byte, after, window, cx);
                 }

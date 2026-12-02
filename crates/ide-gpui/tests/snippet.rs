@@ -139,3 +139,35 @@ fn undo_walks_back_through_a_mirrored_snippet(cx: &mut TestAppContext) {
     assert_eq!(seen.last().unwrap(), "", "undo reaches the start: {seen:?}");
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn a_commit_character_after_a_multibyte_item_does_not_panic(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let state = open(&mut rig);
+    accept(&mut rig, &state, "m", 2);
+    rig.cx.simulate_keystrokes("down");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("up");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes(".");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state).0, "имя1.");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn a_commit_character_leaves_the_caret_after_the_call(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let state = open(&mut rig);
+    accept(&mut rig, &state, "c", 2);
+    rig.cx.simulate_keystrokes("down");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("up");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes(".");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("f o o");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state).0, "call().foo");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}

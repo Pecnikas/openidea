@@ -161,6 +161,10 @@ def handle(req):
             reply(req, {"isIncomplete": False, "items": [
                 {"label": "imp", "kind": 3, "insertTextFormat": 2, "sortText": "1", "data": "imp",
                  "insertText": "imp(${1:arg})"}]})
+        elif before.endswith("m"):
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "имя1", "kind": 6, "sortText": "1"},
+                {"label": "имя2", "kind": 6, "sortText": "2"}]})
         elif before.endswith("c"):
             reply(req, {"isIncomplete": False, "items": [
                 {"label": "call", "kind": 2, "detail": "(x: i32)", "sortText": "1"},
