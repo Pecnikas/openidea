@@ -9,8 +9,10 @@ use gpui_kit::component::input::{Editor, EditorState, GutterColumn, InputEditsEv
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use ide_host::ops::doc;
 use ide_host::ops::vcs::commands as vcs;
 use ide_vcs::{ChangeKind, ConflictSide, MergeVersions};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -116,6 +118,7 @@ struct Loaded {
     yours: Entity<EditorState>,
     result: Entity<EditorState>,
     theirs: Entity<EditorState>,
+    start: String,
     _edits: Subscription,
 }
 
@@ -128,6 +131,7 @@ pub struct ConflictsDialog {
     generation: u64,
     focus: FocusHandle,
     task: Option<Task<()>>,
+    kept: HashMap<PathBuf, String>,
 }
 
 fn editor(text: &str, readonly: bool, window: &mut Window, cx: &mut Context<ConflictsDialog>) -> Entity<EditorState> {
@@ -156,6 +160,7 @@ impl ConflictsDialog {
             generation: 0,
             focus: cx.focus_handle(),
             task: None,
+            kept: HashMap::new(),
         }
     }
 
@@ -194,7 +199,18 @@ impl ConflictsDialog {
         }
     }
 
+    /// Remembers an edited result until it is applied, so leaving the file or the window loses nothing.
+    fn keep(&mut self, cx: &App) {
+        if let Some(l) = &self.loaded {
+            let text = l.result.read(cx).value().to_string();
+            if text != l.start {
+                self.kept.insert(l.path.clone(), text);
+            }
+        }
+    }
+
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.keep(cx);
         self.open = false;
         self.loaded = None;
         self.selected = None;
@@ -203,14 +219,25 @@ impl ConflictsDialog {
     }
 
     pub fn select(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep(cx);
         self.selected = Some(path.clone());
         self.loaded = None;
         self.error = None;
         self.generation += 1;
         let generation = self.generation;
-        let task = self.git.read(cx).call(cx, {
+        let task = self.git.read(cx).backend.call_trusted(cx, {
             let path = path.clone();
-            move |host, w| async move { vcs::vcs_conflict_versions(&host, &w, path).await }
+            move |host, w| async move {
+                let versions = vcs::vcs_conflict_versions(&host, &w, path.clone()).await?;
+                let own = match doc::doc_open(&host, &w, path).await {
+                    Ok(info) => {
+                        doc::doc_close(&host, &w, info.id).await.ok();
+                        Some(info.text)
+                    }
+                    Err(_) => None,
+                };
+                Ok((versions, own))
+            }
         });
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
@@ -219,16 +246,21 @@ impl ConflictsDialog {
                     return;
                 }
                 match result {
-                    Ok(versions) => {
-                        let start = match &versions.merged {
-                            Some(m) => m.clone(),
-                            None => versions.ours.clone().or_else(|| versions.theirs.clone()).unwrap_or_default(),
+                    Ok((versions, own)) => {
+                        let own = own.filter(|t| versions.merged.is_some() && parse(t).is_empty());
+                        let start = match (&this.kept.get(&path), own, &versions.merged) {
+                            (Some(kept), ..) => (*kept).clone(),
+                            (None, Some(own), _) => own,
+                            (None, None, Some(m)) => m.clone(),
+                            (None, None, None) => {
+                                versions.ours.clone().or_else(|| versions.theirs.clone()).unwrap_or_default()
+                            }
                         };
                         let yours = editor(versions.ours.as_deref().unwrap_or(""), true, window, cx);
                         let theirs = editor(versions.theirs.as_deref().unwrap_or(""), true, window, cx);
                         let result = editor(&start, false, window, cx);
                         let edits = cx.subscribe(&result, |_, _, _: &InputEditsEvent, cx| cx.notify());
-                        this.loaded = Some(Loaded { path, versions, yours, result, theirs, _edits: edits });
+                        this.loaded = Some(Loaded { path, versions, yours, result, theirs, start, _edits: edits });
                     }
                     Err(e) => this.error = Some(e.message),
                 }
@@ -267,6 +299,7 @@ impl ConflictsDialog {
             return cx.notify();
         }
         let path = loaded.path.clone();
+        self.kept.remove(&path);
         self.git.update(cx, |g, cx| g.apply_merge(path, text, cx));
     }
 

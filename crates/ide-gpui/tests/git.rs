@@ -661,3 +661,39 @@ fn a_ticked_file_is_committed_with_its_staged_and_its_unstaged_part(cx: &mut Tes
         "an edit made after the last refresh is taken too"
     );
 }
+
+#[gpui_kit::test]
+fn resolved_blocks_survive_reselecting_and_closing_the_resolver(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (_git, dir) = conflicted_repo(&mut rig);
+    let path = dir.join("a.txt").canonicalize().unwrap();
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.conflicts().clone());
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.show(window, cx)));
+    rig.until("the three panes", |cx| dialog.read_with(cx, |d, _| d.result().is_some()));
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.resolve(Some(0), ide_gpui::git::How::Theirs, window, cx)));
+    let resolved = dialog.read_with(&rig.cx, |d, cx| d.result().unwrap().read(cx).value().to_string());
+    assert!(!resolved.contains("<<<<<<<"), "{resolved}");
+
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.select(path.clone(), window, cx)));
+    rig.until("the panes again", |cx| dialog.read_with(cx, |d, _| d.result().is_some()));
+    let again = dialog.read_with(&rig.cx, |d, cx| d.result().unwrap().read(cx).value().to_string());
+    assert_eq!(again, resolved, "selecting the file again keeps the resolved blocks");
+
+    rig.cx.update(|_, cx| dialog.update(cx, |d, cx| d.close(cx)));
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.show(window, cx)));
+    rig.until("the panes after closing", |cx| dialog.read_with(cx, |d, _| d.result().is_some()));
+    let reopened = dialog.read_with(&rig.cx, |d, cx| d.result().unwrap().read(cx).value().to_string());
+    assert_eq!(reopened, resolved, "closing and reopening keeps them too");
+}
+
+#[gpui_kit::test]
+fn a_file_resolved_by_hand_starts_the_resolver_from_its_own_text(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (_git, dir) = conflicted_repo(&mut rig);
+    std::fs::write(dir.join("a.txt"), "resolved by hand\n").unwrap();
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.conflicts().clone());
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.show(window, cx)));
+    rig.until("the three panes", |cx| dialog.read_with(cx, |d, _| d.result().is_some()));
+    let result = dialog.read_with(&rig.cx, |d, cx| d.result().unwrap().read(cx).value().to_string());
+    assert_eq!(result, "resolved by hand\n");
+}
