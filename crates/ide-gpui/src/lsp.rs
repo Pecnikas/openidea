@@ -144,7 +144,7 @@ pub fn diags_in(text: &Rope, items: &[ide_core::Diagnostic]) -> Vec<Diag> {
 }
 
 struct Extra {
-    label: String,
+    index: usize,
     start: usize,
     snippet: Snippet,
     edits: Vec<ide_core::TextEdit>,
@@ -161,16 +161,16 @@ pub struct Taken {
 pub struct Extras(RefCell<Vec<Extra>>);
 
 impl Extras {
-    pub fn take(&self, start: usize, text: &str) -> Option<Taken> {
+    pub fn take(&self, start: usize, text: &str, index: Option<usize>) -> Option<Taken> {
         let mut all = self.0.borrow_mut();
-        let i = all.iter().position(|e| e.start == start && e.snippet.text == text)?;
+        let i = all.iter().position(|e| e.start == start && e.snippet.text == text && index.is_none_or(|n| e.index == n))?;
         let e = all.swap_remove(i);
         Some(Taken { edits: e.edits, snippet: e.snippet })
     }
 
-    /// The edits a resolve brought for the item `label` (a late import).
-    fn resolved(&self, label: &str, edits: Vec<ide_core::TextEdit>) {
-        if let Some(e) = self.0.borrow_mut().iter_mut().find(|e| e.label == label) {
+    /// The edits a resolve brought for item number `index` of the list (a late import).
+    fn resolved(&self, index: usize, edits: Vec<ide_core::TextEdit>) {
+        if let Some(e) = self.0.borrow_mut().iter_mut().find(|e| e.index == index) {
             e.edits = edits;
         }
     }
@@ -227,6 +227,7 @@ pub struct Provider {
     pub action: Slot,
     definitions: Rc<RefCell<Vec<Location>>>,
     listed: Rc<RefCell<Listed>>,
+    shown: Cell<bool>,
     resolving: Slot,
 }
 
@@ -239,6 +240,16 @@ struct Listed {
 }
 
 impl Provider {
+    /// Drops the last completion list (server data, a text snapshot) once its menu has been shown and is gone.
+    pub fn menu_is_open(&self, open: bool) {
+        if open {
+            self.shown.set(true);
+        } else if self.shown.replace(false) {
+            *self.listed.borrow_mut() = Listed::default();
+            self.extras.0.borrow_mut().clear();
+        }
+    }
+
     pub fn new(
         view: WeakEntity<DocView>,
         doc: DocId,
@@ -259,6 +270,7 @@ impl Provider {
             action: Slot::default(),
             definitions: Rc::default(),
             listed: Rc::default(),
+            shown: Cell::new(false),
             resolving: Slot::default(),
         })
     }
@@ -398,7 +410,7 @@ fn insertion(item: &CompletionItem, text: &Rope, offset: usize) -> (Range<usize>
     (range, snippet)
 }
 
-fn lsp_item(item: &CompletionItem, text: &Rope, offset: usize) -> lsp_types::CompletionItem {
+fn lsp_item(item: &CompletionItem, text: &Rope, offset: usize, index: usize) -> lsp_types::CompletionItem {
     let (range, snippet) = insertion(item, text, offset);
     let range = lsp_types::Range::new(text.offset_to_position(range.start), text.offset_to_position(range.end));
     let new_text = snippet.text;
@@ -413,6 +425,7 @@ fn lsp_item(item: &CompletionItem, text: &Rope, offset: usize) -> lsp_types::Com
         sort_text: item.sort_text.clone(),
         kind: item.kind.map(completion_kind),
         documentation: documentation(item),
+        data: Some(index.into()),
         deprecated: item.deprecated.then_some(true),
         commit_characters: Some(item.commit_characters.clone()).filter(|c| !c.is_empty()),
         preselect: Some(item.preselect),
@@ -494,12 +507,13 @@ impl CompletionProvider for Provider {
             let extras: Vec<Extra> = list
                 .items
                 .iter()
-                .map(|i| {
+                .enumerate()
+                .map(|(index, i)| {
                     let (range, snippet) = insertion(i, &text, offset);
-                    Extra { label: i.label.clone(), start: range.start, snippet, edits: i.additional_edits.clone() }
+                    Extra { index, start: range.start, snippet, edits: i.additional_edits.clone() }
                 })
                 .collect();
-            let items = list.items.iter().map(|i| lsp_item(i, &text, offset)).collect();
+            let items = list.items.iter().enumerate().map(|(n, i)| lsp_item(i, &text, offset, n)).collect();
             *extras_cell.0.borrow_mut() = extras;
             *listed_cell.borrow_mut() = Listed { text: Some(text), offset, items: list.items };
             Ok(lsp_types::CompletionResponse::Array(items))
@@ -507,17 +521,17 @@ impl CompletionProvider for Provider {
     }
 
     fn resolve_item(&self, item: &lsp_types::CompletionItem, cx: &mut App) -> Task<Result<lsp_types::CompletionItem>> {
+        let index = item.data.as_ref().and_then(|d| d.as_u64()).map(|n| n as usize);
         let found = {
             let listed = self.listed.borrow();
-            listed
-                .items
-                .iter()
-                .find(|i| i.label == item.label && i.sort_text == item.sort_text && i.data.is_some())
+            index
+                .and_then(|n| listed.items.get(n))
+                .filter(|i| i.data.is_some())
                 .cloned()
                 .zip(listed.text.clone())
                 .map(|(i, t)| (i, t, listed.offset))
         };
-        let Some((host_item, text, offset)) = found else { return Task::ready(Ok(item.clone())) };
+        let (Some(index), Some((host_item, text, offset))) = (index, found) else { return Task::ready(Ok(item.clone())) };
         let asked = host_item.clone();
         let ask = self.ask(&self.resolving, text.len(), cx, move |host, w, _, doc| async move {
             ide_host::ops::lsp::lsp_resolve_completion(&host, &w, doc, asked).await
@@ -528,8 +542,8 @@ impl CompletionProvider for Provider {
             if resolved.documentation.is_none() {
                 resolved.documentation = host_item.documentation.clone();
             }
-            extras.resolved(&host_item.label, resolved.additional_edits.clone());
-            Ok(lsp_item(&resolved, &text, offset))
+            extras.resolved(index, resolved.additional_edits.clone());
+            Ok(lsp_item(&resolved, &text, offset, index))
         })
     }
 
@@ -875,7 +889,7 @@ mod tests {
             data: None,
             server: ide_core::ServerId(0),
         };
-        let got = super::lsp_item(&item, &Rope::from("x.le"), 4);
+        let got = super::lsp_item(&item, &Rope::from("x.le"), 4, 0);
         assert_eq!(got.kind, Some(lsp_types::CompletionItemKind::METHOD));
         assert_eq!(got.deprecated, Some(true));
         assert_eq!(got.commit_characters, Some(vec![".".to_owned()]));

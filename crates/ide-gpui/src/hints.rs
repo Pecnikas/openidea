@@ -132,14 +132,16 @@ impl DocumentRangeSemanticTokensProvider for Semantic {
                 token_types: Vec::new(),
                 token_modifiers: Vec::new(),
             });
-            let line = |l: u32| {
-                let row = (l as usize).min(text.lines_len().saturating_sub(1));
-                text.slice(text.line_start_offset(row)..text.line_end_offset(row)).to_string()
-            };
-            Ok(lsp_types::SemanticTokens {
-                result_id: None,
-                data: delta_tokens(&tokens.data, &tokens.token_types, line),
-            })
+            let data = cx
+                .background_spawn(async move {
+                    let line = |l: u32| {
+                        let row = (l as usize).min(text.lines_len().saturating_sub(1));
+                        text.slice(text.line_start_offset(row)..text.line_end_offset(row)).to_string()
+                    };
+                    delta_tokens(&tokens.data, &tokens.token_types, line)
+                })
+                .await;
+            Ok(lsp_types::SemanticTokens { result_id: None, data })
         })
     }
 }

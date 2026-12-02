@@ -56,6 +56,8 @@ pub struct Marks {
     run: RefCell<Vec<Mark>>,
     implemented: RefCell<Vec<Mark>>,
     overrides: RefCell<Vec<Mark>>,
+    /// The answer of `most_per_row` without an extra row; cleared whenever a list changes.
+    most: std::cell::Cell<Option<usize>>,
 }
 
 impl Marks {
@@ -74,13 +76,21 @@ impl Marks {
 
     /// The most icons any row holds, `extra` being a row that has one more.
     pub fn most_per_row(&self, extra: Option<usize>) -> usize {
-        let mut rows: std::collections::BTreeMap<usize, usize> = extra.map(|r| (r, 1)).into_iter().collect();
-        for list in [&self.run, &self.implemented, &self.overrides] {
-            for m in list.borrow().iter() {
-                *rows.entry(m.row as usize).or_default() += 1;
+        let most = self.most.get().unwrap_or_else(|| {
+            let mut rows = std::collections::BTreeMap::<usize, usize>::new();
+            for list in [&self.run, &self.implemented, &self.overrides] {
+                for m in list.borrow().iter() {
+                    *rows.entry(m.row as usize).or_default() += 1;
+                }
             }
-        }
-        rows.into_values().max().unwrap_or(0)
+            let most = rows.into_values().max().unwrap_or(0);
+            self.most.set(Some(most));
+            most
+        });
+        let Some(row) = extra else { return most };
+        let mut held = 1;
+        self.for_rows(row..row + 1, |_| held += 1);
+        most.max(held)
     }
 
     /// The `n`th icon of `row`, in the order they are drawn.
@@ -91,6 +101,7 @@ impl Marks {
     }
 
     fn shift(&self, e: RowEdit) {
+        self.most.take();
         for list in [&self.run, &self.implemented, &self.overrides] {
             list.borrow_mut().retain_mut(|m| {
                 let (row, kept) = outline::map_row(m.row, e);
@@ -314,6 +325,7 @@ fn run_targets(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>) {
         |_, _, _, (text, rel)| async move { Ok(targets::find(&rel, &text.to_string())) },
         |v, found: Option<Vec<Target>>, cx| {
             let Some(found) = found else { return };
+            v.decor.marks.most.take();
             *v.decor.marks.run.borrow_mut() =
                 found.into_iter().map(|t| Mark { row: t.row, kind: MarkKind::Run(t) }).collect();
             v.state.update(cx, |_, cx| cx.notify());
@@ -345,10 +357,10 @@ fn outline_later(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>)
     view.decor.put(Slot::Outline, task);
 }
 
-fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
+fn implemented_positions(view: &DocView) -> Vec<Pos> {
     use ide_core::SymbolKind::{Interface, Method, Trait};
     let outline = &view.decor.outline;
-    let positions: Vec<Pos> = (0..outline.len())
+    (0..outline.len())
         .filter(|&i| {
             let kind = outline.node(i).kind;
             matches!(kind, Trait | Interface)
@@ -356,8 +368,11 @@ fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
         })
         .map(|i| Pos::new(outline.node(i).at.0, outline.node(i).at.1))
         .take(100)
-        .collect();
-    if positions.is_empty() {
+        .collect()
+}
+
+fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
+    if implemented_positions(view).is_empty() {
         view.decor.implemented_clear();
         return;
     }
@@ -365,8 +380,11 @@ fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
         cx,
         IMPLEMENTED_AFTER,
         true,
-        move |_, _| positions,
+        |v, _| implemented_positions(v),
         |host, w, doc, positions| async move {
+            if positions.is_empty() {
+                return Ok(Vec::new());
+            }
             let found = ide_host::ops::lsp::lsp_implementations(&host, &w, ide_core::RequestId::next(), doc, positions.clone()).await?;
             Ok(positions.into_iter().zip(found).collect::<Vec<_>>())
         },
@@ -381,6 +399,7 @@ fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
                 })
                 .collect();
             marks.sort_by_key(|m| m.row);
+            v.decor.marks.most.take();
             *v.decor.marks.implemented.borrow_mut() = marks;
             v.state.update(cx, |_, cx| cx.notify());
         },
@@ -388,8 +407,7 @@ fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
     view.decor.put(Slot::Implemented, task);
 }
 
-/// Up arrows: the methods of a type that has supertypes, matched by name in each supertype (as Super Method, cmd-U).
-fn overrides_later(view: &mut DocView, cx: &mut Context<DocView>) {
+fn override_owners(view: &DocView) -> Vec<(Pos, Vec<(u32, String)>)> {
     use ide_core::SymbolKind::{Class, Enum, Function, Interface, Method, Struct, Trait};
     let outline = &view.decor.outline;
     let mut owners: Vec<(Pos, Vec<(u32, String)>)> = Vec::new();
@@ -407,7 +425,12 @@ fn overrides_later(view: &mut DocView, cx: &mut Context<DocView>) {
         }
     }
     owners.truncate(40);
-    if owners.is_empty() {
+    owners
+}
+
+/// Up arrows: the methods of a type that has supertypes, matched by name in each supertype (as Super Method, cmd-U).
+fn overrides_later(view: &mut DocView, cx: &mut Context<DocView>) {
+    if override_owners(view).is_empty() {
         view.decor.overrides_clear();
         return;
     }
@@ -415,7 +438,7 @@ fn overrides_later(view: &mut DocView, cx: &mut Context<DocView>) {
         cx,
         IMPLEMENTED_AFTER,
         true,
-        move |_, _| owners,
+        |v, _| override_owners(v),
         |host, w, doc, owners| async move {
             let mut marks = Vec::new();
             for (at, methods) in owners {
@@ -436,6 +459,7 @@ fn overrides_later(view: &mut DocView, cx: &mut Context<DocView>) {
         |v, found, cx| {
             let mut marks: Vec<Mark> = found.unwrap_or_default();
             marks.sort_by_key(|m| m.row);
+            v.decor.marks.most.take();
             *v.decor.marks.overrides.borrow_mut() = marks;
             v.state.update(cx, |_, cx| cx.notify());
         },
@@ -445,11 +469,13 @@ fn overrides_later(view: &mut DocView, cx: &mut Context<DocView>) {
 
 impl Decor {
     fn overrides_clear(&mut self) {
+        self.marks.most.take();
         self.marks.overrides.borrow_mut().clear();
         self.tasks[Slot::Overrides as usize] = None;
     }
 
     fn implemented_clear(&mut self) {
+        self.marks.most.take();
         self.marks.implemented.borrow_mut().clear();
         self.tasks[Slot::Implemented as usize] = None;
     }

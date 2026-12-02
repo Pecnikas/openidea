@@ -231,6 +231,15 @@ fn column_mode_shift_arrows_make_a_block(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn column_mode_survives_deleting_the_lines_of_the_block(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "abcd\nabcd\nabcd\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 1..1);
+    press(&mut rig, "cmd-shift-8 shift-down shift-down cmd-backspace shift-right");
+    assert_eq!(text(&rig), "");
+}
+
+#[gpui_kit::test]
 fn double_alt_then_up_adds_a_caret_above(cx: &mut TestAppContext) {
     use gpui_kit::Modifiers;
     let mut rig = rig_with(cx, &files(&[("a.rs", "abcd\nabcd\nabcd\n")]));
@@ -296,4 +305,22 @@ fn the_context_menu_lists_the_web_items_in_order_and_each_can_run(cx: &mut TestA
         let ok = rig.cx.update(|window, cx| window.is_action_available(action.as_ref(), cx));
         assert!(ok, "{name} has no handler in the editor");
     }
+}
+
+#[gpui_kit::test]
+fn a_late_selection_answer_does_not_select_in_newer_text(cx: &mut TestAppContext) {
+    let (mut rig, _) = common::rig_fake(cx, &[("a.fk", b"let abc = 1;\n")]);
+    open(&mut rig, "a.fk");
+    let v = view(&rig);
+    rig.until("synced", |cx| v.read_with(cx, |v, cx| v.text(cx).len() == 13));
+    select(&mut rig, 5..6);
+    rig.cx.simulate_keystrokes("alt-up");
+    rig.cx.simulate_input("x");
+    for _ in 0..20 {
+        rig.cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        rig.cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(text(&rig), "let axc = 1;\n");
+    assert_eq!(selected(&rig), 6..6);
 }

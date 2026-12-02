@@ -112,11 +112,11 @@ fn prefix_line(line: &str) -> bool {
 }
 
 /// The first line of the declaration whose name is on `row`.
-pub fn declaration_start(lines: &[&str], row: usize) -> usize {
+pub fn declaration_start(line: impl Fn(usize) -> String, row: usize) -> usize {
     let mut n = row;
     for _ in 0..50 {
         match n.checked_sub(1) {
-            Some(prev) if prefix_line(lines[prev]) => n = prev,
+            Some(prev) if prefix_line(&line(prev)) => n = prev,
             _ => break,
         }
     }
@@ -284,8 +284,9 @@ pub fn later(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>) {
                 lens.blame = Some((answer.rev, blame.map(Rc::new)));
             }
             let blame = lens.blame.as_ref().and_then(|(_, b)| b.clone());
-            let text = v.state.read(cx).text().to_string();
-            let lines: Vec<&str> = text.split('\n').collect();
+            let text = v.state.read(cx).text().clone();
+            let line = |n: usize| text.slice(text.line_start_offset(n)..text.line_end_offset(n)).to_string();
+            let last = text.lines_len().saturating_sub(1);
             let before = v.lens.rows.borrow().clone();
             let mut rows = Vec::new();
             for t in &answer.targets {
@@ -296,7 +297,7 @@ pub fn later(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>) {
                 if usages.is_none() && author.is_none() {
                     continue;
                 }
-                let anchor = declaration_start(&lines, (t.at.line as usize).min(lines.len() - 1)) as u32;
+                let anchor = declaration_start(&line, (t.at.line as usize).min(last)) as u32;
                 rows.push(Row { anchor, at: t.at, name: t.name.clone(), usages, author });
             }
             if *v.lens.rows.borrow() != rows {
@@ -396,8 +397,9 @@ mod tests {
     #[test]
     fn lens_goes_above_attributes_and_docs() {
         let lines = ["fn a() {}", "", "/// docs", "#[test]", "@Override", "fn b() {}"];
-        assert_eq!(declaration_start(&lines, 5), 2);
-        assert_eq!(declaration_start(&lines, 0), 0);
+        let line = |n: usize| lines[n].to_string();
+        assert_eq!(declaration_start(line, 5), 2);
+        assert_eq!(declaration_start(line, 0), 0);
     }
 
     #[test]

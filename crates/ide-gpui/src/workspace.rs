@@ -349,7 +349,7 @@ impl Workspace {
                         let config = (**config).clone();
                         cx.defer(move |cx| debugger.update(cx, |d, cx| d.start_with(Some(config), cx)));
                     }
-                    AreaEvent::Changed => {}
+                    AreaEvent::Changed => this.schedule_session_save(cx),
                 }
                 cx.notify()
             }),

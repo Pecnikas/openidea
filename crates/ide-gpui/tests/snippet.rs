@@ -98,3 +98,98 @@ fn enter_accepts_a_completion_without_a_newline(cx: &mut TestAppContext) {
     assert_eq!(state.read_with(&rig.cx, |s, _| s.text().to_string()), "call()");
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn a_completion_with_an_import_and_a_stop_selects_the_stop(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let state = open(&mut rig);
+    accept(&mut rig, &state, "i", 1);
+    for _ in 0..20 {
+        rig.cx.executor().advance_clock(Duration::from_millis(100));
+        rig.cx.run_until_parked();
+        if rig.asked("completionItem/resolve") >= 1 {
+            std::thread::sleep(Duration::from_millis(300));
+            rig.cx.run_until_parked();
+            break;
+        }
+    }
+    rig.cx.simulate_keystrokes("enter");
+    rig.cx.run_until_parked();
+    let (t, sel) = text(&rig, &state);
+    assert_eq!(t, "use late::imp;\nimp(arg)");
+    assert_eq!(&t[sel], "arg");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn undo_walks_back_through_a_mirrored_snippet(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let state = open(&mut rig);
+    accept(&mut rig, &state, "s", 1);
+    rig.cx.simulate_keystrokes("enter");
+    assert_eq!(text(&rig, &state), ("a+a=b ".into(), 0..1));
+    rig.cx.simulate_keystrokes("q r");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state).0, "qr+qr=b ");
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        rig.cx.simulate_keystrokes("cmd-z");
+        rig.cx.run_until_parked();
+        seen.push(text(&rig, &state).0);
+    }
+    assert_eq!(seen.last().unwrap(), "", "undo reaches the start: {seen:?}");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn a_commit_character_after_a_multibyte_item_does_not_panic(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let state = open(&mut rig);
+    accept(&mut rig, &state, "m", 2);
+    rig.cx.simulate_keystrokes("down");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("up");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes(".");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state).0, "имя1.");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn a_commit_character_leaves_the_caret_after_the_call(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let state = open(&mut rig);
+    accept(&mut rig, &state, "c", 2);
+    rig.cx.simulate_keystrokes("down");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("up");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes(".");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("f o o");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state).0, "call().foo");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn the_import_of_the_accepted_item_is_added_not_of_its_namesake(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let state = open(&mut rig);
+    accept(&mut rig, &state, "b", 2);
+    rig.cx.simulate_keystrokes("down");
+    for _ in 0..20 {
+        rig.cx.executor().advance_clock(Duration::from_millis(100));
+        rig.cx.run_until_parked();
+        if rig.asked("completionItem/resolve") >= 2 {
+            std::thread::sleep(Duration::from_millis(300));
+            rig.cx.run_until_parked();
+            break;
+        }
+    }
+    rig.cx.simulate_keystrokes("enter");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state).0, "use mod_two::Button;\nButton");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}

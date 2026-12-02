@@ -89,8 +89,9 @@ pub struct DocView {
     format_indent: crate::indent::Indent,
     pub find: crate::find::Find,
     refactor: Option<Refactor>,
+    host_undo: bool,
     pub(crate) rename: Option<crate::rename::Session>,
-    pub(crate) rename_old: Option<String>,
+    pub(crate) rename_old: Option<(String, usize)>,
     pub(crate) rename_marks: gpui_kit::component::input::RangeDecorationCollection,
     /// The import block folds once, when the parser has found the folds.
     fold_open: bool,
@@ -244,6 +245,7 @@ impl DocView {
             format_indent,
             find,
             refactor: None,
+            host_undo: false,
             rename: None,
             rename_old: None,
             rename_marks,
@@ -315,6 +317,7 @@ impl DocView {
         // The host analysed the text it held; with edits still on their way the columns can be a few off until it reports again.
         self.diags = lsp::diags_in(self.state.read(cx).text(), &items);
         self.push_diags(cx);
+        decor::stripe(self, cx);
     }
 
     fn push_diags(&mut self, cx: &mut Context<Self>) {
@@ -340,7 +343,6 @@ impl DocView {
             }
             cx.notify();
         });
-        decor::stripe(self, cx);
     }
 
     /// Runs `call` on the host once it holds the editor's text, then hands the answer to `done`.
@@ -356,9 +358,25 @@ impl DocView {
         T: Send + 'static,
         F: std::future::Future<Output = ide_core::IdeResult<T>> + Send + 'static,
     {
+        self.ask_at(None, call, done, window, cx)
+    }
+
+    pub(crate) fn ask_at<T, F>(
+        &mut self,
+        at: Option<usize>,
+        call: impl FnOnce(std::sync::Arc<ide_host::Host>, std::sync::Arc<str>, ide_core::RequestId, DocId, Pos) -> F
+        + Send
+        + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        F: std::future::Future<Output = ide_core::IdeResult<T>> + Send + 'static,
+    {
         let Some(provider) = self.provider.clone() else { return };
         let state = self.state.read(cx);
-        let (len, pos) = (state.text().len(), lsp::pos_at(state.text(), state.cursor()));
+        let (len, pos) = (state.text().len(), lsp::pos_at(state.text(), at.unwrap_or_else(|| state.cursor())));
         let task = provider.ask(&provider.action, len, cx, move |host, w, id, doc| call(host, w, id, doc, pos));
         cx.spawn_in(window, async move |this, cx| match task.await {
             Ok(value) => {
@@ -510,7 +528,7 @@ impl DocView {
             choices: vec![
                 Choice::new("Rename", move |name, window, cx| {
                     let Some(name) = name.filter(|n| !n.is_empty() && *n != old) else { return };
-                    view.update(cx, |this, cx| this.apply_rename(name, window, cx));
+                    view.update(cx, |this, cx| this.apply_rename(name, None, window, cx));
                 })
                 .primary(),
                 Choice::cancel(),
@@ -519,8 +537,9 @@ impl DocView {
         self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
-    pub(crate) fn apply_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask(
+    pub(crate) fn apply_rename(&mut self, name: String, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_at(
+            at,
             move |host, w, id, doc, pos| async move {
                 let renamed = ide_host::ops::lsp::lsp_rename(&host, &w, id, doc, pos, name).await?;
                 let files = renamed.edit.files.len();
@@ -770,6 +789,9 @@ impl DocView {
         let mut pasted_cr = false;
         let breakpoints = self.breakpoints.clone();
         let mut inside = None;
+        self.block = None;
+        let by_char = self.state.update(cx, |s, _| s.take_committed_by_char());
+        let accepted = self.state.update(cx, |s, _| s.take_accepted_data()).and_then(|d| d.as_u64()).map(|n| n as usize);
         for (edit, after) in event.edits() {
             let own = self.mirrored > 0;
             self.mirrored = self.mirrored.saturating_sub(1);
@@ -794,18 +816,29 @@ impl DocView {
             for d in &mut self.diags {
                 d.range = lsp::shift(d.range.clone(), edit.start_byte, edit.old_end_byte, edit.new_end_byte);
             }
-            let extra = self.provider.as_ref().and_then(|p| p.extras.take(edit.start_byte, &insert));
+            for x in &mut self.find.excluded {
+                *x = lsp::shift(x.clone(), edit.start_byte, edit.old_end_byte, edit.new_end_byte);
+            }
+            let extra = self.provider.as_ref().and_then(|p| p.extras.take(edit.start_byte, &insert, accepted));
             if let Some(taken) = extra {
+                if !by_char {
+                    self.start_snippet(&taken.snippet, edit.start_byte, cx);
+                }
                 if !taken.edits.is_empty() {
                     self.add_edits(taken.edits, edit.start_byte, after, window, cx);
                 }
-                self.start_snippet(&taken.snippet, edit.start_byte, cx);
             }
             pasted_cr |= insert.contains('\r');
             // The backend holds `\n` only; the editor is fixed up below. Edits arrive from the highest
             // offset down, so the lines the paste adds do not move the offsets still to come.
             let insert = ide_text::normalize_line_endings(&insert);
-            self.sync.local_edit(edit.start_byte, edit.old_end_byte, &insert);
+            if self.sync.local_edit(edit.start_byte, edit.old_end_byte, &insert) {
+                if self.host_undo {
+                    self.state.update(cx, |s, _| s.clear_history());
+                } else {
+                    self.refactor = None;
+                }
+            }
             last = Some(after);
         }
         if let Some(after) = last
@@ -838,6 +871,9 @@ impl DocView {
         }
         self.settle_echoes(window, cx);
         self.push_diags(cx);
+        if let Some(p) = &self.provider {
+            p.menu_is_open(self.state.read(cx).completion_menu_state().open);
+        }
         decor::edited(self, cx);
         self.recovery_touch(cx);
         self.pump(cx);
@@ -878,8 +914,7 @@ impl DocView {
             return;
         }
         self.mirrored = edits.len();
-        let text = after.to_string();
-        let units = |bytes: usize| text[..bytes].encode_utf16().count();
+        let units = |bytes: usize| after.offset_to_offset_utf16(bytes);
         self.state.update(cx, |state, cx| {
             let caret = state.selected_range();
             let moved: isize = edits
@@ -941,10 +976,17 @@ impl DocView {
                 self.refactor = Some(Refactor { id: *id, hash: recovery::hash(&self.text(cx)), undone: false });
             }
             BackendEvent::Refactored { id, redo, result } if self.refactor.is_some_and(|r| r.id == *id) => {
+                self.host_undo = false;
                 self.state.update(cx, |s, _| s.set_history_paused(false));
-                if result.is_ok() {
-                    self.state.update(cx, |s, _| s.skip_history_step(*redo));
-                    self.refactor = self.refactor.map(|r| Refactor { hash: recovery::hash(&self.text(cx)), undone: !*redo, ..r });
+                match result {
+                    Ok(_) => {
+                        self.state.update(cx, |s, _| s.skip_history_step(*redo));
+                        self.refactor = self.refactor.map(|r| Refactor { hash: recovery::hash(&self.text(cx)), undone: !*redo, ..r });
+                    }
+                    Err(e) => {
+                        self.refactor = None;
+                        self.say(Level::Error, e.to_string(), cx);
+                    }
                 }
             }
             _ => {}
@@ -969,6 +1011,7 @@ impl DocView {
     /// Edits that come from the host while a refactoring is undone stay out of the history.
     fn pause_for(&mut self, id: u32, cx: &mut Context<Self>) {
         if self.refactor.is_some_and(|r| r.id == id) {
+            self.host_undo = true;
             self.state.update(cx, |s, _| s.set_history_paused(true));
         }
     }
@@ -1254,21 +1297,47 @@ impl Render for DocView {
                     this.hints.show_signature(&provider, &state, cx);
                 }
             }))
-            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Enter, w, cx| this.rename_key(true, w, cx)))
-            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Escape, w, cx| this.rename_key(false, w, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Enter, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
+                this.rename_key(true, w, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Escape, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
+                this.rename_key(false, w, cx)
+            }))
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Undo, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
+                this.snippet = None;
                 this.rename_key(false, w, cx);
                 this.history_key(false, cx)
             }))
-            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Redo, _, cx| this.history_key(true, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Redo, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
+                this.snippet = None;
+                this.history_key(true, cx)
+            }))
             .capture_action(cx.listener(|this, _: &IndentInline, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
                 if this.snippet_step(true, cx) {
                     cx.stop_propagation();
                 } else {
                     this.rename_key(true, w, cx);
                 }
             }))
-            .capture_action(cx.listener(|this, _: &OutdentInline, _, cx| {
+            .capture_action(cx.listener(|this, _: &OutdentInline, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
                 if this.snippet_step(false, cx) {
                     cx.stop_propagation();
                 }
@@ -1608,8 +1677,6 @@ impl EditorArea {
         }
     }
 
-    /// Shows tab `index` of the active group.
-
     /// Keeps the history at the caret of the active tab; a jump the tab made (go to declaration, a usage, a line)
     /// or a switch of file leaves the place it came from behind.
     fn nav_tick(&mut self, cx: &mut Context<Self>) {
@@ -1639,6 +1706,7 @@ impl EditorArea {
         }
     }
 
+    /// Shows tab `index` of the active group.
     pub fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.cur().tabs.len() {
             self.cur_mut().active = index;

@@ -157,6 +157,18 @@ def handle(req):
             reply(req, {"isIncomplete": False, "items": [
                 {"label": "snip", "kind": 15, "insertTextFormat": 2, "sortText": "1",
                  "insertText": "${1:a}+${1:a}=${2:b} $0"}]})
+        elif before.endswith("i"):
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "imp", "kind": 3, "insertTextFormat": 2, "sortText": "1", "data": "imp",
+                 "insertText": "imp(${1:arg})"}]})
+        elif before.endswith("m"):
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "имя1", "kind": 6, "sortText": "1"},
+                {"label": "имя2", "kind": 6, "sortText": "2"}]})
+        elif before.endswith("b"):
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "Button", "kind": 7, "sortText": "1", "data": {"module": "mod_one"}},
+                {"label": "Button", "kind": 7, "sortText": "1", "data": {"module": "mod_two"}}]})
         elif before.endswith("c"):
             reply(req, {"isIncomplete": False, "items": [
                 {"label": "call", "kind": 2, "detail": "(x: i32)", "sortText": "1"},
@@ -171,7 +183,7 @@ def handle(req):
         params["documentation"] = {"kind": "markdown", "value": "docs of " + params["label"]}
         params["additionalTextEdits"] = [{"range": {"start": {"line": 0, "character": 0},
                                                     "end": {"line": 0, "character": 0}},
-                                          "newText": "use late::" + params["label"] + ";\n"}]
+                                          "newText": "use " + (params["data"]["module"] if isinstance(params.get("data"), dict) else "late") + "::" + params["label"] + ";\n"}]
         reply(req, params)
     elif method == "textDocument/hover":
         reply(req, {"contents": {"kind": "markdown", "value": "hover text"}})

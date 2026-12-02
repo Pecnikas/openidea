@@ -626,6 +626,8 @@ pub struct InputBaseState<M: InputModeKind> {
 
     /// A flag to indicate if we are currently inserting a completion item.
     pub(super) completion_inserting: bool,
+    pub(super) committed_by_char: bool,
+    pub(super) accepted_data: Option<serde_json::Value>,
     pub(super) overlay_action_handler: Option<
         Rc<
             dyn Fn(
@@ -1134,6 +1136,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             context_menu_hit: None,
             enable_context_menu: true,
             completion_inserting: false,
+            committed_by_char: false,
+            accepted_data: None,
             overlay_action_handler: None,
             silent_replace_text: false,
             emit_events: true,
@@ -2947,6 +2951,11 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// OpenIDEA: while paused, edits are not recorded in the undo history (rename in place).
     pub fn set_history_paused(&mut self, paused: bool) {
         self.undo_manager.set_ignoring(paused);
+    }
+
+    /// OpenIDEA: forgets every undo and redo step, for an edit that was made while the history was paused.
+    pub fn clear_history(&mut self) {
+        self.undo_manager.clear();
     }
 
     /// OpenIDEA: moves the top undo step to the redo stack (or back) without replaying it, for a change that was
