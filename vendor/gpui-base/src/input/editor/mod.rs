@@ -433,6 +433,10 @@ impl crate::input::InputExtras for super::EditorExtras {
         self.line_decorations.has_gutter_icons()
     }
 
+    fn gutter_icon_slots(&self) -> usize {
+        self.line_decorations.gutter_icon_slots()
+    }
+
     fn spacer_provider(&self) -> Option<std::rc::Rc<dyn super::SpacerProvider>> {
         self.spacer_provider.clone()
     }

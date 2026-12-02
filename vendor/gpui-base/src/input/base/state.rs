@@ -4718,6 +4718,21 @@ impl<M: InputModeKind> InputBaseState<M> {
         ))
     }
 
+    /// The slot of the gutter icon column at `position` (0 is the outer edge), when `position` is over it.
+    pub fn gutter_icon_slot_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let layout = self.last_layout.as_ref()?;
+        let (x, width) = super::element::gutter_column(layout, self.mode.is_folding(), GutterColumn::Icons);
+        let left = self.input_bounds.origin.x + x;
+        if width <= px(0.) || position.x < left || position.x >= left + width {
+            return None;
+        }
+        let unit = width / self.extras.gutter_icon_slots() as f32;
+        let from_left = ((position.x - left) / unit) as usize;
+        let size = layout.line_height * 0.6;
+        let step = super::element::gutter_slot_step(layout, self.mode.is_folding(), size);
+        Some(if step > px(0.) { from_left } else { self.extras.gutter_icon_slots() - 1 - from_left })
+    }
+
     /// Return what `position`, in window coordinates, is over, as last painted.
     ///
     /// A point on a spacer row is beside the row of text it stands by, as for

@@ -240,11 +240,19 @@ impl Workspace {
                 _ => {}
             }),
             cx.subscribe(&editors, |this, _, event: &AreaEvent, cx| {
-                if let AreaEvent::Run(config) = event {
-                    let run = this.run_bar.read(cx).run().clone();
-                    this.show_tool(ToolId::Run, cx);
-                    let config = (**config).clone();
-                    cx.defer(move |cx| run.update(cx, |r, cx| r.start(config, cx)));
+                match event {
+                    AreaEvent::Run(config) => {
+                        let run = this.run_bar.read(cx).run().clone();
+                        this.show_tool(ToolId::Run, cx);
+                        let config = (**config).clone();
+                        cx.defer(move |cx| run.update(cx, |r, cx| r.start(config, cx)));
+                    }
+                    AreaEvent::Debug(config) => {
+                        let debugger = this.debugger.clone();
+                        let config = (**config).clone();
+                        cx.defer(move |cx| debugger.update(cx, |d, cx| d.start_with(Some(config), cx)));
+                    }
+                    AreaEvent::Changed => {}
                 }
                 cx.notify()
             }),

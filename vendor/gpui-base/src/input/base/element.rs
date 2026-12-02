@@ -905,6 +905,13 @@ fn line_number_x(last_layout: &LastLayout, folding: bool, width: Pixels) -> Pixe
     }
 }
 
+/// The distance between two slots of the icon column, signed: slot 0 is at the column's outer edge.
+pub(super) fn gutter_slot_step(last_layout: &LastLayout, folding: bool, size: Pixels) -> Pixels {
+    let (column_x, _) = gutter_column(last_layout, folding, GutterColumn::Icons);
+    let unit = last_layout.line_height * (GUTTER_ICON_SIZE + GUTTER_ICON_GAP);
+    if gutter_icon_x(last_layout, folding, size) <= column_x + px(0.01) { unit } else { -unit }
+}
+
 /// Return the x of a gutter icon `size` wide, relative to the input bounds.
 ///
 /// The rest of the icons' column is the gap toward the line numbers.
@@ -1972,7 +1979,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
     /// gutter icons.
     fn gutter_icon_width(state: &InputBaseState<M>, line_height: Pixels) -> Pixels {
         if state.mode.line_number() && state.extras.has_gutter_icons() {
-            line_height * (GUTTER_ICON_SIZE + GUTTER_ICON_GAP)
+            line_height * (GUTTER_ICON_SIZE + GUTTER_ICON_GAP) * state.extras.gutter_icon_slots() as f32
         } else {
             px(0.)
         }
@@ -2515,6 +2522,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         let rows: Vec<_> = last_layout.row_extents().collect();
         let icon_size = line_height * GUTTER_ICON_SIZE;
         let icon_x = origin_x + gutter_icon_x(last_layout, state.mode.is_folding(), icon_size);
+        let slot_step = gutter_slot_step(last_layout, state.mode.is_folding(), icon_size);
 
         let mut layout = LineDecorationLayout::default();
         for decoration in &decorations {
@@ -2534,7 +2542,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 && last_layout.gutter_icon_width > px(0.)
             {
                 let origin = point(
-                    icon_x,
+                    icon_x + slot_step * decoration.slot() as f32,
                     bounds.origin.y + top + (line_height - icon_size).half(),
                 );
                 let bounds = Bounds::new(origin, size(icon_size, icon_size));

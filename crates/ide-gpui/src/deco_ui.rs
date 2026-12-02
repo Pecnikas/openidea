@@ -209,6 +209,59 @@ fn inspection(view: &DocView, cx: &mut Context<DocView>) -> AnyElement {
         .into_any_element()
 }
 
+/// The Run / Debug menu a play icon opens.
+fn run_menu(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
+    let (row, target) = view.decor.run_menu.clone()?;
+    let (rb, ib) = {
+        let s = view.state.read(cx);
+        (s.row_bounds(row as usize)?, s.input_bounds())
+    };
+    let config = crate::targets::config(&target, &view.path, &view.path.to_string_lossy())?;
+    let p = *theme::palette(cx);
+    let item = |id: &'static str, label: String, debug: bool, config: ide_run::RunConfig, cx: &mut Context<DocView>| {
+        div()
+            .id(id)
+            .px_2()
+            .py_1()
+            .rounded(metrics::CONTROL_RADIUS)
+            .cursor_pointer()
+            .hover(move |d| d.bg(p.hover))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.decor.run_menu = None;
+                let config = Box::new(config.clone());
+                cx.emit(if debug { crate::editor::DocEvent::Debug(config) } else { crate::editor::DocEvent::Run(config) });
+                cx.notify();
+            }))
+    };
+    let name = crate::targets::label(&target);
+    Some(
+        div()
+            .id("run-menu")
+            .occlude()
+            .absolute()
+            .top(rb.top() - ib.top() + metrics::LH_CODE)
+            .left(px(8.))
+            .flex()
+            .flex_col()
+            .p_1()
+            .rounded(metrics::POPUP_RADIUS)
+            .border_1()
+            .border_color(p.border_popup)
+            .bg(p.popup)
+            .text_color(p.fg)
+            .text_size(metrics::FS_UI)
+            .shadow_md()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.decor.run_menu = None;
+                cx.notify();
+            }))
+            .child(item("run-item", format!("Run '{name}'"), false, config.clone(), cx))
+            .child(item("debug-item", format!("Debug '{name}'"), true, config, cx))
+            .into_any_element(),
+    )
+}
+
 fn popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
     let index = view.decor.popup?;
     let hunk = view.decor.hunks.get(index)?;
@@ -305,6 +358,7 @@ pub fn overlays(view: &mut DocView, cx: &mut Context<DocView>) -> Vec<AnyElement
     out.extend(sticky(view, cx));
     out.push(inspection(view, cx));
     out.extend(popup(view, cx));
+    out.extend(run_menu(view, cx));
     out
 }
 

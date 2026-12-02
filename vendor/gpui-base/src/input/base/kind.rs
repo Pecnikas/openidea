@@ -138,6 +138,11 @@ pub trait InputExtras: Default + 'static {
         false
     }
 
+    /// How many icons wide the gutter icon column is.
+    fn gutter_icon_slots(&self) -> usize {
+        1
+    }
+
     /// The provider of the spacers, if one is set.
     fn spacer_provider(&self) -> Option<Rc<dyn SpacerProvider>> {
         None

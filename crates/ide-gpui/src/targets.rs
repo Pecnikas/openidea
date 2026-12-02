@@ -179,6 +179,247 @@ fn python(text: &str) -> Vec<Target> {
     out
 }
 
+
+fn indent_of(line: &str) -> usize {
+    line.chars().take_while(|c| c.is_whitespace()).map(|c| if c == '\t' { 4 } else { 1 }).sum()
+}
+
+fn js_is_test_file(rel: &str) -> bool {
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let stem = ["test", "spec", "cy"].iter().any(|k| {
+        name.split('.').rev().nth(1) == Some(*k) && matches!(name.rsplit('.').next(), Some("js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts"))
+    });
+    stem || rel.starts_with("__tests__/") || rel.contains("/__tests__/")
+}
+
+/// `describe('name'`, `it.only("name"`, `test.each([..])('name'` and the rest of web's `JS_RE`: (suite?, name).
+fn js_call(t: &str) -> Option<(bool, String)> {
+    let end = t.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '$')).unwrap_or(t.len());
+    let (word, mut rest) = t.split_at(end);
+    let mut parts = word.split('.');
+    let head = parts.next()?;
+    let (head, suite) = if head == "test" && word.starts_with("test.describe") {
+        parts.next();
+        ("test.describe", true)
+    } else {
+        let base = head.strip_prefix(['f', 'x']).filter(|b| matches!(*b, "describe" | "it")).unwrap_or(head);
+        if !matches!(base, "describe" | "suite" | "context" | "test" | "it" | "specify") {
+            return None;
+        }
+        (head, matches!(base, "describe" | "suite" | "context"))
+    };
+    let _ = head;
+    for m in parts {
+        if m == "each" {
+            let r = rest.trim_start();
+            let r = r.strip_prefix('(').map(|r| (r, ')')).or_else(|| r.strip_prefix('`').map(|r| (r, '`')))?;
+            rest = &r.0[r.0.find(r.1)? + 1..];
+            rest = rest.trim_start();
+            continue;
+        }
+        if !matches!(m, "only" | "skip" | "todo" | "concurrent" | "failing" | "sequential" | "fixme" | "fail" | "serial" | "parallel") {
+            return None;
+        }
+    }
+    let rest = rest.trim_start().strip_prefix('(')?.trim_start();
+    let quote = rest.chars().next().filter(|c| matches!(c, '\'' | '"' | '`'))?;
+    let mut name = String::new();
+    let mut chars = rest[1..].chars();
+    loop {
+        match chars.next()? {
+            '\\' => name.push(chars.next()?),
+            c if c == quote => break,
+            c => name.push(c),
+        }
+    }
+    Some((suite, name))
+}
+
+fn js(text: &str) -> Vec<Target> {
+    let mut out = Vec::new();
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    for (row, line) in text.lines().enumerate() {
+        let Some((suite, name)) = js_call(line.trim_start()) else { continue };
+        let indent = indent_of(line);
+        while stack.last().is_some_and(|s| s.0 >= indent) {
+            stack.pop();
+        }
+        let mut path: Vec<String> = stack.iter().map(|s| s.1.clone()).collect();
+        path.push(name.clone());
+        let kind = if suite { Kind::Suite } else { Kind::Test };
+        out.push(Target { row: row as u32, kind, name: path.join(" > "), path });
+        if suite {
+            stack.push((indent, name));
+        }
+    }
+    out
+}
+
+fn php(text: &str) -> Vec<Target> {
+    let (mut out, mut class, mut marked) = (Vec::new(), None::<String>, false);
+    for (row, line) in text.lines().enumerate() {
+        let row = row as u32;
+        let t = strip(line.trim(), &["final", "abstract", "readonly"]);
+        if let Some(name) = t.strip_prefix("class ").and_then(ident) {
+            let parent = t.split_once(" extends ").and_then(|(_, p)| ident(p.trim_start_matches('\\')));
+            let test = name.ends_with("Test") || name.ends_with("TestCase") || parent.is_some_and(|p| p.ends_with("TestCase"));
+            class = (test && !line.trim_start().starts_with("abstract")).then(|| name.to_owned());
+            if let Some(c) = &class {
+                out.push(Target { row, kind: Kind::Suite, name: c.clone(), path: vec![c.clone()] });
+            }
+            marked = false;
+            continue;
+        }
+        let Some(c) = &class else { continue };
+        if line.contains("#[Test") || line.contains("#[PHPUnit\\Framework\\Attributes\\Test") || line.contains("@test") {
+            marked = true;
+            continue;
+        }
+        let method = line.trim_start().strip_prefix("public ").map(|r| r.trim_start().strip_prefix("static ").unwrap_or(r.trim_start()));
+        let name = method.and_then(|m| m.strip_prefix("function ")).and_then(ident);
+        if let Some(n) = name.filter(|n| marked || n.starts_with("test")) {
+            out.push(Target { row, kind: Kind::Test, name: format!("{c}::{n}"), path: vec![c.clone(), n.into()] });
+        }
+        if name.is_some() || ["public", "private", "protected"].iter().any(|w| line.trim_start().starts_with(w)) {
+            marked = false;
+        }
+    }
+    out
+}
+
+fn ruby(text: &str) -> Vec<Target> {
+    struct Frame { indent: usize, name: String, test: bool, at: usize, has: bool }
+    let (mut frames, mut out): (Vec<Frame>, Vec<(Target, Option<usize>)>) = (Vec::new(), Vec::new());
+    for (row, line) in text.lines().enumerate() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        let indent = indent_of(line);
+        while frames.last().is_some_and(|f| f.indent >= indent) {
+            frames.pop();
+        }
+        let decl = t.strip_prefix("class ").map(|r| (true, r)).or_else(|| t.strip_prefix("module ").map(|r| (false, r)));
+        if let Some((is_class, rest)) = decl.filter(|(_, r)| r.starts_with(|c: char| c.is_ascii_uppercase())) {
+            let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':').collect();
+            let sup = rest.split_once('<').map(|(_, s)| s.trim().trim_end_matches(';').to_owned()).unwrap_or_default();
+            let last = name.rsplit("::").next().unwrap_or(&name);
+            let test = is_class
+                && (sup.ends_with("Test") || sup.ends_with("TestCase") || sup.ends_with("Spec") || last.ends_with("Test") || last.ends_with("Tests") || last.ends_with("TestCase"));
+            frames.push(Frame { indent, name, test, at: row, has: false });
+            let full = frames.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join("::");
+            out.push((Target { row: row as u32, kind: Kind::Suite, name: full.clone(), path: vec![full] }, Some(frames.len() - 1)));
+            continue;
+        }
+        if !frames.last().is_some_and(|f| f.test) {
+            continue;
+        }
+        let method = t.strip_prefix("def test_").map(|r| format!("test_{}", r.chars().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '?' | '!')).collect::<String>()));
+        if let Some(m) = method {
+            frames.iter_mut().for_each(|f| f.has = true);
+            let full = frames.iter().map(|f| f.name.clone()).collect::<Vec<_>>().join("::");
+            out.push((Target { row: row as u32, kind: Kind::Test, name: format!("{full}#{m}"), path: vec![full, m] }, None));
+        }
+    }
+    let _ = frames.iter().map(|f| f.at).count();
+    let has: Vec<bool> = {
+        let mut flags = vec![false; out.len()];
+        for (i, (t, _)) in out.iter().enumerate() {
+            if t.kind == Kind::Suite {
+                flags[i] = out[i + 1..].iter().any(|(n, _)| n.kind == Kind::Test && n.path[0].starts_with(&t.name));
+            }
+        }
+        flags
+    };
+    out.into_iter().zip(has).filter(|((t, _), h)| t.kind != Kind::Suite || *h).map(|((t, _), _)| t).collect()
+}
+
+/// Java and Kotlin: `@Test` methods, `main`, and their class as the suite; the class name carries the package.
+fn jvm(text: &str, kotlin: bool) -> Vec<Target> {
+    let package = text.lines().find_map(|l| l.trim().strip_prefix("package ")).map(|p| p.trim_end_matches(';').trim().to_owned());
+    let qualify = |c: &str| package.as_ref().map_or_else(|| c.to_owned(), |p| format!("{p}.{c}"));
+    let (mut out, mut class, mut pending) = (Vec::new(), None::<(String, u32)>, false);
+    let mut suite_at = None;
+    for (row, raw) in text.lines().enumerate() {
+        let line = code_only(raw);
+        let t = line.trim();
+        let row = row as u32;
+        if ["@Test", "@ParameterizedTest", "@RepeatedTest", "@TestFactory", "@org.junit.Test"].iter().any(|a| t.starts_with(a)) {
+            pending = true;
+            if !(t.contains("void ") || t.contains("fun ")) {
+                continue;
+            }
+        }
+        let decl = strip(t, &["public", "private", "protected", "internal", "abstract", "final", "open", "static", "data", "sealed"]);
+        if let Some(name) = decl.strip_prefix("class ").or_else(|| decl.strip_prefix("object ")).and_then(ident) {
+            if class.is_none() {
+                class = Some((qualify(name), row));
+            }
+            continue;
+        }
+        let method = if kotlin { t.split_once("fun ").and_then(|(_, r)| ident(r.trim_start_matches('`'))) } else { t.split_once("void ").and_then(|(_, r)| ident(r)) };
+        if let Some(m) = method {
+            if pending {
+                let (c, at) = class.clone().unwrap_or_default();
+                suite_at.get_or_insert((c.clone(), at));
+                let simple = c.rsplit('.').next().unwrap_or(&c).to_owned();
+                out.push(Target { row, kind: Kind::Test, name: format!("{simple}.{m}"), path: vec![c, m.into()] });
+            } else if m == "main" && (kotlin && t.starts_with("fun main") || t.contains("static void main")) {
+                let c = class.clone().map_or_else(String::new, |c| c.0);
+                out.push(Target { row, kind: Kind::Main, name: "main".into(), path: vec![c] });
+            }
+            pending = false;
+        } else if !t.is_empty() && !t.starts_with('@') && !t.starts_with("//") {
+            pending = false;
+        }
+    }
+    if let Some((c, at)) = suite_at {
+        let simple = c.rsplit('.').next().unwrap_or(&c).to_owned();
+        out.insert(0, Target { row: at, kind: Kind::Suite, name: simple, path: vec![c] });
+        out.sort_by_key(|t| t.row);
+    }
+    out
+}
+
+fn csharp(text: &str) -> Vec<Target> {
+    let ns = text.lines().find_map(|l| l.trim().strip_prefix("namespace ")).map(|n| n.trim_end_matches([';', '{', ' ']).to_owned());
+    let (mut out, mut class, mut test) = (Vec::new(), None::<String>, false);
+    for (row, raw) in text.lines().enumerate() {
+        let line = code_only(raw);
+        let t = line.trim();
+        let row = row as u32;
+        let words = strip(t, &["public", "internal", "private", "protected", "static", "sealed", "abstract", "partial"]);
+        if let Some(name) = ["class ", "record ", "struct "].iter().find_map(|k| words.strip_prefix(k)).and_then(ident) {
+            class = Some(ns.iter().cloned().chain([name.to_owned()]).collect::<Vec<_>>().join("."));
+            test = false;
+            continue;
+        }
+        if t.starts_with('[') {
+            test |= ["Fact", "Theory", "Test", "TestCase", "TestCaseSource", "TestMethod", "DataTestMethod"].iter().any(|a| t.trim_start_matches('[').starts_with(a));
+            continue;
+        }
+        let Some(c) = &class else { continue };
+        if let Some(m) = words.find('(').and_then(|i| words[..i].split_whitespace().last()).filter(|_| test && !t.is_empty()) {
+            if !out.iter().any(|x: &Target| x.kind == Kind::Suite && x.path[0] == *c) {
+                out.push(Target { row, kind: Kind::Suite, name: c.rsplit('.').next().unwrap_or(c).into(), path: vec![c.clone()] });
+            }
+            out.push(Target { row, kind: Kind::Test, name: m.into(), path: vec![c.clone(), m.into()] });
+            test = false;
+        } else if !t.is_empty() {
+            test = false;
+        }
+    }
+    out
+}
+
+/// Whether run icons are looked for in files like `path`.
+pub fn has_language(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("rs" | "go" | "py" | "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" | "php" | "rb" | "java" | "kt" | "kts" | "cs")
+    )
+}
+
 /// The targets of `text`, a file at `rel` (relative to the project); empty for languages without any.
 pub fn find(rel: &str, text: &str) -> Vec<Target> {
     if text.len() > MAX_SCAN {
@@ -188,8 +429,18 @@ pub fn find(rel: &str, text: &str) -> Vec<Target> {
         Some("rs") => rust(text, rel),
         Some("go") => go(text),
         Some("py") => python(text),
+        Some("js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts") if js_is_test_file(rel) => js(text),
+        Some("php") if rel.ends_with("Test.php") || rel.starts_with("test") || rel.contains("/test") => php(text),
+        Some("rb") if rel.ends_with("_test.rb") || rel.contains("test_") || rel.starts_with("test") || rel.contains("/test") => ruby(text),
+        Some("java") => jvm(text, false),
+        Some("kt" | "kts") => jvm(text, true),
+        Some("cs") => csharp(text),
         _ => Vec::new(),
     }
+}
+
+pub fn label(t: &Target) -> String {
+    if t.kind == Kind::Main { "main".into() } else { t.name.clone() }
 }
 
 pub fn title(t: &Target) -> String {
@@ -232,6 +483,54 @@ pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
                     Some(dir),
                 ),
             },
+            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" => {
+                let vitest = file.ancestors().any(|d| d.join("node_modules/.bin/vitest").exists());
+                let mut args = vec![if vitest { "vitest" } else { "jest" }.to_owned()];
+                args.extend(vitest.then(|| "run".to_owned()));
+                args.push(rel.to_owned());
+                if target.kind == Kind::Test {
+                    args.extend(["-t".into(), target.path.join(" ")]);
+                }
+                ("node", "npx", args, true, None)
+            }
+            "php" => {
+                let mut args = vec!["vendor/bin/phpunit".to_owned(), rel.to_owned()];
+                if target.kind == Kind::Test {
+                    args.extend(["--filter".into(), format!("::{}$", target.path[1])]);
+                }
+                ("php", "php", args, true, None)
+            }
+            "rb" => {
+                let mut args = vec!["-Itest".to_owned(), rel.to_owned()];
+                if target.kind == Kind::Test {
+                    args.extend(["-n".into(), target.path[1].clone()]);
+                }
+                ("ruby", "ruby", args, true, None)
+            }
+            "java" | "kt" | "kts" => {
+                let root = file.ancestors().find(|d| d.join("pom.xml").exists() || d.join("build.gradle").exists() || d.join("build.gradle.kts").exists())?;
+                let class = target.path.first()?;
+                let selector = match target.kind {
+                    Kind::Test => format!("{class}#{}", target.path[1]),
+                    _ => class.clone(),
+                };
+                if target.kind == Kind::Main {
+                    return None;
+                }
+                if root.join("pom.xml").exists() {
+                    ("maven", "mvn", vec!["test".into(), format!("-Dtest={selector}")], true, Some(root))
+                } else {
+                    ("gradle", "gradle", vec!["test".into(), "--tests".into(), selector.replace('#', ".")], true, Some(root))
+                }
+            }
+            "cs" => {
+                let class = target.path.first()?;
+                let filter = match target.kind {
+                    Kind::Test => format!("FullyQualifiedName={class}.{}", target.path[1]),
+                    _ => format!("FullyQualifiedName~{class}"),
+                };
+                ("dotnet", "dotnet", vec!["test".into(), "--filter".into(), filter], true, Some(dir))
+            }
             _ => return None,
         };
     Some(RunConfig {
@@ -277,6 +576,23 @@ mod tests {
         let py = find("t.py", "class TestX:\n    def test_a(self):\n        pass\n\nif __name__ == \"__main__\":\n    pass\n");
         assert_eq!(summary(&py), [(0, Kind::Suite, "".into()), (1, Kind::Test, "".into()), (4, Kind::Main, "".into())]);
         assert!(find("a.txt", "fn main() {}").is_empty());
+    }
+
+    #[test]
+    fn other_languages_find_their_tests_the_way_web_does() {
+        let js = find("src/a.test.ts", "describe('math', () => {\n  it.only(\"adds\", () => {});\n  test.each([1])('x %d', () => {});\n});\nconst it = 1;\n");
+        assert_eq!(js.iter().map(|t| (t.row, t.kind, t.name.as_str())).collect::<Vec<_>>(), [(0, Kind::Suite, "math"), (1, Kind::Test, "math > adds"), (2, Kind::Test, "math > x %d")]);
+        assert!(find("src/a.ts", "it('a', f)").is_empty());
+        let php = find("tests/FooTest.php", "<?php\nclass FooTest extends TestCase {\n    public function testA() {}\n    #[Test]\n    public function other() {}\n    public function helper() {}\n}\n");
+        assert_eq!(summary(&php), [(1, Kind::Suite, "FooTest".into()), (2, Kind::Test, "FooTest::testA".into()), (4, Kind::Test, "FooTest::other".into())]);
+        let rb = find("test/a_test.rb", "class AddTest < Minitest::Test\n  def test_adds\n  end\nend\nclass Plain\nend\n");
+        assert_eq!(summary(&rb), [(0, Kind::Suite, "AddTest".into()), (1, Kind::Test, "AddTest::test_adds".into())]);
+        let java = find("src/test/A.java", "package p;\nclass A {\n  @Test\n  void adds() {}\n  public static void main(String[] a) {}\n}\n");
+        assert_eq!(summary(&java), [(1, Kind::Suite, "p.A".into()), (3, Kind::Test, "p.A::adds".into()), (4, Kind::Main, "p.A".into())]);
+        let kt = find("A.kt", "class B {\n  @Test fun works() {}\n}\nfun main() {}\n");
+        assert_eq!(kt.iter().map(|t| (t.row, t.kind)).collect::<Vec<_>>(), [(0, Kind::Suite), (1, Kind::Test), (3, Kind::Main)]);
+        let cs = find("A.cs", "namespace N;\nclass T {\n  [Fact]\n  public void Adds() {}\n}\n");
+        assert_eq!(summary(&cs), [(3, Kind::Suite, "N.T".into()), (3, Kind::Test, "N.T::Adds".into())]);
     }
 
     #[test]

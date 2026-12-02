@@ -760,6 +760,11 @@ impl Debugger {
 
     /// Debugs the configuration the Run picker shows.
     pub fn start(&mut self, cx: &mut Context<Self>) {
+        self.start_with(None, cx)
+    }
+
+    /// Debugs `config`, or the configuration the Run picker shows.
+    pub fn start_with(&mut self, config: Option<ide_run::RunConfig>, cx: &mut Context<Self>) {
         if self.starting {
             return;
         }
@@ -773,7 +778,7 @@ impl Debugger {
         if !trusted {
             return self.fail(RESTRICTED.into(), cx);
         }
-        let Some(config) = run.read(cx).selected_config().cloned() else {
+        let Some(config) = config.or_else(|| run.read(cx).selected_config().cloned()) else {
             return self.fail("No run configuration selected.".into(), cx);
         };
         let files = self.breakpoints.read(cx).for_host();
@@ -997,46 +1002,59 @@ struct Gutter {
     marks: Rc<crate::decor::Marks>,
 }
 
+impl Gutter {
+    /// The icons of the most crowded row: run, inheritance and the bulb share one area, the breakpoint has its own slot.
+    fn area_slots(&self) -> usize {
+        self.marks.most_per_row(self.bulb.get()).max(1)
+    }
+}
+
 impl LineDecorationProvider for Gutter {
     fn line_decorations(&self, rows: Range<usize>, cx: &App) -> Vec<LineDecoration> {
         let theme = cx.theme();
         let breakpoints = self.breakpoints.read(cx);
         let live = breakpoints.is_live();
-        let mut by_row: BTreeMap<usize, LineDecoration> = BTreeMap::new();
+        let area = self.area_slots();
+        let mut out: Vec<LineDecoration> = Vec::new();
+        let mut taken: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut put = |out: &mut Vec<LineDecoration>, row: usize, icon: &'static str, color: Hsla| {
+            let slot = taken.entry(row).or_default();
+            out.push(LineDecoration::new(row).with_gutter_icon(icon, color).with_slot(*slot));
+            *slot += 1;
+        };
         self.marks.for_rows(rows.clone(), |m| {
             let (icon, color) = match m.kind {
                 crate::decor::MarkKind::Run(_) => ("icons/play.svg", theme::palette(cx).success),
                 crate::decor::MarkKind::Implemented(_) => ("icons/arrow-down.svg", theme::palette(cx).fg_icon),
             };
-            by_row.entry(m.row as usize).or_insert_with(|| LineDecoration::new(m.row as usize).with_gutter_icon(icon, color));
+            put(&mut out, m.row as usize, icon, color);
         });
+        if let Some(row) = self.bulb.get().filter(|r| rows.contains(r)) {
+            put(&mut out, row, crate::hints::BULB_ICON, crate::hints::Look::of(cx).bulb);
+        }
         for bp in breakpoints.in_file(&self.path).iter().filter(|b| rows.contains(&(b.line as usize))) {
             let (icon, color) = match &bp.state {
                 _ if !bp.enabled => ("icons/circle.svg", theme.muted_foreground),
                 Some(Verified { ok: false, .. }) if live => ("icons/circle-dashed.svg", theme.warning),
                 _ => (breakpoints::DOT, theme.danger),
             };
-            by_row.insert(bp.line as usize, LineDecoration::new(bp.line as usize).with_gutter_icon(icon, color));
-        }
-        if let Some(row) = self.bulb.get().filter(|r| rows.contains(r) && !by_row.contains_key(r)) {
-            by_row.insert(
-                row,
-                LineDecoration::new(row).with_gutter_icon(crate::hints::BULB_ICON, crate::hints::Look::of(cx).bulb),
-            );
+            out.push(LineDecoration::new(bp.line as usize).with_gutter_icon(icon, color).with_slot(area));
         }
         if let Some((path, line)) = self.debugger.read(cx).location()
             && path == self.path
             && rows.contains(&(line as usize))
         {
-            let row = line as usize;
-            let deco = by_row.remove(&row).unwrap_or_else(|| LineDecoration::new(row));
-            by_row.insert(row, deco.with_background(theme.primary.opacity(0.25)));
+            out.push(LineDecoration::new(line as usize).with_background(theme.primary.opacity(0.25)));
         }
-        by_row.into_values().collect()
+        out
     }
 
     fn has_gutter_icons(&self) -> bool {
         true
+    }
+
+    fn gutter_icon_slots(&self) -> usize {
+        self.area_slots() + 1
     }
 }
 

@@ -40,6 +40,7 @@ use std::time::{Duration, Instant};
 
 pub enum DocEvent {
     Run(Box<ide_run::RunConfig>),
+    Debug(Box<ide_run::RunConfig>),
     Saved,
     SaveFailed(String),
 }
@@ -485,7 +486,11 @@ impl DocView {
                     self.decor.popup = Some(*i);
                     cx.notify();
                 }).is_some(),
-                Some(GutterColumn::Icons) => decor::icon_click(self, row, cx),
+                Some(GutterColumn::Icons) => {
+                    let slot = self.state.read(cx).gutter_icon_slot_at(event.position).unwrap_or(0);
+                    let area = self.decor.marks.most_per_row(self.hints.bulb_row().get()).max(1);
+                    slot < area && (decor::icon_click(self, row, slot, cx) || self.hints.bulb_row().get() == Some(row))
+                }
                 _ => false,
             };
             if handled {
@@ -1127,6 +1132,7 @@ type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
 pub enum AreaEvent {
     Changed,
     Run(Box<ide_run::RunConfig>),
+    Debug(Box<ide_run::RunConfig>),
 }
 
 impl EventEmitter<AreaEvent> for EditorArea {}
@@ -1348,6 +1354,7 @@ impl EditorArea {
     fn on_doc_event(&mut self, view: &Entity<DocView>, event: &DocEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             DocEvent::Run(config) => cx.emit(AreaEvent::Run(config.clone())),
+            DocEvent::Debug(config) => cx.emit(AreaEvent::Debug(config.clone())),
             DocEvent::Saved => {
                 // Typed again while saving: what was asked for is not true any more.
                 if view.read(cx).is_dirty() {

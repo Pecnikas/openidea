@@ -4,7 +4,7 @@
 //! the same text; an answer for text that has moved on is dropped.
 
 use crate::breakpoints::RowEdit;
-use crate::editor::{DocEvent, DocView};
+use crate::editor::DocView;
 use crate::lsp;
 use crate::outline::{self, Outline};
 use crate::targets::{self, Target};
@@ -67,12 +67,22 @@ impl Marks {
         Self::in_rows(&self.implemented, &rows, &mut f);
     }
 
-    pub fn at(&self, row: u32) -> Option<Mark> {
-        let mut found = None;
-        self.for_rows(row as usize..row as usize + 1, |m| {
-            found.get_or_insert_with(|| m.clone());
-        });
-        found
+    /// The most icons any row holds, `extra` being a row that has one more.
+    pub fn most_per_row(&self, extra: Option<usize>) -> usize {
+        let mut rows: std::collections::BTreeMap<usize, usize> = extra.map(|r| (r, 1)).into_iter().collect();
+        for list in [&self.run, &self.implemented] {
+            for m in list.borrow().iter() {
+                *rows.entry(m.row as usize).or_default() += 1;
+            }
+        }
+        rows.into_values().max().unwrap_or(0)
+    }
+
+    /// The `n`th icon of `row`, in the order they are drawn.
+    pub fn nth(&self, row: u32, n: usize) -> Option<Mark> {
+        let mut found = Vec::new();
+        self.for_rows(row as usize..row as usize + 1, |m| found.push(m.clone()));
+        found.into_iter().nth(n)
     }
 
     fn shift(&self, e: RowEdit) {
@@ -95,6 +105,8 @@ pub struct Decor {
     stripe: OverviewRulerDecorationCollection,
     pub hunks: Vec<LineHunk>,
     pub popup: Option<usize>,
+    /// The Run / Debug menu of a play icon: its row and target.
+    pub run_menu: Option<(u32, Target)>,
     occurrences: RangeDecorationCollection,
     brackets: RangeDecorationCollection,
     seen: Option<(Range<usize>, u64, bool)>,
@@ -126,6 +138,7 @@ impl Decor {
             stripe: state.create_overview_ruler_decorations_collection(Vec::new(), cx),
             hunks: Vec::new(),
             popup: None,
+            run_menu: None,
             occurrences: state.create_range_decorations_collection(Vec::new(), cx),
             brackets: state.create_range_decorations_collection(Vec::new(), cx),
             seen: None,
@@ -241,6 +254,7 @@ pub fn shifted(view: &mut DocView, edit: RowEdit) {
 pub fn edited(view: &mut DocView, cx: &mut Context<DocView>) {
     view.decor.rev += 1;
     view.decor.popup = None;
+    view.decor.run_menu = None;
     changes(view, CHANGES_AFTER_EDIT, cx);
     outline_later(view, OUTLINE_AFTER_EDIT, cx);
     run_targets(view, RUN_AFTER_EDIT, cx);
@@ -253,7 +267,7 @@ fn rel_of(view: &DocView, cx: &App) -> String {
 }
 
 fn run_targets(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>) {
-    if !matches!(view.path.extension().and_then(|e| e.to_str()), Some("rs" | "go" | "py")) {
+    if !targets::has_language(&view.path) {
         return;
     }
     let task = fetch(
@@ -573,14 +587,12 @@ pub fn tick(view: &mut DocView, cx: &mut Context<DocView>) {
 // --- gutter clicks ---
 
 /// A click on the icon column: a play icon runs its target, an inheritance icon goes to its implementations.
-pub fn icon_click(view: &mut DocView, row: usize, cx: &mut Context<DocView>) -> bool {
-    let Some(mark) = view.decor.marks.at(row as u32) else { return false };
+pub fn icon_click(view: &mut DocView, row: usize, slot: usize, cx: &mut Context<DocView>) -> bool {
+    let Some(mark) = view.decor.marks.nth(row as u32, slot) else { return false };
     match mark.kind {
         MarkKind::Run(target) => {
-            let rel = view.path.to_string_lossy().into_owned();
-            if let Some(config) = targets::config(&target, &view.path, &rel) {
-                cx.emit(DocEvent::Run(Box::new(config)));
-            }
+            view.decor.run_menu = Some((mark.row, target));
+            cx.notify();
         }
         MarkKind::Implemented(places) => {
             let items: Vec<(String, PathBuf, Pos)> = places
