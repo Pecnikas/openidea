@@ -357,3 +357,46 @@ fn the_commit_menu_cherry_picks_and_a_hard_reset_asks_first(cx: &mut TestAppCont
     let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
     assert!(overlay.read_with(&rig.cx, |o, _| o.is_open() && o.labels().contains(&"Hard")));
 }
+
+#[gpui_kit::test]
+fn the_branch_popup_searches_and_its_menu_merges_renames_and_asks_before_delete(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    git_cli(&dir, &["checkout", "-q", "-b", "feature/x"]);
+    std::fs::write(dir.join("x.txt"), "x\n").unwrap();
+    git_cli(&dir, &["add", "x.txt"]);
+    git_cli(&dir, &["commit", "-qm", "x"]);
+    git_cli(&dir, &["checkout", "-q", &base]);
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "both branches", |g| g.branches.len() == 2 && g.branch_name() == Some(base.as_str()));
+    let feature = git.read_with(&rig.cx, |g, _| g.branches.iter().find(|b| b.name == "feature/x").cloned().unwrap());
+
+    let rows = ide_gpui::git::branch_menu_rows(&feature, Some(&base));
+    assert!(rows.len() >= 6);
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.git_bar().clone());
+    rig.cx.update(|window, cx| {
+        bar.update(cx, |b, cx| {
+            b.toggle(cx);
+            b.search().update(cx, |s, cx| s.set_value("feat", window, cx));
+        })
+    });
+    rig.cx.run_until_parked();
+    assert_eq!(bar.read_with(&rig.cx, |b, cx| b.search().read(cx).value().to_string()), "feat");
+
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(feature.clone(), 3, window, cx)));
+    wait(&mut rig, &git, "the merge", |_| dir.join("x.txt").exists());
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(feature.clone(), 4, window, cx)));
+    rig.cx.run_until_parked();
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    assert!(overlay.read_with(&rig.cx, |o, _| o.is_open()));
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Rename", window, cx)));
+    rig.cx.run_until_parked();
+    assert!(git_cli(&dir, &["branch", "--list", "feature/x"]).contains("feature/x"), "unchanged name keeps the branch");
+
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(feature.clone(), 5, window, cx)));
+    rig.cx.run_until_parked();
+    assert!(git_cli(&dir, &["branch", "--list", "feature/x"]).contains("feature/x"), "delete waits for the answer");
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Delete", window, cx)));
+    wait(&mut rig, &git, "the delete", |_| git_cli(&dir, &["branch", "--list", "feature/x"]).trim().is_empty());
+}

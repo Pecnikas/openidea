@@ -78,6 +78,7 @@ enum FilterKind {
 }
 
 enum Menu {
+    Branch(Branch, Point<Pixels>),
     Filter(FilterKind, Point<Pixels>),
     Commit(String, Point<Pixels>),
 }
@@ -654,6 +655,7 @@ impl LogPanel {
                         let full = b.name.clone();
                         let on = active.as_deref() == Some(full.as_str());
                         let current = b.current;
+                        let menu_branch = b.clone();
                         base.pl(px(8. + 14. * depth as f32))
                             .when(on, |d| d.bg(p.selected))
                             .hover(|d| d.bg(p.hover))
@@ -664,6 +666,13 @@ impl LogPanel {
                                 let full = full.clone();
                                 this.set_filter(|f| f.branch = if on { None } else { Some(full) }, cx)
                             }))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                    this.menu = Some(Menu::Branch(menu_branch.clone(), e.position));
+                                    cx.notify();
+                                }),
+                            )
                             .into_any_element()
                     }
                 }
@@ -792,6 +801,23 @@ impl LogPanel {
                     })
                 };
                 Some(ctxpop::menu("git-filter-menu", *at, &rows, pick, close, cx).into_any_element())
+            }
+            Menu::Branch(branch, at) => {
+                let current = self.git.read(cx).branch_name().map(str::to_owned);
+                let rows = super::branch_menu_rows(branch, current.as_deref());
+                let branch = branch.clone();
+                let pick = move |id| -> ctxpop::Pick {
+                    let (me, branch) = (me.clone(), branch.clone());
+                    Box::new(move |_, window, cx| {
+                        me.update(cx, |t, cx| {
+                            t.menu = None;
+                            t.git.update(cx, |g, cx| g.branch_action(branch.clone(), id, window, cx));
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                };
+                Some(ctxpop::menu("git-branch-menu", *at, &rows, pick, close, cx).into_any_element())
             }
             Menu::Commit(commit, at) => {
                 let rows = self.commit_rows(commit, cx);

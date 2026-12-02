@@ -4,6 +4,7 @@
 //! ([`GitBar`]); every backend call goes through it and ends with a refresh. Remote operations run
 //! only from an explicit call and never force.
 
+mod branchmenu;
 mod commit;
 mod graph;
 mod log;
@@ -12,6 +13,7 @@ mod panel;
 mod sync;
 
 pub use commit::{CommitAndPush, CommitPanel, ShowHistory, ToggleAmend, TreeRow, build as build_tree};
+pub use branchmenu::rows as branch_menu_rows;
 pub use graph::{GraphRow, RefKind};
 pub use log::LogPanel;
 pub use panel::GitBar;
