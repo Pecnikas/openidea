@@ -33,9 +33,19 @@ pub struct Options {
     pub word: bool,
     pub regex: bool,
     pub preserve: bool,
+    /// Search only in this range ("In Selection").
+    pub scope: Option<Range<usize>>,
 }
 
+const HISTORY_MAX: usize = 20;
+
 struct Last(Options);
+
+/// Searches that were stepped through, newest last; shared by all editors.
+#[derive(Default)]
+struct History(Vec<String>);
+
+impl Global for History {}
 
 impl Global for Last {}
 
@@ -51,6 +61,7 @@ pub struct Find {
     capped: bool,
     seen: Option<(u64, Options, bool)>,
     seen_sel: Option<Range<usize>>,
+    recalled: Option<usize>,
     painted: RangeDecorationCollection,
     ruler: OverviewRulerDecorationCollection,
     _subscriptions: Vec<Subscription>,
@@ -70,8 +81,8 @@ impl Find {
         let subscriptions = vec![
             cx.subscribe_in(&query, window, |this: &mut DocView, input, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.find.opts.search = input.read(cx).value().to_string();
-                    remember(this, cx);
+                    let text = input.read(cx).value().to_string();
+                    set_search(this, text, cx);
                 }
             }),
             cx.subscribe_in(&replace, window, |this: &mut DocView, input, event: &InputEvent, _, cx| {
@@ -93,6 +104,7 @@ impl Find {
             capped: false,
             seen: None,
             seen_sel: None,
+            recalled: None,
             painted,
             ruler,
             _subscriptions: subscriptions,
@@ -127,6 +139,48 @@ impl Find {
             format!("{at}/{}{}", self.matches.len(), if self.capped { "+" } else { "" })
         }
     }
+}
+
+/// The search text changed by typing.
+pub fn set_search(view: &mut DocView, text: String, cx: &mut Context<DocView>) {
+    view.find.opts.search = text;
+    remember(view, cx);
+    recompute(view, cx);
+}
+
+fn push_history(search: &str, cx: &mut App) {
+    if search.is_empty() {
+        return;
+    }
+    let history = cx.default_global::<History>();
+    history.0.retain(|h| h != search);
+    history.0.push(search.to_owned());
+    if history.0.len() > HISTORY_MAX {
+        history.0.remove(0);
+    }
+}
+
+/// Up / Down in the find field: an older or newer search from the history.
+pub fn recall(view: &mut DocView, older: bool, window: &mut Window, cx: &mut Context<DocView>) {
+    let entries = cx.default_global::<History>().0.clone();
+    let next = match (view.find.recalled, older) {
+        (None, true) => entries.len().checked_sub(1),
+        (Some(i), true) => i.checked_sub(1).or(Some(0)),
+        (Some(i), false) => (i + 1 < entries.len()).then_some(i + 1),
+        (None, false) => None,
+    };
+    view.find.recalled = next;
+    if let Some(text) = next.and_then(|i| entries.get(i).cloned()) {
+        view.find.query.update(cx, |q, cx| q.set_value(text.clone(), window, cx));
+        set_search(view, text, cx);
+    }
+}
+
+/// "In Selection": limits the search to the selected text, or lifts the limit.
+pub fn toggle_selection(view: &mut DocView, cx: &mut Context<DocView>) {
+    let sel = view.state.read(cx).selected_range();
+    view.find.opts.scope = if view.find.opts.scope.is_some() || sel.is_empty() { None } else { Some(sel) };
+    remember(view, cx);
 }
 
 fn remember(view: &mut DocView, cx: &mut Context<DocView>) {
@@ -190,7 +244,11 @@ fn load_last(view: &mut DocView, cx: &mut Context<DocView>) {
 
 fn recompute(view: &mut DocView, cx: &mut Context<DocView>) {
     let text = view.state.read(cx).text().to_string();
-    let (matches, bad, capped) = find_matches(&text, &view.find.opts);
+    let (mut matches, bad, capped) = find_matches(&text, &view.find.opts);
+    // shortcut: the scope is not moved by edits, toggle it again after editing
+    if let Some(scope) = &view.find.opts.scope {
+        matches.retain(|m| m.start >= scope.start && m.end <= scope.end);
+    }
     view.find.excluded.retain(|x| matches.contains(x));
     (view.find.matches, view.find.bad, view.find.capped) = (matches, bad, capped);
     view.find.seen = Some((view.decor.rev, view.find.opts.clone(), view.find.open));
@@ -247,7 +305,7 @@ pub fn open(view: &mut DocView, replace: bool, window: &mut Window, cx: &mut Con
     let seed = {
         let s = view.state.read(cx);
         let r = s.selected_range();
-        (!r.is_empty() && r.len() <= 200).then(|| s.text().slice(r).to_string()).filter(|t| !t.contains('\n'))
+        (!r.is_empty() && r.len() <= 200).then(|| s.text().slice(r).to_string())
     };
     if let Some(seed) = seed {
         view.find.opts.search = seed;
@@ -279,6 +337,7 @@ fn select(view: &mut DocView, range: Range<usize>, cx: &mut Context<DocView>) {
 
 /// Goes to the next or previous match (cmd-G, cmd-shift-G, Enter in the field); works without the bar.
 pub fn step(view: &mut DocView, forward: bool, cx: &mut Context<DocView>) {
+    push_history(&view.find.opts.search.clone(), cx);
     if !view.find.open {
         load_last(view, cx);
         recompute(view, cx);
@@ -401,6 +460,10 @@ pub fn bar(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                 .on_click(cx.listener(|this, _, _, cx| toggle(this, |o| &mut o.word, cx))),
         )
         .child(
+            icon_button("find-selection", "filter", "In Selection (\u{2325}E)".into(), o.scope.is_some(), cx)
+                .on_click(cx.listener(|this, _, _, cx| toggle_selection(this, cx))),
+        )
+        .child(
             icon_button("find-regex", "regex", "Regex (\u{2325}X)".into(), o.regex, cx)
                 .on_click(cx.listener(|this, _, _, cx| toggle(this, |o| &mut o.regex, cx))),
         );
@@ -506,6 +569,14 @@ pub fn bar(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                     }
                     "enter" => {
                         step(this, !m.shift, cx);
+                        true
+                    }
+                    "up" | "down" if this.find.query.read(cx).focus_handle(cx).is_focused(window) => {
+                        recall(this, ev.keystroke.key == "up", window, cx);
+                        true
+                    }
+                    "e" if m.alt => {
+                        toggle_selection(this, cx);
                         true
                     }
                     "c" if m.alt => toggle_key(this, |o| &mut o.case, cx),

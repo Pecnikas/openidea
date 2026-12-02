@@ -1,0 +1,651 @@
+//! The status bar as the web one: breadcrumbs and the notice on the left, the widgets of the active
+//! file and the background tasks on the right (lowest priority first), the ones that do not fit in a
+//! "..." popup, and a popup per widget.
+
+use crate::backend::{Backend, BackendEvent};
+use crate::editor::{DocView, EditorArea};
+use crate::git::GitBar;
+use crate::icons;
+use crate::indent::Indent;
+use crate::lsp::{self, Intel};
+use crate::prompt::{Choice, Level, Overlay, Prompt};
+use crate::quick::Mode;
+use crate::theme::{self, metrics};
+use crate::titlebar::{popup_frame, popup_row, popup_rule};
+use crate::workspace::Workspace;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_core::{IdeEvent, TaskId};
+use ide_text::LineEnding;
+use std::collections::HashSet;
+use std::time::Duration;
+
+const DONE_LINGER: Duration = Duration::from_millis(600);
+const ENCODINGS: [(&str, &str); 12] = [
+    ("utf-8", "UTF-8"),
+    ("utf-16le", "UTF-16LE"),
+    ("utf-16be", "UTF-16BE"),
+    ("gbk", "GBK"),
+    ("gb18030", "GB18030"),
+    ("big5", "Big5"),
+    ("shift_jis", "Shift_JIS"),
+    ("euc-kr", "EUC-KR"),
+    ("windows-1252", "windows-1252"),
+    ("iso-8859-1", "ISO-8859-1"),
+    ("iso-8859-15", "ISO-8859-15"),
+    ("koi8-r", "KOI8-R"),
+];
+const LINE_ENDINGS: [(&str, &str, LineEnding); 3] = [
+    ("crlf", "Windows (\\r\\n)", LineEnding::CrLf),
+    ("lf", "Unix and macOS (\\n)", LineEnding::Lf),
+    ("cr", "Classic Mac OS (\\r)", LineEnding::Cr),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Item {
+    Tasks,
+    Caret,
+    LineEnding,
+    Encoding,
+    Indent,
+    ReadOnly,
+    Branch,
+}
+
+impl Item {
+    /// Web priorities: a lower one sits further left and overflows first.
+    pub fn priority(self) -> u32 {
+        match self {
+            Item::Tasks => 0,
+            Item::Caret => 20,
+            Item::LineEnding => 30,
+            Item::Encoding => 40,
+            Item::Indent => 50,
+            Item::ReadOnly => 55,
+            Item::Branch => 60,
+        }
+    }
+
+    const ALL: [Item; 7] =
+        [Item::Tasks, Item::Caret, Item::LineEnding, Item::Encoding, Item::Indent, Item::ReadOnly, Item::Branch];
+
+    fn name(self) -> &'static str {
+        match self {
+            Item::Tasks => "tasks",
+            Item::Caret => "caret",
+            Item::LineEnding => "line-ending",
+            Item::Encoding => "encoding",
+            Item::Indent => "indent",
+            Item::ReadOnly => "read-only",
+            Item::Branch => "branch",
+        }
+    }
+}
+
+/// The items that go into the overflow popup: the lowest priorities first, until the rest and the
+/// button fit (`overflowingStatusItems` of the web version). Empty items take no room.
+pub fn overflowing(items: &[(Item, f32)], available: f32, gap: f32, more: f32) -> HashSet<Item> {
+    let shown: Vec<_> = items.iter().filter(|(_, w)| *w > 0.).collect();
+    let mut total: f32 = shown.iter().map(|(_, w)| w + gap).sum();
+    let mut out = HashSet::new();
+    if total <= available {
+        return out;
+    }
+    let budget = available - more - gap;
+    let mut by_priority = shown;
+    by_priority.sort_by_key(|(i, _)| i.priority());
+    for (item, width) in by_priority {
+        if total <= budget {
+            break;
+        }
+        out.insert(*item);
+        total -= width + gap;
+    }
+    out
+}
+
+struct Task {
+    id: TaskId,
+    title: String,
+    message: Option<String>,
+    fraction: Option<f32>,
+    done: bool,
+    cancellable: bool,
+}
+
+pub struct StatusBar {
+    workspace: WeakEntity<Workspace>,
+    editors: Entity<EditorArea>,
+    overlay: Entity<Overlay>,
+    intel: Entity<Intel>,
+    branch: Entity<GitBar>,
+    backend: Backend,
+    tasks: Vec<Task>,
+    open: Option<Item>,
+    more: bool,
+    _subscription: Subscription,
+}
+
+impl StatusBar {
+    pub fn new(
+        workspace: WeakEntity<Workspace>,
+        editors: Entity<EditorArea>,
+        overlay: Entity<Overlay>,
+        intel: Entity<Intel>,
+        branch: Entity<GitBar>,
+        backend: Backend,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let subscription = cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, _, cx| {
+            if let BackendEvent::Ide(IdeEvent::Task { id, title, message, fraction, done, cancellable }) = event {
+                this.upsert(
+                    Task {
+                        id: *id,
+                        title: title.clone(),
+                        message: message.clone(),
+                        fraction: *fraction,
+                        done: *done,
+                        cancellable: *cancellable,
+                    },
+                    cx,
+                );
+            }
+        });
+        Self { workspace, editors, overlay, intel, branch, backend, tasks: Vec::new(), open: None, more: false, _subscription: subscription }
+    }
+
+    fn upsert(&mut self, task: Task, cx: &mut Context<Self>) {
+        let id = task.id;
+        let done = task.done;
+        match self.tasks.iter_mut().find(|t| t.id == id) {
+            Some(t) => *t = task,
+            None if !done => self.tasks.push(task),
+            None => return,
+        }
+        if done {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(DONE_LINGER).await;
+                this.update(cx, |this, cx| {
+                    this.tasks.retain(|t| !(t.id == id && t.done));
+                    if this.tasks.is_empty() && this.open == Some(Item::Tasks) {
+                        this.open = None;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    pub fn tasks(&self) -> Vec<(String, bool)> {
+        self.tasks.iter().map(|t| (t.title.clone(), t.done)).collect()
+    }
+
+    pub fn open_item(&self) -> Option<Item> {
+        self.open
+    }
+
+    pub fn toggle(&mut self, item: Item, cx: &mut Context<Self>) {
+        self.open = if self.open == Some(item) { None } else { Some(item) };
+        cx.notify();
+    }
+
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if self.open.take().is_some() | std::mem::take(&mut self.more) {
+            cx.notify();
+        }
+    }
+
+    fn view(&self, cx: &App) -> Option<Entity<DocView>> {
+        self.editors.read(cx).active().cloned()
+    }
+
+    fn label(&self, item: Item, cx: &App) -> Option<String> {
+        let view = self.view(cx);
+        let v = view.as_ref().map(|v| v.read(cx));
+        match item {
+            Item::Tasks => {
+                let running: Vec<_> = self.tasks.iter().filter(|t| !t.done).collect();
+                let current = running.last().copied().or(self.tasks.last())?;
+                let more = running.len().saturating_sub(1);
+                Some(if more > 0 { format!("{} +{more}", current.title) } else { current.title.clone() })
+            }
+            Item::Caret => v.map(|v| {
+                let c = v.cursor(cx);
+                format!("{}:{}", c.line + 1, c.character + 1)
+            }),
+            Item::LineEnding => v.map(|v| match v.line_ending.as_str() {
+                "crLf" => "CRLF".to_owned(),
+                other => other.to_uppercase(),
+            }),
+            Item::Encoding => v.map(|v| {
+                let lower = v.encoding.to_lowercase();
+                ENCODINGS.iter().find(|(k, _)| *k == lower).map_or_else(|| v.encoding.clone(), |(_, l)| (*l).to_owned())
+            }),
+            Item::Indent => v.map(|v| crate::outline::indent_label(v.indent.tab_size.min(255) as u8, v.indent.insert_spaces)),
+            Item::ReadOnly => v.map(|_| String::new()),
+            Item::Branch => (self.branch.read(cx).git().read(cx).repo == crate::git::RepoState::Repo).then(String::new),
+        }
+    }
+
+    fn width(&self, item: Item, label: &str) -> f32 {
+        match item {
+            Item::ReadOnly => 30.,
+            Item::Branch => 140.,
+            _ => label.chars().count() as f32 * 7. + 16.,
+        }
+    }
+
+    fn set_line_ending(&mut self, ending: LineEnding, cx: &mut Context<Self>) {
+        self.open = None;
+        let Some(view) = self.view(cx) else { return };
+        let doc = view.read(cx).doc;
+        let task = self.backend.call(cx, move |host, w| async move {
+            ide_host::ops::doc::commands::doc_set_line_ending(&host, &w, doc, ending).await
+        });
+        let (target, overlay) = (view.downgrade(), self.overlay.clone());
+        cx.spawn(async move |_, cx| match task.await {
+            Ok(()) => {
+                target
+                    .update(cx, |v, cx| {
+                        v.line_ending = ending.name().to_owned();
+                        cx.notify();
+                    })
+                    .ok();
+            }
+            Err(e) => overlay.update(cx, |o, cx| o.notify(Level::Error, e.message, cx)),
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn choose_encoding(&mut self, value: &'static str, label: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = None;
+        cx.notify();
+        let Some(view) = self.view(cx) else { return };
+        let (doc, dirty, read_only, same) = {
+            let v = view.read(cx);
+            (v.doc, v.is_dirty(), v.read_only, v.encoding.eq_ignore_ascii_case(value))
+        };
+        if same {
+            return;
+        }
+        let apply = |reload: bool, label: &'static str| {
+            let backend = self.backend.clone();
+            let overlay = self.overlay.clone();
+            let target = view.downgrade();
+            move |_: &mut Window, cx: &mut App| {
+                let task = backend.call(cx, move |host, w| async move {
+                    ide_host::ops::doc::commands::doc_set_encoding(&host, &w, doc, value.to_owned(), reload).await
+                });
+                let target = target.clone();
+                cx.spawn(async move |cx| match task.await {
+                    Ok(enc) => {
+                        target
+                            .update(cx, |v, cx| {
+                                v.encoding = enc.encoding;
+                                cx.notify();
+                            })
+                            .ok();
+                    }
+                    Err(e) => overlay.update(cx, |o, cx| {
+                        o.notify(Level::Error, format!("Cannot change the encoding to {label}: {}", e.message), cx)
+                    }),
+                })
+                .detach();
+            }
+        };
+        let mut choices = Vec::new();
+        if !dirty {
+            let reload = apply(true, label);
+            choices.push(Choice::new("Reload", move |_, window, cx| reload(window, cx)).primary());
+        }
+        if !read_only {
+            let convert = apply(false, label);
+            choices.push(Choice::new("Convert", move |_, window, cx| convert(window, cx)));
+        }
+        choices.push(Choice::cancel());
+        let prompt = Prompt {
+            title: "Change File Encoding".into(),
+            body: format!(
+                "Use {label} for this file?\nReload reads the file again. Convert keeps the current text and changes its encoding on save."
+            ),
+            input: None,
+            choices,
+        };
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
+    }
+
+    fn set_indent(&mut self, indent: Indent, cx: &mut Context<Self>) {
+        self.open = None;
+        if let Some(view) = self.view(cx) {
+            view.update(cx, |v, cx| v.set_indent(indent, cx));
+        }
+        cx.notify();
+    }
+
+    fn toggle_read_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.view(cx) else { return };
+        let (path, read_only) = {
+            let v = view.read(cx);
+            (v.path.clone(), v.read_only)
+        };
+        let backend = self.backend.clone();
+        let target = view.downgrade();
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let prompt = Prompt {
+            title: if read_only { "Make file writable?" } else { "Make file read-only?" }.into(),
+            body: name,
+            input: None,
+            choices: vec![
+                Choice::new(if read_only { "Make Writable" } else { "Make Read-only" }, move |_, _, cx| {
+                    let p = path.clone();
+                    let task = backend.call(cx, move |host, w| async move {
+                        ide_host::ops::fs::fs_set_writable(&host, &w, p, read_only).await
+                    });
+                    let target = target.clone();
+                    cx.spawn(async move |cx| {
+                        if let Ok(now) = task.await {
+                            target.update(cx, |v, cx| v.set_read_only(now, cx)).ok();
+                        }
+                    })
+                    .detach();
+                })
+                .primary(),
+                Choice::cancel(),
+            ],
+        };
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
+    }
+
+    fn button(&self, item: Item, label: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = *theme::palette(cx);
+        let read_only = self.view(cx).is_some_and(|v| v.read(cx).read_only);
+        div()
+            .id(("status", item as usize))
+            .debug_selector(move || format!("status-{}", item.name()))
+            .h(px(22.))
+            .px(px(8.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .gap(px(6.))
+            .rounded(metrics::CONTROL_RADIUS)
+            .cursor_pointer()
+            .when(self.open == Some(item), |d| d.bg(p.hover))
+            .hover(|d| d.bg(p.hover))
+            .when(item == Item::ReadOnly, |d| {
+                d.child(div().when(!read_only, |d| d.opacity(0.45)).child(icons::icon("lock", px(14.), cx)))
+            })
+            .when(item == Item::Tasks, |d| {
+                let current = self.tasks.iter().rev().find(|t| !t.done).or(self.tasks.last());
+                let fraction = current.map_or(0., |t| if t.done { 1. } else { t.fraction.unwrap_or(0.) });
+                d.child(div().child(label.clone())).child(progress(fraction, px(80.), &p))
+            })
+            .when(!matches!(item, Item::ReadOnly | Item::Tasks), |d| d.child(label))
+            .on_click(cx.listener(move |this, _, window, cx| match item {
+                Item::Caret => {
+                    this.close(cx);
+                    let ws = this.workspace.clone();
+                    window.defer(cx, move |window, cx| {
+                        ws.update(cx, |w, cx| w.quick_open(Mode::Line, window, cx)).ok();
+                    });
+                }
+                Item::ReadOnly => this.toggle_read_only(window, cx),
+                _ => this.toggle(item, cx),
+            }))
+    }
+
+    fn popup(&self, item: Item, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = *theme::palette(cx);
+        let view = self.view(cx);
+        let v = view.as_ref().map(|v| v.read(cx));
+        let frame = |width: f32, cx: &mut Context<Self>| {
+            popup_frame("status-popup", true, px(width), cx)
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
+                .on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.close(cx)))
+        };
+        let row = |id: String, text: String, checked: bool, cx: &App| {
+            let sel = id.clone();
+            popup_row(SharedString::from(id), Some(if checked { "check" } else { "" }), text, None, cx)
+                .debug_selector(move || sel.clone())
+        };
+        Some(match item {
+            Item::LineEnding => {
+                let current = v?.line_ending.clone();
+                let frame = frame(240., cx);
+                frame
+                    .children(LINE_ENDINGS.iter().map(|(id, text, ending)| {
+                        let ending = *ending;
+                        row(format!("eol-{id}"), (*text).into(), current == ending.name(), cx)
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_line_ending(ending, cx)))
+                    }))
+                    .into_any_element()
+            }
+            Item::Encoding => {
+                let current = v?.encoding.to_lowercase();
+                let frame = frame(240., cx).child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("Change File Encoding"));
+                frame
+                    .children(ENCODINGS.iter().map(|(value, text)| {
+                        let (value, text) = (*value, *text);
+                        row(format!("enc-{value}"), text.into(), current == value, cx)
+                            .on_click(cx.listener(move |this, _, window, cx| this.choose_encoding(value, text, window, cx)))
+                    }))
+                    .into_any_element()
+            }
+            Item::Indent => {
+                let indent = v?.indent;
+                let mut choices: Vec<(String, Indent)> = [2usize, 4, 8]
+                    .into_iter()
+                    .chain(indent.insert_spaces.then_some(indent.tab_size))
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .map(|w| (format!("{w} spaces"), Indent { tab_size: w, insert_spaces: true, indent_size: None }))
+                    .collect();
+                choices.push((
+                    format!("Tab ({})", indent.tab_size),
+                    Indent { tab_size: indent.tab_size, insert_spaces: false, indent_size: None },
+                ));
+                frame(200., cx)
+                    .children(choices.into_iter().map(|(text, to)| {
+                        let checked = to.insert_spaces == indent.insert_spaces && to.tab_size == indent.tab_size;
+                        row(format!("indent-{}-{}", if to.insert_spaces { "s" } else { "t" }, to.tab_size), text, checked, cx)
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_indent(to, cx)))
+                    }))
+                    .into_any_element()
+            }
+            Item::Tasks => {
+                let rows: Vec<_> = self
+                    .tasks
+                    .iter()
+                    .map(|t| {
+                        let id = t.id;
+                        let fraction = if t.done { 1. } else { t.fraction.unwrap_or(0.) };
+                        div()
+                            .px(px(8.))
+                            .py(px(4.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().child(t.title.clone()))
+                            .children(t.message.clone().map(|m| div().text_size(metrics::FS_SMALL).text_color(p.fg_muted).child(m)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(progress(fraction, px(180.), &p))
+                                    .children(t.fraction.map(|f| div().text_color(p.fg_muted).child(format!("{}%", (f * 100.).round()))))
+                                    .when(t.cancellable && !t.done, |d| {
+                                        d.child(
+                                            div()
+                                                .id(SharedString::from(format!("task-cancel-{id:?}")))
+                                                .cursor_pointer()
+                                                .child(icons::icon("stop", px(14.), cx))
+                                                .tooltip(theme::tooltip("Cancel"))
+                                                .on_click(move |_, _, _| {
+                                                    ide_host::ops::project::cancel_task(id);
+                                                }),
+                                        )
+                                    }),
+                            )
+                    })
+                    .collect();
+                let empty = rows.is_empty();
+                frame(320., cx)
+                    .child(div().px(px(8.)).py(px(4.)).font_weight(FontWeight::MEDIUM).child("Background Tasks"))
+                    .child(popup_rule(cx))
+                    .children(rows)
+                    .when(empty, |d| d.child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("No background tasks")))
+                    .into_any_element()
+            }
+            Item::Caret | Item::ReadOnly | Item::Branch => return None,
+        })
+    }
+}
+
+fn progress(fraction: f32, width: Pixels, p: &theme::Palette) -> Div {
+    div()
+        .w(width)
+        .h(px(4.))
+        .flex_none()
+        .rounded(px(2.))
+        .bg(p.border)
+        .child(div().h_full().w(width * fraction.clamp(0., 1.)).rounded(px(2.)).bg(p.accent))
+}
+
+impl Render for StatusBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let view = self.view(cx);
+        let root = self.workspace.read_with(cx, |w, _| w.project().map(|p| p.root.clone())).ok().flatten();
+        let restricted = self.workspace.read_with(cx, |w, _| w.project().is_some_and(|p| !p.trusted)).unwrap_or(false);
+        let crumbs = view.as_ref().map(|v| crate::deco_ui::crumbs(v.read(cx), root.as_deref(), cx)).unwrap_or_default();
+        let crumb_width: f32 = crumbs.iter().map(|c| c.label.chars().count() as f32 * 7. + 36.).sum();
+        let last = crumbs.len().saturating_sub(1);
+        let crumb_row = div().flex().flex_row().items_center().flex_none().gap(px(2.)).children(
+            crumbs.into_iter().enumerate().map(|(i, c)| {
+                let at = c.at;
+                div()
+                    .id(("crumb", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .px(px(4.))
+                    .rounded(metrics::CONTROL_RADIUS)
+                    .when(at.is_some(), |d| d.cursor_pointer().hover(|d| d.bg(p.hover)))
+                    .when_some(at, |d, at| {
+                        d.on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some(v) = this.view(cx) {
+                                v.update(cx, |v, cx| v.goto(at, window, cx));
+                            }
+                        }))
+                    })
+                    .when(i > 0, |d| d.child(icons::icon("chevron-right", px(12.), cx)))
+                    .child(icons::icon(c.icon, px(14.), cx))
+                    .child(div().when(i == last, |d| d.text_color(p.fg)).child(c.label))
+            }),
+        );
+        let notice = self.overlay.read(cx).notice().cloned();
+        let labelled: Vec<(Item, String)> = Item::ALL.into_iter().filter_map(|i| Some((i, self.label(i, cx)?))).collect();
+        let widths: Vec<(Item, f32)> = labelled.iter().map(|(i, l)| (*i, self.width(*i, l))).collect();
+        let available = f32::from(window.viewport_size().width) - crumb_width - 140.;
+        let hidden = overflowing(&widths, available, 4., 30.);
+        let mut shown = Vec::new();
+        let mut overflow = Vec::new();
+        for (item, label) in labelled {
+            let button = self.button(item, label, cx);
+            let popup = (self.open == Some(item)).then(|| self.popup(item, cx)).flatten();
+            let element = if item == Item::Branch {
+                self.branch.clone().into_any_element()
+            } else {
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(button)
+                    .children(popup.map(|p| deferred(p)))
+                    .into_any_element()
+            };
+            if hidden.contains(&item) {
+                overflow.push(element);
+            } else {
+                shown.push(element);
+            }
+        }
+        let more = (!overflow.is_empty()).then(|| {
+            div()
+                .relative()
+                .flex_none()
+                .child(
+                    div()
+                        .id("status-more")
+                        .debug_selector(|| "status-more".into())
+                        .h(px(22.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .rounded(metrics::CONTROL_RADIUS)
+                        .cursor_pointer()
+                        .hover(|d| d.bg(p.hover))
+                        .child("\u{2026}")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.more = !this.more;
+                            cx.notify();
+                        })),
+                )
+                .when(self.more, |d| {
+                    d.child(deferred(
+                        popup_frame("status-more-popup", true, px(260.), cx)
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
+                            .items_start()
+                            .children(overflow),
+                    ))
+                })
+        });
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_none()
+            .h(metrics::STATUSBAR)
+            .px(px(10.))
+            .gap(px(4.))
+            .text_size(metrics::FS_UI)
+            .text_color(p.fg_muted)
+            .child(crumb_row)
+            .child(div().id("notice").flex_1().min_w_0().px(px(4.)).truncate().when_some(notice, |d, (level, text)| {
+                d.text_color(match level {
+                    Level::Error => p.danger,
+                    Level::Warning => p.warning,
+                    Level::Info => p.fg,
+                })
+                .child(text)
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.overlay.update(cx, |o, cx| o.clear_notice(cx))))
+            }))
+            .children(restricted.then(|| div().px(px(4.)).flex_none().text_color(p.warning).child("Restricted mode")))
+            .child(div().min_w_0().overflow_hidden().px(px(4.)).child(lsp::status_item(&self.intel, cx)))
+            .children(more)
+            .children(shown)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_lowest_priorities_overflow_first_and_empty_items_take_no_room() {
+        let items = [(Item::Tasks, 100.), (Item::Caret, 60.), (Item::Encoding, 70.), (Item::Indent, 0.), (Item::Branch, 80.)];
+        assert!(overflowing(&items, 400., 4., 30.).is_empty());
+        let out = overflowing(&items, 250., 4., 30.);
+        assert!(out.contains(&Item::Tasks) && !out.contains(&Item::Branch) && !out.contains(&Item::Indent), "{out:?}");
+    }
+}

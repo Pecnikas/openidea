@@ -11,6 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::IdeEvent;
 use ide_host::ops;
+use ide_workspace::roots::SourceFolder;
 use ide_vcs::{ChangeKind, FileStatus};
 use ide_vfs::{EntryKind, FileEntry};
 use std::collections::{HashMap, HashSet};
@@ -30,9 +31,10 @@ struct Row {
     depth: usize,
     dir: bool,
     dimmed: bool,
+    kind: icons::FolderKind,
 }
 
-fn status_colour(kind: ChangeKind, p: &theme::Palette) -> Hsla {
+pub(crate) fn status_colour(kind: ChangeKind, p: &theme::Palette) -> Hsla {
     match kind {
         ChangeKind::Added => p.vcs_added,
         ChangeKind::Modified | ChangeKind::Renamed => p.vcs_modified,
@@ -43,6 +45,55 @@ fn status_colour(kind: ChangeKind, p: &theme::Palette) -> Hsla {
     }
 }
 
+/// The icon kind of a project folder from the effective roots: a marked root, a folder inside an
+/// excluded one, a folder holding a build file (module, Maven root), else plain.
+pub fn folder_kind(rel: &str, roots: &[SourceFolder], excluded: bool) -> icons::FolderKind {
+    use ide_workspace::roots::RootKind;
+    let inside = |root: &str| root.is_empty() || rel == root || rel.strip_prefix(root).is_some_and(|r| r.starts_with('/'));
+    if let Some(exact) = roots.iter().find(|r| r.path == rel && !r.path.is_empty()) {
+        return match exact.kind {
+            RootKind::Source => icons::FolderKind::Source,
+            RootKind::Test => icons::FolderKind::Test,
+            RootKind::Resources | RootKind::TestResources => icons::FolderKind::Resources,
+            RootKind::Excluded => icons::FolderKind::Excluded,
+        };
+    }
+    if excluded || roots.iter().any(|r| r.kind == RootKind::Excluded && !r.path.is_empty() && inside(&r.path)) {
+        return icons::FolderKind::Excluded;
+    }
+    let builds = |d: &str| {
+        let prefix = if d.is_empty() { String::new() } else { format!("{d}/") };
+        roots.iter().any(|r| {
+            r.detected_from.as_deref().is_some_and(|b| {
+                b.strip_prefix(&prefix).is_some_and(|name| {
+                    name == "pom.xml" || name.starts_with("build.gradle") || name.starts_with("settings.gradle")
+                })
+            })
+        })
+    };
+    if !rel.is_empty() && builds(rel) { icons::FolderKind::Module } else { icons::FolderKind::Plain }
+}
+
+/// The status a folder shows: that of the most important change below it.
+fn folder_status(status: &HashMap<PathBuf, ChangeKind>) -> HashMap<PathBuf, ChangeKind> {
+    let rank = |k: ChangeKind| match k {
+        ChangeKind::Conflicted => 3,
+        ChangeKind::Modified | ChangeKind::Renamed | ChangeKind::Deleted => 2,
+        ChangeKind::Added => 1,
+        _ => 0,
+    };
+    let mut dirs: HashMap<PathBuf, ChangeKind> = HashMap::new();
+    for (path, kind) in status {
+        for dir in path.ancestors().skip(1) {
+            let slot = dirs.entry(dir.to_path_buf()).or_insert(*kind);
+            if rank(*kind) > rank(*slot) {
+                *slot = *kind;
+            }
+        }
+    }
+    dirs
+}
+
 pub struct Tree {
     root: Option<PathBuf>,
     children: HashMap<PathBuf, Vec<FileEntry>>,
@@ -50,6 +101,8 @@ pub struct Tree {
     selected: Option<PathBuf>,
     rows: Vec<Row>,
     status: HashMap<PathBuf, ChangeKind>,
+    dirs: HashMap<PathBuf, ChangeKind>,
+    roots: Vec<SourceFolder>,
     focus: FocusHandle,
     overlay: Entity<Overlay>,
     editors: Entity<EditorArea>,
@@ -67,6 +120,9 @@ impl Tree {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscription = cx.subscribe_in(&backend.events.clone(), window, |this, _, event, window, cx| {
+            if matches!(event, BackendEvent::Ide(IdeEvent::ProjectRootsChanged { .. })) {
+                this.load_roots(cx);
+            }
             if let BackendEvent::Ide(IdeEvent::FsChanged { created, modified, removed, .. }) = event {
                 let changed: HashSet<PathBuf> = created
                     .iter()
@@ -87,6 +143,8 @@ impl Tree {
             selected: None,
             rows: Vec::new(),
             status: HashMap::new(),
+            dirs: HashMap::new(),
+            roots: Vec::new(),
             focus: cx.focus_handle(),
             overlay,
             editors,
@@ -101,9 +159,11 @@ impl Tree {
         self.expanded.clear();
         self.selected = None;
         self.root = root.clone();
+        self.roots.clear();
         if let Some(root) = root {
             self.expanded.insert(root.clone());
             self.load(root, window, cx);
+            self.load_roots(cx);
         }
         self.rebuild();
         cx.notify();
@@ -163,9 +223,34 @@ impl Tree {
         let status: HashMap<PathBuf, ChangeKind> =
             changes.iter().filter_map(|c| Some((c.path.to_path_buf(), c.unstaged.or(c.staged)?))).collect();
         if status != self.status {
+            let dirs = folder_status(&status);
+            self.dirs = dirs;
             self.status = status;
             cx.notify();
         }
+    }
+
+    fn load_roots(&mut self, cx: &mut Context<Self>) {
+        let task = self.backend.call(cx, |host, w| async move { ide_host::ops::project::project_roots(&host, &w) });
+        cx.spawn(async move |this, cx| {
+            if let Ok(found) = task.await {
+                this.update(cx, |this, cx| {
+                    this.roots = found.roots;
+                    this.rebuild();
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub fn folder_kinds(&self) -> Vec<(String, icons::FolderKind)> {
+        self.rows.iter().filter(|r| r.dir).map(|r| (r.name.clone(), r.kind)).collect()
+    }
+
+    pub fn dir_status(&self, dir: &Path) -> Option<ChangeKind> {
+        self.dirs.get(dir).copied()
     }
 
     fn rebuild(&mut self) {
@@ -186,6 +271,12 @@ impl Tree {
                 depth,
                 dir: is_dir,
                 dimmed: entry.ignored || entry.excluded || entry.hidden,
+                kind: if is_dir {
+                    let rel = self.root.as_deref().and_then(|r| path.strip_prefix(r).ok()).map_or_else(String::new, |r| r.to_string_lossy().replace('\\', "/"));
+                    folder_kind(&rel, &self.roots, entry.excluded)
+                } else {
+                    icons::FolderKind::Plain
+                },
             });
             if is_dir && self.expanded.contains(&path) {
                 self.walk(&path, depth + 1, rows);
@@ -477,7 +568,7 @@ impl Render for Tree {
                     .map(|(i, row)| {
                         let selected = this.selected.as_ref() == Some(&row.path);
                         let open = this.expanded.contains(&row.path);
-                        let colour = this.status.get(&row.path).map(|k| status_colour(*k, &p));
+                        let colour = this.status.get(&row.path).or_else(|| this.dirs.get(&row.path)).map(|k| status_colour(*k, &p));
                         div()
                             .id(("row", i))
                             .h(metrics::ROW)
@@ -498,7 +589,7 @@ impl Render for Tree {
                                 ))
                             }))
                             .child(if row.dir {
-                                icons::folder_icon(icons::FolderKind::Plain, metrics::ICON, cx)
+                                icons::folder_icon(row.kind, metrics::ICON, cx)
                             } else {
                                 icons::file_icon(&row.name, metrics::ICON, cx)
                             })
@@ -532,5 +623,48 @@ impl Render for Tree {
             .flex_col()
             .child(toolbar)
             .child(list)
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use icons::FolderKind;
+    use ide_workspace::roots::RootKind;
+
+    fn root(path: &str, kind: RootKind, from: Option<&str>) -> SourceFolder {
+        SourceFolder { path: path.into(), kind, detected_from: from.map(str::to_owned) }
+    }
+
+    #[test]
+    fn marked_roots_excluded_folders_and_build_folders_get_their_kinds() {
+        let roots = [
+            root("app/src/main/java", RootKind::Source, Some("app/pom.xml")),
+            root("app/src/test/java", RootKind::Test, Some("app/pom.xml")),
+            root("app/src/main/resources", RootKind::Resources, Some("app/pom.xml")),
+            root("app/target", RootKind::Excluded, None),
+        ];
+        let kind = |rel: &str, excluded| folder_kind(rel, &roots, excluded);
+        assert_eq!(kind("app/src/main/java", false), FolderKind::Source);
+        assert_eq!(kind("app/src/test/java", false), FolderKind::Test);
+        assert_eq!(kind("app/src/main/resources", false), FolderKind::Resources);
+        assert_eq!(kind("app/target/classes", false), FolderKind::Excluded);
+        assert_eq!(kind("docs", true), FolderKind::Excluded);
+        assert_eq!(kind("app", false), FolderKind::Module);
+        assert_eq!(kind("docs", false), FolderKind::Plain);
+    }
+
+    #[test]
+    fn a_folder_takes_the_most_important_status_below_it() {
+        let status = HashMap::from([
+            (PathBuf::from("/p/a/x.rs"), ChangeKind::Untracked),
+            (PathBuf::from("/p/a/b/y.rs"), ChangeKind::Modified),
+            (PathBuf::from("/p/c/z.rs"), ChangeKind::Added),
+        ]);
+        let dirs = folder_status(&status);
+        assert_eq!(dirs[Path::new("/p/a")], ChangeKind::Modified);
+        assert_eq!(dirs[Path::new("/p")], ChangeKind::Modified);
+        assert_eq!(dirs[Path::new("/p/c")], ChangeKind::Added);
     }
 }

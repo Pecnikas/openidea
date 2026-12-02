@@ -1,0 +1,88 @@
+//! The Structure tool window: outline of the active file, caret following, click to go there, filter.
+
+mod common;
+
+use common::{Rig, rig_with};
+use gpui_kit::component::input::Position;
+use gpui_kit::{Entity, Modifiers, TestAppContext};
+use ide_gpui::editor::DocView;
+
+const RUST: &str = "struct Shop;\n\nimpl Shop {\n    fn open(&self) {\n        let a = 1;\n    }\n}\n\nfn main() {}\n";
+
+fn wait(rig: &mut Rig, what: &str, mut done: impl FnMut(&mut gpui_kit::VisualTestContext) -> bool) {
+    let executor = rig.cx.executor();
+    rig.until(what, |cx| {
+        executor.advance_clock(std::time::Duration::from_millis(100));
+        cx.update(|window, _| window.refresh());
+        done(cx)
+    });
+}
+
+fn setup(cx: &mut TestAppContext) -> (Rig, Entity<DocView>) {
+    let mut rig = rig_with(cx, &[("main.rs", RUST.as_bytes())]);
+    let file = rig.project().join("main.rs");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    wait(&mut rig, "the outline", |cx| view.read_with(cx, |v, _| !v.decor.outline.is_empty()));
+    let button = rig.cx.debug_bounds("stripe-Structure").expect("the Structure stripe button");
+    rig.cx.simulate_click(button.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    (rig, view)
+}
+
+#[gpui_kit::test]
+fn the_panel_follows_the_caret_and_a_click_goes_there(cx: &mut TestAppContext) {
+    let (mut rig, view) = setup(cx);
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.structure());
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| s.set_cursor_position(Position::new(4, 10), window, cx));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    assert_eq!(panel.read_with(&rig.cx, |p, cx| p.followed(cx)).as_deref(), Some("open"));
+
+    let row = rig.cx.debug_bounds("structure-row-main").expect("the row of main");
+    rig.cx.simulate_click(row.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    assert_eq!(view.read_with(&rig.cx, |v, cx| v.cursor(cx).line), 8);
+}
+
+#[gpui_kit::test]
+fn the_filter_narrows_the_rows_and_keeps_ancestors(cx: &mut TestAppContext) {
+    let (mut rig, _) = setup(cx);
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.structure());
+    let all = panel.read_with(&rig.cx, |p, cx| p.rows(cx));
+    assert!(all.iter().any(|n| n == "main") && all.iter().any(|n| n == "open"), "{all:?}");
+    let filter = panel.read_with(&rig.cx, |p, _| p.filter().clone());
+    rig.cx.update(|window, cx| filter.update(cx, |f, cx| f.set_value("opn", window, cx)));
+    rig.cx.run_until_parked();
+    let rows = panel.read_with(&rig.cx, |p, cx| p.rows(cx));
+    assert!(rows.iter().any(|n| n == "open") && !rows.iter().any(|n| n == "main"), "{rows:?}");
+}
+
+#[gpui_kit::test]
+fn the_problems_button_carries_the_error_count(cx: &mut TestAppContext) {
+    use ide_core::{Diagnostic, IdeEvent, Pos, Range, Severity};
+    use ide_gpui::backend::BackendEvent;
+    use ide_gpui::workspace::ToolId;
+    let (mut rig, _) = setup(cx);
+    let badge = |rig: &Rig| rig.ws.read_with(&rig.cx, |w, cx| w.badge(ToolId::Problems, cx));
+    assert_eq!(badge(&rig), None);
+    let item = Diagnostic {
+        range: Range::new(Pos::new(0, 0), Pos::new(0, 1)),
+        severity: Severity::Error,
+        message: "bad".into(),
+        source: None,
+        code: None,
+        unnecessary: false,
+        deprecated: false,
+        server: None,
+    };
+    let path = rig.project().join("main.rs");
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let event = IdeEvent::Diagnostics { path: path.into(), source: "test".into(), items: vec![item] };
+    rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
+    rig.cx.run_until_parked();
+    assert_eq!(badge(&rig).as_deref(), Some("1"));
+}

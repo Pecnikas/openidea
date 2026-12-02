@@ -103,6 +103,10 @@ impl Outline {
         self.nodes[i].parent.map(|p| p as usize)
     }
 
+    pub fn parent(&self, i: usize) -> Option<usize> {
+        self.nodes[i].parent.map(|p| p as usize)
+    }
+
     pub fn node(&self, i: usize) -> &Node {
         &self.nodes[i]
     }

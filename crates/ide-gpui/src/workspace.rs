@@ -76,24 +76,35 @@ fn resolve_start(start: PathBuf) -> (PathBuf, Option<PathBuf>) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToolId {
     Project,
-    Git,
-    Problems,
+    Structure,
     Search,
-    Terminal,
     Run,
+    Terminal,
     Debug,
+    Problems,
+    Git,
 }
 
 impl ToolId {
-    pub const ALL: [ToolId; 7] =
-        [ToolId::Project, ToolId::Git, ToolId::Problems, ToolId::Search, ToolId::Terminal, ToolId::Run, ToolId::Debug];
+    /// In stripe order: the upper group, then the bottom tools as the web orders them.
+    pub const ALL: [ToolId; 8] = [
+        ToolId::Project,
+        ToolId::Structure,
+        ToolId::Search,
+        ToolId::Run,
+        ToolId::Terminal,
+        ToolId::Debug,
+        ToolId::Problems,
+        ToolId::Git,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             ToolId::Project => "Project",
+            ToolId::Structure => "Structure",
             ToolId::Git => "Git",
             ToolId::Problems => "Problems",
-            ToolId::Search => "Search",
+            ToolId::Search => "Find",
             ToolId::Terminal => "Terminal",
             ToolId::Run => "Run",
             ToolId::Debug => "Debug",
@@ -101,13 +112,14 @@ impl ToolId {
     }
 
     pub fn is_left(self) -> bool {
-        matches!(self, ToolId::Project)
+        matches!(self, ToolId::Project | ToolId::Structure)
     }
 
     /// The icon of the tool window's stripe button.
     pub fn icon(self) -> &'static str {
         match self {
             ToolId::Project => "toolwindow-project",
+            ToolId::Structure => "toolwindow-structure",
             ToolId::Git => "toolwindow-git",
             ToolId::Problems => "toolwindow-problems",
             ToolId::Search => "toolwindow-find",
@@ -157,6 +169,8 @@ pub struct Workspace {
     bottom_split: Entity<ResizableState>,
     quick: Entity<QuickOpen>,
     git_bar: Entity<GitBar>,
+    project_widget: Entity<crate::titlebar::ProjectWidget>,
+    status_bar: Entity<crate::statusbar::StatusBar>,
     status_branch: Entity<GitBar>,
     panels: Vec<(ToolId, AnyView)>,
     left: Option<ToolId>,
@@ -189,9 +203,23 @@ impl Workspace {
         let quick = cx.new(|cx| QuickOpen::new(backend.clone(), intel.clone(), window, cx));
         let git = cx.new(|cx| Git::new(weak.clone(), backend.clone(), cx));
         let git_bar = cx.new(|cx| GitBar::new(git.clone(), window, cx));
+        let project_widget = cx.new(|_| crate::titlebar::ProjectWidget::new(weak.clone(), backend.clone()));
         let status_branch = cx.new(|cx| GitBar::new_up(git.clone(), window, cx));
+        let status_bar = cx.new(|cx| {
+            crate::statusbar::StatusBar::new(
+                weak.clone(),
+                editors.clone(),
+                overlay.clone(),
+                intel.clone(),
+                status_branch.clone(),
+                backend.clone(),
+                window,
+                cx,
+            )
+        });
         let panels: Vec<(ToolId, AnyView)> = vec![
             (ToolId::Project, tree.clone().into()),
+            (ToolId::Structure, cx.new(|cx| crate::structure::StructurePanel::new(editors.clone(), window, cx)).into()),
             (ToolId::Git, cx.new(|cx| GitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
             (ToolId::Problems, cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), cx)).into()),
             (
@@ -228,6 +256,7 @@ impl Workspace {
             cx.observe(&git, |this, git, cx| {
                 let changes = git.read(cx).changes.clone();
                 this.tree.update(cx, |t, cx| t.set_status(&changes, cx));
+                this.editors.update(cx, |a, cx| a.set_status(&changes, cx));
                 cx.notify()
             }),
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| match event {
@@ -240,6 +269,7 @@ impl Workspace {
                 IntelEvent::PickItems(title, items) => {
                     this.quick.update(cx, |q, cx| q.pick(title.clone(), items.clone(), window, cx));
                 }
+                IntelEvent::Diagnostics(_) => cx.notify(),
                 _ => {}
             }),
             cx.subscribe(&editors, |this, _, event: &AreaEvent, cx| {
@@ -284,6 +314,8 @@ impl Workspace {
             bottom_split: cx.new(|_| ResizableState::default()),
             quick,
             git_bar,
+            project_widget,
+            status_bar,
             status_branch,
             panels,
             left: Some(ToolId::Project),
@@ -384,6 +416,18 @@ impl Workspace {
         &self.status_branch
     }
 
+    pub fn status_bar(&self) -> &Entity<crate::statusbar::StatusBar> {
+        &self.status_bar
+    }
+
+    pub fn project_widget(&self) -> &Entity<crate::titlebar::ProjectWidget> {
+        &self.project_widget
+    }
+
+    pub fn structure(&self) -> Entity<crate::structure::StructurePanel> {
+        self.panel(ToolId::Structure).downcast().expect("the structure panel")
+    }
+
     pub fn git_bar(&self) -> &Entity<GitBar> {
         &self.git_bar
     }
@@ -411,7 +455,7 @@ impl Workspace {
         .detach();
     }
 
-    fn quick_open(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn quick_open(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let active = self.active_editor(cx).map(|v| v.read(cx).path.clone());
         self.quick.update(cx, |q, cx| q.show(mode, active, window, cx));
     }
@@ -683,6 +727,11 @@ impl Workspace {
         }
     }
 
+    /// Closes this window after the unsaved work was dealt with.
+    pub fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.guard_unsaved(|window, _| window.remove_window(), window, cx);
+    }
+
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.editors.read(cx).dirty(cx).is_empty() {
             return true;
@@ -862,6 +911,19 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The count on a stripe button: errors on Problems, changed files on Git.
+    pub fn badge(&self, tool: ToolId, cx: &App) -> Option<String> {
+        let n = match tool {
+            ToolId::Problems => self.intel.read(cx).counts().0,
+            ToolId::Git => {
+                let git = self.git_bar.read(cx).git().read(cx);
+                if git.repo == crate::git::RepoState::Repo { git.changes.len() } else { 0 }
+            }
+            _ => 0,
+        };
+        (n > 0).then(|| if n > 99 { "99+".into() } else { n.to_string() })
+    }
+
     fn stripe_button(&self, tool: ToolId, cx: &mut Context<Self>) -> Stateful<Div> {
         let active = if tool.is_left() { self.left } else { self.bottom } == Some(tool);
         let p = *theme::palette(cx);
@@ -881,7 +943,25 @@ impl Workspace {
             .cursor_pointer()
             .when(active, |d| d.bg(p.stripe_selected))
             .when(!active, |d| d.hover(|d| d.bg(p.stripe_hover)))
+            .relative()
             .child(icons::icon(tool.icon(), metrics::ICON_STRIPE, cx))
+            .children(self.badge(tool, cx).map(|text| {
+                div()
+                    .absolute()
+                    .top(px(-2.))
+                    .right(px(-2.))
+                    .min_w(px(14.))
+                    .h(px(14.))
+                    .px(px(3.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .bg(p.counter_bg)
+                    .text_color(p.counter_fg)
+                    .text_size(px(10.))
+                    .child(text)
+            }))
             .tooltip(theme::tooltip(tip))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(tool, cx)))
     }
@@ -948,85 +1028,6 @@ impl Workspace {
 
     fn panel(&self, tool: ToolId) -> AnyView {
         self.panels.iter().find(|(id, _)| *id == tool).map(|(_, v)| v.clone()).expect("every tool has a panel")
-    }
-
-    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = self.active_editor(cx);
-        let root = self.project.as_ref().map(|p| p.root.clone());
-        let crumbs = view.as_ref().map(|v| crate::deco_ui::crumbs(v.read(cx), root.as_deref(), cx)).unwrap_or_default();
-        let parts: Vec<String> = match &view {
-            Some(view) => {
-                let v = view.read(cx);
-                let cursor = v.cursor(cx);
-                vec![
-                    format!("Ln {}, Col {}", cursor.line + 1, cursor.character + 1),
-                    v.language.clone(),
-                    v.line_ending.clone(),
-                    v.encoding.clone(),
-                    crate::outline::indent_label(v.decor.indent.0, v.decor.indent.1),
-                    if v.read_only { "Read only".into() } else { String::new() },
-                ]
-            }
-            None => Vec::new(),
-        };
-        let (p_hover, p_fg) = {
-            let p = theme::palette(cx);
-            (p.hover, p.fg)
-        };
-        let last = crumbs.len().saturating_sub(1);
-        let crumb_row = div().flex().flex_row().items_center().flex_none().gap(px(2.)).children(
-            crumbs.into_iter().enumerate().map(|(i, c)| {
-                let at = c.at;
-                div()
-                    .id(("crumb", i))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.))
-                    .px(px(4.))
-                    .rounded(metrics::CONTROL_RADIUS)
-                    .when(at.is_some(), |d| d.cursor_pointer().hover(|d| d.bg(p_hover)))
-                    .when_some(at, |d, at| {
-                        d.on_click(cx.listener(move |this, _, window, cx| {
-                            if let Some(v) = this.active_editor(cx) {
-                                v.update(cx, |v, cx| v.goto(at, window, cx));
-                            }
-                        }))
-                    })
-                    .when(i > 0, |d| d.child(icons::icon("chevron-right", px(12.), cx)))
-                    .child(icons::icon(c.icon, px(14.), cx))
-                    .child(div().when(i == last, |d| d.text_color(p_fg)).child(c.label))
-            }),
-        );
-        let notice = self.overlay.read(cx).notice().cloned();
-        let restricted = self.project.as_ref().is_some_and(|p| !p.trusted);
-        let p = *theme::palette(cx);
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_none()
-            .h(metrics::STATUSBAR)
-            .px(px(10.))
-            .gap(px(4.))
-            .overflow_hidden()
-            .text_size(metrics::FS_UI)
-            .text_color(p.fg_muted)
-            .child(crumb_row)
-            .child(div().id("notice").flex_1().px(px(4.)).truncate().when_some(notice, |d, (level, text)| {
-                d.text_color(match level {
-                    Level::Error => p.danger,
-                    Level::Warning => p.warning,
-                    Level::Info => p.fg,
-                })
-                .child(text)
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| this.overlay.update(cx, |o, cx| o.clear_notice(cx))))
-            }))
-            .children(restricted.then(|| div().px(px(4.)).text_color(p.warning).child("Restricted mode")))
-            .children(parts.into_iter().filter(|t| !t.is_empty()).map(|t| div().px(px(4.)).child(t)))
-            .child(div().px(px(4.)).child(lsp::status_item(&self.intel, cx)))
-            .child(self.status_branch.clone())
     }
 }
 
@@ -1117,7 +1118,6 @@ impl Render for Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.stay_restricted(cx))),
                     )
             });
-        let badge = project.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
         let title = div()
             .flex()
             .flex_row()
@@ -1126,36 +1126,7 @@ impl Render for Workspace {
             .gap(px(4.))
             .h(metrics::TITLEBAR)
             .px(px(10.))
-            .child(
-                div()
-                    .id("project-widget")
-                    .h(metrics::TOOLBAR_WIDGET)
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .rounded(metrics::TAB_RADIUS)
-                    .cursor_pointer()
-                    .hover(|d| d.bg(p.toolbar_hover))
-                    .child(
-                        div()
-                            .size(px(20.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(5.))
-                            .bg(p.accent)
-                            .text_color(p.on_accent)
-                            .text_size(metrics::FS_SMALL)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(badge),
-                    )
-                    .child(div().font_weight(FontWeight::MEDIUM).child(project.name.clone()))
-                    .child(icons::icon("chevron-down", px(12.), cx))
-                    .tooltip(theme::tooltip(project.root.display().to_string()))
-                    .on_click(cx.listener(|this, _, window, cx| this.browse(window, cx))),
-            )
+            .child(self.project_widget.clone())
             .child(self.git_bar.clone())
             .child(div().flex_1())
             .child(self.run_bar.clone())
@@ -1218,7 +1189,7 @@ impl Render for Workspace {
                     ),
                 ),
             )
-            .child(self.status_bar(cx))
+            .child(self.status_bar.clone())
             .child(self.quick.clone())
             .child(self.overlay.clone())
     }
