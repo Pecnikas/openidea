@@ -235,6 +235,10 @@ impl Overlay {
         self.prompt.as_ref().map(|p| p.title.as_str())
     }
 
+    pub fn body(&self) -> Option<&str> {
+        self.prompt.as_ref().map(|p| p.body.as_str())
+    }
+
     pub fn labels(&self) -> Vec<&'static str> {
         self.prompt.iter().flat_map(|p| p.choices.iter().map(|c| c.label)).collect()
     }

@@ -343,13 +343,17 @@ impl Git {
         self.confirm_rollback(vec![path], window, cx);
     }
 
-    /// Asks before throwing away the working tree changes of `paths`; Cancel changes nothing.
+    /// Asks before throwing away the working tree changes under `paths` (folders included); only
+    /// paths that have a change are rolled back, so an ignored or clean file is never touched.
+    /// Cancel changes nothing.
     pub fn confirm_rollback(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let rel = |p: &PathBuf| {
-            self.changes.iter().find(|c| c.path.0 == *p).map_or_else(|| p.display().to_string(), |c| c.rel_path.clone())
-        };
-        let untracked = paths.iter().any(|p| self.untracked().iter().any(|c| c.path.0 == *p));
-        let name = if let [one] = paths.as_slice() { rel(one) } else { format!("{} files", paths.len()) };
+        let hit: Vec<&FileStatus> = self.changes.iter().filter(|c| paths.iter().any(|p| c.path.0.starts_with(p))).collect();
+        if hit.is_empty() {
+            return;
+        }
+        let untracked = hit.iter().any(|c| c.unstaged == Some(ChangeKind::Untracked));
+        let name = if let [one] = hit.as_slice() { one.rel_path.clone() } else { format!("{} files", hit.len()) };
+        let paths: Vec<PathBuf> = hit.iter().map(|c| c.path.0.clone()).collect();
         let body = if untracked {
             format!("{name}: untracked files are deleted by a rollback; this cannot be undone.")
         } else {

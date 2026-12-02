@@ -521,3 +521,41 @@ fn the_tree_git_menu_adds_a_file(cx: &mut TestAppContext) {
         git_cli(&dir, &["diff", "--cached", "--name-only"]).contains("new.txt")
     });
 }
+
+#[gpui_kit::test]
+fn a_tree_rollback_names_untracked_files_and_spares_ignored_ones(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join(".gitignore"), ".env\n").unwrap();
+    git_cli(&dir, &["add", ".gitignore"]);
+    git_cli(&dir, &["commit", "-m", "ignore"]);
+    std::fs::create_dir(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/draft.rs"), "draft\n").unwrap();
+    std::fs::write(dir.join(".env"), "secret\n").unwrap();
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "the draft", |g| g.untracked().len() == 1);
+    let dir = dir.canonicalize().unwrap();
+    let tree = rig.ws.read_with(&rig.cx, |w, _| w.tree().clone());
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+
+    rig.cx.update(|window, cx| {
+        tree.update(cx, |t, cx| {
+            t.select(dir.join(".env"), cx);
+            t.run_command(15, window, cx);
+        })
+    });
+    rig.cx.run_until_parked();
+    overlay.read_with(&rig.cx, |o, _| assert!(o.title().is_none(), "no prompt for an ignored file"));
+    assert!(dir.join(".env").exists());
+
+    rig.cx.update(|window, cx| {
+        tree.update(cx, |t, cx| {
+            t.select(dir.join("src"), cx);
+            t.run_command(15, window, cx);
+        })
+    });
+    rig.cx.run_until_parked();
+    overlay.read_with(&rig.cx, |o, _| {
+        assert!(o.body().is_some_and(|b| b.contains("untracked")), "{:?}", o.body());
+    });
+}
