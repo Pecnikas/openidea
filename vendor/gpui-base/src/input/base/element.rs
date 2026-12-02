@@ -70,7 +70,8 @@ const GUTTER_ICON_GAP: f32 = 0.2;
 const GUTTER_DECORATION_GAP: Pixels = px(4.);
 /// Height of the pill an empty gutter decoration paints on a line boundary.
 const GUTTER_BOUNDARY_MARK_HEIGHT: Pixels = px(8.);
-const MIN_OVERVIEW_RULER_MARK_HEIGHT: Pixels = px(6.);
+// OpenIDEA: 3 px as the web lane (was 6)
+const MIN_OVERVIEW_RULER_MARK_HEIGHT: Pixels = px(3.);
 const MAX_HIGHLIGHT_LINE_LENGTH: usize = 10_000;
 const MIN_LINE_NUMBER_DIGITS: usize = 3;
 const MAX_LINE_NUMBER_DIGITS: usize = 9;
@@ -463,7 +464,11 @@ impl<M: InputModeKind> Element for EditorScrollbar<M> {
             return (Vec::new(), None);
         };
         // Marks follow the track the theme gives the scrollbar.
-        let ruler = layout_overview_ruler(state, &snapshot, Scrollbar::themed_track_width(cx));
+        let ruler = layout_overview_ruler(
+            state,
+            &snapshot,
+            state.overview_lane_width.unwrap_or_else(|| Scrollbar::themed_track_width(cx)),
+        );
         let scroll_handle = state.scroll_handle.clone();
 
         if scroll_handle.offset() != snapshot.cursor_scroll_offset {

@@ -18,7 +18,7 @@ use std::path::Path;
 /// Where the right margin is drawn, in columns (the web default `hardWrapAt`).
 pub const MARGIN_COLUMN: f32 = 120.;
 /// Room kept free on the right for the scrollbar and its marks.
-const RAIL: Pixels = px(14.);
+const RAIL: Pixels = crate::lane::WIDTH;
 const STICKY_MAX: usize = 5;
 
 pub fn symbol_icon(kind: SymbolKind) -> &'static str {
@@ -148,11 +148,12 @@ pub fn over_sticky(view: &DocView, position: Point<Pixels>, cx: &App) -> bool {
 
 fn inspection(view: &DocView, cx: &mut Context<DocView>) -> AnyElement {
     let p = *theme::palette(cx);
-    let count = |f: fn(Severity) -> bool| view.diags.iter().filter(|d| f(d.severity)).count();
+    let count = |f: fn(&crate::lsp::Diag) -> bool| view.diags.iter().filter(|d| !d.unnecessary && f(d)).count();
     let counts = [
-        (count(|s| s == Severity::Error), p.danger),
-        (count(|s| s == Severity::Warning), p.warning),
-        (count(|s| !matches!(s, Severity::Error | Severity::Warning)), p.fg_subtle),
+        (count(|d| !d.typo && d.severity == Severity::Error), p.danger),
+        (count(|d| !d.typo && d.severity == Severity::Warning), p.warning),
+        (count(|d| !d.typo && d.severity == Severity::Info), p.fg_subtle),
+        (count(|d| d.typo), p.success),
     ];
     let arrow = |id: &'static str, name: &'static str, forward: bool, cx: &mut Context<DocView>| {
         div()

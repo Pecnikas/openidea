@@ -314,7 +314,7 @@ impl DocView {
             let text = state.text().clone();
             let Some(set) = state.diagnostics_mut() else { return };
             set.reset(&text);
-            for d in diags {
+            for d in diags.into_iter().filter(|d| !d.typo) {
                 let (start, end) = (text.offset_to_position(d.range.start), text.offset_to_position(d.range.end));
                 let severity = match d.severity {
                     Severity::Error => lsp_types::DiagnosticSeverity::ERROR,
@@ -552,6 +552,10 @@ impl DocView {
         // A mouse click that moves the caret to another line is a navigation: the history keeps the line it left.
         self.jumped |= event.button == MouseButton::Left;
         if deco_ui::over_sticky(self, event.position, cx) {
+            return;
+        }
+        if event.button == MouseButton::Left && crate::lane::click(self, event.position, window, cx) {
+            cx.stop_propagation();
             return;
         }
         if event.button == MouseButton::Left && lens::click(self, event.position, window, cx) {

@@ -597,6 +597,7 @@ pub struct InputBaseState<M: InputModeKind> {
     /// What paints in place of Base's editor scrollbar, when a consumer
     /// supplies its own.
     pub(super) scrollbar_renderer: Option<crate::input::EditorScrollbarRenderer>,
+    pub(super) overview_lane_width: Option<Pixels>,
 
     /// The mask pattern for formatting the input text
     pub(crate) mask_pattern: MaskPattern,
@@ -1124,6 +1125,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             fold_background: None,
             accessibility: None,
             scrollbar_renderer: None,
+            overview_lane_width: None,
             diagnostic_popover: None,
             spelling: None,
             context_menu_handler: None,
@@ -1279,6 +1281,15 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// while rendering.
     ///
     /// [`EditorScrollbarContext`]: crate::input::EditorScrollbarContext
+    /// OpenIDEA: width of the overview marks' track, independent of the theme's scrollbar track.
+    pub fn set_overview_lane_width(&mut self, width: Option<Pixels>) {
+        self.overview_lane_width = width;
+    }
+
+    pub fn overview_lane_width(&self) -> Option<Pixels> {
+        self.overview_lane_width
+    }
+
     pub fn set_scrollbar_renderer(
         &mut self,
         renderer: Option<crate::input::EditorScrollbarRenderer>,

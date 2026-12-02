@@ -120,6 +120,9 @@ pub struct Diag {
     pub range: Range<usize>,
     pub severity: Severity,
     pub message: String,
+    /// Shown at the Typo level (the spelling producer), as the web's `cm-lsp-typo`.
+    pub typo: bool,
+    pub unnecessary: bool,
 }
 
 /// Converts host diagnostics to byte ranges in `text`, widening empty ones so they can be seen.
@@ -132,7 +135,8 @@ pub fn diags_in(text: &Rope, items: &[ide_core::Diagnostic]) -> Vec<Diag> {
             if end == start && start < text.len() {
                 end = text.slice(start..text.len()).to_string().chars().next().map_or(start, |c| start + c.len_utf8());
             }
-            Diag { range: start..end, severity: d.severity, message: d.message.clone() }
+            let typo = d.server.as_deref().or(d.source.as_deref()) == Some("spelling");
+            Diag { range: start..end, severity: d.severity, message: d.message.clone(), typo, unnecessary: d.unnecessary }
         })
         .collect();
     diags.sort_by_key(|d| d.range.start);

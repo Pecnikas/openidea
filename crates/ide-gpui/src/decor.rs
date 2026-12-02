@@ -11,7 +11,8 @@ use crate::targets::{self, Target};
 use crate::theme;
 use gpui_kit::component::input::{
     EditorState, GutterDecorationCollection, GutterDecoration, OverviewRulerDecoration, OverviewRulerDecorationCollection,
-    OverviewRulerLane, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt as _,
+    OverviewRulerLane, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt as _, TextDecoration,
+    TextDecorationCollection,
 };
 use gpui_kit::*;
 use ide_core::{DocId, IdeResult, Pos, Severity};
@@ -103,6 +104,8 @@ pub struct Decor {
     gutter: GutterDecorationCollection,
     ruler: OverviewRulerDecorationCollection,
     stripe: OverviewRulerDecorationCollection,
+    typos: TextDecorationCollection,
+    pub lane: crate::lane::Lane,
     pub hunks: Vec<LineHunk>,
     pub popup: Option<usize>,
     /// The Run / Debug menu of a play icon: its row and target.
@@ -130,7 +133,11 @@ impl Decor {
     pub fn new(state: &mut EditorState, cx: &mut Context<EditorState>) -> Self {
         let gutter = state.create_gutter_decorations_collection(Vec::new(), cx);
         state.set_gutter_decorations_width(px(4.), cx);
+        let lane = crate::lane::Lane::default();
+        lane.install(state);
         Self {
+            lane,
+            typos: state.create_decorations_collection(Vec::new(), cx),
             rev: 0,
             dark: false,
             gutter,
@@ -160,6 +167,10 @@ impl Decor {
 
     pub fn occurrence_ranges(&self, cx: &App) -> Vec<Range<usize>> {
         self.occurrences.get_ranges(cx)
+    }
+
+    pub fn typo_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        self.typos.get_ranges(cx)
     }
 
     pub fn stripe_ranges(&self, cx: &App) -> Vec<Range<usize>> {
@@ -414,22 +425,37 @@ fn apply_hunks(view: &mut DocView, hunks: Vec<LineHunk>, cx: &mut Context<DocVie
     cx.notify();
 }
 
-/// The marks of the diagnostics on the error stripe.
+/// The marks of the diagnostics on the error stripe; typos have none (as the web) but a green wave under the text.
 pub fn stripe(view: &mut DocView, cx: &mut Context<DocView>) {
     let p = *theme::palette(cx);
     let marks = view
         .diags
         .iter()
-        .map(|d| {
+        .filter(|d| !d.typo && !d.unnecessary)
+        .filter_map(|d| {
             let color = match d.severity {
                 Severity::Error => p.danger,
                 Severity::Warning => p.warning,
-                _ => p.fg_subtle,
+                Severity::Info => p.info,
+                Severity::Hint => return None,
             };
-            OverviewRulerDecoration::new(d.range.clone()).with_lane(OverviewRulerLane::Right).with_color(color)
+            Some(OverviewRulerDecoration::new(d.range.clone()).with_lane(OverviewRulerLane::Right).with_color(color))
         })
         .collect();
     view.decor.stripe.set(marks, cx);
+    let wave = gpui::HighlightStyle {
+        underline: Some(gpui::UnderlineStyle { thickness: px(1.), color: Some(p.success), wavy: true }),
+        ..Default::default()
+    };
+    let typos = view.diags.iter().filter(|d| d.typo).map(|d| TextDecoration::new(d.range.clone(), wave)).collect();
+    view.decor.typos.set(typos, cx);
+}
+
+/// The ranges the overview lane lets a press go to: problems and changes.
+pub fn lane_marks(view: &DocView, cx: &App) -> Vec<Range<usize>> {
+    let mut marks = view.decor.stripe.get_ranges(cx);
+    marks.extend(view.decor.ruler.get_ranges(cx));
+    marks
 }
 
 // --- matching brackets ---

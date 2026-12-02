@@ -28,3 +28,4 @@ marked with `OpenIDEA:` in the code and listed here, one line per purpose (file,
 | `src/input/base/state.rs` | `skip_history_step(redo)` moves the top undo (redo) step to the other stack without replaying it | a refactoring undone or redone by the host is one step in every open file (B45) |
 | `src/input/base/element.rs` | fold column 16 px (was 18), chevrons only on gutter hover or when folded, not on the current line | web fold gutter (B4) |
 | `src/input/mod.rs` | `LanguageConfig` is `pub` | `set_language_config` could not be called from outside the kit: YAML indent rule (B24) |
+| `src/input/base/{state,element}.rs` | `set_overview_lane_width` / `overview_lane_width`; overview mark minimum height 3 px (was 6) | 12 px lane with the web's own 6 px thumb and 3 px marks (B9) |

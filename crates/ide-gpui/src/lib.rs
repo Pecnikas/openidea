@@ -16,6 +16,7 @@ pub mod icons;
 pub mod indent;
 pub mod keymap;
 pub mod launch;
+pub mod lane;
 pub mod lens;
 pub mod lsp;
 pub mod menus;
