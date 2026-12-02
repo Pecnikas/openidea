@@ -47,12 +47,13 @@ impl InputBaseState<EditorMode> {
         let symbol_range = self.text.word_range(offset).unwrap_or(offset..offset);
         let editor = cx.entity();
         let should_delay = self.extras.hover_popover.is_none();
+        let delay = self.extras.lsp.hover_delay;
         // Ask the provider only after the delay: every mouse move replaces this
         // task, so positions the pointer merely passes over never reach it.
         self.extras.lsp._hover_task = cx.spawn_in(window, async move |this, cx| {
             if should_delay {
                 cx.background_executor()
-                    .timer(Duration::from_millis(150))
+                    .timer(delay)
                     .await;
             }
 

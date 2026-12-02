@@ -58,6 +58,9 @@ pub struct Lsp {
     /// Display options for the completion popover.
     pub completion_menu: CompletionMenuOptions,
 
+    /// OpenIDEA: how long the pointer rests on a symbol before the hover is asked (kit: 150 ms).
+    pub hover_delay: instant::Duration,
+
     /// Decides which bytes of each completion label the menu paints.
     ///
     /// Defaults to [`highlight_prefix`]. Replace it to paint a contiguous
@@ -86,6 +89,7 @@ impl Default for Lsp {
             definition_provider: None,
             document_color_provider: None,
             completion_menu: CompletionMenuOptions::default(),
+            hover_delay: instant::Duration::from_millis(150),
             completion_highlighter: Rc::new(highlight_prefix),
             semantic_tokens_provider: None,
             show_document: None,

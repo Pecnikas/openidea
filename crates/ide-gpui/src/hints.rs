@@ -42,6 +42,8 @@ const INLAY_RETRIES: u32 = 5;
 const INLAY_LINES: u32 = 3000;
 /// The longest hint shown in full; longer ones end in an ellipsis (web: 50).
 const INLAY_MAX: usize = 50;
+/// Quick documentation delay (web: `hoverTime`, default 500 ms).
+const HOVER_DELAY: Duration = Duration::from_millis(500);
 const BULB_DELAY: Duration = Duration::from_millis(500);
 const SIGNATURE_DELAY: Duration = Duration::from_millis(120);
 const SIGNATURE_AUTO_DELAY: Duration = Duration::from_millis(1000);
@@ -264,6 +266,7 @@ impl Hints {
             slot: Slot::default(),
             cache: Rc::default(),
         }));
+        lsp.hover_delay = HOVER_DELAY;
         lsp.completion_menu.max_width = px(720.);
         // web: max(--h-list-row 24 px, 1.7 x the 13 px editor font)
         lsp.completion_menu.row_height = px(24.);
