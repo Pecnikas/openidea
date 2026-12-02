@@ -597,6 +597,7 @@ pub struct InputBaseState<M: InputModeKind> {
     /// What paints in place of Base's editor scrollbar, when a consumer
     /// supplies its own.
     pub(super) scrollbar_renderer: Option<crate::input::EditorScrollbarRenderer>,
+    pub(super) overview_lane_width: Option<Pixels>,
 
     /// The mask pattern for formatting the input text
     pub(crate) mask_pattern: MaskPattern,
@@ -625,6 +626,8 @@ pub struct InputBaseState<M: InputModeKind> {
 
     /// A flag to indicate if we are currently inserting a completion item.
     pub(super) completion_inserting: bool,
+    pub(super) committed_by_char: bool,
+    pub(super) accepted_data: Option<serde_json::Value>,
     pub(super) overlay_action_handler: Option<
         Rc<
             dyn Fn(
@@ -1124,6 +1127,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             fold_background: None,
             accessibility: None,
             scrollbar_renderer: None,
+            overview_lane_width: None,
             diagnostic_popover: None,
             spelling: None,
             context_menu_handler: None,
@@ -1132,6 +1136,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             context_menu_hit: None,
             enable_context_menu: true,
             completion_inserting: false,
+            committed_by_char: false,
+            accepted_data: None,
             overlay_action_handler: None,
             silent_replace_text: false,
             emit_events: true,
@@ -1279,6 +1285,29 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// while rendering.
     ///
     /// [`EditorScrollbarContext`]: crate::input::EditorScrollbarContext
+    /// OpenIDEA: whether the byte at `offset` is inside a string or a comment, by the syntax tree the highlighter holds.
+    pub fn in_string_or_comment(&self, offset: usize) -> bool {
+        let Some(rc) = self.mode.highlighter() else { return false };
+        rc.borrow().as_ref().is_some_and(|h| h.is_string_or_comment(offset))
+    }
+
+    /// OpenIDEA: the open and the close tag name of the HTML / JSX element whose tag `at` touches.
+    pub fn tag_names_at(
+        &self,
+        at: std::ops::Range<usize>,
+    ) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+        self.mode.highlighter()?.borrow().as_ref()?.tag_names_at(at)
+    }
+
+    /// OpenIDEA: width of the overview marks' track, independent of the theme's scrollbar track.
+    pub fn set_overview_lane_width(&mut self, width: Option<Pixels>) {
+        self.overview_lane_width = width;
+    }
+
+    pub fn overview_lane_width(&self) -> Option<Pixels> {
+        self.overview_lane_width
+    }
+
     pub fn set_scrollbar_renderer(
         &mut self,
         renderer: Option<crate::input::EditorScrollbarRenderer>,
@@ -2922,6 +2951,11 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// OpenIDEA: while paused, edits are not recorded in the undo history (rename in place).
     pub fn set_history_paused(&mut self, paused: bool) {
         self.undo_manager.set_ignoring(paused);
+    }
+
+    /// OpenIDEA: forgets every undo and redo step, for an edit that was made while the history was paused.
+    pub fn clear_history(&mut self) {
+        self.undo_manager.clear();
     }
 
     /// OpenIDEA: moves the top undo step to the redo stack (or back) without replaying it, for a change that was
@@ -4728,6 +4762,28 @@ impl<M: InputModeKind> InputBaseState<M> {
         ))
     }
 
+    /// OpenIDEA: x (window coordinates) and width of a gutter column, as last painted.
+    pub fn gutter_column_span(&self, column: GutterColumn) -> Option<(Pixels, Pixels)> {
+        let layout = self.last_layout.as_ref()?;
+        let (x, width) = super::element::gutter_column(layout, self.mode.is_folding(), column);
+        Some((self.input_bounds.origin.x + x, width))
+    }
+
+    /// The slot of the gutter icon column at `position` (0 is the outer edge), when `position` is over it.
+    pub fn gutter_icon_slot_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let layout = self.last_layout.as_ref()?;
+        let (x, width) = super::element::gutter_column(layout, self.mode.is_folding(), GutterColumn::Icons);
+        let left = self.input_bounds.origin.x + x;
+        if width <= px(0.) || position.x < left || position.x >= left + width {
+            return None;
+        }
+        let unit = width / self.extras.gutter_icon_slots() as f32;
+        let from_left = ((position.x - left) / unit) as usize;
+        let size = layout.line_height * 0.6;
+        let step = super::element::gutter_slot_step(layout, self.mode.is_folding(), size);
+        Some(if step > px(0.) { from_left } else { self.extras.gutter_icon_slots() - 1 - from_left })
+    }
+
     /// Return what `position`, in window coordinates, is over, as last painted.
     ///
     /// A point on a spacer row is beside the row of text it stands by, as for
@@ -4776,7 +4832,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// Replace text in range in silent.
     ///
     /// This will not trigger any UI interaction, such as auto-completion.
-    pub(crate) fn replace_text_in_range_silent(
+    // OpenIDEA: public, snippet mirrors are written without opening the completion menu.
+    pub fn replace_text_in_range_silent(
         &mut self,
         range_utf16: Option<Range<usize>>,
         new_text: &str,

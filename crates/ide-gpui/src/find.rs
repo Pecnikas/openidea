@@ -61,6 +61,9 @@ pub struct Find {
     capped: bool,
     seen: Option<(u64, Options, bool)>,
     seen_sel: Option<Range<usize>>,
+    serial: u64,
+    later: Option<Task<()>>,
+    painted_at: (usize, Option<usize>),
     recalled: Option<usize>,
     painted: RangeDecorationCollection,
     ruler: OverviewRulerDecorationCollection,
@@ -104,6 +107,9 @@ impl Find {
             capped: false,
             seen: None,
             seen_sel: None,
+            serial: 0,
+            later: None,
+            painted_at: (0, None),
             recalled: None,
             painted,
             ruler,
@@ -243,25 +249,80 @@ fn load_last(view: &mut DocView, cx: &mut Context<DocView>) {
 }
 
 fn recompute(view: &mut DocView, cx: &mut Context<DocView>) {
+    search(view, true, cx);
+}
+
+/// Without `forget_excluded` the excluded ranges stay as they are; right after an edit of this view they are not shifted yet.
+fn search(view: &mut DocView, forget_excluded: bool, cx: &mut Context<DocView>) {
+    view.find.serial += 1;
+    view.find.later = None;
     let text = view.state.read(cx).text().to_string();
-    let (mut matches, bad, capped) = find_matches(&text, &view.find.opts);
+    let found = find_matches(&text, &view.find.opts);
+    apply(view, found, forget_excluded, cx);
+}
+
+fn apply(view: &mut DocView, (mut matches, bad, capped): (Vec<Range<usize>>, bool, bool), forget_excluded: bool, cx: &mut Context<DocView>) {
     // shortcut: the scope is not moved by edits, toggle it again after editing
     if let Some(scope) = &view.find.opts.scope {
         matches.retain(|m| m.start >= scope.start && m.end <= scope.end);
     }
-    view.find.excluded.retain(|x| matches.contains(x));
+    if forget_excluded {
+        view.find.excluded.retain(|x| matches.contains(x));
+    }
     (view.find.matches, view.find.bad, view.find.capped) = (matches, bad, capped);
     view.find.seen = Some((view.decor.rev, view.find.opts.clone(), view.find.open));
+    paint_ticks(view, cx);
     paint(view, cx);
+}
+
+/// After an edit: the search waits for a pause and runs on the background executor; a late answer is dropped.
+fn search_later(view: &mut DocView, cx: &mut Context<DocView>) {
+    view.find.serial += 1;
+    // the kit moves every ruler mark through each edit (about 5 ms for 10 000): the marks come back with the answer
+    view.find.ruler.set(Vec::new(), cx);
+    let (serial, text, opts, rev) = (view.find.serial, view.state.read(cx).text().clone(), view.find.opts.clone(), view.decor.rev);
+    view.find.seen = Some((rev, opts.clone(), view.find.open));
+    view.find.later = Some(cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+        let found = cx.background_spawn(async move { find_matches(&text.to_string(), &opts) }).await;
+        this.update(cx, |view, cx| {
+            if view.find.serial == serial {
+                apply(view, found, true, cx);
+                view.find.seen = Some((rev, view.find.opts.clone(), view.find.open));
+            }
+        })
+        .ok();
+    }));
+}
+
+fn paint_ticks(view: &mut DocView, cx: &mut Context<DocView>) {
+    let p = *theme::palette(cx);
+    let f = &view.find;
+    let ticks: Vec<_> = if f.open {
+        f.matches
+            .iter()
+            .map(|m| OverviewRulerDecoration::new(m.clone()).with_lane(OverviewRulerLane::Center).with_color(p.warning))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    view.find.ruler.set(ticks, cx);
+}
+
+/// The first painted match and the index of the match that is the selection.
+fn window(f: &Find, sel: &Range<usize>) -> (usize, Option<usize>) {
+    let i = f.matches.partition_point(|m| m.start < sel.start);
+    (i.saturating_sub(MAX_PAINTED / 2), f.matches.get(i).filter(|m| *m == sel).map(|_| i))
 }
 
 fn paint(view: &mut DocView, cx: &mut Context<DocView>) {
     let p = *theme::palette(cx);
     let sel = view.state.read(cx).selected_range();
+    view.find.painted_at = window(&view.find, &sel);
     let f = &view.find;
-    let (marks, ticks) = if f.open {
-        let at = f.matches.partition_point(|m| m.start < sel.start).saturating_sub(MAX_PAINTED / 2);
-        let marks: Vec<_> = f.matches[at..]
+    let marks: Vec<_> = if f.open {
+        let at = f.painted_at.0;
+        f.matches[at..]
             .iter()
             .take(MAX_PAINTED)
             .filter(|m| !f.excluded.contains(m))
@@ -269,18 +330,11 @@ fn paint(view: &mut DocView, cx: &mut Context<DocView>) {
                 let color = if *m == sel { p.search_match_current } else { p.search_match };
                 RangeDecoration::new(m.clone()).with_style(RangeDecorationStyle::Fill).with_color(color)
             })
-            .collect();
-        let ticks: Vec<_> = f
-            .matches
-            .iter()
-            .map(|m| OverviewRulerDecoration::new(m.clone()).with_lane(OverviewRulerLane::Center).with_color(p.warning))
-            .collect();
-        (marks, ticks)
+            .collect()
     } else {
-        (Vec::new(), Vec::new())
+        Vec::new()
     };
     view.find.painted.set(marks, cx);
-    view.find.ruler.set(ticks, cx);
 }
 
 /// Called each frame the editor renders: recomputes only when the text, the options or the bar changed.
@@ -288,14 +342,22 @@ pub fn tick(view: &mut DocView, cx: &mut Context<DocView>) {
     let sel = view.state.read(cx).selected_range();
     let key = (view.decor.rev, view.find.opts.clone(), view.find.open);
     if view.find.seen.as_ref() != Some(&key) {
-        if view.find.open {
+        let edited = view.find.seen.as_ref().is_some_and(|(_, o, open)| *o == key.1 && *open == key.2);
+        if view.find.open && edited {
+            search_later(view, cx);
+        } else if view.find.open {
             recompute(view, cx);
         } else {
             view.find.seen = Some(key);
+            paint_ticks(view, cx);
             paint(view, cx);
         }
     } else if view.find.open && view.find.seen_sel != Some(sel.clone()) {
-        paint(view, cx);
+        let (at, current) = window(&view.find, &sel);
+        let (painted, painted_current) = view.find.painted_at;
+        if current != painted_current || at.abs_diff(painted) > MAX_PAINTED / 4 {
+            paint(view, cx);
+        }
     }
     view.find.seen_sel = Some(sel);
 }
@@ -325,6 +387,8 @@ pub fn open(view: &mut DocView, replace: bool, window: &mut Window, cx: &mut Con
 pub fn close(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) {
     view.find.open = false;
     view.find.seen = None;
+    view.find.later = None;
+    paint_ticks(view, cx);
     paint(view, cx);
     view.state.read(cx).focus_handle(cx).focus(window, cx);
     cx.notify();
@@ -375,7 +439,7 @@ pub fn replace_one(view: &mut DocView, window: &mut Window, cx: &mut Context<Doc
     let Some((range, new_text)) = edits.into_iter().next() else { return };
     let after = range.start + new_text.len();
     view.state.update(cx, |s, cx| s.edit_atomic(&[(range, new_text)], &[(after..after, false)], window, cx));
-    recompute(view, cx);
+    search(view, false, cx);
     if let Some(next) = next_index(&view.find.matches, &(after..after)) {
         let m = view.find.matches[next].clone();
         select(view, m, cx);

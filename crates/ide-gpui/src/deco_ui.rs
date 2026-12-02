@@ -9,7 +9,7 @@ use crate::workspace::ToolId;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::RopeExt as _;
+use gpui_kit::component::input::{GutterColumn, RopeExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::{Pos, Severity, SymbolKind};
@@ -18,7 +18,7 @@ use std::path::Path;
 /// Where the right margin is drawn, in columns (the web default `hardWrapAt`).
 pub const MARGIN_COLUMN: f32 = 120.;
 /// Room kept free on the right for the scrollbar and its marks.
-const RAIL: Pixels = px(14.);
+const RAIL: Pixels = crate::lane::WIDTH;
 const STICKY_MAX: usize = 5;
 
 pub fn symbol_icon(kind: SymbolKind) -> &'static str {
@@ -45,14 +45,15 @@ pub fn symbol_icon(kind: SymbolKind) -> &'static str {
 }
 
 /// Where the margin line goes, `None` when it lies right of the text area.
-pub fn margin_x(column_zero: Pixels, advance: Pixels, right: Pixels) -> Option<Pixels> {
-    let x = column_zero + advance * MARGIN_COLUMN;
+pub fn margin_x(column_zero: Pixels, advance: Pixels, right: Pixels, column: u32) -> Option<Pixels> {
+    let x = column_zero + advance * column as f32;
     (x < right).then_some(x)
 }
 
 fn margin(view: &DocView, cx: &App) -> impl IntoElement {
     let state = view.state.clone();
     let color = theme::palette(cx).border;
+    let column = view.margin_column;
     canvas(
         |_, _, _| (),
         move |_, _, window, cx| {
@@ -64,8 +65,40 @@ fn margin(view: &DocView, cx: &App) -> impl IntoElement {
             let system = window.text_system();
             let id = system.resolve_font(&font(theme.mono_font_family.clone()));
             let Ok(advance) = system.advance(id, theme.mono_font_size, 'm') else { return };
-            if let Some(x) = margin_x(origin.left(), advance.width, text.right()) {
+            if let Some(x) = margin_x(origin.left(), advance.width, text.right(), column) {
                 window.paint_quad(fill(Bounds::new(point(x, text.top()), size(px(1.), text.size.height)), color));
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// The 6 px triangle at the line edge where lines were deleted (the web's `cm-openidea-laneDeleted`).
+fn deleted_marks(view: &DocView, cx: &App) -> impl IntoElement {
+    let state = view.state.clone();
+    let rows = view.decor.deleted_rows(state.read(cx).text(), cx);
+    let color = theme::palette(cx).gutter_deleted;
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, cx| {
+            let s = state.read(cx);
+            let Some((x, _)) = s.gutter_column_span(GutterColumn::Decorations) else { return };
+            let last = s.text().lines_len().saturating_sub(1);
+            for row in rows {
+                let top = match s.row_bounds(row.min(last)) {
+                    Some(b) if row <= last => b.top(),
+                    Some(b) => b.bottom(),
+                    None => continue,
+                };
+                let mut path = PathBuilder::fill();
+                path.move_to(point(x, top - px(3.)));
+                path.line_to(point(x + px(6.), top));
+                path.line_to(point(x, top + px(3.)));
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
             }
         },
     )
@@ -147,11 +180,12 @@ pub fn over_sticky(view: &DocView, position: Point<Pixels>, cx: &App) -> bool {
 
 fn inspection(view: &DocView, cx: &mut Context<DocView>) -> AnyElement {
     let p = *theme::palette(cx);
-    let count = |f: fn(Severity) -> bool| view.diags.iter().filter(|d| f(d.severity)).count();
+    let count = |f: fn(&crate::lsp::Diag) -> bool| view.diags.iter().filter(|d| !d.unnecessary && f(d)).count();
     let counts = [
-        (count(|s| s == Severity::Error), p.danger),
-        (count(|s| s == Severity::Warning), p.warning),
-        (count(|s| !matches!(s, Severity::Error | Severity::Warning)), p.fg_subtle),
+        (count(|d| !d.typo && d.severity == Severity::Error), p.danger),
+        (count(|d| !d.typo && d.severity == Severity::Warning), p.warning),
+        (count(|d| !d.typo && d.severity == Severity::Info), p.fg_subtle),
+        (count(|d| d.typo), p.success),
     ];
     let arrow = |id: &'static str, name: &'static str, forward: bool, cx: &mut Context<DocView>| {
         div()
@@ -207,6 +241,59 @@ fn inspection(view: &DocView, cx: &mut Context<DocView>) -> AnyElement {
         .child(arrow("problem-up", "chevron-up", false, cx))
         .child(arrow("problem-down", "chevron-down", true, cx))
         .into_any_element()
+}
+
+/// The Run / Debug menu a play icon opens.
+fn run_menu(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
+    let (row, target) = view.decor.run_menu.clone()?;
+    let (rb, ib) = {
+        let s = view.state.read(cx);
+        (s.row_bounds(row as usize)?, s.input_bounds())
+    };
+    let config = crate::targets::config(&target, &view.path, &view.path.to_string_lossy())?;
+    let p = *theme::palette(cx);
+    let item = |id: &'static str, label: String, debug: bool, config: ide_run::RunConfig, cx: &mut Context<DocView>| {
+        div()
+            .id(id)
+            .px_2()
+            .py_1()
+            .rounded(metrics::CONTROL_RADIUS)
+            .cursor_pointer()
+            .hover(move |d| d.bg(p.hover))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.decor.run_menu = None;
+                let config = Box::new(config.clone());
+                cx.emit(if debug { crate::editor::DocEvent::Debug(config) } else { crate::editor::DocEvent::Run(config) });
+                cx.notify();
+            }))
+    };
+    let name = crate::targets::label(&target);
+    Some(
+        div()
+            .id("run-menu")
+            .occlude()
+            .absolute()
+            .top(rb.top() - ib.top() + metrics::LH_CODE)
+            .left(px(8.))
+            .flex()
+            .flex_col()
+            .p_1()
+            .rounded(metrics::POPUP_RADIUS)
+            .border_1()
+            .border_color(p.border_popup)
+            .bg(p.popup)
+            .text_color(p.fg)
+            .text_size(metrics::FS_UI)
+            .shadow_md()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.decor.run_menu = None;
+                cx.notify();
+            }))
+            .child(item("run-item", format!("Run '{name}'"), false, config.clone(), cx))
+            .child(item("debug-item", format!("Debug '{name}'"), true, config, cx))
+            .into_any_element(),
+    )
 }
 
 fn popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
@@ -299,12 +386,74 @@ fn popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
     )
 }
 
+/// The chooser of a crumb: the symbols beside it, the one the caret is in marked.
+fn crumb_popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
+    let at = view.decor.crumb_popup?;
+    let outline = &view.decor.outline;
+    if at >= outline.len() {
+        return None;
+    }
+    let p = *theme::palette(cx);
+    let inside = outline.chain(view.cursor(cx).line);
+    let rows = outline.siblings(at).into_iter().map(|i| {
+        let node = outline.node(i);
+        let target = Pos::new(node.at.0, node.at.1);
+        div()
+            .id(("crumb-choice", i))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .h(px(22.))
+            .rounded(metrics::CONTROL_RADIUS)
+            .cursor_pointer()
+            .hover(|d| d.bg(p.hover))
+            .when(inside.contains(&i), |d| d.bg(p.selection))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.decor.crumb_popup = None;
+                this.goto(target, window, cx);
+            }))
+            .child(icons::icon(symbol_icon(node.kind), px(14.), cx))
+            .child(node.name.clone())
+    });
+    Some(
+        div()
+            .id("crumb-popup")
+            .occlude()
+            .absolute()
+            .bottom(px(2.))
+            .left(px(10.))
+            .min_w(px(180.))
+            .max_h(px(260.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .p_1()
+            .rounded(metrics::POPUP_RADIUS)
+            .border_1()
+            .border_color(p.border_popup)
+            .bg(p.popup)
+            .text_color(p.fg)
+            .text_size(metrics::FS_UI)
+            .shadow_md()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.decor.crumb_popup = None;
+                cx.notify();
+            }))
+            .children(rows)
+            .into_any_element(),
+    )
+}
+
 /// Everything drawn over the text, in paint order.
 pub fn overlays(view: &mut DocView, cx: &mut Context<DocView>) -> Vec<AnyElement> {
-    let mut out = vec![margin(view, cx).into_any_element()];
+    let mut out = vec![margin(view, cx).into_any_element(), deleted_marks(view, cx).into_any_element()];
+    out.extend(crumb_popup(view, cx));
     out.extend(sticky(view, cx));
     out.push(inspection(view, cx));
     out.extend(popup(view, cx));
+    out.extend(run_menu(view, cx));
     out
 }
 
@@ -346,7 +495,10 @@ pub fn breadcrumbs(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyEleme
                 .rounded(metrics::CONTROL_RADIUS)
                 .cursor_pointer()
                 .hover(|d| d.bg(p.hover))
-                .on_click(cx.listener(move |this, _, window, cx| this.goto(at, window, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.decor.crumb_popup = (this.decor.crumb_popup != Some(i)).then_some(i);
+                    cx.notify();
+                }))
                 .child(icons::icon(symbol_icon(node.kind), px(14.), cx))
                 .child(node.name.clone()),
         );
@@ -392,7 +544,7 @@ mod tests {
 
     #[test]
     fn the_margin_sits_120_columns_in_and_hides_when_the_text_area_is_narrower() {
-        assert_eq!(margin_x(px(40.), px(8.), px(1200.)), Some(px(1000.)));
-        assert_eq!(margin_x(px(40.), px(8.), px(900.)), None);
+        assert_eq!(margin_x(px(40.), px(8.), px(1200.), 120), Some(px(1000.)));
+        assert_eq!(margin_x(px(40.), px(8.), px(900.), 120), None);
     }
 }

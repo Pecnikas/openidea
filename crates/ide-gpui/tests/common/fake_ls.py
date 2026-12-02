@@ -103,6 +103,8 @@ def handle(req):
             "hoverProvider": True,
             "definitionProvider": True,
             "referencesProvider": True,
+            "documentSymbolProvider": True,
+            "typeHierarchyProvider": True,
             "documentHighlightProvider": True,
             "renameProvider": {"prepareProvider": True},
         }})
@@ -123,22 +125,65 @@ def handle(req):
                 data += [n - prev, m.start(), 3, 0, 0]
                 prev = n
         reply(req, {"data": data})
+    elif method == "textDocument/documentSymbol":
+        all_lines = lines_of(params["textDocument"]["uri"])
+        fns = []
+        for n, line in enumerate(all_lines):
+            m = re.match(r"\s*fn (\w+)", line)
+            if m:
+                name = {"start": {"line": n, "character": m.start(1)}, "end": {"line": n, "character": m.end(1)}}
+                fns.append((n, {"name": m.group(1), "kind": 12, "selectionRange": name,
+                                "range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": len(line)}}}))
+        starts = [n for n, l in enumerate(all_lines) if l.startswith("class ")]
+        out = []
+        for k, n in enumerate(starts):
+            end = (starts[k + 1] - 1) if k + 1 < len(starts) else len(all_lines) - 1
+            m = re.match(r"class (\w+)", all_lines[n])
+            out.append({"name": m.group(1), "kind": 5,
+                        "selectionRange": {"start": {"line": n, "character": 6}, "end": {"line": n, "character": 6 + len(m.group(1))}},
+                        "range": {"start": {"line": n, "character": 0}, "end": {"line": end, "character": len(all_lines[end])}},
+                        "children": [f for r, f in fns if n < r <= end]})
+        out += [f for r, f in fns if not any(st <= r for st in starts)]
+        reply(req, out)
     elif method == "textDocument/codeLens":
         reply(req, lenses(params["textDocument"]["uri"]))
     elif method == "codeLens/resolve":
         params["command"] = {"title": "2 usages", "command": "fake.usages"}
         reply(req, params)
     elif method == "textDocument/completion":
-        reply(req, {"isIncomplete": False, "items": [
-            {"label": "alpha", "kind": 5, "detail": "i32", "sortText": "1", "data": "alpha",
-             "commitCharacters": ["(", "."]},
-            {"label": "beta", "kind": 2, "detail": "fn()", "sortText": "2", "data": "beta"},
-        ]})
+        pos = params["position"]
+        before = lines_of(params["textDocument"]["uri"])[pos["line"]][: pos["character"]]
+        if before.endswith("s"):
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "snip", "kind": 15, "insertTextFormat": 2, "sortText": "1",
+                 "insertText": "${1:a}+${1:a}=${2:b} $0"}]})
+        elif before.endswith("i"):
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "imp", "kind": 3, "insertTextFormat": 2, "sortText": "1", "data": "imp",
+                 "insertText": "imp(${1:arg})"}]})
+        elif before.endswith("m"):
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "имя1", "kind": 6, "sortText": "1"},
+                {"label": "имя2", "kind": 6, "sortText": "2"}]})
+        elif before.endswith("b"):
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "Button", "kind": 7, "sortText": "1", "data": {"module": "mod_one"}},
+                {"label": "Button", "kind": 7, "sortText": "1", "data": {"module": "mod_two"}}]})
+        elif before.endswith("c"):
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "call", "kind": 2, "detail": "(x: i32)", "sortText": "1"},
+                {"label": "calm", "kind": 2, "detail": "()", "sortText": "2"}]})
+        else:
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "alpha", "kind": 5, "detail": "i32", "sortText": "1", "data": "alpha",
+                 "commitCharacters": ["(", "."]},
+                {"label": "beta", "kind": 2, "detail": "fn()", "sortText": "2", "data": "beta"},
+            ]})
     elif method == "completionItem/resolve":
         params["documentation"] = {"kind": "markdown", "value": "docs of " + params["label"]}
         params["additionalTextEdits"] = [{"range": {"start": {"line": 0, "character": 0},
                                                     "end": {"line": 0, "character": 0}},
-                                          "newText": "use late::" + params["label"] + ";\n"}]
+                                          "newText": "use " + (params["data"]["module"] if isinstance(params.get("data"), dict) else "late") + "::" + params["label"] + ";\n"}]
         reply(req, params)
     elif method == "textDocument/hover":
         reply(req, {"contents": {"kind": "markdown", "value": "hover text"}})
@@ -146,6 +191,25 @@ def handle(req):
         uri = params["textDocument"]["uri"]
         loc = {"uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
         reply(req, [loc] if method.endswith("definition") else [loc, loc])
+    elif method == "textDocument/prepareTypeHierarchy":
+        uri = params["textDocument"]["uri"]
+        n = params["position"]["line"]
+        name = re.match(r"class (\w+)", lines_of(uri)[n]).group(1)
+        reply(req, [{"name": name, "kind": 5, "uri": uri, "data": uri,
+                     "range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": 1}},
+                     "selectionRange": {"start": {"line": n, "character": 6}, "end": {"line": n, "character": 7}}}])
+    elif method == "typeHierarchy/supertypes":
+        uri = params["item"]["uri"]
+        ls = lines_of(uri)
+        n = params["item"]["range"]["start"]["line"]
+        base = re.match(r"class \w+ < (\w+)", ls[n])
+        out = []
+        for i, l in enumerate(ls):
+            if base and l.startswith("class " + base.group(1)):
+                out.append({"name": base.group(1), "kind": 5, "uri": uri,
+                            "range": {"start": {"line": i, "character": 0}, "end": {"line": len(ls) - 1, "character": 0}},
+                            "selectionRange": {"start": {"line": i, "character": 6}, "end": {"line": i, "character": 7}}})
+        reply(req, out)
     elif method in ("textDocument/prepareRename", "textDocument/documentHighlight", "textDocument/rename"):
         uri = params["textDocument"]["uri"]
         word = word_at(uri, params["position"])

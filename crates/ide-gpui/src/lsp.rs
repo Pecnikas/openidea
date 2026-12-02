@@ -6,6 +6,7 @@
 
 use crate::backend::{Backend, BackendEvent};
 use crate::editor::DocView;
+use crate::snippet::{self, Snippet};
 use crate::workspace::ToolId;
 use futures::future::Future;
 use gpui_kit::component::ActiveTheme as _;
@@ -26,7 +27,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-actions!(lsp, [FindReferences, RenameSymbol, FormatDocument, GotoImplementation, GotoTypeDeclaration, ParameterInfo]);
+actions!(
+    lsp,
+    [FindReferences, RenameSymbol, FormatDocument, GotoImplementation, GotoTypeDeclaration, ParameterInfo, NavBack, NavForward, ShowUsages, GotoSuperMethod, NextProblem, PrevProblem]
+);
 
 /// The host column (UTF-16 units) of byte `offset`.
 pub fn pos_at(text: &Rope, offset: usize) -> Pos {
@@ -63,70 +67,6 @@ pub fn char_pos(text: &Rope, pos: Pos) -> lsp_types::Position {
 
 fn char_range(text: &Rope, range: ide_core::Range) -> lsp_types::Range {
     lsp_types::Range::new(char_pos(text, range.start), char_pos(text, range.end))
-}
-
-/// A snippet as plain text: tab stops disappear, placeholders keep their default, choices their first entry.
-pub fn snippet_text(snippet: &str) -> String {
-    let mut out = String::new();
-    expand(&mut snippet.chars().peekable(), &mut out, false);
-    out
-}
-
-type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
-
-fn expand(chars: &mut Chars, out: &mut String, nested: bool) {
-    while let Some(c) = chars.next() {
-        match c {
-            '}' if nested => return,
-            '\\' => match chars.peek() {
-                Some(&n) if matches!(n, '$' | '}' | '\\') => {
-                    out.push(n);
-                    chars.next();
-                }
-                _ => out.push('\\'),
-            },
-            '$' => dollar(chars, out),
-            c => out.push(c),
-        }
-    }
-}
-
-fn dollar(chars: &mut Chars, out: &mut String) {
-    let word = |chars: &mut Chars| {
-        while chars.next_if(|c| c.is_alphanumeric() || *c == '_').is_some() {}
-    };
-    match chars.peek() {
-        Some('{') => {
-            chars.next();
-            word(chars);
-            match chars.next() {
-                Some(':') => expand(chars, out, true),
-                Some('|') => {
-                    let mut first = String::new();
-                    let mut hit = None;
-                    for c in chars.by_ref() {
-                        if c == ',' || c == '|' {
-                            hit = Some(c);
-                            break;
-                        }
-                        first.push(c);
-                    }
-                    if hit == Some(',') {
-                        for c in chars.by_ref() {
-                            if c == '|' {
-                                break;
-                            }
-                        }
-                    }
-                    chars.next_if_eq(&'}');
-                    out.push_str(&first);
-                }
-                _ => {}
-            }
-        }
-        Some(c) if c.is_alphanumeric() || *c == '_' => word(chars),
-        _ => out.push('$'),
-    }
 }
 
 /// `file:` URI of an absolute path; the editor's definition API wants one.
@@ -180,6 +120,9 @@ pub struct Diag {
     pub range: Range<usize>,
     pub severity: Severity,
     pub message: String,
+    /// Shown at the Typo level (the spelling producer), as the web's `cm-lsp-typo`.
+    pub typo: bool,
+    pub unnecessary: bool,
 }
 
 /// Converts host diagnostics to byte ranges in `text`, widening empty ones so they can be seen.
@@ -192,7 +135,8 @@ pub fn diags_in(text: &Rope, items: &[ide_core::Diagnostic]) -> Vec<Diag> {
             if end == start && start < text.len() {
                 end = text.slice(start..text.len()).to_string().chars().next().map_or(start, |c| start + c.len_utf8());
             }
-            Diag { range: start..end, severity: d.severity, message: d.message.clone() }
+            let typo = d.server.as_deref().or(d.source.as_deref()) == Some("spelling");
+            Diag { range: start..end, severity: d.severity, message: d.message.clone(), typo, unnecessary: d.unnecessary }
         })
         .collect();
     diags.sort_by_key(|d| d.range.start);
@@ -200,10 +144,16 @@ pub fn diags_in(text: &Rope, items: &[ide_core::Diagnostic]) -> Vec<Diag> {
 }
 
 struct Extra {
-    label: String,
+    index: usize,
     start: usize,
-    text: String,
+    snippet: Snippet,
     edits: Vec<ide_core::TextEdit>,
+}
+
+/// What an accepted completion brings along besides its text.
+pub struct Taken {
+    pub edits: Vec<ide_core::TextEdit>,
+    pub snippet: Snippet,
 }
 
 /// Edits an accepted completion brings along (imports); the editor applies only the main one.
@@ -211,15 +161,16 @@ struct Extra {
 pub struct Extras(RefCell<Vec<Extra>>);
 
 impl Extras {
-    pub fn take(&self, start: usize, text: &str) -> Option<Vec<ide_core::TextEdit>> {
+    pub fn take(&self, start: usize, text: &str, index: Option<usize>) -> Option<Taken> {
         let mut all = self.0.borrow_mut();
-        let i = all.iter().position(|e| e.start == start && e.text == text)?;
-        Some(all.swap_remove(i).edits).filter(|e| !e.is_empty())
+        let i = all.iter().position(|e| e.start == start && e.snippet.text == text && index.is_none_or(|n| e.index == n))?;
+        let e = all.swap_remove(i);
+        Some(Taken { edits: e.edits, snippet: e.snippet })
     }
 
-    /// The edits a resolve brought for the item `label` (a late import).
-    fn resolved(&self, label: &str, edits: Vec<ide_core::TextEdit>) {
-        if let Some(e) = self.0.borrow_mut().iter_mut().find(|e| e.label == label) {
+    /// The edits a resolve brought for item number `index` of the list (a late import).
+    fn resolved(&self, index: usize, edits: Vec<ide_core::TextEdit>) {
+        if let Some(e) = self.0.borrow_mut().iter_mut().find(|e| e.index == index) {
             e.edits = edits;
         }
     }
@@ -276,6 +227,7 @@ pub struct Provider {
     pub action: Slot,
     definitions: Rc<RefCell<Vec<Location>>>,
     listed: Rc<RefCell<Listed>>,
+    shown: Cell<bool>,
     resolving: Slot,
 }
 
@@ -288,6 +240,16 @@ struct Listed {
 }
 
 impl Provider {
+    /// Drops the last completion list (server data, a text snapshot) once its menu has been shown and is gone.
+    pub fn menu_is_open(&self, open: bool) {
+        if open {
+            self.shown.set(true);
+        } else if self.shown.replace(false) {
+            *self.listed.borrow_mut() = Listed::default();
+            self.extras.0.borrow_mut().clear();
+        }
+    }
+
     pub fn new(
         view: WeakEntity<DocView>,
         doc: DocId,
@@ -308,6 +270,7 @@ impl Provider {
             action: Slot::default(),
             definitions: Rc::default(),
             listed: Rc::default(),
+            shown: Cell::new(false),
             resolving: Slot::default(),
         })
     }
@@ -382,14 +345,75 @@ fn word_start(text: &Rope, offset: usize) -> usize {
     offset - len
 }
 
-fn lsp_item(item: &CompletionItem, text: &Rope, offset: usize) -> lsp_types::CompletionItem {
-    let range = match item.replace_range {
-        Some(range) => char_range(text, range),
-        None => {
-            lsp_types::Range::new(text.offset_to_position(word_start(text, offset)), text.offset_to_position(offset))
+const CALLABLE: [ide_lsp::types::CompletionKind; 3] = [
+    ide_lsp::types::CompletionKind::Function,
+    ide_lsp::types::CompletionKind::Method,
+    ide_lsp::types::CompletionKind::Constructor,
+];
+
+/// Whether `()` follows the name of a call completion, and if so whether the caret goes inside: no for a
+/// signature without parameters. None when the name is followed by `(` or a word, or names an import.
+fn call_parens(item: &CompletionItem, text: &Rope, range: &Range<usize>) -> Option<bool> {
+    if item.is_snippet || item.insert_text.is_empty() || !item.kind.is_some_and(|k| CALLABLE.contains(&k)) {
+        return None;
+    }
+    if item.insert_text.contains(['(', '<', '[', '{']) {
+        return None;
+    }
+    let row = text.offset_to_point(range.start).row;
+    let (line_start, line_end) = (text.line_start_offset(row), text.line_end_offset(row));
+    let next = text.slice(range.end.min(line_end)..line_end).to_string().chars().next();
+    if next.is_some_and(|c| c.is_alphanumeric() || matches!(c, '(' | '_' | '$' | '\'' | '"' | '`')) {
+        return None;
+    }
+    let before = text.slice(line_start..range.start).to_string();
+    let head = before.trim_start();
+    let import = ["import", "from", "use", "pub use", "export {", "#include", "require"]
+        .iter()
+        .any(|k| head.strip_prefix(k).is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')));
+    if import {
+        return None;
+    }
+    let sig = item.label_detail.as_deref().or(item.detail.as_deref()).unwrap_or("").trim_start();
+    let sig = sig.strip_prefix("fn").map_or(sig, str::trim_start);
+    let empty = sig.strip_prefix('(').is_some_and(|rest| rest.trim_start().starts_with(')'));
+    Some(!empty)
+}
+
+/// What accepting `item` replaces and inserts, with the tab stops of the inserted text.
+fn insertion(item: &CompletionItem, text: &Rope, offset: usize) -> (Range<usize>, Snippet) {
+    let range = item
+        .replace_range
+        .map_or(word_start(text, offset)..offset, |r| offset_of(text, r.start)..offset_of(text, r.end));
+    let snippet = if item.is_snippet {
+        let mut s = snippet::parse(&item.insert_text);
+        let bare_call = item.kind.is_some_and(|k| CALLABLE.contains(&k))
+            && item.insert_text.ends_with("()")
+            && !item.insert_text.contains('$');
+        if bare_call && s.stops.is_empty() {
+            let at = s.text.len() - 1;
+            s.stops = vec![vec![at..at], vec![at + 1..at + 1]];
         }
+        s
+    } else {
+        let mut text_in = item.insert_text.clone();
+        let mut stops = Vec::new();
+        if let Some(inside) = call_parens(item, text, &range) {
+            text_in.push_str("()");
+            if inside {
+                let at = text_in.len() - 1;
+                stops = vec![vec![at..at], vec![at + 1..at + 1]];
+            }
+        }
+        Snippet { text: text_in, stops }
     };
-    let new_text = if item.is_snippet { snippet_text(&item.insert_text) } else { item.insert_text.clone() };
+    (range, snippet)
+}
+
+fn lsp_item(item: &CompletionItem, text: &Rope, offset: usize, index: usize) -> lsp_types::CompletionItem {
+    let (range, snippet) = insertion(item, text, offset);
+    let range = lsp_types::Range::new(text.offset_to_position(range.start), text.offset_to_position(range.end));
+    let new_text = snippet.text;
     lsp_types::CompletionItem {
         label: item.label.clone(),
         label_details: Some(lsp_types::CompletionItemLabelDetails {
@@ -401,6 +425,7 @@ fn lsp_item(item: &CompletionItem, text: &Rope, offset: usize) -> lsp_types::Com
         sort_text: item.sort_text.clone(),
         kind: item.kind.map(completion_kind),
         documentation: documentation(item),
+        data: Some(index.into()),
         deprecated: item.deprecated.then_some(true),
         commit_characters: Some(item.commit_characters.clone()).filter(|c| !c.is_empty()),
         preselect: Some(item.preselect),
@@ -482,15 +507,13 @@ impl CompletionProvider for Provider {
             let extras: Vec<Extra> = list
                 .items
                 .iter()
-                .map(|i| {
-                    let range = i.replace_range.map_or(word_start(&text, offset)..offset, |r| {
-                        offset_of(&text, r.start)..offset_of(&text, r.end)
-                    });
-                    let new_text = if i.is_snippet { snippet_text(&i.insert_text) } else { i.insert_text.clone() };
-                    Extra { label: i.label.clone(), start: range.start, text: new_text, edits: i.additional_edits.clone() }
+                .enumerate()
+                .map(|(index, i)| {
+                    let (range, snippet) = insertion(i, &text, offset);
+                    Extra { index, start: range.start, snippet, edits: i.additional_edits.clone() }
                 })
                 .collect();
-            let items = list.items.iter().map(|i| lsp_item(i, &text, offset)).collect();
+            let items = list.items.iter().enumerate().map(|(n, i)| lsp_item(i, &text, offset, n)).collect();
             *extras_cell.0.borrow_mut() = extras;
             *listed_cell.borrow_mut() = Listed { text: Some(text), offset, items: list.items };
             Ok(lsp_types::CompletionResponse::Array(items))
@@ -498,17 +521,17 @@ impl CompletionProvider for Provider {
     }
 
     fn resolve_item(&self, item: &lsp_types::CompletionItem, cx: &mut App) -> Task<Result<lsp_types::CompletionItem>> {
+        let index = item.data.as_ref().and_then(|d| d.as_u64()).map(|n| n as usize);
         let found = {
             let listed = self.listed.borrow();
-            listed
-                .items
-                .iter()
-                .find(|i| i.label == item.label && i.sort_text == item.sort_text && i.data.is_some())
+            index
+                .and_then(|n| listed.items.get(n))
+                .filter(|i| i.data.is_some())
                 .cloned()
                 .zip(listed.text.clone())
                 .map(|(i, t)| (i, t, listed.offset))
         };
-        let Some((host_item, text, offset)) = found else { return Task::ready(Ok(item.clone())) };
+        let (Some(index), Some((host_item, text, offset))) = (index, found) else { return Task::ready(Ok(item.clone())) };
         let asked = host_item.clone();
         let ask = self.ask(&self.resolving, text.len(), cx, move |host, w, _, doc| async move {
             ide_host::ops::lsp::lsp_resolve_completion(&host, &w, doc, asked).await
@@ -519,8 +542,8 @@ impl CompletionProvider for Provider {
             if resolved.documentation.is_none() {
                 resolved.documentation = host_item.documentation.clone();
             }
-            extras.resolved(&host_item.label, resolved.additional_edits.clone());
-            Ok(lsp_item(&resolved, &text, offset))
+            extras.resolved(index, resolved.additional_edits.clone());
+            Ok(lsp_item(&resolved, &text, offset, index))
         })
     }
 
@@ -649,6 +672,8 @@ pub enum IntelEvent {
     Show(ToolId),
     /// A short list to choose from: label, file, position.
     Pick(String, Vec<(String, PathBuf, Pos)>),
+    /// A choice whose rows are made already.
+    PickItems(String, Vec<crate::quick::Item>),
     Diagnostics(PathBuf),
     /// Where a symbol is used: shown in the Search window.
     References(String, Vec<(PathBuf, ide_core::Range)>),
@@ -757,13 +782,17 @@ impl Intel {
         cx.emit(IntelEvent::FocusSearch);
     }
 
+    pub fn pick_items(&mut self, title: &str, items: Vec<crate::quick::Item>, cx: &mut Context<Self>) {
+        cx.emit(IntelEvent::PickItems(title.to_owned(), items));
+    }
+
     pub fn pick(&mut self, title: &str, items: Vec<(String, PathBuf, Pos)>, cx: &mut Context<Self>) {
         cx.emit(IntelEvent::Pick(title.to_owned(), items));
     }
 }
 
 pub fn pick_item(label: &str, path: &Path, pos: Pos) -> crate::quick::Item {
-    crate::quick::Item { label: label.to_owned(), detail: String::new(), path: path.to_path_buf(), pos: Some(pos) }
+    crate::quick::Item { label: label.to_owned(), detail: String::new(), path: path.to_path_buf(), pos: Some(pos), find: None }
 }
 
 pub fn server_text(name: &str, status: ServerStatus, message: Option<&str>) -> String {
@@ -801,8 +830,7 @@ pub fn status_item(intel: &Entity<Intel>, cx: &App) -> impl IntoElement {
 #[cfg(test)]
 mod tests {
     use super::{
-        PathBuf, Pos, Rope, ServerStatus, Severity, diags_in, offset_of, path_of, pos_at, server_text, shift,
-        snippet_text, uri_of,
+        PathBuf, Pos, Rope, ServerStatus, Severity, diags_in, offset_of, path_of, pos_at, server_text, shift, uri_of,
     };
 
     #[test]
@@ -818,15 +846,6 @@ mod tests {
         assert_eq!(offset_of(&text, Pos::new(9, 0)), "a\u{1F600}b\n".len());
         // The middle of a surrogate pair rounds up to the end of the character.
         assert_eq!(offset_of(&text, Pos::new(0, 2)), b);
-    }
-
-    #[test]
-    fn snippets_become_plain_text() {
-        assert_eq!(snippet_text("foo($1, ${2:bar})$0"), "foo(, bar)");
-        assert_eq!(snippet_text("${1|a,b|} and ${2:x ${3:y}}"), "a and x y");
-        assert_eq!(snippet_text("\\$x $TM_FILENAME end \\\\"), "$x  end \\");
-        assert_eq!(snippet_text("price: $"), "price: $");
-        assert_eq!(snippet_text("plain"), "plain");
     }
 
     #[test]
@@ -870,7 +889,7 @@ mod tests {
             data: None,
             server: ide_core::ServerId(0),
         };
-        let got = super::lsp_item(&item, &Rope::from("x.le"), 4);
+        let got = super::lsp_item(&item, &Rope::from("x.le"), 4, 0);
         assert_eq!(got.kind, Some(lsp_types::CompletionItemKind::METHOD));
         assert_eq!(got.deprecated, Some(true));
         assert_eq!(got.commit_characters, Some(vec![".".to_owned()]));

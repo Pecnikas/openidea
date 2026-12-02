@@ -308,18 +308,26 @@ impl Workspace {
                     let items = items.iter().map(|(label, path, pos)| lsp::pick_item(label, path, *pos)).collect();
                     this.quick.update(cx, |q, cx| q.pick(title.clone(), items, window, cx));
                 }
+                IntelEvent::PickItems(title, items) => {
+                    this.quick.update(cx, |q, cx| q.pick(title.clone(), items.clone(), window, cx));
+                }
                 IntelEvent::Diagnostics(_) => cx.notify(),
                 _ => {}
             }),
             cx.subscribe(&editors, |this, _, event: &AreaEvent, cx| {
-                if matches!(event, AreaEvent::Changed) {
-                    this.schedule_session_save(cx);
-                }
-                if let AreaEvent::Run(config) = event {
-                    let run = this.run_bar.read(cx).run().clone();
-                    this.show_tool(ToolId::Run, cx);
-                    let config = (**config).clone();
-                    cx.defer(move |cx| run.update(cx, |r, cx| r.start(config, cx)));
+                match event {
+                    AreaEvent::Run(config) => {
+                        let run = this.run_bar.read(cx).run().clone();
+                        this.show_tool(ToolId::Run, cx);
+                        let config = (**config).clone();
+                        cx.defer(move |cx| run.update(cx, |r, cx| r.start(config, cx)));
+                    }
+                    AreaEvent::Debug(config) => {
+                        let debugger = this.debugger.clone();
+                        let config = (**config).clone();
+                        cx.defer(move |cx| debugger.update(cx, |d, cx| d.start_with(Some(config), cx)));
+                    }
+                    AreaEvent::Changed => this.schedule_session_save(cx),
                 }
                 cx.notify()
             }),
@@ -1184,6 +1192,12 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &MaximizeEditor, _, cx| this.editors.update(cx, |a, cx| a.toggle_maximized(cx))))
                 .on_action(cx.listener(|this, _: &NextTab, _, cx| this.editors.update(cx, |a, cx| a.next(1, cx))))
                 .on_action(cx.listener(|this, _: &PrevTab, _, cx| this.editors.update(cx, |a, cx| a.next(-1, cx))))
+                .on_action(cx.listener(|this, _: &lsp::NavBack, window, cx| {
+                    this.editors.update(cx, |a, cx| a.navigate(false, window, cx))
+                }))
+                .on_action(cx.listener(|this, _: &lsp::NavForward, window, cx| {
+                    this.editors.update(cx, |a, cx| a.navigate(true, window, cx))
+                }))
                 .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.quick_open(Mode::Files, window, cx)))
                 .on_action(cx.listener(|this, _: &OpenSymbol, window, cx| this.quick_open(Mode::Symbols, window, cx)))
                 .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.quick_open(Mode::Line, window, cx)))

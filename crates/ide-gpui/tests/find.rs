@@ -106,6 +106,23 @@ fn replace_all_is_one_undo_step_and_exclude_skips_a_match(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn an_excluded_match_stays_excluded_after_a_replace_of_another_length(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"foo foo foo\n")]);
+    open(&mut rig, "a.txt");
+    press(&mut rig, "cmd-r");
+    rig.cx.simulate_input("foo");
+    rig.cx.run_until_parked();
+    press(&mut rig, "enter enter enter");
+    assert_eq!(selected(&rig), 8..11);
+    press(&mut rig, "alt-l");
+    focus_replace(&mut rig);
+    rig.cx.simulate_input("barbaz");
+    press(&mut rig, "alt-p");
+    press(&mut rig, "alt-a");
+    assert_eq!(text(&rig), "barbaz barbaz foo\n");
+}
+
+#[gpui_kit::test]
 fn replace_puts_the_next_match_under_the_selection(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("a.txt", b"a-1 a-2 a-3\n")]);
     open(&mut rig, "a.txt");
@@ -118,6 +135,20 @@ fn replace_puts_the_next_match_under_the_selection(cx: &mut TestAppContext) {
     press(&mut rig, "alt-p");
     assert_eq!(text(&rig), "b+1 a-2 a-3\n");
     assert_eq!(selected(&rig), 4..6);
+}
+
+#[gpui_kit::test]
+fn typing_and_undo_in_the_find_bar_leave_the_document_alone(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"foo bar\n")]);
+    open(&mut rig, "a.txt");
+    let state = view(&rig).read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(0..3, cx)));
+    press(&mut rig, "cmd-f");
+    rig.cx.simulate_input("(");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig), "foo bar\n");
+    press(&mut rig, "cmd-z");
+    assert_eq!(text(&rig), "foo bar\n");
 }
 
 #[gpui_kit::test]

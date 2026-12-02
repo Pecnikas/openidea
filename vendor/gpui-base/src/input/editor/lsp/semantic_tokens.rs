@@ -134,7 +134,16 @@ impl Lsp {
             };
             Position::new(line, character)
         };
-        for (r, _) in &mut self.semantic_tokens {
+        // The list is sorted: an edit inside one line only moves the tokens of that line.
+        // shortcut: a token that starts on an earlier line and ends on this one is not moved until the next answer.
+        let rows = if start.line == old_end.line && old_end.line == new_end.line {
+            let first = self.semantic_tokens.partition_point(|(r, _)| r.start.line < start.line);
+            let last = self.semantic_tokens.partition_point(|(r, _)| r.start.line <= start.line);
+            first..last
+        } else {
+            0..self.semantic_tokens.len()
+        };
+        for (r, _) in &mut self.semantic_tokens[rows] {
             r.start = if r.start >= old_end {
                 moved(r.start)
             } else if r.start > start {

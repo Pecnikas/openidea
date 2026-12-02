@@ -6,7 +6,7 @@ mod common;
 use common::{Rig, rig_with};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::Position;
-use gpui_kit::{Entity, TestAppContext};
+use gpui_kit::{Entity, EntityInputHandler as _, TestAppContext};
 use ide_core::{Diagnostic, IdeEvent, Pos, Range, Severity};
 use ide_gpui::backend::BackendEvent;
 use ide_gpui::decor;
@@ -97,19 +97,60 @@ fn change_bars_compare_with_head_and_roll_back(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(&rig.cx, |v, cx| v.text(cx)), text);
 }
 
+#[gpui_kit::test]
+fn deleted_lines_leave_a_triangle_row_and_the_margin_follows_the_settings(cx: &mut TestAppContext) {
+    let text: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+    let mut rig = rig_with(cx, &[("a.txt", text.as_bytes())]);
+    let dir = rig.project();
+    git_cli(&dir, &["init", "-q"]);
+    for args in [["config", "user.name", "T"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]] {
+        git_cli(&dir, &args);
+    }
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-q", "-m", "first"]);
+    let view = open(&mut rig, "a.txt");
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let from = text.find("line 6").unwrap();
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.set_selected_range(from..from + 14, cx);
+        s.replace_text_in_range(None, "", window, cx);
+    });
+    wait(&mut rig, "a deleted hunk", |cx| view.read_with(cx, |v, _| v.decor.hunks.len() == 1));
+    view.read_with(&rig.cx, |v, cx| assert_eq!(v.decor.deleted_rows(v.state.read(cx).text(), cx), [5]));
+
+    assert_eq!(view.read_with(&rig.cx, |v, _| v.margin_column), 120);
+    let (host, window) = rig.ws.read_with(&rig.cx, |w, _| (w.backend().host.clone(), w.backend().window.clone()));
+    ide_host::ops::project::settings_set(
+        &host,
+        &window,
+        ide_workspace::settings::SettingsScope::Global,
+        "editor.codeStyle.hardWrapAt".into(),
+        "100".into(),
+    )
+    .unwrap();
+    wait(&mut rig, "the margin", |cx| view.read_with(cx, |v, _| v.margin_column == 100));
+}
+
 fn fake_diagnostic(rig: &mut Rig, path: &Path, start: Pos, end: Pos, severity: Severity) {
-    let item = Diagnostic {
-        range: Range::new(start, end),
-        severity,
-        message: "bad".into(),
-        source: None,
-        code: None,
-        unnecessary: false,
-        deprecated: false,
-        server: None,
-    };
+    fake_diagnostics(rig, path, &[(start, end, severity)]);
+}
+
+fn fake_diagnostics(rig: &mut Rig, path: &Path, found: &[(Pos, Pos, Severity)]) {
+    let items = found
+        .iter()
+        .map(|&(start, end, severity)| Diagnostic {
+            range: Range::new(start, end),
+            severity,
+            message: "bad".into(),
+            source: None,
+            code: None,
+            unnecessary: false,
+            deprecated: false,
+            server: None,
+        })
+        .collect();
     let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
-    let event = IdeEvent::Diagnostics { path: path.to_path_buf().into(), source: "test".into(), items: vec![item] };
+    let event = IdeEvent::Diagnostics { path: path.to_path_buf().into(), source: "test".into(), items };
     rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
     rig.cx.run_until_parked();
 }
@@ -136,6 +177,29 @@ fn the_bracket_at_the_caret_gets_its_partner_marked(cx: &mut TestAppContext) {
     state.update_in(&mut rig.cx, |s, window, cx| s.set_cursor_position(Position::new(0, 2), window, cx));
     redraw(&mut rig);
     view.read_with(&rig.cx, |v, cx| assert!(v.decor.bracket_ranges(cx).is_empty()));
+}
+
+fn caret_marks(file: &str, text: &str, at: usize, want: Vec<std::ops::Range<usize>>, cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[(file, text.as_bytes())]);
+    let view = open(&mut rig, file);
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    wait(&mut rig, "the marks after the parse", |cx| {
+        state.update_in(cx, |s, window, cx| s.set_cursor_position(Position::new(0, at as u32), window, cx));
+        view.read_with(cx, |v, cx| v.decor.bracket_ranges(cx) == want)
+    });
+}
+
+#[gpui_kit::test]
+fn brackets_in_strings_do_not_count(cx: &mut TestAppContext) {
+    let code = "fn a() { let x = (\")\", 1); }\n";
+    let open = code.find("(\"").unwrap();
+    let close = code.find(", 1)").unwrap() + 3;
+    caret_marks("a.rs", code, open + 1, vec![open..open + 1, close..close + 1], cx);
+}
+
+#[gpui_kit::test]
+fn the_names_of_an_html_tag_pair_are_marked(cx: &mut TestAppContext) {
+    caret_marks("b.html", "<div><p>x</p></div>\n", 2, vec![1..4, 15..18], cx);
 }
 
 #[gpui_kit::test]
@@ -179,13 +243,28 @@ fn the_outline_feeds_breadcrumbs_sticky_lines_and_the_status_path(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn a_main_function_gets_a_play_icon_that_starts_a_run(cx: &mut TestAppContext) {
+fn a_play_icon_opens_a_menu_and_the_breakpoint_beside_it_stays_clickable(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton, point, px};
     let mut rig = rig_with(cx, &[]);
     project_file(&rig, "src/main.rs", RUST);
     rig.trust();
     let view = open(&mut rig, "src/main.rs");
-    wait(&mut rig, "the run target", |cx| view.read_with(cx, |v, _| v.decor.marks.at(13).is_some()));
-    rig.cx.update(|_, cx| view.update(cx, |v, cx| assert!(decor::icon_click(v, 13, cx))));
+    wait(&mut rig, "the run target", |cx| view.read_with(cx, |v, _| v.decor.marks.nth(13, 0).is_some()));
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let (rb, ib, lh) = state.read_with(&rig.cx, |s, _| (s.row_bounds(13).unwrap(), s.input_bounds(), s.line_height().unwrap()));
+    let y = rb.origin.y + rb.size.height / 2.;
+    let slot = |n: f32| point(ib.origin.x + px(6.) + lh * (0.8 * n), y);
+
+    rig.cx.simulate_mouse_down(slot(1.), MouseButton::Left, Modifiers::none());
+    let bps = rig.ws.read_with(&rig.cx, |w, _| w.breakpoints().clone());
+    let file = view.read_with(&rig.cx, |v, _| v.path.clone());
+    assert_eq!(bps.read_with(&rig.cx, |b, _| b.in_file(&file).iter().map(|b| b.line).collect::<Vec<_>>()), [13], "slot 1 is the breakpoint");
+    assert!(view.read_with(&rig.cx, |v, _| v.decor.run_menu.is_none()));
+
+    rig.cx.simulate_mouse_down(slot(0.), MouseButton::Left, Modifiers::none());
+    assert!(view.read_with(&rig.cx, |v, _| v.decor.run_menu.is_some()), "slot 0 is the play icon, on the row of a breakpoint");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_click(point(ib.origin.x + px(40.), rb.origin.y + lh + px(16.)), Modifiers::none());
     let run = rig.ws.read_with(&rig.cx, |w, cx| w.run_bar().read(cx).run().clone());
     rig.until("the run tab", |cx| run.read_with(cx, |r, _| r.tab_count() == 1));
 }
@@ -198,4 +277,26 @@ fn the_status_bar_branch_opens_its_popup_and_the_theme_has_a_current_line(cx: &m
     assert!(branch.read_with(&rig.cx, |b, _| b.is_open()));
     let line = Palette::of(false).current_line;
     rig.cx.read(|cx| assert_eq!(cx.theme().highlight_theme.style.editor_active_line, Some(line)));
+}
+
+#[gpui_kit::test]
+fn f2_and_shift_f2_walk_the_problems(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\ntwo bad\nthree bad\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let view = open(&mut rig, "a.txt");
+    let file = rig.project().join("a.txt");
+    fake_diagnostics(
+        &mut rig,
+        &file,
+        &[(Pos::new(1, 4), Pos::new(1, 7), Severity::Error), (Pos::new(2, 6), Pos::new(2, 9), Severity::Warning)],
+    );
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
+    let line = |rig: &Rig| state.read_with(&rig.cx, |s, _| s.cursor_position().line);
+    rig.cx.simulate_keystrokes("f2");
+    assert_eq!(line(&rig), 1);
+    rig.cx.simulate_keystrokes("f2");
+    assert_eq!(line(&rig), 2);
+    rig.cx.simulate_keystrokes("shift-f2");
+    assert_eq!(line(&rig), 1);
 }

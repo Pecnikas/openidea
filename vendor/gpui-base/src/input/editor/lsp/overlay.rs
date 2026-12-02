@@ -113,8 +113,10 @@ impl InputBaseState<EditorMode> {
         self.insert_completion(&item, start..end, window, cx);
         self.hide_context_menu(cx);
         let head = self.cursor();
-        let before = self.text.slice(head.saturating_sub(2)..head).to_string();
-        c == '(' && (before.ends_with('(') || before == "()")
+        self.committed_by_char = true;
+        let mut back = self.text.chars_at(head).reversed();
+        let (last, prev) = (back.next(), back.next());
+        c == '(' && (last == Some('(') || (last == Some(')') && prev == Some('(')))
     }
 
     pub fn present_completion_items(
@@ -242,11 +244,22 @@ impl InputBaseState<EditorMode> {
             new_text.clone_from(insert_text);
             range = range.end..range.end;
         }
+        self.accepted_data = item.data.clone();
         self.completion_inserting = true;
         let range = self.range_to_utf16(&range);
         self.replace_text_in_range_silent(Some(range), &new_text, window, cx);
         self.completion_inserting = false;
         self.focus(window, cx);
+    }
+
+    /// OpenIDEA: the `data` of the last accepted completion item; reading clears it.
+    pub fn take_accepted_data(&mut self) -> Option<serde_json::Value> {
+        self.accepted_data.take()
+    }
+
+    /// OpenIDEA: whether the last accepted completion was accepted by a typed commit character; reading clears it.
+    pub fn take_committed_by_char(&mut self) -> bool {
+        std::mem::take(&mut self.committed_by_char)
     }
 
     #[doc(hidden)]

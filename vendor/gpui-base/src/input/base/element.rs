@@ -70,7 +70,8 @@ const GUTTER_ICON_GAP: f32 = 0.2;
 const GUTTER_DECORATION_GAP: Pixels = px(4.);
 /// Height of the pill an empty gutter decoration paints on a line boundary.
 const GUTTER_BOUNDARY_MARK_HEIGHT: Pixels = px(8.);
-const MIN_OVERVIEW_RULER_MARK_HEIGHT: Pixels = px(6.);
+// OpenIDEA: 3 px as the web lane (was 6)
+const MIN_OVERVIEW_RULER_MARK_HEIGHT: Pixels = px(3.);
 const MAX_HIGHLIGHT_LINE_LENGTH: usize = 10_000;
 const MIN_LINE_NUMBER_DIGITS: usize = 3;
 const MAX_LINE_NUMBER_DIGITS: usize = 9;
@@ -463,7 +464,11 @@ impl<M: InputModeKind> Element for EditorScrollbar<M> {
             return (Vec::new(), None);
         };
         // Marks follow the track the theme gives the scrollbar.
-        let ruler = layout_overview_ruler(state, &snapshot, Scrollbar::themed_track_width(cx));
+        let ruler = layout_overview_ruler(
+            state,
+            &snapshot,
+            state.overview_lane_width.unwrap_or_else(|| Scrollbar::themed_track_width(cx)),
+        );
         let scroll_handle = state.scroll_handle.clone();
 
         if scroll_handle.offset() != snapshot.cursor_scroll_offset {
@@ -904,6 +909,13 @@ fn line_number_x(last_layout: &LastLayout, folding: bool, width: Pixels) -> Pixe
     } else {
         numbers_x
     }
+}
+
+/// The distance between two slots of the icon column, signed: slot 0 is at the column's outer edge.
+pub(super) fn gutter_slot_step(last_layout: &LastLayout, folding: bool, size: Pixels) -> Pixels {
+    let (column_x, _) = gutter_column(last_layout, folding, GutterColumn::Icons);
+    let unit = last_layout.line_height * (GUTTER_ICON_SIZE + GUTTER_ICON_GAP);
+    if gutter_icon_x(last_layout, folding, size) <= column_x + px(0.01) { unit } else { -unit }
 }
 
 /// Return the x of a gutter icon `size` wide, relative to the input bounds.
@@ -1973,7 +1985,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
     /// gutter icons.
     fn gutter_icon_width(state: &InputBaseState<M>, line_height: Pixels) -> Pixels {
         if state.mode.line_number() && state.extras.has_gutter_icons() {
-            line_height * (GUTTER_ICON_SIZE + GUTTER_ICON_GAP)
+            line_height * (GUTTER_ICON_SIZE + GUTTER_ICON_GAP) * state.extras.gutter_icon_slots() as f32
         } else {
             px(0.)
         }
@@ -2516,6 +2528,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         let rows: Vec<_> = last_layout.row_extents().collect();
         let icon_size = line_height * GUTTER_ICON_SIZE;
         let icon_x = origin_x + gutter_icon_x(last_layout, state.mode.is_folding(), icon_size);
+        let slot_step = gutter_slot_step(last_layout, state.mode.is_folding(), icon_size);
 
         let mut layout = LineDecorationLayout::default();
         for decoration in &decorations {
@@ -2535,7 +2548,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 && last_layout.gutter_icon_width > px(0.)
             {
                 let origin = point(
-                    icon_x,
+                    icon_x + slot_step * decoration.slot() as f32,
                     bounds.origin.y + top + (line_height - icon_size).half(),
                 );
                 let bounds = Bounds::new(origin, size(icon_size, icon_size));

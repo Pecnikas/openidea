@@ -41,6 +41,37 @@ fn edit(path: std::path::PathBuf, at: Vec<(u32, u32)>) -> FileEdit {
     FileEdit::Edit { path: path.into(), edits, version: None }
 }
 
+fn refactor_two(rig: &mut Rig) {
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    open(rig, "a.txt", 1);
+    open(rig, "b.txt", 2);
+    let p = rig.project();
+    let workspace_edit = WorkspaceEdit {
+        files: vec![edit(p.join("a.txt"), vec![(0, 0), (1, 0)]), edit(p.join("b.txt"), vec![(0, 0)])],
+        preconditions: Vec::new(),
+    };
+    let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
+    let task = rig.cx.update(|_, cx| {
+        backend.call(cx, move |host, w| async move { ops::lsp::apply_workspace_edit(&host, &w, workspace_edit).await })
+    });
+    rig.cx.update(|_, cx| cx.spawn(async move |_| drop(task.await)).detach());
+    wait_for(rig, "the refactoring", ["world\nworld\n", "world\n"]);
+    let list = views(rig);
+    rig.until("the host to announce it", |cx| list.iter().all(|v| v.read_with(cx, |v, _| v.refactoring())));
+}
+
+#[gpui_kit::test]
+fn typing_after_a_refactoring_makes_undo_an_ordinary_one(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.txt", "hello\nhello\n"), ("b.txt", "hello\n")]));
+    refactor_two(&mut rig);
+    rig.cx.simulate_keystrokes("x backspace cmd-z");
+    rig.cx.run_until_parked();
+    assert_eq!(texts(&rig), ["world\nworld\n", "xworld\n"]);
+    rig.cx.simulate_keystrokes("cmd-z");
+    rig.cx.run_until_parked();
+    assert_eq!(texts(&rig), ["world\nworld\n", "world\n"]);
+}
+
 #[gpui_kit::test]
 fn undo_after_a_refactoring_reverts_every_file_in_one_step(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &files(&[("a.txt", "hello\nhello\n"), ("b.txt", "hello\n"), ("c.txt", "hello\n")]));
@@ -70,4 +101,21 @@ fn undo_after_a_refactoring_reverts_every_file_in_one_step(cx: &mut TestAppConte
     wait_for(&mut rig, "the redo", ["world\nworld\n", "world\n"]);
     assert_eq!(std::fs::read_to_string(p.join("c.txt")).unwrap(), "world\n");
     assert_eq!(texts(&rig).len(), 2);
+}
+
+#[gpui_kit::test]
+fn a_refused_host_undo_gives_cmd_z_back_to_the_editor(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.txt", "hello\nhello\n"), ("b.txt", "hello\n")]));
+    refactor_two(&mut rig);
+    rig.cx.simulate_keystrokes("x");
+    rig.cx.run_until_parked();
+    let editors = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
+    rig.cx.update(|_, cx| editors.update(cx, |e, cx| e.activate(0, cx)));
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let a = views(&rig)[0].clone();
+    assert!(a.read_with(&rig.cx, |v, _| v.refactoring()));
+    rig.cx.simulate_keystrokes("cmd-z");
+    rig.until("the refusal", |cx| a.read_with(cx, |v, _| !v.refactoring()));
+    assert_eq!(texts(&rig), ["world\nworld\n", "xworld\n"]);
 }

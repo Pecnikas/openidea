@@ -157,6 +157,52 @@ impl InputHighlighter for TreeSitterInputHighlighter {
         self.inner.borrow().language().clone()
     }
 
+    fn is_string_or_comment(&self, offset: usize) -> bool {
+        let inner = self.inner.borrow();
+        let Some(tree) = inner.tree() else { return false };
+        let mut node = tree.root_node().descendant_for_byte_range(offset, offset + 1);
+        while let Some(n) = node {
+            let kind = n.kind();
+            if kind.contains("interpolation") || kind.contains("substitution") {
+                return false;
+            }
+            if kind.contains("comment")
+                || kind.contains("string")
+                || kind == "char_literal"
+                || kind == "character_literal"
+            {
+                return true;
+            }
+            node = n.parent();
+        }
+        false
+    }
+
+    fn tag_names_at(&self, at: std::ops::Range<usize>) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+        const OPEN: [&str; 2] = ["start_tag", "jsx_opening_element"];
+        const CLOSE: [&str; 2] = ["end_tag", "jsx_closing_element"];
+        let inner = self.inner.borrow();
+        let tree = inner.tree()?;
+        let mut node = tree.root_node().descendant_for_byte_range(at.start, at.end.max(at.start));
+        while let Some(n) = node {
+            if OPEN.contains(&n.kind()) || CLOSE.contains(&n.kind()) {
+                let element = n.parent()?;
+                let name = |tag: tree_sitter::Node| {
+                    let name = tag.child_by_field_name("name").or_else(|| {
+                        (0..tag.child_count() as u32).filter_map(|i| tag.child(i)).find(|c| c.kind() == "tag_name")
+                    })?;
+                    Some(name.byte_range())
+                };
+                let find = |kinds: &[&str]| {
+                    (0..element.child_count() as u32).filter_map(|i| element.child(i)).find(|c| kinds.contains(&c.kind()))
+                };
+                return Some((name(find(&OPEN)?)?, name(find(&CLOSE)?)?));
+            }
+            node = n.parent();
+        }
+        None
+    }
+
     fn update(
         &mut self,
         edit: Option<BaseInputEdit>,

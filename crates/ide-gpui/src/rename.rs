@@ -141,19 +141,26 @@ pub fn tick(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) 
     let Some(s) = view.rename.as_ref() else { return };
     let (sel, many, text) = {
         let st = view.state.read(cx);
-        (st.selected_range(), st.selections().len() > 1, st.text().to_string())
+        (st.selected_range(), st.selections().len() > 1, st.text().clone())
     };
     let outside = sel.start < s.primary.start || sel.end > s.primary.end;
-    if s.leave || many || outside {
+    if s.leave {
+        cancel(view, window, cx);
+        view.state.update(cx, |st, _| st.clear_history());
+        return;
+    }
+    if many || outside {
         end_and_rename(view, window, cx);
         return;
     }
-    let typed = text.get(s.primary.clone()).unwrap_or_default().to_owned();
-    let stale: Vec<Range<usize>> =
-        s.others.iter().filter(|o| text.get((*o).clone()) != Some(typed.as_str())).cloned().collect();
+    let part = |r: &Range<usize>| (r.end <= text.len()).then(|| text.slice(r.clone()).to_string());
+    let typed = part(&s.primary).unwrap_or_default();
+    let stale: Vec<Range<usize>> = s.others.iter().filter(|o| part(o).as_deref() != Some(typed.as_str())).cloned().collect();
     if !stale.is_empty() {
         let edits: Vec<(Range<usize>, String)> = stale.iter().map(|r| (r.clone(), typed.clone())).collect();
         let caret = view.state.read(cx).cursor();
+        let grown: isize = stale.iter().filter(|r| r.end <= caret).map(|r| typed.len() as isize - r.len() as isize).sum();
+        let caret = (caret as isize + grown) as usize;
         view.state.update(cx, |st, cx| st.edit_atomic(&edits, &[(caret..caret, false)], window, cx));
         return;
     }
@@ -184,15 +191,12 @@ pub fn end(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) -
     spans.sort_by_key(|r| r.start);
     let edits: Vec<(Range<usize>, String)> =
         spans.iter().filter(|r| text.get((*r).clone()) != Some(s.old.as_str())).map(|r| (r.clone(), s.old.clone())).collect();
-    let before: usize = spans.iter().filter(|r| r.end <= s.primary.start).map(|r| r.len()).sum::<usize>();
-    let shrink = before as isize - (spans.iter().filter(|r| r.end <= s.primary.start).count() * s.old.len()) as isize;
-    let inside = caret >= s.primary.start && caret <= s.primary.end;
-    let keep = if inside {
-        let at = (s.primary.start as isize - shrink).max(0) as usize + (caret - s.primary.start).min(s.old.len());
-        at
-    } else {
-        caret
+    let shift = |p: usize| -> isize {
+        spans.iter().filter(|r| r.end <= p).map(|r| s.old.len() as isize - r.len() as isize).sum()
     };
+    let start = (s.primary.start as isize + shift(s.primary.start)) as usize;
+    let inside = caret >= s.primary.start && caret <= s.primary.end;
+    let keep = if inside { start + (caret - s.primary.start).min(s.old.len()) } else { (caret as isize + shift(caret)) as usize };
     view.state.update(cx, |st, cx| {
         if !edits.is_empty() {
             st.edit_atomic(&edits, &[(keep..keep, false)], window, cx);
@@ -200,16 +204,16 @@ pub fn end(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) -
         st.set_history_paused(false);
     });
     view.rename_marks.set(Vec::new(), cx);
-    view.rename_old = Some(s.old);
+    view.rename_old = Some((s.old, start));
     cx.notify();
     Some(typed)
 }
 
 fn end_and_rename(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) {
     let typed = end(view, window, cx);
-    let old = view.rename_old.take().unwrap_or_default();
+    let (old, at) = view.rename_old.take().unwrap_or_default();
     if let Some(name) = typed.filter(|n| !n.trim().is_empty() && *n != old) {
-        view.apply_rename(name, window, cx);
+        view.apply_rename(name, Some(at), window, cx);
     }
 }
 

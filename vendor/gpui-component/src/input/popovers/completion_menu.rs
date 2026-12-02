@@ -362,16 +362,19 @@ impl CompletionMenu {
             return false;
         }
 
-        cx.propagate();
         if input::Enter::is_primary(&*action) {
             self.on_action_enter(window, cx);
         } else if action.partial_eq(&input::Escape) {
+            cx.propagate();
             self.on_action_escape(window, cx);
         } else if action.partial_eq(&input::MoveUp) {
+            cx.propagate();
             self.on_action_up(window, cx);
         } else if action.partial_eq(&input::MoveDown) {
+            cx.propagate();
             self.on_action_down(window, cx);
         } else {
+            cx.propagate();
             return false;
         }
 

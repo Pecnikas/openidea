@@ -11,13 +11,16 @@ use crate::ctxpop::{self, Row};
 use crate::difftab::DiffTab;
 use crate::groups::{Dir, Node};
 use crate::icons;
+use crate::lens::{self, Lens};
+use crate::nav::{History, Place};
 use crate::lsp::{
-    self, Diag, FindReferences, FormatDocument, GotoImplementation, GotoTypeDeclaration, Intel, IntelEvent,
+    self, Diag, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, NextProblem, PrevProblem, ShowUsages, GotoTypeDeclaration, Intel, IntelEvent,
     ParameterInfo, Provider, RenameSymbol,
 };
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use crate::recovery::{self, BUSY, Found, QUIET, Recovery};
 use crate::serial::Serial;
+use crate::snippet::{self, Session};
 use crate::theme::{self, metrics};
 use crate::workspace::Services;
 use gpui_kit::EntityInputHandler as _;
@@ -25,7 +28,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
-    Editor, EditorState, GutterColumn, InputEditsEvent, InputHitArea, Position, RopeExt as _, TabSize,
+    Editor, EditorState, GutterColumn, IndentInline, InputEditsEvent, InputHitArea, OutdentInline, Position,
+    RopeExt as _, TabSize,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -39,6 +43,7 @@ use std::time::{Duration, Instant};
 
 pub enum DocEvent {
     Run(Box<ide_run::RunConfig>),
+    Debug(Box<ide_run::RunConfig>),
     Saved,
     SaveFailed(String),
     Refactoring { id: u32, redo: bool },
@@ -69,22 +74,30 @@ pub struct DocView {
     pub conflict: Option<bool>,
     sync: DocSync,
     provider: Option<Rc<Provider>>,
+    /// The tab stops of the snippet just inserted, while the user walks them.
+    snippet: Option<Session>,
+    /// Edits of the snippet's mirrors still to come back through `on_edits`.
+    mirrored: usize,
     hints: Hints,
     pub(crate) diags: Vec<Diag>,
     pub(crate) grown: Vec<Vec<crate::actions::Sel>>,
     pub(crate) chord: crate::carets::Chord,
     pub(crate) block: Option<crate::carets::Block>,
     pub tab_size: usize,
+    pub margin_column: u32,
     pub indent: crate::indent::Indent,
     format_indent: crate::indent::Indent,
     pub find: crate::find::Find,
     refactor: Option<Refactor>,
+    host_undo: bool,
     pub(crate) rename: Option<crate::rename::Session>,
-    pub(crate) rename_old: Option<String>,
+    pub(crate) rename_old: Option<(String, usize)>,
     pub(crate) rename_marks: gpui_kit::component::input::RangeDecorationCollection,
     /// The import block folds once, when the parser has found the folds.
     fold_open: bool,
     pub decor: Decor,
+    pub lens: Lens,
+    jumped: bool,
     focus_pending: bool,
     /// First row to scroll to once the editor has been laid out (a restored session).
     pending_top: Option<usize>,
@@ -133,6 +146,7 @@ impl DocView {
         let Services { backend, intel, breakpoints, debugger, recovery } = services;
         let plain = info.too_large || info.large;
         let language = info.language.0.clone();
+        let language_id = language.clone();
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .line_number(true)
@@ -173,6 +187,10 @@ impl DocView {
         let rename_marks = crate::rename::new_marks(&state, cx);
         let path = info.path.to_path_buf();
         let decor = state.update(cx, |state, cx| Decor::new(state, cx));
+        let lens = Lens::default();
+        if provider.is_some() {
+            state.update(cx, |state, cx| lens.install(state, cx));
+        }
         state.update(cx, |state, cx| {
             debug::install_gutter(state, path, breakpoints.clone(), debugger.clone(), decor.marks.clone(), hints.bulb_row(), cx)
         });
@@ -214,21 +232,27 @@ impl DocView {
             conflict: None,
             sync: DocSync::new(&info.text, info.version),
             provider,
+            snippet: None,
+            mirrored: 0,
             hints,
             diags: Vec::new(),
             grown: Vec::new(),
             chord: Default::default(),
             block: None,
             tab_size: indent.tab_size,
+            margin_column: Backend::hard_wrap_at(cx, &language_id),
             indent,
             format_indent,
             find,
             refactor: None,
+            host_undo: false,
             rename: None,
             rename_old: None,
             rename_marks,
             fold_open: !plain,
             decor,
+            lens,
+            jumped: false,
             focus_pending: true,
             pending_top: None,
             overlay,
@@ -293,6 +317,7 @@ impl DocView {
         // The host analysed the text it held; with edits still on their way the columns can be a few off until it reports again.
         self.diags = lsp::diags_in(self.state.read(cx).text(), &items);
         self.push_diags(cx);
+        decor::stripe(self, cx);
     }
 
     fn push_diags(&mut self, cx: &mut Context<Self>) {
@@ -301,7 +326,7 @@ impl DocView {
             let text = state.text().clone();
             let Some(set) = state.diagnostics_mut() else { return };
             set.reset(&text);
-            for d in diags {
+            for d in diags.into_iter().filter(|d| !d.typo) {
                 let (start, end) = (text.offset_to_position(d.range.start), text.offset_to_position(d.range.end));
                 let severity = match d.severity {
                     Severity::Error => lsp_types::DiagnosticSeverity::ERROR,
@@ -318,7 +343,6 @@ impl DocView {
             }
             cx.notify();
         });
-        decor::stripe(self, cx);
     }
 
     /// Runs `call` on the host once it holds the editor's text, then hands the answer to `done`.
@@ -334,9 +358,25 @@ impl DocView {
         T: Send + 'static,
         F: std::future::Future<Output = ide_core::IdeResult<T>> + Send + 'static,
     {
+        self.ask_at(None, call, done, window, cx)
+    }
+
+    pub(crate) fn ask_at<T, F>(
+        &mut self,
+        at: Option<usize>,
+        call: impl FnOnce(std::sync::Arc<ide_host::Host>, std::sync::Arc<str>, ide_core::RequestId, DocId, Pos) -> F
+        + Send
+        + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        F: std::future::Future<Output = ide_core::IdeResult<T>> + Send + 'static,
+    {
         let Some(provider) = self.provider.clone() else { return };
         let state = self.state.read(cx);
-        let (len, pos) = (state.text().len(), lsp::pos_at(state.text(), state.cursor()));
+        let (len, pos) = (state.text().len(), lsp::pos_at(state.text(), at.unwrap_or_else(|| state.cursor())));
         let task = provider.ask(&provider.action, len, cx, move |host, w, id, doc| call(host, w, id, doc, pos));
         cx.spawn_in(window, async move |this, cx| match task.await {
             Ok(value) => {
@@ -353,6 +393,16 @@ impl DocView {
         self.overlay.update(cx, |o, cx| o.notify(level, text, cx));
     }
 
+    pub(crate) fn has_provider(&self) -> bool {
+        self.provider.is_some()
+    }
+
+    /// Moves the caret to `at` and lists its usages.
+    pub(crate) fn show_usages(&mut self, at: Pos, window: &mut Window, cx: &mut Context<Self>) {
+        self.goto(at, window, cx);
+        self.find_references(window, cx);
+    }
+
     fn find_references(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let intel = self.intel.clone();
         let word = self.word(cx);
@@ -367,6 +417,58 @@ impl DocView {
                 }
                 let locations = found.locations.iter().map(|l| (l.path.to_path_buf(), l.range)).collect();
                 intel.update(cx, |i, cx| i.references(format!("References to {word}"), locations, cx));
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The usages of the symbol at the caret in a chooser that opens the one picked (the web's usages popup).
+    fn show_usages_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let intel = self.intel.clone();
+        let word = self.word(cx);
+        self.ask(
+            |host, w, id, doc, pos| async move {
+                let sink = ide_host::ops::Channel::new(|_| {});
+                let found = ide_host::ops::lsp::lsp_references(&host, &w, id, doc, pos, true, false, false, sink).await?;
+                Ok(hints::usage_items(&found.locations))
+            },
+            move |this, items, _, cx| match items.len() {
+                0 => this.say(Level::Info, format!("No usages of {word}"), cx),
+                n => {
+                    let title = format!("Usages of {word} ({n})");
+                    let places = items.iter().map(|i| (i.path.clone(), ide_core::Range::new(i.pos.unwrap_or_default(), i.pos.unwrap_or_default()))).collect();
+                    let find = crate::quick::Item {
+                        label: "Open in Find window".into(),
+                        detail: format!("{n} usages"),
+                        path: items[0].path.clone(),
+                        pos: items[0].pos,
+                        find: Some((format!("Usages of {word}"), places)),
+                    };
+                    intel.update(cx, |i, cx| i.pick_items(&title, std::iter::once(find).chain(items).collect(), cx));
+                }
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The declaration the method at the caret overrides: the same-named method of the nearest supertype that has one.
+    fn super_method(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chain = self.decor.outline.chain(self.cursor(cx).line);
+        let [.., owner, method] = chain.as_slice() else { return self.say(Level::Info, "No super method".into(), cx) };
+        let at = self.decor.outline.node(*owner).at;
+        let (owner_at, name) = (Pos::new(at.0, at.1), self.decor.outline.node(*method).name.clone());
+        let intel = self.intel.clone();
+        self.ask(
+            move |host, w, _, doc, _| async move {
+                let supers = ide_host::ops::lsp::lsp_type_hierarchy(&host, &w, doc, owner_at, ide_lsp::types::HierarchyDirection::Incoming).await?;
+                Ok(supers.iter().filter(|s| s.uri.is_none()).filter_map(|s| hints::method_in(s, &name)).collect::<Vec<_>>())
+            },
+            move |this, found, _, cx| match found.as_slice() {
+                [] => this.say(Level::Info, "No super method".into(), cx),
+                [(_, path, pos)] => intel.update(cx, |i, cx| i.open(path.clone(), Some(*pos), cx)),
+                _ => intel.update(cx, |i, cx| i.pick("Super methods", found.clone(), cx)),
             },
             window,
             cx,
@@ -426,7 +528,7 @@ impl DocView {
             choices: vec![
                 Choice::new("Rename", move |name, window, cx| {
                     let Some(name) = name.filter(|n| !n.is_empty() && *n != old) else { return };
-                    view.update(cx, |this, cx| this.apply_rename(name, window, cx));
+                    view.update(cx, |this, cx| this.apply_rename(name, None, window, cx));
                 })
                 .primary(),
                 Choice::cancel(),
@@ -435,8 +537,9 @@ impl DocView {
         self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
-    pub(crate) fn apply_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask(
+    pub(crate) fn apply_rename(&mut self, name: String, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_at(
+            at,
             move |host, w, id, doc, pos| async move {
                 let renamed = ide_host::ops::lsp::lsp_rename(&host, &w, id, doc, pos, name).await?;
                 let files = renamed.edit.files.len();
@@ -486,7 +589,17 @@ impl DocView {
     /// what the pointer is over: a click on the line numbers or the icon column toggles a
     /// breakpoint, a right click opens its popup. Everything else reaches the editor untouched.
     fn gutter_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A mouse click that moves the caret to another line is a navigation: the history keeps the line it left.
+        self.jumped |= event.button == MouseButton::Left;
         if deco_ui::over_sticky(self, event.position, cx) {
+            return;
+        }
+        if event.button == MouseButton::Left && crate::lane::click(self, event.position, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if event.button == MouseButton::Left && lens::click(self, event.position, window, cx) {
+            cx.stop_propagation();
             return;
         }
         let Some(hit) = self.state.read(cx).hit_test(event.position) else { return };
@@ -500,7 +613,11 @@ impl DocView {
                     self.decor.popup = Some(*i);
                     cx.notify();
                 }).is_some(),
-                Some(GutterColumn::Icons) => decor::icon_click(self, row, cx),
+                Some(GutterColumn::Icons) => {
+                    let slot = self.state.read(cx).gutter_icon_slot_at(event.position).unwrap_or(0);
+                    let area = self.decor.marks.most_per_row(self.hints.bulb_row().get()).max(1);
+                    slot < area && (decor::icon_click(self, row, slot, cx) || self.hints.bulb_row().get() == Some(row))
+                }
                 _ => false,
             };
             if handled {
@@ -574,6 +691,7 @@ impl DocView {
         let position = lsp::char_pos(self.state.read(cx).text(), pos);
         self.state.update(cx, |state, cx| state.set_cursor_position(position, window, cx));
         self.focus_pending = true;
+        self.jumped = true;
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
@@ -670,7 +788,20 @@ impl DocView {
         let mut last = None;
         let mut pasted_cr = false;
         let breakpoints = self.breakpoints.clone();
+        let mut inside = None;
+        self.block = None;
+        let by_char = self.state.update(cx, |s, _| s.take_committed_by_char());
+        let accepted = self.state.update(cx, |s, _| s.take_accepted_data()).and_then(|d| d.as_u64()).map(|n| n as usize);
         for (edit, after) in event.edits() {
+            let own = self.mirrored > 0;
+            self.mirrored = self.mirrored.saturating_sub(1);
+            if !own && let Some(session) = &mut self.snippet {
+                match session.edit(edit.start_byte, edit.old_end_byte, edit.new_end_byte) {
+                    snippet::Edit::Inside(k) => inside = Some(k),
+                    snippet::Edit::Before => {}
+                    snippet::Edit::Outside => self.snippet = None,
+                }
+            }
             let row_edit = RowEdit {
                 start: (edit.start_position.row, edit.start_position.column),
                 old_end: (edit.old_end_position.row, edit.old_end_position.column),
@@ -685,15 +816,29 @@ impl DocView {
             for d in &mut self.diags {
                 d.range = lsp::shift(d.range.clone(), edit.start_byte, edit.old_end_byte, edit.new_end_byte);
             }
-            let extra = self.provider.as_ref().and_then(|p| p.extras.take(edit.start_byte, &insert));
-            if let Some(edits) = extra {
-                self.add_edits(edits, edit.start_byte, after, window, cx);
+            for x in &mut self.find.excluded {
+                *x = lsp::shift(x.clone(), edit.start_byte, edit.old_end_byte, edit.new_end_byte);
+            }
+            let extra = self.provider.as_ref().and_then(|p| p.extras.take(edit.start_byte, &insert, accepted));
+            if let Some(taken) = extra {
+                if !by_char {
+                    self.start_snippet(&taken.snippet, edit.start_byte, cx);
+                }
+                if !taken.edits.is_empty() {
+                    self.add_edits(taken.edits, edit.start_byte, after, window, cx);
+                }
             }
             pasted_cr |= insert.contains('\r');
             // The backend holds `\n` only; the editor is fixed up below. Edits arrive from the highest
             // offset down, so the lines the paste adds do not move the offsets still to come.
             let insert = ide_text::normalize_line_endings(&insert);
-            self.sync.local_edit(edit.start_byte, edit.old_end_byte, &insert);
+            if self.sync.local_edit(edit.start_byte, edit.old_end_byte, &insert) {
+                if self.host_undo {
+                    self.state.update(cx, |s, _| s.clear_history());
+                } else {
+                    self.refactor = None;
+                }
+            }
             last = Some(after);
         }
         if let Some(after) = last
@@ -721,13 +866,68 @@ impl DocView {
         {
             self.sync.replace_local(&after.to_string());
         }
+        if let (Some(k), Some(after)) = (inside, last) {
+            self.mirror_snippet(k, after, window, cx);
+        }
         self.settle_echoes(window, cx);
         self.push_diags(cx);
+        if let Some(p) = &self.provider {
+            p.menu_is_open(self.state.read(cx).completion_menu_state().open);
+        }
         decor::edited(self, cx);
         self.recovery_touch(cx);
         self.pump(cx);
         self.release_held(window, cx);
         cx.notify();
+    }
+
+    fn start_snippet(&mut self, snippet: &snippet::Snippet, at: usize, cx: &mut Context<Self>) {
+        self.snippet = Session::start(snippet, at);
+        let first = snippet.stops.first().map(|s| s[0].start + at..s[0].end + at);
+        if let Some(range) = first {
+            self.state.update(cx, |state, cx| state.set_selected_range(range, cx));
+        }
+    }
+
+    /// Tab and shift-tab while a snippet is being walked; false when there is none.
+    fn snippet_step(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some(session) = &mut self.snippet else { return false };
+        let range = session.go(forward);
+        if session.finished() {
+            self.snippet = None;
+        }
+        self.state.update(cx, |state, cx| state.set_selected_range(range, cx));
+        true
+    }
+
+    /// The user typed into range `k` of the current stop: its mirrors take the same text, the caret stays.
+    fn mirror_snippet(
+        &mut self,
+        k: usize,
+        after: &gpui_kit::component::input::Rope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = &mut self.snippet else { return };
+        let edits = session.mirror(k, |r| after.slice(r.start.min(after.len())..r.end.min(after.len())).to_string());
+        if edits.is_empty() {
+            return;
+        }
+        self.mirrored = edits.len();
+        let units = |bytes: usize| after.offset_to_offset_utf16(bytes);
+        self.state.update(cx, |state, cx| {
+            let caret = state.selected_range();
+            let moved: isize = edits
+                .iter()
+                .filter(|(r, _)| r.end <= caret.start)
+                .map(|(r, t)| t.len() as isize - r.len() as isize)
+                .sum();
+            for (r, t) in &edits {
+                state.replace_text_in_range_silent(Some(units(r.start)..units(r.end)), t, window, cx);
+            }
+            let shift = |p: usize| p.saturating_add_signed(moved);
+            state.set_selected_range(shift(caret.start)..shift(caret.end), cx);
+        });
     }
 
     /// The imports a completion brings along: edits above the inserted text, applied as ordinary typing.
@@ -776,10 +976,17 @@ impl DocView {
                 self.refactor = Some(Refactor { id: *id, hash: recovery::hash(&self.text(cx)), undone: false });
             }
             BackendEvent::Refactored { id, redo, result } if self.refactor.is_some_and(|r| r.id == *id) => {
+                self.host_undo = false;
                 self.state.update(cx, |s, _| s.set_history_paused(false));
-                if result.is_ok() {
-                    self.state.update(cx, |s, _| s.skip_history_step(*redo));
-                    self.refactor = self.refactor.map(|r| Refactor { hash: recovery::hash(&self.text(cx)), undone: !*redo, ..r });
+                match result {
+                    Ok(_) => {
+                        self.state.update(cx, |s, _| s.skip_history_step(*redo));
+                        self.refactor = self.refactor.map(|r| Refactor { hash: recovery::hash(&self.text(cx)), undone: !*redo, ..r });
+                    }
+                    Err(e) => {
+                        self.refactor = None;
+                        self.say(Level::Error, e.to_string(), cx);
+                    }
                 }
             }
             _ => {}
@@ -804,6 +1011,7 @@ impl DocView {
     /// Edits that come from the host while a refactoring is undone stay out of the history.
     fn pause_for(&mut self, id: u32, cx: &mut Context<Self>) {
         if self.refactor.is_some_and(|r| r.id == id) {
+            self.host_undo = true;
             self.state.update(cx, |s, _| s.set_history_paused(true));
         }
     }
@@ -1060,6 +1268,7 @@ impl Render for DocView {
         }
         crate::rename::tick(self, window, cx);
         decor::tick(self, cx);
+        lens::tick(self, cx);
         crate::find::tick(self, cx);
         let find_bar = crate::find::bar(self, cx);
         let crumbs = deco_ui::breadcrumbs(self, cx);
@@ -1070,6 +1279,10 @@ impl Render for DocView {
             .flex_col()
             .on_action(cx.listener(|this, _: &crate::blame::ToggleAnnotate, _, cx| this.blame.update(cx, |b, cx| b.toggle_annotate(cx))))
             .on_action(cx.listener(|this, _: &FindReferences, window, cx| this.find_references(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowUsages, window, cx| this.show_usages_popup(window, cx)))
+            .on_action(cx.listener(|this, _: &NextProblem, window, cx| decor::goto_problem(this, true, window, cx)))
+            .on_action(cx.listener(|this, _: &PrevProblem, window, cx| decor::goto_problem(this, false, window, cx)))
+            .on_action(cx.listener(|this, _: &GotoSuperMethod, window, cx| this.super_method(window, cx)))
             .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| crate::rename::start(this, window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
             .on_action(cx.listener(|this, _: &GotoImplementation, window, cx| {
@@ -1084,18 +1297,57 @@ impl Render for DocView {
                     this.hints.show_signature(&provider, &state, cx);
                 }
             }))
-            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Enter, w, cx| this.rename_key(true, w, cx)))
-            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::IndentInline, w, cx| this.rename_key(true, w, cx)))
-            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Escape, w, cx| this.rename_key(false, w, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Enter, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
+                this.rename_key(true, w, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Escape, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
+                this.rename_key(false, w, cx)
+            }))
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Undo, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
+                this.snippet = None;
                 this.rename_key(false, w, cx);
                 this.history_key(false, cx)
             }))
-            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Redo, _, cx| this.history_key(true, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Redo, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
+                this.snippet = None;
+                this.history_key(true, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
+                if this.snippet_step(true, cx) {
+                    cx.stop_propagation();
+                } else {
+                    this.rename_key(true, w, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &OutdentInline, w, cx| {
+                if !this.focused(w, cx) {
+                    return;
+                }
+                if this.snippet_step(false, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                let key = event.keystroke.key.as_str();
-                if key == "escape" && this.hints.close_signature() {
-                    cx.notify();
+                if event.keystroke.key == "escape" {
+                    this.snippet = None;
+                    if this.hints.close_signature() {
+                        cx.notify();
+                    }
                 }
             }))
             .children(note)
@@ -1125,6 +1377,7 @@ impl Render for DocView {
                                 crate::ctxmenu::native(entries, menu)
                             }),
                     )
+                    .child(lens::paint(self, cx))
                     .children(signature)
                     .children(deco_ui::overlays(self, cx))
                     .child(self.blame.clone()),
@@ -1165,6 +1418,7 @@ type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
 pub enum AreaEvent {
     Changed,
     Run(Box<ide_run::RunConfig>),
+    Debug(Box<ide_run::RunConfig>),
 }
 
 impl EventEmitter<AreaEvent> for EditorArea {}
@@ -1248,6 +1502,9 @@ pub struct EditorArea {
     when_clean: Option<Then>,
     /// Recovered text waiting for its tab to open.
     recovered: HashMap<PathBuf, Found>,
+    nav: History,
+    /// The file Back or Forward is opening: the history waits until it is shown.
+    nav_target: Option<PathBuf>,
     restoring: Restoring,
 }
 
@@ -1279,6 +1536,8 @@ impl EditorArea {
             close_when_clean: Vec::new(),
             when_clean: None,
             recovered: HashMap::new(),
+            nav: History::default(),
+            nav_target: None,
             restoring: Restoring::default(),
         }
     }
@@ -1415,6 +1674,35 @@ impl EditorArea {
                 self.drop_group(gid);
             }
             self.changed(cx);
+        }
+    }
+
+    /// Keeps the history at the caret of the active tab; a jump the tab made (go to declaration, a usage, a line)
+    /// or a switch of file leaves the place it came from behind.
+    fn nav_tick(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.active().cloned() else { return };
+        let (place, jumped) = view.update(cx, |v, cx| {
+            let state = v.state.read(cx);
+            let pos = lsp::pos_at(state.text(), state.cursor());
+            (Place { path: v.path.clone(), line: pos.line, col: pos.col }, std::mem::take(&mut v.jumped))
+        });
+        if let Some(target) = &self.nav_target {
+            if *target != place.path {
+                return;
+            }
+            self.nav_target = None;
+        }
+        self.nav.update(place, jumped);
+    }
+
+    /// Back (`forward` false) or Forward in the history, across files and tabs.
+    pub fn navigate(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.nav_tick(cx);
+        let reachable = |p: &Place| p.path.exists();
+        let target = if forward { self.nav.forward(reachable) } else { self.nav.back(reachable) };
+        if let Some(place) = target {
+            self.nav_target = Some(place.path.clone());
+            self.open(place.path, Some(Pos::new(place.line, place.col)), window, cx);
         }
     }
 
@@ -1643,6 +1931,7 @@ impl EditorArea {
     fn on_doc_event(&mut self, view: &Entity<DocView>, event: &DocEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             DocEvent::Run(config) => cx.emit(AreaEvent::Run(config.clone())),
+            DocEvent::Debug(config) => cx.emit(AreaEvent::Debug(config.clone())),
             DocEvent::Refactoring { id, redo } => {
                 let (id, redo) = (*id, *redo);
                 for tab in self.tabs.clone() {
@@ -2434,6 +2723,7 @@ impl EditorArea {
 
 impl Render for EditorArea {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.nav_tick(cx);
         let mut seen: Vec<Entity<DocView>> = Vec::new();
         let mut live = HashMap::new();
         let leaves = self.layout.leaves();

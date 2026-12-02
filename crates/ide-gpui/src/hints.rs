@@ -132,14 +132,16 @@ impl DocumentRangeSemanticTokensProvider for Semantic {
                 token_types: Vec::new(),
                 token_modifiers: Vec::new(),
             });
-            let line = |l: u32| {
-                let row = (l as usize).min(text.lines_len().saturating_sub(1));
-                text.slice(text.line_start_offset(row)..text.line_end_offset(row)).to_string()
-            };
-            Ok(lsp_types::SemanticTokens {
-                result_id: None,
-                data: delta_tokens(&tokens.data, &tokens.token_types, line),
-            })
+            let data = cx
+                .background_spawn(async move {
+                    let line = |l: u32| {
+                        let row = (l as usize).min(text.lines_len().saturating_sub(1));
+                        text.slice(text.line_start_offset(row)..text.line_end_offset(row)).to_string()
+                    };
+                    delta_tokens(&tokens.data, &tokens.token_types, line)
+                })
+                .await;
+            Ok(lsp_types::SemanticTokens { result_id: None, data })
         })
     }
 }
@@ -463,6 +465,38 @@ pub fn goto_items(found: &[ide_core::Location]) -> Vec<(String, std::path::PathB
         .iter()
         .map(|l| (format!("{}:{}", l.path.display(), l.range.start.line + 1), l.path.to_path_buf(), l.range.start))
         .collect()
+}
+
+/// The usages as chooser rows: the text of the line, then file and line; the files are read once each.
+pub fn usage_items(found: &[ide_core::Location]) -> Vec<crate::quick::Item> {
+    let mut files: std::collections::HashMap<std::path::PathBuf, Vec<String>> = Default::default();
+    found
+        .iter()
+        .take(500)
+        .map(|l| {
+            let path = l.path.to_path_buf();
+            let lines = files
+                .entry(path.clone())
+                .or_insert_with(|| std::fs::read_to_string(&path).map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default());
+            let label = lines.get(l.range.start.line as usize).map_or(String::new(), |t| t.trim().to_owned());
+            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            crate::quick::Item { label, detail: format!("{name}:{}", l.range.start.line + 1), path, pos: Some(l.range.start), find: None }
+        })
+        .collect()
+}
+
+/// Where the supertype `s` declares `method`: a line of its range with `method(` in it.
+pub fn method_in(s: &ide_lsp::types::HierarchyItem, method: &str) -> Option<(String, std::path::PathBuf, Pos)> {
+    let text = std::fs::read_to_string(s.path.to_path_buf()).ok()?;
+    let (from, to) = (s.range.start.line as usize, s.range.end.line as usize);
+    text.lines().enumerate().skip(from).take(to + 1 - from).find_map(|(row, line)| {
+        let col = line.match_indices(method).find_map(|(i, _)| {
+            let before = line[..i].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            (before && line[i + method.len()..].trim_start().starts_with('(')).then_some(i)
+        })?;
+        let pos = Pos::new(row as u32, line[..col].encode_utf16().count() as u32);
+        Some((format!("{}:{}", s.path.display(), row + 1), s.path.to_path_buf(), pos))
+    })
 }
 
 pub const GOTO_IMPLEMENTATION: GotoKind = GotoKind::Implementation;

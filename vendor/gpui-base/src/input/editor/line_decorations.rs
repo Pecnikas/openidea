@@ -10,6 +10,7 @@ pub struct LineDecoration {
     row: usize,
     background: Option<Hsla>,
     gutter_icon: Option<(SharedString, Hsla)>,
+    slot: usize,
 }
 
 impl LineDecoration {
@@ -19,7 +20,19 @@ impl LineDecoration {
             row,
             background: None,
             gutter_icon: None,
+            slot: 0,
         }
+    }
+
+    /// Which of the icon column's slots the icon takes, counted from its outer edge.
+    pub fn slot(&self) -> usize {
+        self.slot
+    }
+
+    /// Put the icon in slot `slot` of a column that has [`LineDecorationProvider::gutter_icon_slots`] of them.
+    pub fn with_slot(mut self, slot: usize) -> Self {
+        self.slot = slot;
+        self
     }
 
     /// The zero-based buffer row this decoration covers.
@@ -73,6 +86,11 @@ pub trait LineDecorationProvider {
     /// The gutter icons of other providers are not painted.
     fn has_gutter_icons(&self) -> bool {
         false
+    }
+
+    /// How many icons wide the column is: the icons of one row side by side. Default 1.
+    fn gutter_icon_slots(&self) -> usize {
+        1
     }
 }
 
@@ -173,6 +191,17 @@ impl LineDecorationProviders {
             .values()
             .flatten()
             .any(|provider| provider.has_gutter_icons())
+    }
+
+    pub(crate) fn gutter_icon_slots(&self) -> usize {
+        self.entries
+            .values()
+            .flatten()
+            .filter(|provider| provider.has_gutter_icons())
+            .map(|provider| provider.gutter_icon_slots())
+            .max()
+            .unwrap_or(1)
+            .max(1)
     }
 
     /// Ask every provider about `rows`, in creation order, keeping only the

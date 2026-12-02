@@ -4,14 +4,15 @@
 //! the same text; an answer for text that has moved on is dropped.
 
 use crate::breakpoints::RowEdit;
-use crate::editor::{DocEvent, DocView};
+use crate::editor::DocView;
 use crate::lsp;
 use crate::outline::{self, Outline};
 use crate::targets::{self, Target};
 use crate::theme;
 use gpui_kit::component::input::{
     EditorState, GutterDecorationCollection, GutterDecoration, OverviewRulerDecoration, OverviewRulerDecorationCollection,
-    OverviewRulerLane, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt as _,
+    OverviewRulerLane, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt as _, TextDecoration,
+    TextDecorationCollection,
 };
 use gpui_kit::*;
 use ide_core::{DocId, IdeResult, Pos, Severity};
@@ -39,6 +40,8 @@ const SELECTION_MATCHES: usize = 500;
 pub enum MarkKind {
     Run(Target),
     Implemented(Vec<(PathBuf, Pos)>),
+    /// The method overrides or implements these declarations (the up arrow).
+    Overrides(Vec<(PathBuf, Pos)>),
 }
 
 #[derive(Clone, Debug)]
@@ -52,6 +55,9 @@ pub struct Mark {
 pub struct Marks {
     run: RefCell<Vec<Mark>>,
     implemented: RefCell<Vec<Mark>>,
+    overrides: RefCell<Vec<Mark>>,
+    /// The answer of `most_per_row` without an extra row; cleared whenever a list changes.
+    most: std::cell::Cell<Option<usize>>,
 }
 
 impl Marks {
@@ -65,18 +71,38 @@ impl Marks {
     pub fn for_rows(&self, rows: Range<usize>, mut f: impl FnMut(&Mark)) {
         Self::in_rows(&self.run, &rows, &mut f);
         Self::in_rows(&self.implemented, &rows, &mut f);
+        Self::in_rows(&self.overrides, &rows, &mut f);
     }
 
-    pub fn at(&self, row: u32) -> Option<Mark> {
-        let mut found = None;
-        self.for_rows(row as usize..row as usize + 1, |m| {
-            found.get_or_insert_with(|| m.clone());
+    /// The most icons any row holds, `extra` being a row that has one more.
+    pub fn most_per_row(&self, extra: Option<usize>) -> usize {
+        let most = self.most.get().unwrap_or_else(|| {
+            let mut rows = std::collections::BTreeMap::<usize, usize>::new();
+            for list in [&self.run, &self.implemented, &self.overrides] {
+                for m in list.borrow().iter() {
+                    *rows.entry(m.row as usize).or_default() += 1;
+                }
+            }
+            let most = rows.into_values().max().unwrap_or(0);
+            self.most.set(Some(most));
+            most
         });
-        found
+        let Some(row) = extra else { return most };
+        let mut held = 1;
+        self.for_rows(row..row + 1, |_| held += 1);
+        most.max(held)
+    }
+
+    /// The `n`th icon of `row`, in the order they are drawn.
+    pub fn nth(&self, row: u32, n: usize) -> Option<Mark> {
+        let mut found = Vec::new();
+        self.for_rows(row as usize..row as usize + 1, |m| found.push(m.clone()));
+        found.into_iter().nth(n)
     }
 
     fn shift(&self, e: RowEdit) {
-        for list in [&self.run, &self.implemented] {
+        self.most.take();
+        for list in [&self.run, &self.implemented, &self.overrides] {
             list.borrow_mut().retain_mut(|m| {
                 let (row, kept) = outline::map_row(m.row, e);
                 m.row = row;
@@ -93,16 +119,23 @@ pub struct Decor {
     gutter: GutterDecorationCollection,
     ruler: OverviewRulerDecorationCollection,
     stripe: OverviewRulerDecorationCollection,
+    typos: TextDecorationCollection,
+    pub lane: crate::lane::Lane,
     pub hunks: Vec<LineHunk>,
     pub popup: Option<usize>,
+    /// The outline node whose siblings the crumb chooser lists.
+    pub crumb_popup: Option<usize>,
+    /// The Run / Debug menu of a play icon: its row and target.
+    pub run_menu: Option<(u32, Target)>,
     occurrences: RangeDecorationCollection,
     brackets: RangeDecorationCollection,
+    bold: TextDecorationCollection,
     seen: Option<(Range<usize>, u64, bool)>,
     pub marks: Rc<Marks>,
     pub outline: Outline,
     pub indent: (u8, bool),
     pub sticky_rows: usize,
-    tasks: [Option<Task<()>>; 5],
+    tasks: [Option<Task<()>>; 6],
 }
 
 #[derive(Clone, Copy)]
@@ -112,13 +145,18 @@ enum Slot {
     Occurrences,
     Run,
     Implemented,
+    Overrides,
 }
 
 impl Decor {
     pub fn new(state: &mut EditorState, cx: &mut Context<EditorState>) -> Self {
         let gutter = state.create_gutter_decorations_collection(Vec::new(), cx);
         state.set_gutter_decorations_width(px(4.), cx);
+        let lane = crate::lane::Lane::default();
+        lane.install(state);
         Self {
+            lane,
+            typos: state.create_decorations_collection(Vec::new(), cx),
             rev: 0,
             dark: false,
             gutter,
@@ -126,8 +164,11 @@ impl Decor {
             stripe: state.create_overview_ruler_decorations_collection(Vec::new(), cx),
             hunks: Vec::new(),
             popup: None,
+            crumb_popup: None,
+            run_menu: None,
             occurrences: state.create_range_decorations_collection(Vec::new(), cx),
             brackets: state.create_range_decorations_collection(Vec::new(), cx),
+            bold: state.create_decorations_collection(Vec::new(), cx),
             seen: None,
             marks: Rc::default(),
             outline: Outline::default(),
@@ -141,6 +182,10 @@ impl Decor {
         self.tasks[slot as usize] = Some(task);
     }
 
+    pub fn bold_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        self.bold.get_ranges(cx)
+    }
+
     pub fn bracket_ranges(&self, cx: &App) -> Vec<Range<usize>> {
         self.brackets.get_ranges(cx)
     }
@@ -149,8 +194,19 @@ impl Decor {
         self.occurrences.get_ranges(cx)
     }
 
+    pub fn typo_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        self.typos.get_ranges(cx)
+    }
+
     pub fn stripe_ranges(&self, cx: &App) -> Vec<Range<usize>> {
         self.stripe.get_ranges(cx)
+    }
+
+    /// The rows where lines were deleted, as the gutter decorations hold them now.
+    pub fn deleted_rows(&self, text: &gpui_kit::component::input::Rope, cx: &App) -> Vec<usize> {
+        let ranges = self.gutter.get_ranges(cx);
+        let deleted = self.hunks.iter().zip(ranges).filter(|(h, _)| h.kind == HunkKind::Deleted);
+        deleted.map(|(_, r)| text.offset_to_point(r.start).row).collect()
     }
 
     pub fn gutter_ranges(&self, cx: &App) -> Vec<Range<usize>> {
@@ -161,7 +217,7 @@ impl Decor {
 
 /// Waits `delay`, then until the host holds the editor's text, runs `call` there and hands the answer to `done`
 /// (`None` when the call failed). Dropping the returned task cancels it; an answer for older text is dropped.
-fn fetch<P, T, F>(
+pub(crate) fn fetch<P, T, F>(
     cx: &mut Context<DocView>,
     delay: Duration,
     trusted: bool,
@@ -217,6 +273,7 @@ pub fn open(view: &mut DocView, cx: &mut Context<DocView>) {
     changes(view, CHANGES_FIRST, cx);
     outline_later(view, Duration::ZERO, cx);
     run_targets(view, Duration::ZERO, cx);
+    crate::lens::later(view, crate::lens::AFTER, cx);
 }
 
 pub fn backend_event(view: &mut DocView, event: &crate::backend::BackendEvent, cx: &mut Context<DocView>) {
@@ -225,6 +282,10 @@ pub fn backend_event(view: &mut DocView, event: &crate::backend::BackendEvent, c
     match event {
         BackendEvent::Ide(IdeEvent::VcsChanged { .. }) => changes(view, CHANGES_AFTER_VCS, cx),
         BackendEvent::Saved { doc, result: Ok(()) } if *doc == view.doc => changes(view, CHANGES_AFTER_VCS, cx),
+        BackendEvent::Ide(IdeEvent::SettingsChanged { .. }) => {
+            view.margin_column = crate::backend::Backend::hard_wrap_at(cx, &view.language);
+            cx.notify();
+        }
         _ => {}
     }
 }
@@ -233,15 +294,18 @@ pub fn backend_event(view: &mut DocView, event: &crate::backend::BackendEvent, c
 pub fn shifted(view: &mut DocView, edit: RowEdit) {
     view.decor.marks.shift(edit);
     view.decor.outline.shift(edit);
+    view.lens.shift(edit);
 }
 
 /// The edits of one event are applied; recomputations start their debounce again.
 pub fn edited(view: &mut DocView, cx: &mut Context<DocView>) {
     view.decor.rev += 1;
     view.decor.popup = None;
+    view.decor.run_menu = None;
     changes(view, CHANGES_AFTER_EDIT, cx);
     outline_later(view, OUTLINE_AFTER_EDIT, cx);
     run_targets(view, RUN_AFTER_EDIT, cx);
+    crate::lens::later(view, crate::lens::AFTER, cx);
 }
 
 fn rel_of(view: &DocView, cx: &App) -> String {
@@ -250,7 +314,7 @@ fn rel_of(view: &DocView, cx: &App) -> String {
 }
 
 fn run_targets(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>) {
-    if !matches!(view.path.extension().and_then(|e| e.to_str()), Some("rs" | "go" | "py")) {
+    if !targets::has_language(&view.path) {
         return;
     }
     let task = fetch(
@@ -261,6 +325,7 @@ fn run_targets(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>) {
         |_, _, _, (text, rel)| async move { Ok(targets::find(&rel, &text.to_string())) },
         |v, found: Option<Vec<Target>>, cx| {
             let Some(found) = found else { return };
+            v.decor.marks.most.take();
             *v.decor.marks.run.borrow_mut() =
                 found.into_iter().map(|t| Mark { row: t.row, kind: MarkKind::Run(t) }).collect();
             v.state.update(cx, |_, cx| cx.notify());
@@ -285,16 +350,17 @@ fn outline_later(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>)
             };
             v.decor.indent = outline::detect_indent(&head);
             implemented_later(v, cx);
+            overrides_later(v, cx);
             cx.notify();
         },
     );
     view.decor.put(Slot::Outline, task);
 }
 
-fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
+fn implemented_positions(view: &DocView) -> Vec<Pos> {
     use ide_core::SymbolKind::{Interface, Method, Trait};
     let outline = &view.decor.outline;
-    let positions: Vec<Pos> = (0..outline.len())
+    (0..outline.len())
         .filter(|&i| {
             let kind = outline.node(i).kind;
             matches!(kind, Trait | Interface)
@@ -302,8 +368,11 @@ fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
         })
         .map(|i| Pos::new(outline.node(i).at.0, outline.node(i).at.1))
         .take(100)
-        .collect();
-    if positions.is_empty() {
+        .collect()
+}
+
+fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
+    if implemented_positions(view).is_empty() {
         view.decor.implemented_clear();
         return;
     }
@@ -311,8 +380,11 @@ fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
         cx,
         IMPLEMENTED_AFTER,
         true,
-        move |_, _| positions,
+        |v, _| implemented_positions(v),
         |host, w, doc, positions| async move {
+            if positions.is_empty() {
+                return Ok(Vec::new());
+            }
             let found = ide_host::ops::lsp::lsp_implementations(&host, &w, ide_core::RequestId::next(), doc, positions.clone()).await?;
             Ok(positions.into_iter().zip(found).collect::<Vec<_>>())
         },
@@ -327,6 +399,7 @@ fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
                 })
                 .collect();
             marks.sort_by_key(|m| m.row);
+            v.decor.marks.most.take();
             *v.decor.marks.implemented.borrow_mut() = marks;
             v.state.update(cx, |_, cx| cx.notify());
         },
@@ -334,8 +407,75 @@ fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
     view.decor.put(Slot::Implemented, task);
 }
 
+fn override_owners(view: &DocView) -> Vec<(Pos, Vec<(u32, String)>)> {
+    use ide_core::SymbolKind::{Class, Enum, Function, Interface, Method, Struct, Trait};
+    let outline = &view.decor.outline;
+    let mut owners: Vec<(Pos, Vec<(u32, String)>)> = Vec::new();
+    for i in (0..outline.len()).filter(|&i| matches!(outline.node(i).kind, Method | Function)) {
+        let Some(owner) = outline.owner(i).filter(|&o| matches!(outline.node(o).kind, Class | Struct | Interface | Trait | Enum))
+        else {
+            continue;
+        };
+        let at = outline.node(owner).at;
+        let at = Pos::new(at.0, at.1);
+        let node = outline.node(i);
+        match owners.iter_mut().find(|(p, _)| *p == at) {
+            Some((_, methods)) => methods.push((node.at.0, node.name.clone())),
+            None => owners.push((at, vec![(node.at.0, node.name.clone())])),
+        }
+    }
+    owners.truncate(40);
+    owners
+}
+
+/// Up arrows: the methods of a type that has supertypes, matched by name in each supertype (as Super Method, cmd-U).
+fn overrides_later(view: &mut DocView, cx: &mut Context<DocView>) {
+    if override_owners(view).is_empty() {
+        view.decor.overrides_clear();
+        return;
+    }
+    let task = fetch(
+        cx,
+        IMPLEMENTED_AFTER,
+        true,
+        |v, _| override_owners(v),
+        |host, w, doc, owners| async move {
+            let mut marks = Vec::new();
+            for (at, methods) in owners {
+                let supers =
+                    ide_host::ops::lsp::lsp_type_hierarchy(&host, &w, doc, at, ide_lsp::types::HierarchyDirection::Incoming)
+                        .await?;
+                let supers: Vec<_> = supers.into_iter().filter(|s| s.uri.is_none()).collect();
+                for (row, name) in methods {
+                    let places: Vec<(PathBuf, Pos)> =
+                        supers.iter().filter_map(|s| crate::hints::method_in(s, &name)).map(|(_, p, pos)| (p, pos)).collect();
+                    if !places.is_empty() {
+                        marks.push(Mark { row, kind: MarkKind::Overrides(places) });
+                    }
+                }
+            }
+            Ok(marks)
+        },
+        |v, found, cx| {
+            let mut marks: Vec<Mark> = found.unwrap_or_default();
+            marks.sort_by_key(|m| m.row);
+            v.decor.marks.most.take();
+            *v.decor.marks.overrides.borrow_mut() = marks;
+            v.state.update(cx, |_, cx| cx.notify());
+        },
+    );
+    view.decor.put(Slot::Overrides, task);
+}
+
 impl Decor {
+    fn overrides_clear(&mut self) {
+        self.marks.most.take();
+        self.marks.overrides.borrow_mut().clear();
+        self.tasks[Slot::Overrides as usize] = None;
+    }
+
     fn implemented_clear(&mut self) {
+        self.marks.most.take();
         self.marks.implemented.borrow_mut().clear();
         self.tasks[Slot::Implemented as usize] = None;
     }
@@ -397,22 +537,37 @@ fn apply_hunks(view: &mut DocView, hunks: Vec<LineHunk>, cx: &mut Context<DocVie
     cx.notify();
 }
 
-/// The marks of the diagnostics on the error stripe.
+/// The marks of the diagnostics on the error stripe; typos have none (as the web) but a green wave under the text.
 pub fn stripe(view: &mut DocView, cx: &mut Context<DocView>) {
     let p = *theme::palette(cx);
     let marks = view
         .diags
         .iter()
-        .map(|d| {
+        .filter(|d| !d.typo && !d.unnecessary)
+        .filter_map(|d| {
             let color = match d.severity {
                 Severity::Error => p.danger,
                 Severity::Warning => p.warning,
-                _ => p.fg_subtle,
+                Severity::Info => p.info,
+                Severity::Hint => return None,
             };
-            OverviewRulerDecoration::new(d.range.clone()).with_lane(OverviewRulerLane::Right).with_color(color)
+            Some(OverviewRulerDecoration::new(d.range.clone()).with_lane(OverviewRulerLane::Right).with_color(color))
         })
         .collect();
     view.decor.stripe.set(marks, cx);
+    let wave = gpui::HighlightStyle {
+        underline: Some(gpui::UnderlineStyle { thickness: px(1.), color: Some(p.success), wavy: true }),
+        ..Default::default()
+    };
+    let typos = view.diags.iter().filter(|d| d.typo).map(|d| TextDecoration::new(d.range.clone(), wave)).collect();
+    view.decor.typos.set(typos, cx);
+}
+
+/// The ranges the overview lane lets a press go to: problems and changes.
+pub fn lane_marks(view: &DocView, cx: &App) -> Vec<Range<usize>> {
+    let mut marks = view.decor.stripe.get_ranges(cx);
+    marks.extend(view.decor.ruler.get_ranges(cx));
+    marks
 }
 
 // --- matching brackets ---
@@ -436,33 +591,50 @@ fn partner(c: char) -> Option<(char, bool)> {
 }
 
 /// Walks `chars` until the bracket that closes the one before the walk; returns the bytes passed before it and its length.
-/// shortcut: brackets in strings and comments count, a quote does not hide them; upgrade with the syntax tree.
-fn scan(chars: impl Iterator<Item = char>, same: char, other: char) -> Option<(usize, usize)> {
+/// `inert(passed, len)` says that the character at that distance is no bracket (it sits in a string or a comment).
+fn scan(
+    chars: impl Iterator<Item = char>,
+    same: char,
+    other: char,
+    inert: &dyn Fn(usize, usize) -> bool,
+) -> Option<(usize, usize)> {
     let (mut depth, mut passed) = (0usize, 0usize);
     for c in chars.take(BRACKET_SCAN) {
-        if c == same {
-            depth += 1;
-        } else if c == other {
-            if depth == 0 {
+        if (c == same || c == other) && !inert(passed, c.len_utf8()) {
+            if c == same {
+                depth += 1;
+            } else if depth == 0 {
                 return Some((passed, c.len_utf8()));
+            } else {
+                depth -= 1;
             }
-            depth -= 1;
         }
         passed += c.len_utf8();
     }
     None
 }
 
-/// The bracket before or after `caret` and its partner (the one before wins, as in the web editor).
-pub fn brace_at(text: &gpui_kit::component::input::Rope, caret: usize) -> Option<Brace> {
+/// The bracket before or after `caret` and its partner (the one before wins, as in the web editor); `inert(offset)`
+/// marks the bytes inside strings and comments, which are no brackets.
+pub fn brace_at(
+    text: &gpui_kit::component::input::Rope,
+    caret: usize,
+    inert: &dyn Fn(usize) -> bool,
+) -> Option<Brace> {
     let before = text.chars_at(caret).reversed().next().map(|c| (caret - c.len_utf8(), c));
     let after = text.chars_at(caret).next().map(|c| (caret, c));
     [before, after].into_iter().flatten().find_map(|(at, c)| {
         let (other, open) = partner(c)?;
+        if inert(at) {
+            return None;
+        }
         let found = if open {
-            scan(text.chars_at(at + c.len_utf8()), c, other).map(|(passed, _)| at + c.len_utf8() + passed)
+            let from = at + c.len_utf8();
+            scan(text.chars_at(from), c, other, &|passed, _| inert(from + passed))
+                .map(|(passed, _)| from + passed)
         } else {
-            scan(text.chars_at(at).reversed(), c, other).map(|(passed, len)| at - passed - len)
+            scan(text.chars_at(at).reversed(), c, other, &|passed, len| inert(at - passed - len))
+                .map(|(passed, len)| at - passed - len)
         };
         Some(found.map_or(Brace::Lone(at), |m| Brace::Pair(at.min(m), at.max(m))))
     })
@@ -470,17 +642,27 @@ pub fn brace_at(text: &gpui_kit::component::input::Rope, caret: usize) -> Option
 
 fn brackets(view: &mut DocView, cx: &mut Context<DocView>) {
     let p = *theme::palette(cx);
+    let dark = theme::is_dark(cx);
     let (text, caret, empty) = {
         let s = view.state.read(cx);
         (s.text().clone(), s.cursor(), s.selected_range().is_empty())
     };
+    let state = view.state.read(cx);
     let fill = |r: Range<usize>, c: Hsla| RangeDecoration::new(r).with_style(RangeDecorationStyle::Fill).with_color(c);
-    let marks = match empty.then(|| brace_at(&text, caret)).flatten() {
-        Some(Brace::Pair(a, b)) => vec![fill(a..a + 1, p.matched_brace), fill(b..b + 1, p.matched_brace)],
-        Some(Brace::Lone(a)) => vec![fill(a..a + 1, p.danger.opacity(0.14))],
-        None => Vec::new(),
+    let brace = empty.then(|| brace_at(&text, caret, &|at| state.in_string_or_comment(at))).flatten();
+    let tags = brace.is_none().then(|| state.tag_names_at(caret..caret)).flatten().filter(|_| empty);
+    let marks = match &brace {
+        Some(Brace::Pair(a, b)) => vec![fill(*a..a + 1, p.matched_brace), fill(*b..b + 1, p.matched_brace)],
+        Some(Brace::Lone(a)) => vec![fill(*a..a + 1, p.danger.opacity(0.14))],
+        None => tags.into_iter().flat_map(|(open, close)| [fill(open, p.matched_brace), fill(close, p.matched_brace)]).collect(),
+    };
+    let bold = gpui::HighlightStyle { font_weight: Some(gpui::FontWeight::BOLD), ..Default::default() };
+    let bolds = match brace {
+        Some(Brace::Pair(a, b)) if dark => vec![TextDecoration::new(a..a + 1, bold), TextDecoration::new(b..b + 1, bold)],
+        _ => Vec::new(),
     };
     view.decor.brackets.set(marks, cx);
+    view.decor.bold.set(bolds, cx);
 }
 
 // --- occurrences of the symbol under the caret, or of the selected text ---
@@ -570,16 +752,14 @@ pub fn tick(view: &mut DocView, cx: &mut Context<DocView>) {
 // --- gutter clicks ---
 
 /// A click on the icon column: a play icon runs its target, an inheritance icon goes to its implementations.
-pub fn icon_click(view: &mut DocView, row: usize, cx: &mut Context<DocView>) -> bool {
-    let Some(mark) = view.decor.marks.at(row as u32) else { return false };
+pub fn icon_click(view: &mut DocView, row: usize, slot: usize, cx: &mut Context<DocView>) -> bool {
+    let Some(mark) = view.decor.marks.nth(row as u32, slot) else { return false };
     match mark.kind {
         MarkKind::Run(target) => {
-            let rel = view.path.to_string_lossy().into_owned();
-            if let Some(config) = targets::config(&target, &view.path, &rel) {
-                cx.emit(DocEvent::Run(Box::new(config)));
-            }
+            view.decor.run_menu = Some((mark.row, target));
+            cx.notify();
         }
-        MarkKind::Implemented(places) => {
+        MarkKind::Implemented(places) | MarkKind::Overrides(places) => {
             let items: Vec<(String, PathBuf, Pos)> = places
                 .iter()
                 .map(|(p, pos)| (format!("{}:{}", p.display(), pos.line + 1), p.clone(), *pos))
@@ -648,9 +828,11 @@ mod tests {
 
     #[test]
     fn scan_pairs_nested_brackets_in_both_directions() {
-        assert_eq!(scan("a(b)c) x".chars(), '(', ')'), Some((5, 1)));
-        assert_eq!(scan("a(b)c) x".chars(), '[', ']'), None);
-        assert_eq!(scan("x(a(b)".chars().rev(), ')', '('), Some((4, 1)));
+        let none = |_: usize, _: usize| false;
+        assert_eq!(scan("a(b)c) x".chars(), '(', ')', &none), Some((5, 1)));
+        assert_eq!(scan("a(b)c) x".chars(), '[', ']', &none), None);
+        assert_eq!(scan("x(a(b)".chars().rev(), ')', '(', &none), Some((4, 1)));
+        assert_eq!(scan("a)b)".chars(), '(', ')', &|passed, _| passed == 1), Some((3, 1)));
     }
 
     #[test]

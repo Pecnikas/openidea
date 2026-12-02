@@ -5,7 +5,7 @@
 
 use crate::actions::*;
 use crate::debug::{Resume, RunToCursor, StartDebug, StepInto, StepOut, StepOver, StopDebug, ToggleBreakpoint};
-use crate::lsp::{FindReferences, FormatDocument, GotoImplementation, GotoTypeDeclaration, ParameterInfo, RenameSymbol};
+use crate::lsp::{FindReferences, FormatDocument, GotoImplementation, GotoTypeDeclaration, NavBack, NavForward, GotoSuperMethod, NextProblem, ParameterInfo, PrevProblem, ShowUsages, RenameSymbol};
 use crate::menus::*;
 use crate::quick::{GoToLine, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
@@ -26,6 +26,10 @@ pub fn bind(cx: &mut App) {
         // navigate.back / forward (Meta+[ Meta+]) belong to history; the kit's indent on those keys is gone.
         KeyBinding::new("cmd-[", Unbind("input::Outdent".into()), Some("Input")),
         KeyBinding::new("cmd-]", Unbind("input::Indent".into()), Some("Input")),
+        KeyBinding::new("cmd-[", NavBack, ws),
+        KeyBinding::new("cmd-]", NavForward, ws),
+        KeyBinding::new("cmd-alt-left", NavBack, ws),
+        KeyBinding::new("cmd-alt-right", NavForward, ws),
         // navigate.gotoFile, gotoSymbol, gotoLine
         KeyBinding::new("cmd-shift-o", OpenFile, ws),
         KeyBinding::new("cmd-alt-o", OpenSymbol, ws),
@@ -60,6 +64,12 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-f", FindInFiles, Some("Input")),
         KeyBinding::new("cmd-shift-f", FindInFiles, ws),
         KeyBinding::new("alt-f7", FindReferences, ws),
+        KeyBinding::new("cmd-alt-f7", ShowUsages, ws),
+        // navigate.nextError, navigate.prevError
+        KeyBinding::new("f2", NextProblem, ed),
+        KeyBinding::new("shift-f2", PrevProblem, ed),
+        // navigate.superMethod
+        KeyBinding::new("cmd-u", GotoSuperMethod, ws),
         // code.reformat, code.optimizeImports
         KeyBinding::new("cmd-alt-l", FormatDocument, ws),
         KeyBinding::new("ctrl-alt-o", OptimizeImports, ws),

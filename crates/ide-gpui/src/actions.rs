@@ -577,10 +577,10 @@ pub fn surround(t: &str, sels: &[Sel], ch: char) -> Option<Out> {
 
 /// Tab between an empty pair steps over the closing character.
 /// shortcut: any caret between `()`, `[]`, `{}` or a pair of quotes, not only pairs the editor inserted.
-pub fn tab_out(t: &str, at: usize) -> Option<usize> {
-    let (before, after) = (t[..at].chars().next_back()?, t[at..].chars().next()?);
+pub fn tab_out(before: Option<char>, after: Option<char>) -> Option<usize> {
+    let (before, after) = (before?, after?);
     let pair = matches!((before, after), ('(', ')') | ('[', ']') | ('{', '}') | ('"', '"') | ('\'', '\'') | ('`', '`'));
-    pair.then_some(at + after.len_utf8())
+    pair.then_some(after.len_utf8())
 }
 
 /// A file opens with its import block folded (the web editor does the same).
@@ -688,6 +688,7 @@ fn extend(view: &mut DocView, grow: bool, window: &mut Window, cx: &mut Context<
         view.grown.clear();
     }
     let offsets: Vec<u32> = sels.iter().map(|s| utf16(&text, s.range().start) as u32).collect();
+    let rev = view.decor.rev;
     view.ask(
         move |host, w, _, doc, _| async move {
             let mut all = Vec::new();
@@ -697,6 +698,9 @@ fn extend(view: &mut DocView, grow: bool, window: &mut Window, cx: &mut Context<
             Ok(all)
         },
         move |this, all, _, cx| {
+            if this.decor.rev != rev || selections(this.state.read(cx)) != sels {
+                return;
+            }
             let rope = this.state.read(cx).text().clone();
             let grown: Vec<Sel> = sels
                 .iter()
@@ -763,6 +767,10 @@ fn optimize_imports(view: &mut DocView, window: &mut Window, cx: &mut Context<Do
 }
 
 impl DocView {
+    pub(crate) fn focused(&self, w: &Window, cx: &App) -> bool {
+        self.state.read(cx).focus_handle(cx).is_focused(w)
+    }
+
     fn column_key(&mut self, d_line: isize, d_col: isize, cx: &mut Context<Self>) {
         if self.state.read(cx).is_column_mode() {
             column_step(self, d_line, d_col, cx);
@@ -804,21 +812,47 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
             this.chord.modifiers(ev.modifiers.alt, std::time::Instant::now());
         }))
         .capture_action(cx.listener(|this, _: &ExtendSelection, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
             if this.chord.armed() {
                 w.dispatch_action(AddCursorAbove.boxed_clone(), cx);
                 cx.stop_propagation();
             }
         }))
         .capture_action(cx.listener(|this, _: &ShrinkSelection, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
             if this.chord.armed() {
                 w.dispatch_action(AddCursorBelow.boxed_clone(), cx);
                 cx.stop_propagation();
             }
         }))
-        .capture_action(cx.listener(|this, _: &SelectUp, _, cx| this.column_key(-1, 0, cx)))
-        .capture_action(cx.listener(|this, _: &SelectDown, _, cx| this.column_key(1, 0, cx)))
-        .capture_action(cx.listener(|this, _: &SelectLeft, _, cx| this.column_key(0, -1, cx)))
-        .capture_action(cx.listener(|this, _: &SelectRight, _, cx| this.column_key(0, 1, cx)))
+        .capture_action(cx.listener(|this, _: &SelectUp, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
+            this.column_key(-1, 0, cx)
+        }))
+        .capture_action(cx.listener(|this, _: &SelectDown, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
+            this.column_key(1, 0, cx)
+        }))
+        .capture_action(cx.listener(|this, _: &SelectLeft, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
+            this.column_key(0, -1, cx)
+        }))
+        .capture_action(cx.listener(|this, _: &SelectRight, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
+            this.column_key(0, 1, cx)
+        }))
         .on_action(cx.listener(|this, _: &CaretsToLineEnds, _, cx| {
             let state = this.state.clone();
             let (text, main) = {
@@ -834,31 +868,42 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
         .on_action(cx.listener(|this, _: &crate::find::ReplaceInFile, w, cx| crate::find::open(this, true, w, cx)))
         .on_action(cx.listener(|this, _: &OptimizeImports, w, cx| optimize_imports(this, w, cx)))
         .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
             let m = ev.keystroke.modifiers;
             let ch = ev.keystroke.key_char.as_deref().and_then(|c| c.chars().next());
             if m.control || m.alt || m.platform || this.read_only {
                 return;
             }
-            let Some(ch) = ch else { return };
+            let Some(ch) = ch.filter(|c| matches!(c, '(' | '[' | '{' | '"' | '\'' | '`')) else { return };
             let state = this.state.clone();
-            let (text, sels) = {
-                let s = state.read(cx);
-                (s.text().to_string(), selections(s))
-            };
+            let sels = selections(state.read(cx));
+            if sels.iter().any(|s| s.range().is_empty()) {
+                return;
+            }
+            let text = state.read(cx).text().to_string();
             if let Some(out) = surround(&text, &sels, ch) {
                 state.update(cx, |s, cx| apply(s, out, w, cx));
                 cx.stop_propagation();
             }
         }))
-        .capture_action(cx.listener(|this, _: &IndentInline, _, cx| {
+        .capture_action(cx.listener(|this, _: &IndentInline, w, cx| {
+            if !this.focused(w, cx) {
+                return;
+            }
             let state = this.state.clone();
             let (text, sels) = {
                 let s = state.read(cx);
-                (s.text().to_string(), selections(s))
+                (s.text().clone(), selections(s))
             };
             let to: Option<Vec<Sel>> = sels
                 .iter()
-                .map(|s| s.range().is_empty().then(|| tab_out(&text, s.head).map(Sel::caret)).flatten())
+                .map(|s| {
+                    let mut around = text.chars_at(s.head);
+                    let before = around.clone().reversed().next();
+                    s.range().is_empty().then(|| tab_out(before, around.next()).map(|w| Sel::caret(s.head + w))).flatten()
+                })
                 .collect();
             if let Some(list) = to {
                 state.update(cx, |s, cx| set_selections(s, &list, cx));
@@ -881,7 +926,7 @@ pub fn file_structure(ws: &mut Workspace, window: &mut Window, cx: &mut Context<
             fn walk(items: &[ide_core::OutlineItem], path: &std::path::Path, depth: usize, out: &mut Vec<(Item, &'static str)>) {
                 for i in items {
                     let detail = format!("{}{}", "  ".repeat(depth), i.detail.clone().unwrap_or_default()).trim_end().to_owned();
-                    let item = Item { label: i.name.clone(), detail, path: path.to_path_buf(), pos: Some(i.selection_range.start) };
+                    let item = Item { label: i.name.clone(), detail, path: path.to_path_buf(), pos: Some(i.selection_range.start), find: None };
                     out.push((item, crate::deco_ui::symbol_icon(i.kind)));
                     walk(&i.children, path, depth + 1, out);
                 }
@@ -1041,8 +1086,9 @@ mod tests {
 
     #[test]
     fn tab_steps_over_an_empty_pair() {
-        assert_eq!(tab_out("f()", 2), Some(3));
-        assert_eq!(tab_out("f(a)", 2), None);
+        assert_eq!(tab_out(Some('('), Some(')')), Some(1));
+        assert_eq!(tab_out(Some('a'), Some(')')), None);
+        assert_eq!(tab_out(Some('('), None), None);
     }
 
     #[test]

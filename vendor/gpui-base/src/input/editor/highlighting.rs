@@ -30,6 +30,16 @@ impl HighlightStyleResolver for NoHighlightStyles {
 pub trait InputHighlighter {
     fn language(&self) -> SharedString;
 
+    /// OpenIDEA: whether the byte at `offset` is inside a string or a comment of the syntax tree.
+    fn is_string_or_comment(&self, _offset: usize) -> bool {
+        false
+    }
+
+    /// OpenIDEA: the names of the opening and the closing tag (HTML, JSX) the byte range `at` touches.
+    fn tag_names_at(&self, _at: std::ops::Range<usize>) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+        None
+    }
+
     fn update(
         &mut self,
         edit: Option<InputEdit>,
