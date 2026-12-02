@@ -108,10 +108,11 @@ fn a_completion_with_an_import_and_a_stop_selects_the_stop(cx: &mut TestAppConte
         rig.cx.executor().advance_clock(Duration::from_millis(100));
         rig.cx.run_until_parked();
         if rig.asked("completionItem/resolve") >= 1 {
+            std::thread::sleep(Duration::from_millis(300));
+            rig.cx.run_until_parked();
             break;
         }
     }
-    rig.cx.run_until_parked();
     rig.cx.simulate_keystrokes("enter");
     rig.cx.run_until_parked();
     let (t, sel) = text(&rig, &state);
