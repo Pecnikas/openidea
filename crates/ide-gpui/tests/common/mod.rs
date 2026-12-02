@@ -44,7 +44,16 @@ pub fn rig_with(cx: &mut TestAppContext, files: &[(&str, &[u8])]) -> Rig {
 /// A rig whose `.fk` files are served by `fake_ls.py` (a stdio language server); the project is trusted.
 /// Everything the server is asked goes to the returned log file.
 pub fn rig_fake(cx: &mut TestAppContext, files: &[(&str, &[u8])]) -> (Rig, PathBuf) {
-    let mut rig = rig_in(cx, files, true);
+    rig_fake_with(cx, files, |_| {})
+}
+
+/// `rig_fake` with `prepare` run on the project folder once the files are written, before the project opens.
+pub fn rig_fake_with(
+    cx: &mut TestAppContext,
+    files: &[(&str, &[u8])],
+    prepare: impl FnOnce(&std::path::Path),
+) -> (Rig, PathBuf) {
+    let mut rig = rig_prepared(cx, files, true, prepare);
     rig.trust();
     let log = rig.dir.path().join("fake_ls.log");
     (rig, log)
@@ -58,6 +67,15 @@ impl Rig {
 }
 
 fn rig_in(cx: &mut TestAppContext, files: &[(&str, &[u8])], fake: bool) -> Rig {
+    rig_prepared(cx, files, fake, |_| {})
+}
+
+fn rig_prepared(
+    cx: &mut TestAppContext,
+    files: &[(&str, &[u8])],
+    fake: bool,
+    prepare: impl FnOnce(&std::path::Path),
+) -> Rig {
     ide_gpui::signals::restore_defaults();
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
@@ -80,6 +98,7 @@ fn rig_in(cx: &mut TestAppContext, files: &[(&str, &[u8])], fake: bool) -> Rig {
     for (name, bytes) in files {
         std::fs::write(project.join(name), bytes).unwrap();
     }
+    prepare(&project);
     let base = dir.path().to_path_buf();
     let start = project.clone();
     let (handle, ws) = cx.update(|cx| {

@@ -10,6 +10,7 @@ pub mod git;
 pub mod hints;
 pub mod icons;
 pub mod launch;
+pub mod lens;
 pub mod lsp;
 pub mod menus;
 pub mod outline;

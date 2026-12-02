@@ -161,7 +161,7 @@ impl Decor {
 
 /// Waits `delay`, then until the host holds the editor's text, runs `call` there and hands the answer to `done`
 /// (`None` when the call failed). Dropping the returned task cancels it; an answer for older text is dropped.
-fn fetch<P, T, F>(
+pub(crate) fn fetch<P, T, F>(
     cx: &mut Context<DocView>,
     delay: Duration,
     trusted: bool,
@@ -217,6 +217,7 @@ pub fn open(view: &mut DocView, cx: &mut Context<DocView>) {
     changes(view, CHANGES_FIRST, cx);
     outline_later(view, Duration::ZERO, cx);
     run_targets(view, Duration::ZERO, cx);
+    crate::lens::later(view, crate::lens::AFTER, cx);
 }
 
 pub fn backend_event(view: &mut DocView, event: &crate::backend::BackendEvent, cx: &mut Context<DocView>) {
@@ -233,6 +234,7 @@ pub fn backend_event(view: &mut DocView, event: &crate::backend::BackendEvent, c
 pub fn shifted(view: &mut DocView, edit: RowEdit) {
     view.decor.marks.shift(edit);
     view.decor.outline.shift(edit);
+    view.lens.shift(edit);
 }
 
 /// The edits of one event are applied; recomputations start their debounce again.
@@ -242,6 +244,7 @@ pub fn edited(view: &mut DocView, cx: &mut Context<DocView>) {
     changes(view, CHANGES_AFTER_EDIT, cx);
     outline_later(view, OUTLINE_AFTER_EDIT, cx);
     run_targets(view, RUN_AFTER_EDIT, cx);
+    crate::lens::later(view, crate::lens::AFTER, cx);
 }
 
 fn rel_of(view: &DocView, cx: &App) -> String {

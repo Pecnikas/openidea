@@ -8,6 +8,7 @@ use crate::decor::{self, Decor};
 use crate::docsync::{DocSync, Replace, Request};
 use crate::hints::{self, Hints};
 use crate::icons;
+use crate::lens::{self, Lens};
 use crate::lsp::{
     self, Diag, FindReferences, FormatDocument, GotoImplementation, GotoTypeDeclaration, Intel, IntelEvent,
     ParameterInfo, Provider, RenameSymbol,
@@ -65,6 +66,7 @@ pub struct DocView {
     hints: Hints,
     pub(crate) diags: Vec<Diag>,
     pub decor: Decor,
+    pub lens: Lens,
     focus_pending: bool,
     overlay: Entity<Overlay>,
     pub(crate) intel: Entity<Intel>,
@@ -126,6 +128,10 @@ impl DocView {
         let hints = Hints::new();
         let path = info.path.to_path_buf();
         let decor = state.update(cx, |state, cx| Decor::new(state, cx));
+        let lens = Lens::default();
+        if provider.is_some() {
+            state.update(cx, |state, cx| lens.install(state, cx));
+        }
         state.update(cx, |state, cx| {
             debug::install_gutter(state, path, breakpoints.clone(), debugger.clone(), decor.marks.clone(), hints.bulb_row(), cx)
         });
@@ -169,6 +175,7 @@ impl DocView {
             hints,
             diags: Vec::new(),
             decor,
+            lens,
             focus_pending: true,
             overlay,
             intel,
@@ -292,6 +299,16 @@ impl DocView {
         self.overlay.update(cx, |o, cx| o.notify(level, text, cx));
     }
 
+    pub(crate) fn has_provider(&self) -> bool {
+        self.provider.is_some()
+    }
+
+    /// Moves the caret to `at` and lists its usages.
+    pub(crate) fn show_usages(&mut self, at: Pos, window: &mut Window, cx: &mut Context<Self>) {
+        self.goto(at, window, cx);
+        self.find_references(window, cx);
+    }
+
     fn find_references(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let intel = self.intel.clone();
         let word = self.word(cx);
@@ -402,6 +419,10 @@ impl DocView {
     /// breakpoint, a right click opens its popup. Everything else reaches the editor untouched.
     fn gutter_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if deco_ui::over_sticky(self, event.position, cx) {
+            return;
+        }
+        if event.button == MouseButton::Left && lens::click(self, event.position, window, cx) {
+            cx.stop_propagation();
             return;
         }
         let Some(hit) = self.state.read(cx).hit_test(event.position) else { return };
@@ -940,6 +961,7 @@ impl Render for DocView {
             self.state.read(cx).focus_handle(cx).focus(window, cx);
         }
         decor::tick(self, cx);
+        lens::tick(self, cx);
         let crumbs = deco_ui::breadcrumbs(self, cx);
         div()
             .size_full()
@@ -987,6 +1009,7 @@ impl Render for DocView {
                     .relative()
                     .capture_any_mouse_down(cx.listener(Self::gutter_click))
                     .child(Editor::new(&self.state).h(relative(1.)).bordered(false).line_height(metrics::LH_CODE))
+                    .child(lens::paint(self, cx))
                     .children(signature)
                     .children(deco_ui::overlays(self, cx)),
             )

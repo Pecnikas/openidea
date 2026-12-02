@@ -87,6 +87,7 @@ def handle(req):
             "hoverProvider": True,
             "definitionProvider": True,
             "referencesProvider": True,
+            "documentSymbolProvider": True,
         }})
     elif method == "textDocument/didOpen":
         d = params["textDocument"]
@@ -105,6 +106,15 @@ def handle(req):
                 data += [n - prev, m.start(), 3, 0, 0]
                 prev = n
         reply(req, {"data": data})
+    elif method == "textDocument/documentSymbol":
+        out = []
+        for n, line in enumerate(lines_of(params["textDocument"]["uri"])):
+            m = re.match(r"\s*fn (\w+)", line)
+            if m:
+                name = {"start": {"line": n, "character": m.start(1)}, "end": {"line": n, "character": m.end(1)}}
+                out.append({"name": m.group(1), "kind": 12, "selectionRange": name,
+                            "range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": len(line)}}})
+        reply(req, out)
     elif method == "textDocument/codeLens":
         reply(req, lenses(params["textDocument"]["uri"]))
     elif method == "codeLens/resolve":
