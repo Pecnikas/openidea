@@ -107,6 +107,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-4", ViewRun, ws),
         KeyBinding::new("cmd-5", ViewDebug, ws),
         KeyBinding::new("cmd-6", ViewProblems, ws),
+        KeyBinding::new("cmd-7", ViewStructure, ws),
         KeyBinding::new("cmd-9", ViewGit, ws),
         KeyBinding::new("alt-f12", ViewTerminal, ws),
         // run.run, run.debug, run.stop; a terminal keeps ctrl-r and ctrl-d for the shell

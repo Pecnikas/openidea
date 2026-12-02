@@ -8,16 +8,45 @@ use crate::theme::{self, metrics};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_core::Pos;
+use ide_core::{Pos, SymbolKind, Visibility};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
 const MAX_ROWS: usize = 3000;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Options {
+    pub alphabetical: bool,
+    pub by_visibility: bool,
+    pub show_fields: bool,
+    pub show_non_public: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { alphabetical: false, by_visibility: false, show_fields: true, show_non_public: true }
+    }
+}
+
+fn is_field(kind: SymbolKind) -> bool {
+    matches!(kind, SymbolKind::Field | SymbolKind::Property | SymbolKind::Variable | SymbolKind::Constant | SymbolKind::EnumMember)
+}
+
+fn visibility_rank(v: Option<Visibility>) -> u8 {
+    match v {
+        Some(Visibility::Public) => 0,
+        Some(Visibility::Protected) => 1,
+        Some(Visibility::Package) => 2,
+        Some(Visibility::Private) => 3,
+        None => 0,
+    }
+}
+
 pub struct StructurePanel {
     editors: Entity<EditorArea>,
     filter: Entity<InputState>,
     collapsed: HashSet<usize>,
+    options: Options,
     path: Option<PathBuf>,
     followed: Option<usize>,
     scroll: ScrollHandle,
@@ -32,8 +61,19 @@ fn matches(name: &str, query: &str) -> bool {
 
 /// The rows to show, as node indices: with a query the matches and their ancestors, else every node
 /// whose ancestors are all expanded.
-pub fn visible(outline: &Outline, query: &str, collapsed: &HashSet<usize>) -> Vec<usize> {
+pub fn visible(outline: &Outline, query: &str, collapsed: &HashSet<usize>, opts: &Options) -> Vec<usize> {
     let query = query.trim();
+    let hidden: Vec<bool> = {
+        let mut hidden = vec![false; outline.len()];
+        for i in 0..outline.len() {
+            let node = outline.node(i);
+            let own = (!opts.show_fields && is_field(node.kind))
+                || (!opts.show_non_public && node.visibility.is_some_and(|v| v != Visibility::Public));
+            hidden[i] = own || outline.parent(i).is_some_and(|p| hidden[p]);
+        }
+        hidden
+    };
+    let order = ordered(outline, opts);
     let mut keep = vec![query.is_empty(); outline.len()];
     if !query.is_empty() {
         for i in 0..outline.len() {
@@ -46,9 +86,10 @@ pub fn visible(outline: &Outline, query: &str, collapsed: &HashSet<usize>) -> Ve
             }
         }
     }
-    (0..outline.len())
+    order
+        .into_iter()
         .filter(|&i| {
-            keep[i] && {
+            keep[i] && !hidden[i] && {
                 let mut at = outline.parent(i);
                 let mut open = true;
                 while let Some(p) = at {
@@ -59,6 +100,33 @@ pub fn visible(outline: &Outline, query: &str, collapsed: &HashSet<usize>) -> Ve
             }
         })
         .collect()
+}
+
+/// Node indices in tree order; siblings sorted when an option asks for it.
+fn ordered(outline: &Outline, opts: &Options) -> Vec<usize> {
+    if !opts.alphabetical && !opts.by_visibility {
+        return (0..outline.len()).collect();
+    }
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); outline.len() + 1];
+    for i in 0..outline.len() {
+        children[outline.parent(i).unwrap_or(outline.len())].push(i);
+    }
+    for list in &mut children {
+        list.sort_by_cached_key(|&i| {
+            let n = outline.node(i);
+            (
+                if opts.by_visibility { visibility_rank(n.visibility) } else { 0 },
+                if opts.alphabetical { n.name.to_lowercase() } else { String::new() },
+            )
+        });
+    }
+    let mut out = Vec::with_capacity(outline.len());
+    let mut stack: Vec<usize> = children[outline.len()].iter().rev().copied().collect();
+    while let Some(i) = stack.pop() {
+        out.push(i);
+        stack.extend(children[i].iter().rev());
+    }
+    out
 }
 
 fn depth(outline: &Outline, mut i: usize) -> usize {
@@ -85,11 +153,21 @@ impl StructurePanel {
             editors,
             filter,
             collapsed: HashSet::new(),
+            options: Options::default(),
             path: None,
             followed: None,
             scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn options(&self) -> Options {
+        self.options
+    }
+
+    pub fn set_options(&mut self, options: Options, cx: &mut Context<Self>) {
+        self.options = options;
+        cx.notify();
     }
 
     pub fn filter(&self) -> &Entity<InputState> {
@@ -102,7 +180,7 @@ impl StructurePanel {
         let view = view.read(cx);
         let outline = &view.decor.outline;
         let query = self.filter.read(cx).value().to_string();
-        visible(outline, &query, &self.collapsed).into_iter().map(|i| outline.node(i).name.clone()).collect()
+        visible(outline, &query, &self.collapsed, &self.options).into_iter().map(|i| outline.node(i).name.clone()).collect()
     }
 
     /// The name of the row the caret is in.
@@ -133,7 +211,7 @@ impl Render for StructurePanel {
             let query = self.filter.read(cx).value().to_string();
             let line = v.cursor(cx).line;
             let current = outline.chain(line).last().copied();
-            let rows: Vec<usize> = visible(outline, &query, &self.collapsed).into_iter().take(MAX_ROWS).collect();
+            let rows: Vec<usize> = visible(outline, &query, &self.collapsed, &self.options).into_iter().take(MAX_ROWS).collect();
             (rows, current, v.path.file_name().map(|n| n.to_string_lossy().to_string()))
         };
         if self.followed != current {
@@ -142,6 +220,40 @@ impl Render for StructurePanel {
             }
             self.followed = current;
         }
+        let o = self.options;
+        let toggles: Vec<_> = [
+            ("structure-sort", "Sort Alphabetically", o.alphabetical, 0),
+            ("structure-vis", "Sort by Visibility", o.by_visibility, 1),
+            ("structure-fields", "Show Fields", o.show_fields, 2),
+            ("structure-public", "Show Non-Public", o.show_non_public, 3),
+        ]
+        .into_iter()
+        .map(|(id, label, on, which)| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .px(px(6.))
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .text_size(metrics::FS_SMALL)
+                .rounded(metrics::CONTROL_RADIUS)
+                .cursor_pointer()
+                .when(on, |d| d.bg(p.selected))
+                .hover(|d| d.bg(p.hover))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut o = this.options;
+                    match which {
+                        0 => o.alphabetical = !o.alphabetical,
+                        1 => o.by_visibility = !o.by_visibility,
+                        2 => o.show_fields = !o.show_fields,
+                        _ => o.show_non_public = !o.show_non_public,
+                    }
+                    this.set_options(o, cx);
+                }))
+        })
+        .collect();
         let list = rows.iter().map(|&i| {
             let v = view.read(cx);
             let outline = &v.decor.outline;
@@ -198,7 +310,17 @@ impl Render for StructurePanel {
             .flex()
             .flex_col()
             .text_size(metrics::FS_UI)
-            .child(div().p(px(6.)).flex_none().child(Input::new(&self.filter)))
+            .child(
+                div()
+                    .p(px(6.))
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(div().flex_1().child(Input::new(&self.filter)))
+                    .children(toggles),
+            )
             .children(header.map(|h| div().px(px(10.)).h(metrics::ROW).flex_none().text_color(p.fg_muted).child(h)))
             .child(
                 div()
@@ -218,7 +340,7 @@ impl Render for StructurePanel {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use ide_core::{OutlineItem, Range, SymbolKind};
+    use ide_core::{OutlineItem, Range, SymbolKind, Visibility};
 
     fn item(name: &str, children: Vec<OutlineItem>) -> OutlineItem {
         let at = Pos::new(0, 0);
@@ -238,9 +360,25 @@ mod tests {
     #[test]
     fn collapsing_hides_children_and_a_query_keeps_ancestors() {
         let outline = Outline::new(&[item("Outer", vec![item("inner_fn", vec![]), item("other", vec![])]), item("Last", vec![])]);
-        assert_eq!(visible(&outline, "", &HashSet::new()), vec![0, 1, 2, 3]);
-        assert_eq!(visible(&outline, "", &HashSet::from([0])), vec![0, 3]);
-        assert_eq!(visible(&outline, "inf", &HashSet::from([0])), vec![0, 1]);
+        assert_eq!(visible(&outline, "", &HashSet::new(), &Options::default()), vec![0, 1, 2, 3]);
+        assert_eq!(visible(&outline, "", &HashSet::from([0]), &Options::default()), vec![0, 3]);
+        assert_eq!(visible(&outline, "inf", &HashSet::from([0]), &Options::default()), vec![0, 1]);
         assert!(matches("inner_fn", "IF"));
+    }
+
+    #[test]
+    fn options_sort_the_siblings_and_hide_fields_and_non_public() {
+        let mut field = item("zeta", vec![]);
+        field.kind = SymbolKind::Field;
+        let mut private = item("beta", vec![]);
+        private.visibility = Some(Visibility::Private);
+        let outline = Outline::new(&[item("Class", vec![field, private, item("alpha", vec![])])]);
+        let all = Options::default();
+        assert_eq!(visible(&outline, "", &HashSet::new(), &all), vec![0, 1, 2, 3]);
+        let sorted = Options { alphabetical: true, ..all };
+        let names = |o: &Options| visible(&outline, "", &HashSet::new(), o).into_iter().map(|i| outline.node(i).name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&sorted), ["Class", "alpha", "beta", "zeta"]);
+        assert_eq!(names(&Options { by_visibility: true, ..all }), ["Class", "zeta", "alpha", "beta"]);
+        assert_eq!(names(&Options { show_fields: false, show_non_public: false, ..all }), ["Class", "alpha"]);
     }
 }

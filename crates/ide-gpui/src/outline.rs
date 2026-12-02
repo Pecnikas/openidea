@@ -13,6 +13,7 @@ pub struct Node {
     pub end: u32,
     /// Where navigation lands: row and UTF-16 column of the identifier.
     pub at: (u32, u32),
+    pub visibility: Option<ide_core::Visibility>,
     parent: Option<u32>,
 }
 
@@ -70,6 +71,7 @@ impl Outline {
                     start: item.range.start.line,
                     end: item.range.end.line,
                     at: (item.selection_range.start.line, item.selection_range.start.col),
+                    visibility: item.visibility,
                     parent,
                 });
                 walk(&item.children, Some(me), out);

@@ -20,6 +20,7 @@ actions!(
         ViewProject,
         ViewGit,
         ViewProblems,
+        ViewStructure,
         ViewTerminal,
         ViewRun,
         ViewDebug,
@@ -53,19 +54,26 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     on!(true, ViewProject, |this, _, cx| this.show_tool(ToolId::Project, cx));
     on!(true, ViewGit, |this, _, cx| this.show_tool(ToolId::Git, cx));
     on!(true, ViewProblems, |this, _, cx| this.show_tool(ToolId::Problems, cx));
+    on!(true, ViewStructure, |this, _, cx| this.show_tool(ToolId::Structure, cx));
     on!(true, ViewTerminal, |this, _, cx| this.show_tool(ToolId::Terminal, cx));
     on!(true, ViewRun, |this, _, cx| this.show_tool(ToolId::Run, cx));
     on!(true, ViewDebug, |this, _, cx| this.show_tool(ToolId::Debug, cx));
-    on!(run, RunSelected, |this, _, cx| this.run_bar().update(cx, |b, cx| b.start(cx)));
+    on!(run, RunSelected, |this, window, cx| {
+        let bar = this.run_bar().clone();
+        window.defer(cx, move |_, cx| bar.update(cx, |b, cx| b.start(cx)))
+    });
     on!(running, StopSelected, |this, _, cx| this.run_bar().update(cx, |b, cx| b.stop(cx)));
     on!(project == Some(true), NewConfiguration, |this, window, cx| {
-        this.run_bar().update(cx, |b, cx| b.edit(true, window, cx))
+        let bar = this.run_bar().clone();
+        window.defer(cx, move |window, cx| bar.update(cx, |b, cx| b.edit(true, window, cx)))
     });
     on!(configured, EditConfiguration, |this, window, cx| {
-        this.run_bar().update(cx, |b, cx| b.edit(false, window, cx))
+        let bar = this.run_bar().clone();
+        window.defer(cx, move |window, cx| bar.update(cx, |b, cx| b.edit(false, window, cx)))
     });
     on!(configured, DeleteConfiguration, |this, window, cx| {
-        this.run_bar().update(cx, |b, cx| b.ask_delete(window, cx))
+        let bar = this.run_bar().clone();
+        window.defer(cx, move |window, cx| bar.update(cx, |b, cx| b.ask_delete(window, cx)))
     });
     on!(in_repo, GitRefresh, |this, _, cx| this.git(cx).update(cx, |g, cx| g.refresh(cx)));
     on!(in_repo, GitFetch, |this, _, cx| this.git(cx).update(cx, |g, cx| g.fetch(cx)));
@@ -82,6 +90,7 @@ fn tools() -> Vec<MenuItem> {
         MenuItem::action("Project", ViewProject),
         MenuItem::action("Git", ViewGit),
         MenuItem::action("Problems", ViewProblems),
+        MenuItem::action("Structure", ViewStructure),
         MenuItem::action("Find in Files", FindInFiles),
         MenuItem::action("Terminal", ViewTerminal),
         MenuItem::action("Run", ViewRun),
