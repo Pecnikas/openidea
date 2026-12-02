@@ -1,0 +1,201 @@
+//! Change bars, error stripe, occurrences, brackets, sticky lines, breadcrumbs, gutter icons and the status bar paths,
+//! through a real host in a temporary project.
+
+mod common;
+
+use common::{Rig, rig_with};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::Position;
+use gpui_kit::{Entity, TestAppContext};
+use ide_core::{Diagnostic, IdeEvent, Pos, Range, Severity};
+use ide_gpui::backend::BackendEvent;
+use ide_gpui::decor;
+use ide_gpui::editor::DocView;
+use ide_gpui::theme::Palette;
+use std::path::Path;
+use std::process::Command;
+
+fn git_cli(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn open(rig: &mut Rig, name: &str) -> Entity<DocView> {
+    let file = rig.project().join(name);
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap()
+}
+
+/// Like `Rig::until`, and the test clock moves on so that debounce timers fire.
+fn wait(rig: &mut Rig, what: &str, mut done: impl FnMut(&mut gpui_kit::VisualTestContext) -> bool) {
+    let executor = rig.cx.executor();
+    rig.until(what, |cx| {
+        executor.advance_clock(std::time::Duration::from_millis(100));
+        cx.update(|window, _| window.refresh());
+        done(cx)
+    });
+}
+
+fn project_file(rig: &Rig, name: &str, text: &str) {
+    let file = rig.project().join(name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+}
+
+fn edit(rig: &mut Rig, view: &Entity<DocView>, at: Position, text: &str) {
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.set_cursor_position(at, window, cx);
+        s.insert(text.to_owned(), window, cx);
+    });
+    rig.cx.run_until_parked();
+}
+
+fn redraw(rig: &mut Rig) {
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn change_bars_compare_with_head_and_roll_back(cx: &mut TestAppContext) {
+    let text: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+    let mut rig = rig_with(cx, &[("a.txt", text.as_bytes())]);
+    let dir = rig.project();
+    git_cli(&dir, &["init", "-q"]);
+    for args in [["config", "user.name", "T"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]] {
+        git_cli(&dir, &args);
+    }
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-q", "-m", "first"]);
+    let view = open(&mut rig, "a.txt");
+    edit(&mut rig, &view, Position::new(2, 0), "changed ");
+    wait(&mut rig, "one modified hunk", |cx| view.read_with(cx, |v, _| v.decor.hunks.len() == 1));
+    view.read_with(&rig.cx, |v, cx| {
+        assert_eq!(v.decor.gutter_ranges(cx).len(), 1);
+        assert_eq!(decor::hunk_at_row(v, 2, cx), Some(0));
+        assert_eq!(decor::hunk_at_row(v, 5, cx), None);
+    });
+    // The bar follows the line when text is added above it, before any recomputation.
+    edit(&mut rig, &view, Position::new(0, 0), "new first line\n");
+    view.read_with(&rig.cx, |v, cx| assert_eq!(decor::hunk_at_row(v, 3, cx), Some(0)));
+    wait(&mut rig, "two hunks", |cx| view.read_with(cx, |v, _| v.decor.hunks.len() == 2));
+    // Rolling back every hunk gives the committed text again and the bars go.
+    for _ in 0..2 {
+        rig.cx.update(|window, cx| view.update(cx, |v, cx| decor::rollback(v, 0, window, cx)));
+        wait(&mut rig, "a rollback", |cx| view.read_with(cx, |v, _| v.decor.popup.is_none()));
+        let n = view.read_with(&rig.cx, |v, _| v.decor.hunks.len());
+        wait(&mut rig, "fewer hunks", |cx| view.read_with(cx, |v, _| v.decor.hunks.len() < n));
+    }
+    assert_eq!(view.read_with(&rig.cx, |v, cx| v.text(cx)), text);
+}
+
+fn fake_diagnostic(rig: &mut Rig, path: &Path, start: Pos, end: Pos, severity: Severity) {
+    let item = Diagnostic {
+        range: Range::new(start, end),
+        severity,
+        message: "bad".into(),
+        source: None,
+        code: None,
+        unnecessary: false,
+        deprecated: false,
+        server: None,
+    };
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let event = IdeEvent::Diagnostics { path: path.to_path_buf().into(), source: "test".into(), items: vec![item] };
+    rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
+    rig.cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_error_stripe_marks_problems_and_the_widget_walks_them(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\ntwo bad\nthree\n")]);
+    let view = open(&mut rig, "a.txt");
+    let file = rig.project().join("a.txt");
+    fake_diagnostic(&mut rig, &file, Pos::new(1, 4), Pos::new(1, 7), Severity::Error);
+    view.read_with(&rig.cx, |v, cx| assert_eq!(v.decor.stripe_ranges(cx), [8..11]));
+    rig.cx.update(|window, cx| view.update(cx, |v, cx| decor::goto_problem(v, true, window, cx)));
+    assert_eq!(view.read_with(&rig.cx, |v, cx| v.cursor(cx)), Position::new(1, 4));
+}
+
+#[gpui_kit::test]
+fn the_bracket_at_the_caret_gets_its_partner_marked(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"fn a(b: (u8, u8)) {}\n")]);
+    let view = open(&mut rig, "a.txt");
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| s.set_cursor_position(Position::new(0, 5), window, cx));
+    redraw(&mut rig);
+    view.read_with(&rig.cx, |v, cx| assert_eq!(v.decor.bracket_ranges(cx), [4..5, 16..17]));
+    state.update_in(&mut rig.cx, |s, window, cx| s.set_cursor_position(Position::new(0, 2), window, cx));
+    redraw(&mut rig);
+    view.read_with(&rig.cx, |v, cx| assert!(v.decor.bracket_ranges(cx).is_empty()));
+}
+
+#[gpui_kit::test]
+fn a_selection_marks_its_other_occurrences_after_the_debounce(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"alpha beta alpha gamma alpha\n")]);
+    let view = open(&mut rig, "a.txt");
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, _, cx| s.set_selected_range(0..5, cx));
+    redraw(&mut rig);
+    wait(&mut rig, "the occurrences", |cx| view.read_with(cx, |v, cx| v.decor.occurrence_ranges(cx).len() == 3));
+}
+
+const RUST: &str = "struct Shop;\n\nimpl Shop {\n    fn open(&self) {\n        let a = 1;\n        let b = 2;\n        let c = 3;\n        let d = 4;\n        let e = 5;\n        let f = 6;\n    }\n}\n\nfn main() {}\n";
+
+#[gpui_kit::test]
+fn the_outline_feeds_breadcrumbs_sticky_lines_and_the_status_path(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[]);
+    project_file(&rig, "src/main.rs", &format!("{RUST}{}", "// filler\n".repeat(200)));
+    let view = open(&mut rig, "src/main.rs");
+    wait(&mut rig, "the outline", |cx| view.read_with(cx, |v, _| !v.decor.outline.is_empty()));
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| s.set_cursor_position(Position::new(5, 4), window, cx));
+    let root = rig.project();
+    let labels = view.read_with(&rig.cx, |v, cx| {
+        ide_gpui::deco_ui::crumbs(v, Some(&root), cx).into_iter().map(|c| c.label).collect::<Vec<_>>()
+    });
+    assert_eq!(&labels[1..4], ["src", "main.rs", "impl Shop"].map(String::from).as_slice().get(0..3).unwrap());
+    assert!(labels.last().unwrap().contains("open"));
+    // With the first rows scrolled out, the header of the method is pinned.
+    state.update_in(&mut rig.cx, |s, _, cx| s.set_scroll_y_f64(-(22. * 5.), cx));
+    redraw(&mut rig);
+    redraw(&mut rig);
+    let rows = state.read_with(&rig.cx, |s, _| (s.visible_row_range(), s.scroll_y_f64()));
+    view.read_with(&rig.cx, |v, _| {
+        let o = &v.decor.outline;
+        let dump: Vec<_> = (0..o.len()).map(|i| (o.node(i).name.clone(), o.node(i).start, o.node(i).end)).collect();
+        assert!(v.decor.sticky_rows >= 1, "pinned {} rows {rows:?} {dump:?}", v.decor.sticky_rows)
+    });
+    // The indentation widget reads the file.
+    view.read_with(&rig.cx, |v, _| assert_eq!(v.decor.indent, (4, true)));
+}
+
+#[gpui_kit::test]
+fn a_main_function_gets_a_play_icon_that_starts_a_run(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[]);
+    project_file(&rig, "src/main.rs", RUST);
+    rig.trust();
+    let view = open(&mut rig, "src/main.rs");
+    wait(&mut rig, "the run target", |cx| view.read_with(cx, |v, _| v.decor.marks.at(13).is_some()));
+    rig.cx.update(|_, cx| view.update(cx, |v, cx| assert!(decor::icon_click(v, 13, cx))));
+    let run = rig.ws.read_with(&rig.cx, |w, cx| w.run_bar().read(cx).run().clone());
+    rig.until("the run tab", |cx| run.read_with(cx, |r, _| r.tab_count() == 1));
+}
+
+#[gpui_kit::test]
+fn the_status_bar_branch_opens_its_popup_and_the_theme_has_a_current_line(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"x\n")]);
+    let branch = rig.ws.read_with(&rig.cx, |w, _| w.status_branch().clone());
+    rig.cx.update(|_, cx| branch.update(cx, |b, cx| b.toggle(cx)));
+    assert!(branch.read_with(&rig.cx, |b, _| b.is_open()));
+    let line = Palette::of(false).current_line;
+    rig.cx.read(|cx| assert_eq!(cx.theme().highlight_theme.style.editor_active_line, Some(line)));
+}

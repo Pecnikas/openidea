@@ -3,6 +3,8 @@
 use crate::backend::{Backend, BackendEvent};
 use crate::breakpoints::{Breakpoints, RowEdit};
 use crate::debug;
+use crate::deco_ui;
+use crate::decor::{self, Decor};
 use crate::docsync::{DocSync, Replace, Request};
 use crate::icons;
 use crate::lsp::{self, Diag, FindReferences, FormatDocument, Intel, IntelEvent, Provider, RenameSymbol};
@@ -29,6 +31,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 pub enum DocEvent {
+    Run(Box<ide_run::RunConfig>),
     Saved,
     SaveFailed(String),
 }
@@ -49,10 +52,11 @@ pub struct DocView {
     pub conflict: Option<bool>,
     sync: DocSync,
     provider: Option<Rc<Provider>>,
-    diags: Vec<Diag>,
+    pub(crate) diags: Vec<Diag>,
+    pub decor: Decor,
     focus_pending: bool,
     overlay: Entity<Overlay>,
-    intel: Entity<Intel>,
+    pub(crate) intel: Entity<Intel>,
     breakpoints: Entity<Breakpoints>,
     backend_dirty: bool,
     save_wanted: bool,
@@ -61,7 +65,7 @@ pub struct DocView {
     /// Backend events that arrived while an input method was composing, in order.
     held: Vec<BackendEvent>,
     watching: Option<Task<()>>,
-    backend: Backend,
+    pub(crate) backend: Backend,
     recovery: Recovery,
     /// Hash of the disk text the buffer is based on, when known.
     base: Option<u64>,
@@ -88,6 +92,7 @@ impl DocView {
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .line_number(true)
+                .gutter_order([GutterColumn::FoldIcons, GutterColumn::Decorations, GutterColumn::LineNumbers, GutterColumn::Icons])
                 .folding(!plain)
                 .searchable(true)
                 .default_value(info.text.clone());
@@ -105,7 +110,10 @@ impl DocView {
             state.update(cx, |state, _| provider.install(state));
         }
         let path = info.path.to_path_buf();
-        state.update(cx, |state, cx| debug::install_gutter(state, path, breakpoints.clone(), debugger.clone(), cx));
+        let decor = state.update(cx, |state, cx| Decor::new(state, cx));
+        state.update(cx, |state, cx| {
+            debug::install_gutter(state, path, breakpoints.clone(), debugger.clone(), decor.marks.clone(), cx)
+        });
         let events = backend.events.clone();
         let subscriptions = vec![
             cx.observe(&breakpoints, |this, _, cx| this.state.update(cx, |_, cx| cx.notify())),
@@ -142,6 +150,7 @@ impl DocView {
             sync: DocSync::new(&info.text, info.version),
             provider,
             diags: Vec::new(),
+            decor,
             focus_pending: true,
             overlay,
             intel,
@@ -163,6 +172,7 @@ impl DocView {
             _subscriptions: subscriptions,
         };
         this.refresh_diags(cx);
+        decor::open(&mut this, cx);
         this
     }
 
@@ -219,6 +229,7 @@ impl DocView {
             }
             cx.notify();
         });
+        decor::stripe(self, cx);
     }
 
     /// Runs `call` on the host once it holds the editor's text, then hands the answer to `done`.
@@ -339,10 +350,27 @@ impl DocView {
     /// what the pointer is over: a click on the line numbers or the icon column toggles a
     /// breakpoint, a right click opens its popup. Everything else reaches the editor untouched.
     fn gutter_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if deco_ui::over_sticky(self, event.position, cx) {
+            return;
+        }
         let Some(hit) = self.state.read(cx).hit_test(event.position) else { return };
         let (InputHitArea::Gutter { column, .. }, Some(row)) = (hit.area, hit.row) else { return };
         if column == Some(GutterColumn::FoldIcons) || !matches!(event.button, MouseButton::Left | MouseButton::Right) {
             return;
+        }
+        if event.button == MouseButton::Left {
+            let handled = match column {
+                Some(GutterColumn::Decorations) => decor::hunk_at_row(self, row, cx).inspect(|i| {
+                    self.decor.popup = Some(*i);
+                    cx.notify();
+                }).is_some(),
+                Some(GutterColumn::Icons) => decor::icon_click(self, row, cx),
+                _ => false,
+            };
+            if handled {
+                cx.stop_propagation();
+                return;
+            }
         }
         cx.stop_propagation();
         let (path, line) = (self.path.clone(), row as u32);
@@ -477,6 +505,7 @@ impl DocView {
                 new_end: (edit.new_end_position.row, edit.new_end_position.column),
             };
             let path = self.path.clone();
+            decor::shifted(self, row_edit);
             breakpoints.update(cx, |b, cx| b.shift(&path, row_edit, cx));
             let insert = after.slice(edit.start_byte..edit.new_end_byte).to_string();
             for d in &mut self.diags {
@@ -520,6 +549,7 @@ impl DocView {
         }
         self.settle_echoes(window, cx);
         self.push_diags(cx);
+        decor::edited(self, cx);
         self.recovery_touch(cx);
         self.pump(cx);
         self.release_held(window, cx);
@@ -550,6 +580,7 @@ impl DocView {
     }
 
     fn on_backend(&mut self, event: &BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
+        decor::backend_event(self, event, cx);
         let ours = match event {
             BackendEvent::Ide(IdeEvent::DocPatched { doc, .. })
             | BackendEvent::Edited { doc, .. }
@@ -786,6 +817,8 @@ impl Render for DocView {
         if std::mem::take(&mut self.focus_pending) {
             self.state.read(cx).focus_handle(cx).focus(window, cx);
         }
+        decor::tick(self, cx);
+        let crumbs = deco_ui::breadcrumbs(self, cx);
         div()
             .size_full()
             .flex()
@@ -799,9 +832,12 @@ impl Render for DocView {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .relative()
                     .capture_any_mouse_down(cx.listener(Self::gutter_click))
-                    .child(Editor::new(&self.state).h(relative(1.)).bordered(false).line_height(metrics::LH_CODE)),
+                    .child(Editor::new(&self.state).h(relative(1.)).bordered(false).line_height(metrics::LH_CODE))
+                    .children(deco_ui::overlays(self, cx)),
             )
+            .children(crumbs)
     }
 }
 
@@ -835,6 +871,7 @@ type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 pub enum AreaEvent {
     Changed,
+    Run(Box<ide_run::RunConfig>),
 }
 
 impl EventEmitter<AreaEvent> for EditorArea {}
@@ -1021,6 +1058,7 @@ impl EditorArea {
 
     fn on_doc_event(&mut self, view: &Entity<DocView>, event: &DocEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            DocEvent::Run(config) => cx.emit(AreaEvent::Run(config.clone())),
             DocEvent::Saved => {
                 // Typed again while saving: what was asked for is not true any more.
                 if view.read(cx).is_dirty() {
