@@ -9,7 +9,7 @@ use crate::workspace::ToolId;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::RopeExt as _;
+use gpui_kit::component::input::{GutterColumn, RopeExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::{Pos, Severity, SymbolKind};
@@ -67,6 +67,38 @@ fn margin(view: &DocView, cx: &App) -> impl IntoElement {
             let Ok(advance) = system.advance(id, theme.mono_font_size, 'm') else { return };
             if let Some(x) = margin_x(origin.left(), advance.width, text.right(), column) {
                 window.paint_quad(fill(Bounds::new(point(x, text.top()), size(px(1.), text.size.height)), color));
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+/// The 6 px triangle at the line edge where lines were deleted (the web's `cm-openidea-laneDeleted`).
+fn deleted_marks(view: &DocView, cx: &App) -> impl IntoElement {
+    let state = view.state.clone();
+    let rows = view.decor.deleted_rows(state.read(cx).text(), cx);
+    let color = theme::palette(cx).gutter_deleted;
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, cx| {
+            let s = state.read(cx);
+            let Some((x, _)) = s.gutter_column_span(GutterColumn::Decorations) else { return };
+            let last = s.text().lines_len().saturating_sub(1);
+            for row in rows {
+                let top = match s.row_bounds(row.min(last)) {
+                    Some(b) if row <= last => b.top(),
+                    Some(b) => b.bottom(),
+                    None => continue,
+                };
+                let mut path = PathBuilder::fill();
+                path.move_to(point(x, top - px(3.)));
+                path.line_to(point(x + px(6.), top));
+                path.line_to(point(x, top + px(3.)));
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
             }
         },
     )
@@ -354,9 +386,70 @@ fn popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
     )
 }
 
+/// The chooser of a crumb: the symbols beside it, the one the caret is in marked.
+fn crumb_popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
+    let at = view.decor.crumb_popup?;
+    let outline = &view.decor.outline;
+    if at >= outline.len() {
+        return None;
+    }
+    let p = *theme::palette(cx);
+    let inside = outline.chain(view.cursor(cx).line);
+    let rows = outline.siblings(at).into_iter().map(|i| {
+        let node = outline.node(i);
+        let target = Pos::new(node.at.0, node.at.1);
+        div()
+            .id(("crumb-choice", i))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .h(px(22.))
+            .rounded(metrics::CONTROL_RADIUS)
+            .cursor_pointer()
+            .hover(|d| d.bg(p.hover))
+            .when(inside.contains(&i), |d| d.bg(p.selection))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.decor.crumb_popup = None;
+                this.goto(target, window, cx);
+            }))
+            .child(icons::icon(symbol_icon(node.kind), px(14.), cx))
+            .child(node.name.clone())
+    });
+    Some(
+        div()
+            .id("crumb-popup")
+            .occlude()
+            .absolute()
+            .bottom(px(2.))
+            .left(px(10.))
+            .min_w(px(180.))
+            .max_h(px(260.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .p_1()
+            .rounded(metrics::POPUP_RADIUS)
+            .border_1()
+            .border_color(p.border_popup)
+            .bg(p.popup)
+            .text_color(p.fg)
+            .text_size(metrics::FS_UI)
+            .shadow_md()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.decor.crumb_popup = None;
+                cx.notify();
+            }))
+            .children(rows)
+            .into_any_element(),
+    )
+}
+
 /// Everything drawn over the text, in paint order.
 pub fn overlays(view: &mut DocView, cx: &mut Context<DocView>) -> Vec<AnyElement> {
-    let mut out = vec![margin(view, cx).into_any_element()];
+    let mut out = vec![margin(view, cx).into_any_element(), deleted_marks(view, cx).into_any_element()];
+    out.extend(crumb_popup(view, cx));
     out.extend(sticky(view, cx));
     out.push(inspection(view, cx));
     out.extend(popup(view, cx));
@@ -402,7 +495,10 @@ pub fn breadcrumbs(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyEleme
                 .rounded(metrics::CONTROL_RADIUS)
                 .cursor_pointer()
                 .hover(|d| d.bg(p.hover))
-                .on_click(cx.listener(move |this, _, window, cx| this.goto(at, window, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.decor.crumb_popup = (this.decor.crumb_popup != Some(i)).then_some(i);
+                    cx.notify();
+                }))
                 .child(icons::icon(symbol_icon(node.kind), px(14.), cx))
                 .child(node.name.clone()),
         );

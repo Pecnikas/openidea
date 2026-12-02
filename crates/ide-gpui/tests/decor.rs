@@ -6,7 +6,7 @@ mod common;
 use common::{Rig, rig_with};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::Position;
-use gpui_kit::{Entity, TestAppContext};
+use gpui_kit::{Entity, EntityInputHandler as _, TestAppContext};
 use ide_core::{Diagnostic, IdeEvent, Pos, Range, Severity};
 use ide_gpui::backend::BackendEvent;
 use ide_gpui::decor;
@@ -95,6 +95,40 @@ fn change_bars_compare_with_head_and_roll_back(cx: &mut TestAppContext) {
         wait(&mut rig, "fewer hunks", |cx| view.read_with(cx, |v, _| v.decor.hunks.len() < n));
     }
     assert_eq!(view.read_with(&rig.cx, |v, cx| v.text(cx)), text);
+}
+
+#[gpui_kit::test]
+fn deleted_lines_leave_a_triangle_row_and_the_margin_follows_the_settings(cx: &mut TestAppContext) {
+    let text: String = (1..=20).map(|i| format!("line {i}\n")).collect();
+    let mut rig = rig_with(cx, &[("a.txt", text.as_bytes())]);
+    let dir = rig.project();
+    git_cli(&dir, &["init", "-q"]);
+    for args in [["config", "user.name", "T"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]] {
+        git_cli(&dir, &args);
+    }
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-q", "-m", "first"]);
+    let view = open(&mut rig, "a.txt");
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let from = text.find("line 6").unwrap();
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.set_selected_range(from..from + 14, cx);
+        s.replace_text_in_range(None, "", window, cx);
+    });
+    wait(&mut rig, "a deleted hunk", |cx| view.read_with(cx, |v, _| v.decor.hunks.len() == 1));
+    view.read_with(&rig.cx, |v, cx| assert_eq!(v.decor.deleted_rows(v.state.read(cx).text(), cx), [5]));
+
+    assert_eq!(view.read_with(&rig.cx, |v, _| v.margin_column), 120);
+    let (host, window) = rig.ws.read_with(&rig.cx, |w, _| (w.backend().host.clone(), w.backend().window.clone()));
+    ide_host::ops::project::settings_set(
+        &host,
+        &window,
+        ide_workspace::settings::SettingsScope::Global,
+        "editor.codeStyle.hardWrapAt".into(),
+        "100".into(),
+    )
+    .unwrap();
+    wait(&mut rig, "the margin", |cx| view.read_with(cx, |v, _| v.margin_column == 100));
 }
 
 fn fake_diagnostic(rig: &mut Rig, path: &Path, start: Pos, end: Pos, severity: Severity) {

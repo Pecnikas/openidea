@@ -108,6 +108,8 @@ pub struct Decor {
     pub lane: crate::lane::Lane,
     pub hunks: Vec<LineHunk>,
     pub popup: Option<usize>,
+    /// The outline node whose siblings the crumb chooser lists.
+    pub crumb_popup: Option<usize>,
     /// The Run / Debug menu of a play icon: its row and target.
     pub run_menu: Option<(u32, Target)>,
     occurrences: RangeDecorationCollection,
@@ -146,6 +148,7 @@ impl Decor {
             stripe: state.create_overview_ruler_decorations_collection(Vec::new(), cx),
             hunks: Vec::new(),
             popup: None,
+            crumb_popup: None,
             run_menu: None,
             occurrences: state.create_range_decorations_collection(Vec::new(), cx),
             brackets: state.create_range_decorations_collection(Vec::new(), cx),
@@ -181,6 +184,13 @@ impl Decor {
 
     pub fn stripe_ranges(&self, cx: &App) -> Vec<Range<usize>> {
         self.stripe.get_ranges(cx)
+    }
+
+    /// The rows where lines were deleted, as the gutter decorations hold them now.
+    pub fn deleted_rows(&self, text: &gpui_kit::component::input::Rope, cx: &App) -> Vec<usize> {
+        let ranges = self.gutter.get_ranges(cx);
+        let deleted = self.hunks.iter().zip(ranges).filter(|(h, _)| h.kind == HunkKind::Deleted);
+        deleted.map(|(_, r)| text.offset_to_point(r.start).row).collect()
     }
 
     pub fn gutter_ranges(&self, cx: &App) -> Vec<Range<usize>> {
@@ -256,6 +266,10 @@ pub fn backend_event(view: &mut DocView, event: &crate::backend::BackendEvent, c
     match event {
         BackendEvent::Ide(IdeEvent::VcsChanged { .. }) => changes(view, CHANGES_AFTER_VCS, cx),
         BackendEvent::Saved { doc, result: Ok(()) } if *doc == view.doc => changes(view, CHANGES_AFTER_VCS, cx),
+        BackendEvent::Ide(IdeEvent::SettingsChanged { .. }) => {
+            view.margin_column = crate::backend::Backend::hard_wrap_at(cx, &view.language);
+            cx.notify();
+        }
         _ => {}
     }
 }

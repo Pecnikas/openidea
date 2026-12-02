@@ -92,6 +92,12 @@ impl Outline {
         self.nodes[i].parent.map(|p| self.nodes[p as usize].kind)
     }
 
+    /// The nodes with the same parent as `i` (the crumb chooser), `i` included, in order.
+    pub fn siblings(&self, i: usize) -> Vec<usize> {
+        let parent = self.nodes[i].parent;
+        (0..self.nodes.len()).filter(|&n| self.nodes[n].parent == parent).collect()
+    }
+
     pub fn node(&self, i: usize) -> &Node {
         &self.nodes[i]
     }
@@ -272,5 +278,15 @@ mod tests {
         assert_eq!(detect_indent("one\ntwo\n"), (4, true));
         assert_eq!(indent_label(4, true), "4 spaces");
         assert_eq!(indent_label(4, false), "Tab (4)");
+    }
+
+    #[test]
+    fn siblings_share_a_parent() {
+        let outline = Outline::new(&[
+            item("a", SymbolKind::Struct, 0, 9, vec![item("x", SymbolKind::Method, 1, 3, vec![]), item("y", SymbolKind::Method, 4, 8, vec![])]),
+            item("b", SymbolKind::Function, 10, 12, vec![]),
+        ]);
+        assert_eq!(outline.siblings(1), [1, 2]);
+        assert_eq!(outline.siblings(3), [0, 3]);
     }
 }

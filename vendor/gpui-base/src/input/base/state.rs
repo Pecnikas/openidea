@@ -4753,6 +4753,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         ))
     }
 
+    /// OpenIDEA: x (window coordinates) and width of a gutter column, as last painted.
+    pub fn gutter_column_span(&self, column: GutterColumn) -> Option<(Pixels, Pixels)> {
+        let layout = self.last_layout.as_ref()?;
+        let (x, width) = super::element::gutter_column(layout, self.mode.is_folding(), column);
+        Some((self.input_bounds.origin.x + x, width))
+    }
+
     /// The slot of the gutter icon column at `position` (0 is the outer edge), when `position` is over it.
     pub fn gutter_icon_slot_at(&self, position: Point<Pixels>) -> Option<usize> {
         let layout = self.last_layout.as_ref()?;
