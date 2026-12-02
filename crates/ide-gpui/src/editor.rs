@@ -770,6 +770,9 @@ impl DocView {
             for d in &mut self.diags {
                 d.range = lsp::shift(d.range.clone(), edit.start_byte, edit.old_end_byte, edit.new_end_byte);
             }
+            for x in &mut self.find.excluded {
+                *x = lsp::shift(x.clone(), edit.start_byte, edit.old_end_byte, edit.new_end_byte);
+            }
             let extra = self.provider.as_ref().and_then(|p| p.extras.take(edit.start_byte, &insert, accepted));
             if let Some(taken) = extra {
                 if !by_char {

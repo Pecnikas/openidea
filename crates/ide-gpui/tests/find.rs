@@ -106,6 +106,23 @@ fn replace_all_is_one_undo_step_and_exclude_skips_a_match(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn an_excluded_match_stays_excluded_after_a_replace_of_another_length(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"foo foo foo\n")]);
+    open(&mut rig, "a.txt");
+    press(&mut rig, "cmd-r");
+    rig.cx.simulate_input("foo");
+    rig.cx.run_until_parked();
+    press(&mut rig, "enter enter enter");
+    assert_eq!(selected(&rig), 8..11);
+    press(&mut rig, "alt-l");
+    focus_replace(&mut rig);
+    rig.cx.simulate_input("barbaz");
+    press(&mut rig, "alt-p");
+    press(&mut rig, "alt-a");
+    assert_eq!(text(&rig), "barbaz barbaz foo\n");
+}
+
+#[gpui_kit::test]
 fn replace_puts_the_next_match_under_the_selection(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("a.txt", b"a-1 a-2 a-3\n")]);
     open(&mut rig, "a.txt");

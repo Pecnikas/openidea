@@ -189,9 +189,16 @@ fn load_last(view: &mut DocView, cx: &mut Context<DocView>) {
 }
 
 fn recompute(view: &mut DocView, cx: &mut Context<DocView>) {
+    search(view, true, cx);
+}
+
+/// Without `forget_excluded` the excluded ranges stay as they are; right after an edit of this view they are not shifted yet.
+fn search(view: &mut DocView, forget_excluded: bool, cx: &mut Context<DocView>) {
     let text = view.state.read(cx).text().to_string();
     let (matches, bad, capped) = find_matches(&text, &view.find.opts);
-    view.find.excluded.retain(|x| matches.contains(x));
+    if forget_excluded {
+        view.find.excluded.retain(|x| matches.contains(x));
+    }
     (view.find.matches, view.find.bad, view.find.capped) = (matches, bad, capped);
     view.find.seen = Some((view.decor.rev, view.find.opts.clone(), view.find.open));
     paint(view, cx);
@@ -316,7 +323,7 @@ pub fn replace_one(view: &mut DocView, window: &mut Window, cx: &mut Context<Doc
     let Some((range, new_text)) = edits.into_iter().next() else { return };
     let after = range.start + new_text.len();
     view.state.update(cx, |s, cx| s.edit_atomic(&[(range, new_text)], &[(after..after, false)], window, cx));
-    recompute(view, cx);
+    search(view, false, cx);
     if let Some(next) = next_index(&view.find.matches, &(after..after)) {
         let m = view.find.matches[next].clone();
         select(view, m, cx);
