@@ -1,12 +1,12 @@
 //! The project tree: directories load one level at a time and reload when the host reports a change.
 
 use crate::backend::{Backend, BackendEvent};
+use crate::ctxpop::{self, Row as MenuRow};
 use crate::editor::EditorArea;
 use crate::icons;
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use crate::theme::{self, metrics};
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::IdeEvent;
@@ -17,7 +17,69 @@ use ide_vfs::{EntryKind, FileEntry};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-actions!(tree, [Open, Rename, Delete, Up, Down]);
+actions!(
+    tree,
+    [
+        Open,
+        Rename,
+        Delete,
+        Up,
+        Down,
+        Left,
+        Right,
+        Home,
+        End,
+        PageUp,
+        PageDown,
+        ExtendUp,
+        ExtendDown,
+        NewPopup,
+        CollapseAll,
+        ExpandSelected,
+        Cancel
+    ]
+);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sort {
+    Name,
+    Type,
+    Modified,
+}
+
+mod cmd {
+    pub const NEW_FILE: usize = 0;
+    pub const NEW_DIR: usize = 1;
+    pub const CUT: usize = 2;
+    pub const COPY: usize = 3;
+    pub const PASTE: usize = 4;
+    pub const P_ABS: usize = 5;
+    pub const P_NAME: usize = 6;
+    pub const P_REL: usize = 7;
+    pub const OPEN: usize = 8;
+    pub const RENAME: usize = 9;
+    pub const DELETE: usize = 10;
+    pub const BESIDE: usize = 11;
+    pub const FINDER: usize = 12;
+    pub const AUTOSCROLL: usize = 20;
+    pub const FOLDERS_FIRST: usize = 21;
+    pub const SORT_NAME: usize = 22;
+    pub const SORT_TYPE: usize = 23;
+    pub const SORT_MODIFIED: usize = 24;
+}
+
+enum Pop {
+    Item(Point<Pixels>),
+    New(Point<Pixels>),
+    Options(Point<Pixels>),
+}
+
+struct Inline {
+    dir: PathBuf,
+    folder: bool,
+    input: Entity<InputState>,
+    _subscription: Subscription,
+}
 
 pub enum TreeEvent {
     Open(PathBuf),
@@ -32,6 +94,8 @@ struct Row {
     dir: bool,
     dimmed: bool,
     kind: icons::FolderKind,
+    /// The row of the name editor of a new file or folder.
+    new: bool,
 }
 
 pub(crate) fn status_colour(kind: ChangeKind, p: &theme::Palette) -> Hsla {
@@ -99,6 +163,18 @@ pub struct Tree {
     children: HashMap<PathBuf, Vec<FileEntry>>,
     expanded: HashSet<PathBuf>,
     selected: Option<PathBuf>,
+    /// The rest of a multiple selection; `selected` is its lead.
+    multi: HashSet<PathBuf>,
+    anchor: Option<PathBuf>,
+    query: String,
+    inline: Option<Inline>,
+    menu: Option<Pop>,
+    autoscroll: bool,
+    sort: Sort,
+    folders_first: bool,
+    followed: Option<PathBuf>,
+    reveal: Option<PathBuf>,
+    clip: Option<(Vec<PathBuf>, bool)>,
     rows: Vec<Row>,
     status: HashMap<PathBuf, ChangeKind>,
     dirs: HashMap<PathBuf, ChangeKind>,
@@ -141,6 +217,17 @@ impl Tree {
             children: HashMap::new(),
             expanded: HashSet::new(),
             selected: None,
+            multi: HashSet::new(),
+            anchor: None,
+            query: String::new(),
+            inline: None,
+            menu: None,
+            autoscroll: false,
+            sort: Sort::Name,
+            folders_first: true,
+            followed: None,
+            reveal: None,
+            clip: None,
             rows: Vec::new(),
             status: HashMap::new(),
             dirs: HashMap::new(),
@@ -158,6 +245,8 @@ impl Tree {
         self.children.clear();
         self.expanded.clear();
         self.selected = None;
+        self.multi.clear();
+        self.inline = None;
         self.root = root.clone();
         self.roots.clear();
         if let Some(root) = root {
@@ -174,8 +263,63 @@ impl Tree {
     }
 
     pub fn select(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.multi.clear();
+        self.anchor = Some(path.clone());
         self.selected = Some(path);
         cx.notify();
+    }
+
+    /// The selected paths in the order of the rows.
+    pub fn selection(&self) -> Vec<PathBuf> {
+        if self.multi.is_empty() {
+            return self.selected.iter().cloned().collect();
+        }
+        self.rows.iter().filter(|r| self.multi.contains(&r.path)).map(|r| r.path.clone()).collect()
+    }
+
+    fn is_selected(&self, path: &Path) -> bool {
+        self.selected.as_deref() == Some(path) || self.multi.contains(path)
+    }
+
+    pub fn autoscroll(&self) -> bool {
+        self.autoscroll
+    }
+
+    pub fn query(&self) -> &str {
+        &self.query
+    }
+
+    pub fn inline_input(&self) -> Option<Entity<InputState>> {
+        self.inline.as_ref().map(|i| i.input.clone())
+    }
+
+    fn index_of(&self, path: &Path) -> Option<usize> {
+        self.rows.iter().position(|r| !r.new && r.path == path)
+    }
+
+    /// Selection by click: plain, Cmd/Ctrl toggles one, Shift takes the range from the anchor.
+    fn click_select(&mut self, i: usize, mods: Modifiers) {
+        let Some(path) = self.rows.get(i).map(|r| r.path.clone()) else { return };
+        if mods.shift {
+            let from = self.anchor.as_deref().and_then(|a| self.index_of(a)).unwrap_or(i);
+            let (lo, hi) = (from.min(i), from.max(i));
+            self.multi = self.rows[lo..=hi].iter().filter(|r| !r.new).map(|r| r.path.clone()).collect();
+            self.selected = Some(path);
+        } else if (mods.platform || mods.control) {
+            let mut all = self.selection();
+            if let Some(at) = all.iter().position(|p| *p == path) {
+                all.remove(at);
+            } else {
+                all.push(path.clone());
+            }
+            self.selected = Some(path.clone()).filter(|_| all.contains(&path)).or_else(|| all.last().cloned());
+            self.multi = all.into_iter().collect();
+            self.anchor = Some(path);
+        } else {
+            self.multi.clear();
+            self.anchor = Some(path.clone());
+            self.selected = Some(path);
+        }
     }
 
     pub fn is_loaded(&self, dir: &Path) -> bool {
@@ -195,12 +339,7 @@ impl Tree {
             let result = task.await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok(mut entries) => {
-                        entries.sort_by(|a, b| {
-                            let dirs =
-                                |e: &FileEntry| e.kind != EntryKind::Dir && e.target_kind != Some(EntryKind::Dir);
-                            dirs(a).cmp(&dirs(b)).then_with(|| ide_vfs::natural_cmp(&a.name, &b.name))
-                        });
+                    Ok(entries) => {
                         this.children.insert(dir, entries);
                     }
                     Err(e) => {
@@ -259,12 +398,43 @@ impl Tree {
             self.walk(root, 0, &mut rows);
         }
         self.rows = rows;
+        if let Some(path) = self.reveal.clone()
+            && let Some(i) = self.index_of(&path)
+        {
+            self.reveal = None;
+            self.multi.clear();
+            self.anchor = Some(path.clone());
+            self.selected = Some(path);
+            self.scroll.scroll_to_item(i, ScrollStrategy::Center);
+        }
     }
 
     fn walk(&self, dir: &Path, depth: usize, rows: &mut Vec<Row>) {
-        for entry in self.children.get(dir).into_iter().flatten() {
+        if let Some(inline) = self.inline.as_ref().filter(|i| i.dir == dir) {
+            rows.push(Row {
+                path: dir.join(""),
+                name: String::new(),
+                depth,
+                dir: inline.folder,
+                dimmed: false,
+                kind: icons::FolderKind::Plain,
+                new: true,
+            });
+        }
+        let mut entries: Vec<&FileEntry> = self.children.get(dir).into_iter().flatten().collect();
+        let is_dir = |e: &FileEntry| e.kind == EntryKind::Dir || e.target_kind == Some(EntryKind::Dir);
+        let extension = |e: &FileEntry| e.name.rsplit_once('.').map(|(_, x)| x.to_lowercase()).unwrap_or_default();
+        entries.sort_by(|a, b| {
+            let first = if self.folders_first { is_dir(b).cmp(&is_dir(a)) } else { std::cmp::Ordering::Equal };
+            first.then_with(|| match self.sort {
+                Sort::Name => ide_vfs::natural_cmp(&a.name, &b.name),
+                Sort::Type => extension(a).cmp(&extension(b)).then_with(|| ide_vfs::natural_cmp(&a.name, &b.name)),
+                Sort::Modified => b.mtime_ms.total_cmp(&a.mtime_ms),
+            })
+        });
+        for entry in entries {
             let path = entry.path.to_path_buf();
-            let is_dir = entry.kind == EntryKind::Dir || entry.target_kind == Some(EntryKind::Dir);
+            let is_dir = is_dir(entry);
             rows.push(Row {
                 path: path.clone(),
                 name: entry.name.clone(),
@@ -277,6 +447,7 @@ impl Tree {
                 } else {
                     icons::FolderKind::Plain
                 },
+                new: false,
             });
             if is_dir && self.expanded.contains(&path) {
                 self.walk(&path, depth + 1, rows);
@@ -296,9 +467,9 @@ impl Tree {
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(index) else { return };
+        let Some(row) = self.rows.get(index).filter(|r| !r.new) else { return };
         let (path, dir) = (row.path.clone(), row.dir);
-        self.selected = Some(path.clone());
+        self.select(path.clone(), cx);
         if dir {
             self.toggle(path, window, cx);
         } else {
@@ -307,19 +478,135 @@ impl Tree {
     }
 
     fn open_selected(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(i) = self.selected.as_ref().and_then(|s| self.rows.iter().position(|r| &r.path == s)) {
+        if let Some(i) = self.selected.as_ref().and_then(|s| self.index_of(s)) {
             self.activate(i, window, cx);
         }
     }
 
-    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn current(&self) -> Option<usize> {
+        self.selected.as_ref().and_then(|s| self.index_of(s))
+    }
+
+    /// Moves the selection to row `to`; `extend` keeps the anchor and selects the range up to it.
+    fn go(&mut self, to: usize, extend: bool, cx: &mut Context<Self>) {
+        let Some(path) = self.rows.get(to).filter(|r| !r.new).map(|r| r.path.clone()) else { return };
+        if extend {
+            let from = self.anchor.as_deref().and_then(|a| self.index_of(a)).or_else(|| self.current()).unwrap_or(to);
+            self.multi = self.rows[from.min(to)..=from.max(to)].iter().filter(|r| !r.new).map(|r| r.path.clone()).collect();
+            self.selected = Some(path);
+        } else {
+            self.select(path, cx);
+        }
+        self.scroll.scroll_to_item(to, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn step(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
         if self.rows.is_empty() {
             return;
         }
-        let current = self.selected.as_ref().and_then(|s| self.rows.iter().position(|r| &r.path == s));
-        let next = current.map_or(0, |i| (i as isize + delta).clamp(0, self.rows.len() as isize - 1) as usize);
-        self.selected = Some(self.rows[next].path.clone());
-        self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+        let next = self.current().map_or(0, |i| (i as isize + delta).clamp(0, self.rows.len() as isize - 1) as usize);
+        self.go(next, extend, cx);
+    }
+
+    /// Right opens a folder, then walks into it; Left closes it, then walks out to the parent.
+    fn sideways(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(i) = self.current() else { return };
+        let (path, dir, depth) = (self.rows[i].path.clone(), self.rows[i].dir, self.rows[i].depth);
+        let open = self.expanded.contains(&path);
+        if right && dir && !open {
+            self.toggle(path, window, cx);
+        } else if right && dir && self.rows.get(i + 1).is_some_and(|r| r.depth > depth) {
+            self.go(i + 1, false, cx);
+        } else if !right && dir && open {
+            self.toggle(path, window, cx);
+        } else if !right && let Some(parent) = (0..i).rev().find(|j| self.rows[*j].depth < depth) {
+            self.go(parent, false, cx);
+        }
+    }
+
+    pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.expanded.clear();
+        self.expanded.extend(self.root.clone());
+        self.rebuild();
+        if self.selected.as_ref().is_some_and(|s| self.index_of(s).is_none()) {
+            self.selected = None;
+            self.multi.clear();
+        }
+        cx.notify();
+    }
+
+    /// Opens the selected folder and every folder below it that is already loaded.
+    pub fn expand_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for path in self.selection() {
+            let all: Vec<PathBuf> = self.children.keys().filter(|d| d.starts_with(&path)).cloned().collect();
+            if self.rows.iter().any(|r| r.path == path && r.dir) {
+                self.expanded.insert(path.clone());
+                if !self.children.contains_key(&path) {
+                    self.load(path.clone(), window, cx);
+                }
+            }
+            self.expanded.extend(all);
+        }
+        self.rebuild();
+        cx.notify();
+    }
+
+    /// Shows `path` in the tree: its folders open (and load), then it is selected and scrolled to.
+    pub fn select_opened(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone().filter(|r| path.starts_with(r)) else { return };
+        for dir in path.ancestors().skip(1).take_while(|d| d.starts_with(&root)) {
+            if self.expanded.insert(dir.to_path_buf()) || !self.children.contains_key(dir) {
+                if !self.children.contains_key(dir) {
+                    self.load(dir.to_path_buf(), window, cx);
+                }
+            }
+        }
+        self.reveal = Some(path.to_path_buf());
+        self.rebuild();
+        cx.notify();
+    }
+
+    /// With "Always Select Opened File" on, the tree follows the editor.
+    pub fn follow(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.autoscroll && path != self.followed {
+            if let Some(path) = path.clone() {
+                self.select_opened(&path, window, cx);
+            }
+        }
+        self.followed = path;
+    }
+
+    pub fn set_autoscroll(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.autoscroll = on;
+        self.followed = None;
+        cx.notify();
+    }
+
+    /// Typing in the tree: the first row whose name holds the text is selected.
+    fn type_ahead(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.query.push_str(text);
+        self.jump(cx);
+    }
+
+    fn jump(&mut self, cx: &mut Context<Self>) {
+        let q = self.query.to_lowercase();
+        let n = self.rows.len();
+        let from = self.current().unwrap_or(0);
+        let hit = (0..n).map(|k| (from + k) % n.max(1)).find(|i| !self.rows[*i].new && self.rows[*i].name.to_lowercase().contains(&q));
+        if let Some(i) = hit {
+            self.go(i, false, cx);
+        }
+        cx.notify();
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inline.take().is_some() {
+            window.focus(&self.focus, cx);
+            self.rebuild();
+        }
+        self.query.clear();
+        self.menu = None;
         cx.notify();
     }
 
@@ -336,21 +623,33 @@ impl Tree {
 
     pub fn new_item(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dir) = self.target_dir().or_else(|| self.root.clone()) else { return };
-        let this = cx.entity();
-        let prompt = Prompt {
-            title: if folder { "New folder".into() } else { "New file".into() },
-            body: format!("Create in {}", dir.display()),
-            input: Some(String::new()),
-            choices: vec![
-                Choice::new("Create", move |name, window, cx| {
-                    let name = name.unwrap_or_default().trim().to_owned();
-                    this.update(cx, |t, cx| t.create(dir, name, folder, window, cx));
-                })
-                .primary(),
-                Choice::cancel(),
-            ],
-        };
-        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let subscription = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => {
+                let name = input.read(cx).value().trim().to_owned();
+                if let Some(inline) = this.inline.take() {
+                    window.focus(&this.focus, cx);
+                    this.rebuild();
+                    this.create(inline.dir.clone(), name, inline.folder, window, cx);
+                }
+            }
+            InputEvent::Blur => {
+                if this.inline.take().is_some() {
+                    this.rebuild();
+                    cx.notify();
+                }
+            }
+            _ => {}
+        });
+        self.expanded.insert(dir.clone());
+        if !self.children.contains_key(&dir) {
+            self.load(dir.clone(), window, cx);
+        }
+        let focus = input.read(cx).focus_handle(cx);
+        self.inline = Some(Inline { dir, folder, input, _subscription: subscription });
+        self.rebuild();
+        window.focus(&focus, cx);
+        cx.notify();
     }
 
     fn create(&mut self, dir: PathBuf, name: String, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -372,7 +671,7 @@ impl Tree {
         });
         self.after(task, dir.clone(), window, cx, move |this, window, cx| {
             this.expanded.insert(dir.clone());
-            this.selected = Some(path.clone());
+            this.select(path.clone(), cx);
             this.load(dir, window, cx);
             if !folder {
                 cx.emit(TreeEvent::Open(path));
@@ -472,21 +771,27 @@ impl Tree {
     }
 
     pub fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.selected_item(cx) else { return };
-        if self.blocked_by_unsaved(&path, cx) {
+        let paths: Vec<PathBuf> = self.selection().into_iter().filter(|p| Some(p) != self.root.as_ref()).collect();
+        if paths.is_empty() {
+            return self.overlay.update(cx, |o, cx| o.notify(Level::Info, "Select a file or folder first", cx));
+        }
+        if paths.iter().any(|p| self.blocked_by_unsaved(p, cx)) {
             return;
         }
         let this = cx.entity();
+        let title = match paths.as_slice() {
+            [one] => format!("Delete {}?", one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            many => format!("Delete {} items?", many.len()),
+        };
         let prompt = Prompt {
-            title: format!(
-                "Delete {}?",
-                path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
-            ),
-            body: "It moves to the trash.".into(),
+            title,
+            body: "They move to the trash.".into(),
             input: None,
             choices: vec![
-                Choice::new("Delete", move |_, window, cx| this.update(cx, |t, cx| t.delete(path, window, cx)))
-                    .danger(),
+                Choice::new("Delete", move |_, window, cx| {
+                    this.update(cx, |t, cx| paths.into_iter().for_each(|p| t.delete(p, window, cx)))
+                })
+                .danger(),
                 Choice::cancel(),
             ],
         };
@@ -508,6 +813,172 @@ impl Tree {
     }
 }
 
+impl Tree {
+    fn item_rows(&self, cx: &App) -> Vec<MenuRow> {
+        use cmd::*;
+        let sel = self.selection();
+        let single = sel.len() == 1;
+        let file = single && self.rows.iter().any(|r| Some(&r.path) == sel.first() && !r.dir);
+        let inside = self.root.is_some();
+        let _ = cx;
+        vec![
+            MenuRow::Sub { label: "New".into(), rows: vec![MenuRow::item(NEW_FILE, "File"), MenuRow::item(NEW_DIR, "Directory")] },
+            MenuRow::Sep,
+            MenuRow::item(CUT, "Cut").when(!sel.is_empty()),
+            MenuRow::item(COPY, "Copy").when(!sel.is_empty()),
+            MenuRow::Sub {
+                label: "Copy Path/Reference\u{2026}".into(),
+                rows: [
+                    MenuRow::item(P_ABS, "Absolute Path"),
+                    MenuRow::item(P_NAME, "File Name"),
+                    MenuRow::item(P_REL, "Path From Content Root").when(inside),
+                ]
+                .into(),
+            },
+            MenuRow::item(PASTE, "Paste").when(self.clip.is_some()),
+            MenuRow::Sep,
+            MenuRow::item(OPEN, "Jump to Source").hint("F4").when(single),
+            MenuRow::Sep,
+            MenuRow::item(RENAME, "Rename\u{2026}").hint("\u{21E7}F6").when(single),
+            MenuRow::item(DELETE, "Delete\u{2026}").hint("\u{232B}").when(!sel.is_empty()),
+            MenuRow::Sep,
+            MenuRow::item(BESIDE, "Open in Right Split").when(file),
+            MenuRow::Sub { label: "Open In".into(), rows: vec![MenuRow::item(FINDER, "Finder").when(single)] },
+        ]
+    }
+
+    fn option_rows(&self) -> Vec<MenuRow> {
+        use cmd::*;
+        let mark = |on: bool| if on { "\u{2713}" } else { "" };
+        vec![
+            MenuRow::item(AUTOSCROLL, "Always Select Opened File").hint(mark(self.autoscroll)),
+            MenuRow::item(FOLDERS_FIRST, "Sort Folders First").hint(mark(self.folders_first)),
+            MenuRow::Sep,
+            MenuRow::item(SORT_NAME, "Sort by Name").hint(mark(self.sort == Sort::Name)),
+            MenuRow::item(SORT_TYPE, "Sort by Type").hint(mark(self.sort == Sort::Type)),
+            MenuRow::item(SORT_MODIFIED, "Sort by Modification Time").hint(mark(self.sort == Sort::Modified)),
+        ]
+    }
+
+    fn open_menu(&mut self, menu: Pop, cx: &mut Context<Self>) {
+        self.menu = Some(menu);
+        cx.notify();
+    }
+
+    fn menu_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (at, rows, prefix) = match self.menu.as_ref()? {
+            Pop::Item(at) => (*at, self.item_rows(cx), "tree-menu"),
+            Pop::Options(at) => (*at, self.option_rows(), "tree-options"),
+            Pop::New(at) => (*at, vec![MenuRow::item(cmd::NEW_FILE, "File"), MenuRow::item(cmd::NEW_DIR, "Directory")], "tree-new"),
+        };
+        let (pick, close) = (cx.entity(), cx.entity());
+        Some(
+            ctxpop::menu(
+                prefix,
+                at,
+                &rows,
+                move |id| {
+                    let tree = pick.clone();
+                    Box::new(move |_, window, cx| tree.update(cx, |t, cx| t.run_command(id, window, cx)))
+                },
+                move |_, cx| {
+                    close.update(cx, |t, cx| {
+                        t.menu = None;
+                        cx.notify()
+                    })
+                },
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
+    /// Runs a command of the context menu or the options menu.
+    pub fn run_command(&mut self, command: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use cmd::*;
+        self.menu = None;
+        let paths = self.selection();
+        let relative = |p: &PathBuf| self.root.as_deref().and_then(|r| p.strip_prefix(r).ok()).map(|r| r.display().to_string());
+        let joined = |list: Vec<String>| ClipboardItem::new_string(list.join("\n"));
+        match command {
+            NEW_FILE | NEW_DIR => self.new_item(command == NEW_DIR, window, cx),
+            CUT | COPY => self.clip = Some((paths, command == CUT)),
+            PASTE => self.paste(window, cx),
+            P_ABS => cx.write_to_clipboard(joined(paths.iter().map(|p| p.display().to_string()).collect())),
+            P_NAME => cx.write_to_clipboard(joined(
+                paths.iter().filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect(),
+            )),
+            P_REL => cx.write_to_clipboard(joined(paths.iter().filter_map(relative).collect())),
+            OPEN => {
+                if let Some(i) = self.current() {
+                    self.activate(i, window, cx)
+                }
+            }
+            RENAME => self.rename_selected(window, cx),
+            DELETE => self.delete_selected(window, cx),
+            BESIDE => {
+                if let Some(path) = paths.into_iter().next() {
+                    self.editors.update(cx, |a, cx| a.open_beside(path, window, cx));
+                }
+            }
+            FINDER => {
+                if let Some(path) = paths.first() {
+                    cx.reveal_path(path);
+                }
+            }
+            AUTOSCROLL => {
+                let on = !self.autoscroll;
+                self.set_autoscroll(on, cx);
+            }
+            FOLDERS_FIRST => self.folders_first = !self.folders_first,
+            SORT_NAME => self.sort = Sort::Name,
+            SORT_TYPE => self.sort = Sort::Type,
+            SORT_MODIFIED => self.sort = Sort::Modified,
+            _ => {}
+        }
+        self.rebuild();
+        cx.notify();
+    }
+
+    /// Copies or moves what Copy or Cut took into the selected folder; a name that is taken is never overwritten.
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((paths, cut)) = self.clip.clone() else { return };
+        let Some(dir) = self.target_dir() else { return };
+        if cut && paths.iter().any(|p| self.blocked_by_unsaved(p, cx)) {
+            return;
+        }
+        for from in paths {
+            let Some(name) = from.file_name().map(|n| n.to_owned()) else { continue };
+            let to = dir.join(name);
+            if to.exists() || to.starts_with(&from) {
+                let message = format!("{} already exists", to.display());
+                self.overlay.update(cx, |o, cx| o.notify(Level::Error, message, cx));
+                continue;
+            }
+            let task = self.backend.call(cx, {
+                let (from, to) = (from.clone(), to.clone());
+                move |host, w| async move {
+                    if cut { ops::fs::fs_rename(&host, &w, from, to).await } else { ops::fs::fs_copy(&host, &w, from, to).await }
+                }
+            });
+            let (editors, reload) = (self.editors.clone(), from.parent().map(Path::to_path_buf));
+            let dir = dir.clone();
+            self.after(task, dir.clone(), window, cx, move |this, window, cx| {
+                if cut {
+                    editors.update(cx, |a, cx| a.forget_under(&from, window, cx));
+                    if let Some(parent) = reload {
+                        this.load(parent, window, cx);
+                    }
+                }
+                this.load(dir, window, cx);
+            });
+        }
+        if cut {
+            self.clip = None;
+        }
+    }
+}
+
 fn valid_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
         return Err("Enter a name without slashes".into());
@@ -522,55 +993,94 @@ impl Focusable for Tree {
 }
 
 impl Render for Tree {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let header_button = |id: &'static str, icon: &'static str, cx: &App| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(metrics::CONTROL_RADIUS)
+                .cursor_pointer()
+                .hover(|d| d.bg(p.toolbar_hover))
+                .child(icons::icon(icon, px(16.), cx))
+        };
         let toolbar = div()
             .flex()
             .flex_row()
-            .flex_wrap()
-            .gap_1()
+            .items_center()
+            .justify_end()
+            .gap(px(2.))
             .px(px(8.))
-            .pb_1()
+            .h(px(28.))
+            .when(!self.autoscroll, |d| {
+                d.child(header_button("tree-locate", "locate", cx).on_click(cx.listener(|this, _, window, cx| {
+                    if let Some(path) = this.editors.read(cx).active().map(|v| v.read(cx).path.clone()) {
+                        this.select_opened(&path, window, cx);
+                    }
+                })))
+            })
             .child(
-                Button::new("new-file")
-                    .ghost()
-                    .small()
-                    .label("New file")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_item(false, window, cx))),
+                header_button("tree-expand", "expand-all", cx)
+                    .on_click(cx.listener(|this, _, window, cx| this.expand_selected(window, cx))),
             )
-            .child(
-                Button::new("new-folder")
-                    .ghost()
-                    .small()
-                    .label("New folder")
-                    .on_click(cx.listener(|this, _, window, cx| this.new_item(true, window, cx))),
-            )
-            .child(
-                Button::new("rename")
-                    .ghost()
-                    .small()
-                    .label("Rename")
-                    .on_click(cx.listener(|this, _, window, cx| this.rename_selected(window, cx))),
-            )
-            .child(
-                Button::new("delete")
-                    .ghost()
-                    .small()
-                    .label("Delete")
-                    .on_click(cx.listener(|this, _, window, cx| this.delete_selected(window, cx))),
-            );
+            .child(header_button("tree-collapse", "collapse-all", cx).on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))))
+            .child(header_button("tree-options-button", "settings", cx).on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                this.open_menu(Pop::Options(event.position()), cx)
+            })));
+        let query = (!self.query.is_empty()).then(|| {
+            div().px(px(12.)).h(px(22.)).text_size(metrics::FS_SMALL).text_color(p.fg_muted).child(self.query.clone())
+        });
         let list = uniform_list(
             "tree-rows",
             self.rows.len(),
             cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
                 let p = *theme::palette(cx);
+                let q = this.query.to_lowercase();
                 range
                     .filter_map(|i| this.rows.get(i).map(|row| (i, row)))
                     .map(|(i, row)| {
-                        let selected = this.selected.as_ref() == Some(&row.path);
+                        if row.new {
+                            let input = this.inline.as_ref().map(|inline| Input::new(&inline.input));
+                            return div()
+                                .id(("row", i))
+                                .h(metrics::ROW)
+                                .pl(px(4.) + metrics::TREE_INDENT * row.depth as f32)
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(div().size(metrics::ICON).flex_none())
+                                .child(if row.dir {
+                                    icons::folder_icon(icons::FolderKind::Plain, metrics::ICON, cx)
+                                } else {
+                                    icons::file_icon("", metrics::ICON, cx)
+                                })
+                                .child(div().flex_1().debug_selector(|| "tree-inline".to_owned()).children(input))
+                                .into_any_element();
+                        }
+                        let selected = this.is_selected(&row.path);
                         let open = this.expanded.contains(&row.path);
                         let colour = this.status.get(&row.path).or_else(|| this.dirs.get(&row.path)).map(|k| status_colour(*k, &p));
+                        let lower = row.name.to_lowercase();
+                        let hit = (!q.is_empty()).then(|| lower.find(&q)).flatten().filter(|at| row.name.is_char_boundary(*at) && row.name.is_char_boundary(at + q.len()));
+                        let name = match hit {
+                            Some(at) => div()
+                                .min_w_0()
+                                .truncate()
+                                .flex()
+                                .flex_row()
+                                .child(row.name[..at].to_owned())
+                                .child(div().bg(p.tab_selected).child(row.name[at..at + q.len()].to_owned()))
+                                .child(row.name[at + q.len()..].to_owned()),
+                            None => div().min_w_0().truncate().child(row.name.clone()),
+                        };
                         div()
                             .id(("row", i))
+                            .debug_selector(move || format!("tree-row-{i}"))
                             .h(metrics::ROW)
                             .pl(px(4.) + metrics::TREE_INDENT * row.depth as f32)
                             .flex()
@@ -593,15 +1103,30 @@ impl Render for Tree {
                             } else {
                                 icons::file_icon(&row.name, metrics::ICON, cx)
                             })
-                            .child(div().min_w_0().truncate().child(row.name.clone()))
+                            .child(name)
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    let path = this.rows.get(i).map(|r| r.path.clone());
+                                    if path.as_deref().is_some_and(|p| !this.is_selected(p)) {
+                                        this.click_select(i, Modifiers::none());
+                                    }
+                                    this.open_menu(Pop::Item(event.position), cx);
+                                }),
+                            )
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                                if event.click_count() >= 2 || this.rows.get(i).is_some_and(|r| r.dir) {
+                                let mods = event.modifiers();
+                                if mods.shift || (mods.platform || mods.control) {
+                                    this.click_select(i, mods);
+                                    cx.notify();
+                                } else if event.click_count() >= 2 || this.rows.get(i).is_some_and(|r| r.dir) {
                                     this.activate(i, window, cx);
-                                } else if let Some(row) = this.rows.get(i) {
-                                    this.selected = Some(row.path.clone());
+                                } else {
+                                    this.click_select(i, mods);
                                     cx.notify();
                                 }
                             }))
+                            .into_any_element()
                     })
                     .collect()
             }),
@@ -609,20 +1134,53 @@ impl Render for Tree {
         .track_scroll(&self.scroll)
         .px(px(6.))
         .flex_1();
-        let _ = window;
+        let menu = self.menu_view(cx);
         div()
             .key_context("Tree")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open_selected))
             .on_action(cx.listener(|this, _: &Rename, window, cx| this.rename_selected(window, cx)))
-            .on_action(cx.listener(|this, _: &Delete, window, cx| this.delete_selected(window, cx)))
-            .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, cx)))
-            .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &Delete, window, cx| {
+                if this.query.pop().is_some() {
+                    this.jump(cx);
+                } else {
+                    this.delete_selected(window, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Up, _, cx| this.step(-1, false, cx)))
+            .on_action(cx.listener(|this, _: &Down, _, cx| this.step(1, false, cx)))
+            .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.step(-1, true, cx)))
+            .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.step(1, true, cx)))
+            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.step(-10, false, cx)))
+            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.step(10, false, cx)))
+            .on_action(cx.listener(|this, _: &Home, _, cx| this.go(0, false, cx)))
+            .on_action(cx.listener(|this, _: &End, _, cx| this.go(this.rows.len().saturating_sub(1), false, cx)))
+            .on_action(cx.listener(|this, _: &Left, window, cx| this.sideways(false, window, cx)))
+            .on_action(cx.listener(|this, _: &Right, window, cx| this.sideways(true, window, cx)))
+            .on_action(cx.listener(|this, _: &CollapseAll, _, cx| this.collapse_all(cx)))
+            .on_action(cx.listener(|this, _: &ExpandSelected, window, cx| this.expand_selected(window, cx)))
+            .on_action(cx.listener(|this, _: &NewPopup, window, cx| {
+                this.open_menu(Pop::New(window.mouse_position()), cx)
+            }))
+            .on_action(cx.listener(|this, _: &Cancel, window, cx| this.cancel(window, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let m = event.keystroke.modifiers;
+                if m.control || m.platform || m.alt || this.inline.is_some() {
+                    return;
+                }
+                if let Some(text) = event.keystroke.key_char.as_deref().filter(|t| !t.chars().any(char::is_control))
+                    && !(text == " " && this.query.is_empty())
+                {
+                    this.type_ahead(text, cx);
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
             .child(toolbar)
+            .children(query)
             .child(list)
+            .children(menu)
     }
 }
 

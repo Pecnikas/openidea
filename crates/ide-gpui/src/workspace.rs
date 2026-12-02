@@ -7,7 +7,8 @@ use crate::backend::{Backend, BackendEvent};
 use crate::breakpoints::Breakpoints;
 use crate::debug::{DebugPanel, Debugger};
 use crate::editor::{AreaEvent, DocView, EditorArea};
-use crate::git::{Git, GitBar, GitPanel};
+use crate::groups::Dir;
+use crate::git::{CommitPanel, Git, GitBar, LogPanel, SyncDialog};
 use crate::icons;
 use crate::lsp::{self, Intel, IntelEvent};
 use crate::problems::ProblemsPanel;
@@ -33,7 +34,30 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
-actions!(ide, [Save, SaveAll, CloseTab, NextTab, PrevTab, OpenFolder, Quit, NewWindow, OpenInNewWindow]);
+actions!(
+    ide,
+    [
+        Save,
+        SaveAll,
+        CloseTab,
+        NextTab,
+        PrevTab,
+        OpenFolder,
+        Quit,
+        NewWindow,
+        OpenInNewWindow,
+        SplitRight,
+        SplitDown,
+        SplitAndMoveRight,
+        SplitAndMoveDown,
+        NextSplitter,
+        PrevSplitter,
+        Unsplit,
+        UnsplitAll,
+        ChangeSplitterOrientation,
+        MaximizeEditor
+    ]
+);
 
 /// What one window owns and hands to the views it creates.
 #[derive(Clone)]
@@ -77,6 +101,7 @@ fn resolve_start(start: PathBuf) -> (PathBuf, Option<PathBuf>) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToolId {
     Project,
+    Commit,
     Structure,
     Search,
     Run,
@@ -88,8 +113,9 @@ pub enum ToolId {
 
 impl ToolId {
     /// In stripe order: the upper group, then the bottom tools as the web orders them.
-    pub const ALL: [ToolId; 8] = [
+    pub const ALL: [ToolId; 9] = [
         ToolId::Project,
+        ToolId::Commit,
         ToolId::Structure,
         ToolId::Search,
         ToolId::Run,
@@ -102,6 +128,7 @@ impl ToolId {
     pub fn label(self) -> &'static str {
         match self {
             ToolId::Project => "Project",
+            ToolId::Commit => "Commit",
             ToolId::Structure => "Structure",
             ToolId::Git => "Git",
             ToolId::Problems => "Problems",
@@ -113,13 +140,14 @@ impl ToolId {
     }
 
     pub fn is_left(self) -> bool {
-        matches!(self, ToolId::Project | ToolId::Structure)
+        matches!(self, ToolId::Project | ToolId::Commit | ToolId::Structure)
     }
 
     /// The icon of the tool window's stripe button.
     pub fn icon(self) -> &'static str {
         match self {
             ToolId::Project => "toolwindow-project",
+            ToolId::Commit => "toolwindow-commit",
             ToolId::Structure => "toolwindow-structure",
             ToolId::Git => "toolwindow-git",
             ToolId::Problems => "toolwindow-problems",
@@ -174,12 +202,16 @@ pub struct Workspace {
     search_panel: Entity<SearchPanel>,
     double_shift: crate::everywhere::DoubleShift,
     git_bar: Entity<GitBar>,
+    sync_dialog: Entity<SyncDialog>,
     project_widget: Entity<crate::titlebar::ProjectWidget>,
     status_bar: Entity<crate::statusbar::StatusBar>,
     status_branch: Entity<GitBar>,
     panels: Vec<(ToolId, AnyView)>,
     left: Option<ToolId>,
     bottom: Option<ToolId>,
+    /// The project whose editor session is kept up to date; none while it loads.
+    session_root: Option<PathBuf>,
+    session_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -208,6 +240,7 @@ impl Workspace {
         let quick = cx.new(|cx| QuickOpen::new(backend.clone(), intel.clone(), window, cx));
         let everywhere = cx.new(|cx| crate::everywhere::Everywhere::new(backend.clone(), intel.clone(), window, cx));
         let git = cx.new(|cx| Git::new(weak.clone(), backend.clone(), cx));
+        let sync_dialog = cx.new(|cx| SyncDialog::new(git.clone(), window, cx));
         let git_bar = cx.new(|cx| GitBar::new(git.clone(), window, cx));
         let project_widget = cx.new(|_| crate::titlebar::ProjectWidget::new(weak.clone(), backend.clone()));
         let status_branch = cx.new(|cx| GitBar::new_up(git.clone(), window, cx));
@@ -228,7 +261,8 @@ impl Workspace {
         let panels: Vec<(ToolId, AnyView)> = vec![
             (ToolId::Project, tree.clone().into()),
             (ToolId::Structure, cx.new(|cx| crate::structure::StructurePanel::new(editors.clone(), window, cx)).into()),
-            (ToolId::Git, cx.new(|cx| GitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
+            (ToolId::Commit, cx.new(|cx| CommitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
+            (ToolId::Git, cx.new(|cx| LogPanel::new(git.clone(), weak.clone(), cx)).into()),
             (ToolId::Problems, cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), editors.clone(), cx)).into()),
             (ToolId::Search, search_panel.clone().into()),
             (ToolId::Terminal, cx.new(|cx| TermPanel::new(weak.clone(), backend.clone(), cx)).into()),
@@ -249,10 +283,16 @@ impl Workspace {
             cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, _, cx| {
                 this.on_backend(event, cx)
             }),
-            cx.observe(&editors, |_, _, cx| cx.notify()),
+            cx.observe_in(&editors, window, |this, editors, window, cx| {
+                let path = editors.read(cx).active().map(|v| v.read(cx).path.clone());
+                this.tree.update(cx, |t, cx| t.follow(path, window, cx));
+                cx.notify()
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.sync_from_disk(cx);
+                } else {
+                    this.save_session(cx);
                 }
             }),
             cx.observe(&overlay, |_, _, cx| cx.notify()),
@@ -285,6 +325,9 @@ impl Workspace {
                 _ => {}
             }),
             cx.subscribe(&editors, |this, _, event: &AreaEvent, cx| {
+                if matches!(event, AreaEvent::Changed) {
+                    this.schedule_session_save(cx);
+                }
                 match event {
                     AreaEvent::Run(config) => {
                         let run = this.run_bar.read(cx).run().clone();
@@ -330,12 +373,15 @@ impl Workspace {
             search_panel: search_panel.clone(),
             double_shift: Default::default(),
             git_bar,
+            sync_dialog,
             project_widget,
             status_bar,
             status_branch,
             panels,
             left: Some(ToolId::Project),
             bottom: None,
+            session_root: None,
+            session_task: None,
             _subscriptions: subscriptions,
         };
         window.focus(&this.focus, cx);
@@ -349,6 +395,7 @@ impl Workspace {
         windows.list.push(me);
         cx.on_release(|this, cx| this.backend.close_window(cx)).detach();
         cx.on_app_quit(|this, cx| {
+            this.save_session(cx);
             this.editors.update(cx, |a, cx| a.flush_recovery(cx));
             let recovery = this.recovery.clone();
             async move {
@@ -432,6 +479,14 @@ impl Workspace {
         &self.status_branch
     }
 
+    pub fn sync_dialog(&self) -> &Entity<SyncDialog> {
+        &self.sync_dialog
+    }
+
+    pub fn commit_panel(&self) -> Entity<CommitPanel> {
+        self.panel(ToolId::Commit).downcast().expect("the commit panel")
+    }
+
     pub fn status_bar(&self) -> &Entity<crate::statusbar::StatusBar> {
         &self.status_bar
     }
@@ -450,6 +505,13 @@ impl Workspace {
 
     pub fn active_editor(&self, cx: &App) -> Option<Entity<DocView>> {
         self.editors.read(cx).active().cloned()
+    }
+
+    /// Opens the diff viewer of `path` as a tab of the focused editor group.
+    pub fn open_diff(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let (git, weak) = (self.git(cx), cx.weak_entity());
+        let tab = cx.new(|cx| crate::difftab::DiffTab::new(git, weak, path, cx));
+        self.editors.update(cx, |a, cx| a.open_diff(tab, cx));
     }
 
     pub fn open_file(&mut self, path: PathBuf, pos: Option<Pos>, window: &mut Window, cx: &mut Context<Self>) {
@@ -504,18 +566,56 @@ impl Workspace {
         (self.left, self.bottom)
     }
 
+    /// Writes the editor session shortly after the last change.
+    fn schedule_session_save(&mut self, cx: &mut Context<Self>) {
+        if self.session_root.is_none() {
+            return;
+        }
+        self.session_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            this.update(cx, |this, cx| this.save_session(cx)).ok();
+        }));
+    }
+
+    /// Writes the editor session of the project now. Not while a restore is still opening files.
+    pub fn save_session(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.session_root.clone() else { return };
+        if self.editors.read(cx).restoring() {
+            return;
+        }
+        let session = self.editors.read(cx).snapshot(cx).map(|mut s| {
+            s.tools = Some(crate::session::Tools {
+                left: self.left.map(|t| t.label().to_owned()),
+                bottom: self.bottom.map(|t| t.label().to_owned()),
+            });
+            s
+        });
+        crate::session::store(&self.backend.dirs.data, &root, session.as_ref());
+    }
+
+    fn restore_session(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = crate::session::load(&self.backend.dirs.data, root) else { return };
+        if let Some(tools) = &session.tools {
+            let find = |name: &Option<String>| ToolId::ALL.into_iter().find(|t| Some(t.label()) == name.as_deref());
+            (self.left, self.bottom) = (find(&tools.left).filter(|t| t.is_left()), find(&tools.bottom).filter(|t| !t.is_left()));
+        }
+        self.editors.update(cx, |a, cx| a.restore(&session, window, cx));
+    }
+
     pub fn show_tool(&mut self, tool: ToolId, cx: &mut Context<Self>) {
         if tool.is_left() {
             self.left = Some(tool);
         } else {
             self.bottom = Some(tool);
         }
+        self.schedule_session_save(cx);
         cx.notify();
     }
 
     pub fn toggle_tool(&mut self, tool: ToolId, cx: &mut Context<Self>) {
         let slot = if tool.is_left() { &mut self.left } else { &mut self.bottom };
         *slot = if *slot == Some(tool) { None } else { Some(tool) };
+        self.schedule_session_save(cx);
         cx.notify();
     }
 
@@ -645,7 +745,11 @@ impl Workspace {
     /// Hands every window's pending recovery text to the writer and waits briefly for it.
     pub fn flush_recovery(cx: &mut App) {
         for (_, ws) in Workspace::live(cx) {
-            ws.update(cx, |w, cx| w.editors.update(cx, |a, cx| a.flush_recovery(cx))).ok();
+            ws.update(cx, |w, cx| {
+                w.save_session(cx);
+                w.editors.update(cx, |a, cx| a.flush_recovery(cx))
+            })
+            .ok();
         }
         Backend::store(cx).sync(Duration::from_millis(100));
     }
@@ -732,7 +836,7 @@ impl Workspace {
     pub fn close_all_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.update(cx, |area, cx| {
             for view in area.tabs().to_vec() {
-                area.close(&view, window, cx);
+                area.close_everywhere(&view, window, cx);
             }
         });
     }
@@ -772,6 +876,7 @@ impl Workspace {
     }
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.save_session(cx);
         if self.editors.read(cx).dirty(cx).is_empty() {
             return true;
         }
@@ -829,6 +934,8 @@ impl Workspace {
     }
 
     pub fn load_project(&mut self, root: PathBuf, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_session(cx);
+        self.session_root = None;
         self.claim = Some(canonical(&root));
         self.loading = true;
         let task = self.backend.call(cx, {
@@ -857,7 +964,10 @@ impl Workspace {
                             trusted: info.trusted,
                             banner_dismissed: false,
                         });
-                        this.tree.update(cx, |t, cx| t.set_root(Some(root), window, cx));
+                        this.tree.update(cx, |t, cx| t.set_root(Some(root.clone()), window, cx));
+                        this.editors.update(cx, |a, _| a.set_root(Some(root.clone())));
+                        this.restore_session(&root, window, cx);
+                        this.session_root = Some(root);
                         for file in file.into_iter().chain(std::mem::take(&mut this.pending)) {
                             this.open_file(file, None, window, cx);
                         }
@@ -866,6 +976,7 @@ impl Workspace {
                     }
                     Err(e) => {
                         this.claim = this.project.as_ref().map(|p| canonical(&p.root));
+                        this.session_root = this.project.as_ref().map(|p| p.root.clone());
                         this.pending.clear();
                         let text = format!("Cannot open {}: {}", root.display(), e.message);
                         this.notify(Level::Error, text, cx);
@@ -954,7 +1065,7 @@ impl Workspace {
     pub fn badge(&self, tool: ToolId, cx: &App) -> Option<String> {
         let n = match tool {
             ToolId::Problems => self.intel.read(cx).counts().0,
-            ToolId::Git => {
+            ToolId::Commit => {
                 let git = self.git_bar.read(cx).git().read(cx);
                 if git.repo == crate::git::RepoState::Repo { git.changes.len() } else { 0 }
             }
@@ -1095,6 +1206,21 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                     this.editors.update(cx, |a, cx| a.close_active(window, cx))
                 }))
+                .on_action(cx.listener(|this, _: &SplitRight, _, cx| this.editors.update(cx, |a, cx| a.split(Dir::Row, false, cx))))
+                .on_action(cx.listener(|this, _: &SplitDown, _, cx| this.editors.update(cx, |a, cx| a.split(Dir::Column, false, cx))))
+                .on_action(cx.listener(|this, _: &SplitAndMoveRight, _, cx| this.editors.update(cx, |a, cx| a.split(Dir::Row, true, cx))))
+                .on_action(cx.listener(|this, _: &SplitAndMoveDown, _, cx| this.editors.update(cx, |a, cx| a.split(Dir::Column, true, cx))))
+                .on_action(cx.listener(|this, _: &NextSplitter, _, cx| this.editors.update(cx, |a, cx| a.next_group_by(1, cx))))
+                .on_action(cx.listener(|this, _: &PrevSplitter, _, cx| this.editors.update(cx, |a, cx| a.next_group_by(-1, cx))))
+                .on_action(cx.listener(|this, _: &Unsplit, _, cx| {
+                    this.editors.update(cx, |a, cx| {
+                        let id = a.focused_id();
+                        a.unsplit(id, cx)
+                    })
+                }))
+                .on_action(cx.listener(|this, _: &UnsplitAll, _, cx| this.editors.update(cx, |a, cx| a.unsplit_all(cx))))
+                .on_action(cx.listener(|this, _: &ChangeSplitterOrientation, _, cx| this.editors.update(cx, |a, cx| a.flip_split(cx))))
+                .on_action(cx.listener(|this, _: &MaximizeEditor, _, cx| this.editors.update(cx, |a, cx| a.toggle_maximized(cx))))
                 .on_action(cx.listener(|this, _: &NextTab, _, cx| this.editors.update(cx, |a, cx| a.next(1, cx))))
                 .on_action(cx.listener(|this, _: &PrevTab, _, cx| this.editors.update(cx, |a, cx| a.next(-1, cx))))
                 .on_action(cx.listener(|this, _: &lsp::NavBack, window, cx| {
@@ -1242,6 +1368,7 @@ impl Render for Workspace {
             .child(self.quick.clone())
             .child(self.everywhere.clone())
             .child(self.find_popup.clone())
+            .child(self.sync_dialog.clone())
             .child(self.overlay.clone())
     }
 }

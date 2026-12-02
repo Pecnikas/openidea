@@ -1,0 +1,146 @@
+//! The editor session of a project (the web's `editorSession`): open tabs per group, the split layout, the
+//! active group, caret and scroll per file and the tool windows shown. One JSON file per project root in
+//! the app's data directory; a file that is damaged, from another version or points outside the project is ignored.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const VERSION: u32 = 1;
+const MAX_DEPTH: usize = 16;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Layout {
+    Pane { tabs: Vec<String>, active: usize },
+    Split { dir: String, children: Vec<Layout> },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    pub anchor: usize,
+    pub head: usize,
+    #[serde(default)]
+    pub top_line: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Tools {
+    pub left: Option<String>,
+    pub bottom: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Session {
+    pub version: u32,
+    pub layout: Layout,
+    pub active_pane: usize,
+    pub files: BTreeMap<String, View>,
+    #[serde(default)]
+    pub tools: Option<Tools>,
+}
+
+fn file(data: &Path, root: &Path) -> PathBuf {
+    data.join("sessions").join(format!("{:016x}.json", crate::recovery::hash(&root.display().to_string())))
+}
+
+fn check(layout: Layout, root: &Path, depth: usize) -> Option<Layout> {
+    if depth > MAX_DEPTH {
+        return None;
+    }
+    match layout {
+        Layout::Pane { tabs, active } => {
+            let mut kept: Vec<String> = Vec::new();
+            let mut index = 0;
+            for (i, t) in tabs.into_iter().enumerate() {
+                if Path::new(&t).starts_with(root) && !kept.contains(&t) {
+                    if i == active {
+                        index = kept.len();
+                    }
+                    kept.push(t);
+                }
+            }
+            (!kept.is_empty()).then_some(Layout::Pane { tabs: kept, active: index })
+        }
+        Layout::Split { dir, children } => {
+            if dir != "row" && dir != "column" {
+                return None;
+            }
+            let mut kids: Vec<Layout> = children.into_iter().filter_map(|c| check(c, root, depth + 1)).collect();
+            match kids.len() {
+                0 => None,
+                1 => kids.pop(),
+                _ => Some(Layout::Split { dir, children: kids }),
+            }
+        }
+    }
+}
+
+pub fn parse(bytes: &[u8], root: &Path) -> Option<Session> {
+    let mut s: Session = serde_json::from_slice(bytes).ok()?;
+    if s.version != VERSION {
+        return None;
+    }
+    s.layout = check(s.layout, root, 0)?;
+    s.files.retain(|p, _| Path::new(p).starts_with(root));
+    Some(s)
+}
+
+pub fn load(data: &Path, root: &Path) -> Option<Session> {
+    parse(&std::fs::read(file(data, root)).ok()?, root)
+}
+
+/// Writes the session of `root`, or removes it when there is nothing to keep.
+pub fn store(data: &Path, root: &Path, session: Option<&Session>) {
+    let file = file(data, root);
+    let result = match session {
+        None => std::fs::remove_file(&file).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
+        Some(s) => serde_json::to_vec(s).map_err(std::io::Error::other).and_then(|bytes| {
+            std::fs::create_dir_all(file.parent().unwrap_or(data))?;
+            let temp = file.with_extension("tmp");
+            std::fs::write(&temp, bytes)?;
+            std::fs::rename(&temp, &file)
+        }),
+    };
+    if let Err(e) = result {
+        tracing::warn!("editor session {}: {e}", file.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pane(tabs: &[&str], active: usize) -> Layout {
+        Layout::Pane { tabs: tabs.iter().map(|t| t.to_string()).collect(), active }
+    }
+
+    fn session(layout: Layout) -> Session {
+        Session { version: 1, layout, active_pane: 0, files: BTreeMap::new(), tools: None }
+    }
+
+    #[test]
+    fn a_session_round_trips_and_is_cleaned() {
+        let root = Path::new("/p");
+        let layout = Layout::Split {
+            dir: "row".into(),
+            children: vec![pane(&["/p/a", "/p/a", "/etc/passwd", "/p/b"], 3), pane(&["/x/c"], 0)],
+        };
+        let bytes = serde_json::to_vec(&session(layout)).unwrap();
+        let got = parse(&bytes, root).unwrap();
+        assert_eq!(got.layout, pane(&["/p/a", "/p/b"], 1));
+    }
+
+    #[test]
+    fn broken_old_or_empty_files_are_ignored() {
+        let root = Path::new("/p");
+        assert!(parse(b"{not json", root).is_none());
+        assert!(parse(b"", root).is_none());
+        let mut s = session(pane(&["/p/a"], 0));
+        s.version = 2;
+        assert!(parse(&serde_json::to_vec(&s).unwrap(), root).is_none());
+        assert!(parse(&serde_json::to_vec(&session(pane(&["/q/a"], 0))).unwrap(), root).is_none());
+        let bad = br#"{"version":1,"layout":{"kind":"split","dir":"diagonal","children":[]},"active_pane":0,"files":{}}"#;
+        assert!(parse(bad, root).is_none());
+    }
+}

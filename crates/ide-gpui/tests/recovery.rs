@@ -253,7 +253,7 @@ fn damaged_files_are_skipped_and_closing_the_question_keeps_the_rest(
     b.until("the question", |r| r.prompt().is_some());
     assert_eq!(b.prompt().unwrap(), "Unsaved changes of 1 file was recovered");
     b.answer("Cancel");
-    assert_eq!(b.tabs(), 0);
+    assert!(b.tabs() == 0 || !b.dirty(), "the saved session reopens the file, not the recovered text");
     assert_eq!(b.files().len(), 2);
     b.crash();
     let mut c = rig(third, dir.path(), &[]);
