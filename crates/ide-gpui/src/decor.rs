@@ -58,9 +58,26 @@ pub struct Marks {
     overrides: RefCell<Vec<Mark>>,
     /// The answer of `most_per_row` without an extra row; cleared whenever a list changes.
     most: std::cell::Cell<Option<usize>>,
+    /// The last test result of each play icon's row, read by the gutter every frame.
+    states: RefCell<std::collections::HashMap<u32, crate::testtree::Status>>,
+    runs: RefCell<Option<WeakEntity<crate::run::Run>>>,
 }
 
 impl Marks {
+    pub fn run_state(&self, row: u32) -> Option<crate::testtree::Status> {
+        self.states.borrow().get(&row).copied()
+    }
+
+    /// The play icon of `row` as the gutter draws it: green, or the passed / failed variant after a test run.
+    pub fn run_look(&self, row: u32, cx: &App) -> (&'static str, Hsla) {
+        let p = theme::palette(cx);
+        match self.run_state(row) {
+            Some(crate::testtree::Status::Passed) => ("ui-icons/expui/gutter/runSuccess.svg", p.success),
+            Some(crate::testtree::Status::Failed) => ("ui-icons/expui/gutter/runError.svg", p.danger),
+            _ => ("icons/play.svg", p.success),
+        }
+    }
+
     fn in_rows(list: &RefCell<Vec<Mark>>, rows: &Range<usize>, f: &mut impl FnMut(&Mark)) {
         let list = list.borrow();
         let from = list.partition_point(|m| (m.row as usize) < rows.start);
@@ -328,10 +345,33 @@ fn run_targets(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>) {
             v.decor.marks.most.take();
             *v.decor.marks.run.borrow_mut() =
                 found.into_iter().map(|t| Mark { row: t.row, kind: MarkKind::Run(t) }).collect();
+            if let Some(run) = v.decor.marks.runs.borrow().as_ref().and_then(|r| r.upgrade()) {
+                set_states(&v.decor.marks, run.read(cx), cx);
+            }
             v.state.update(cx, |_, cx| cx.notify());
         },
     );
     view.decor.put(Slot::Run, task);
+}
+
+fn set_states(marks: &Marks, run: &crate::run::Run, cx: &App) {
+    let states = marks
+        .run
+        .borrow()
+        .iter()
+        .filter_map(|m| match &m.kind {
+            MarkKind::Run(t) if !t.path.is_empty() => Some((m.row, run.test_state(&t.path, cx)?)),
+            _ => None,
+        })
+        .collect();
+    *marks.states.borrow_mut() = states;
+}
+
+/// Re-reads the last test result of every play icon of `view` (a run ended).
+pub fn refresh_states(view: &mut DocView, run: &Entity<crate::run::Run>, cx: &mut Context<DocView>) {
+    *view.decor.marks.runs.borrow_mut() = Some(run.downgrade());
+    set_states(&view.decor.marks, run.read(cx), cx);
+    view.state.update(cx, |_, cx| cx.notify());
 }
 
 fn outline_later(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>) {

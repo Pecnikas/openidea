@@ -423,3 +423,34 @@ fn build_messages_are_listed_and_a_click_opens_the_file_at_the_place(cx: &mut Te
         ws.read_with(cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/lib.rs")))
     });
 }
+
+#[gpui_kit::test]
+fn a_finished_test_run_recolours_the_play_icons_of_open_files(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("src/math.rs", b"#[test]\nfn adds() {}\n\n#[test]\nfn fails() {}\n")]);
+    rig.trust();
+    let file = rig.project().join("src/math.rs");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let executor = rig.cx.executor();
+    rig.until("the targets", |cx| {
+        executor.advance_clock(std::time::Duration::from_millis(100));
+        cx.update(|window, _| window.refresh());
+        view.read_with(cx, |v, _| v.decor.marks.nth(4, 0).is_some())
+    });
+    let look = |rig: &Rig, row| rig.cx.read(|cx| view.read(cx).decor.marks.run_look(row, cx).0);
+    assert_eq!(look(&rig, 4), "icons/play.svg");
+
+    let script = "echo 'test math::adds ... ok'; echo 'test math::fails ... FAILED'; \
+        echo 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 101";
+    let mut config = sh("cargo test", script);
+    config.kind = "cargo".into();
+    config.args.push("test".into());
+    config.is_test = true;
+    let run = run(&rig);
+    start(&mut rig, config);
+    wait_exit(&mut rig, &run, 0);
+    rig.until("the icons", |cx| view.read_with(cx, |v, cx| v.decor.marks.run_look(4, cx).0.ends_with("runError.svg")));
+    assert!(look(&rig, 1).ends_with("runSuccess.svg"));
+}

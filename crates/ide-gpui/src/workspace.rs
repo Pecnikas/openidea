@@ -313,7 +313,12 @@ impl Workspace {
                 this.show_tool(ToolId::Search, cx);
                 this.search_panel.update(cx, |p, cx| p.adopt(&from, window, cx));
             }),
-            cx.observe(&run, |_, _, cx| cx.notify()),
+            cx.observe(&run, |this, run, cx| {
+                for view in this.editors.read(cx).tabs().to_vec() {
+                    view.update(cx, |v, cx| crate::decor::refresh_states(v, &run, cx));
+                }
+                cx.notify()
+            }),
             cx.observe(&git, |this, git, cx| {
                 let changes = git.read(cx).changes.clone();
                 this.tree.update(cx, |t, cx| t.set_status(&changes, cx));
