@@ -1,0 +1,299 @@
+//! The terminal against a real shell started by the host, and the view on its own.
+
+mod common;
+
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::vte::ansi::{Color, NamedColor};
+use common::{Rig, rig};
+use gpui_kit::{
+    AppContext as _, ClipboardItem, Entity, Focusable as _, TestAppContext, VisualTestContext, WindowOptions,
+};
+use ide_gpui::term::{SCROLLBACK, TermPanel, TermView, pipe};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn panel(rig: &mut Rig) -> Entity<TermPanel> {
+    let weak = rig.ws.downgrade();
+    let (panel, ()) = rig.cx.update(|window, cx| {
+        let panel = cx.new(|cx| TermPanel::new(weak, cx));
+        panel.update(cx, |p, cx| p.new_tab(Some("/bin/sh".into()), window, cx));
+        (panel, ())
+    });
+    let p = panel.clone();
+    rig.until("the shell", |cx| p.read_with(cx, |p, _| p.terminal_id(0).is_some()));
+    panel
+}
+
+fn view(rig: &Rig, panel: &Entity<TermPanel>) -> Entity<TermView> {
+    panel.read_with(&rig.cx, |p, _| p.active_view().unwrap().clone())
+}
+
+fn type_line(rig: &mut Rig, view: &Entity<TermView>, line: &str) {
+    let line = format!("{line}\r");
+    rig.cx.update(|_, cx| view.update(cx, |v, cx| v.write(line, cx)));
+}
+
+fn wait_text(rig: &mut Rig, view: &Entity<TermView>, needle: &str) {
+    let view = view.clone();
+    rig.until(needle, |cx| view.read_with(cx, |v, _| v.text().contains(needle)));
+}
+
+#[gpui_kit::test]
+fn shell_output_becomes_cells(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let panel = panel(&mut rig);
+    let view = view(&rig, &panel);
+    type_line(
+        &mut rig,
+        &view,
+        r"printf '\033[31mred\033[0m \344\270\226\347\225\214 \360\237\230\200 \033[1;4;38;2;1;2;3mX\033[0m\n'",
+    );
+    wait_text(&mut rig, &view, "red 世界");
+    view.read_with(&rig.cx, |v, _| {
+        use alacritty_terminal::index::{Column, Line, Point};
+        let grid = v.grid();
+        let rows = alacritty_terminal::grid::Dimensions::screen_lines(grid) as i32;
+        let row = (-(v.history() as i32)..rows)
+            .find(|&l| {
+                "red ".chars().enumerate().all(|(i, c)| grid[Point::new(Line(l), Column(i))].c == c)
+                    && grid[Point::new(Line(l), Column(4))].c == '世'
+            })
+            .expect("the output row");
+        let at = |col: usize| &grid[Point::new(Line(row), Column(col))];
+        assert_eq!((at(0).c, at(0).fg), ('r', Color::Named(NamedColor::Red)));
+        assert_eq!(at(3).fg, Color::Named(NamedColor::Foreground));
+        assert_eq!(at(4).c, '世');
+        assert!(at(4).flags.contains(Flags::WIDE_CHAR));
+        assert!(at(5).flags.contains(Flags::WIDE_CHAR_SPACER));
+        assert_eq!(at(6).c, '界');
+        assert_eq!(at(9).c, '😀');
+        assert!(at(9).flags.contains(Flags::WIDE_CHAR));
+        let x = at(12);
+        assert_eq!(x.c, 'X');
+        assert!(x.flags.contains(Flags::BOLD) && x.flags.intersects(Flags::UNDERLINE));
+        assert!(matches!(x.fg, Color::Spec(c) if (c.r, c.g, c.b) == (1, 2, 3)));
+    });
+}
+
+#[gpui_kit::test]
+fn resizing_the_view_resizes_the_pty(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let panel = panel(&mut rig);
+    let view = view(&rig, &panel);
+    rig.cx.update(|_, cx| view.update(cx, |v, cx| v.resize(101, 31, cx)));
+    type_line(&mut rig, &view, "stty size");
+    wait_text(&mut rig, &view, "31 101");
+}
+
+#[gpui_kit::test]
+fn exit_is_shown(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let panel = panel(&mut rig);
+    let view = view(&rig, &panel);
+    type_line(&mut rig, &view, "exit 5");
+    let p = panel.clone();
+    rig.until("the exit", |cx| p.read_with(cx, |p, _| p.exit_code(0) == Some(Some(5))));
+    wait_text(&mut rig, &view, "[Process exited with code 5]");
+}
+
+fn alive(pid: &str) -> bool {
+    std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().unwrap().success()
+}
+
+#[gpui_kit::test]
+fn closing_the_tab_kills_the_shell(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let panel = panel(&mut rig);
+    let view = view(&rig, &panel);
+    type_line(&mut rig, &view, "echo PID=$$");
+    let v = view.clone();
+    let mut pid = String::new();
+    rig.until("the pid", |cx| {
+        let text = v.read_with(cx, |v, _| v.text());
+        pid = text.lines().filter_map(|l| l.strip_prefix("PID=")).collect();
+        !pid.is_empty()
+    });
+    assert!(alive(&pid));
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.close_tab(0, cx)));
+    rig.until("the shell to die", |_| !alive(&pid));
+}
+
+#[gpui_kit::test]
+fn a_flood_stays_bounded(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let panel = panel(&mut rig);
+    let view = view(&rig, &panel);
+    type_line(&mut rig, &view, "yes 0123456789 | head -c 40000000; echo FLOOD-$((1+1))");
+    wait_text(&mut rig, &view, "FLOOD-2");
+    view.read_with(&rig.cx, |v, _| {
+        assert_eq!(v.history(), SCROLLBACK);
+        assert!(v.text().len() < 4_000_000);
+    });
+}
+
+struct Standalone {
+    cx: VisualTestContext,
+    view: Entity<TermView>,
+    sent: Rc<RefCell<Vec<String>>>,
+}
+
+fn standalone(cx: &mut TestAppContext) -> Standalone {
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let log = sent.clone();
+    let (handle, view) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+            cx.new(|cx| {
+                TermView::new(Box::new(move |t, _| log.borrow_mut().push(t)), Box::new(|_, _, _| {}), false, cx)
+            })
+        })
+        .unwrap()
+    });
+    let mut cx = VisualTestContext::from_window(handle, cx);
+    cx.update(|window, cx| window.focus(&view.focus_handle(cx), cx));
+    cx.run_until_parked();
+    Standalone { cx, view, sent }
+}
+
+impl Standalone {
+    fn feed(&mut self, text: &str) {
+        let text = text.to_owned();
+        self.cx.update(|_, cx| self.view.update(cx, |v, cx| v.process(&text, cx)));
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
+fn shell_keys_reach_the_program_not_the_workspace(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    s.cx.simulate_keystrokes("tab shift-tab ctrl-c ctrl-d escape up ctrl-a alt-b");
+    assert_eq!(*s.sent.borrow(), ["\t", "\x1b[Z", "\x03", "\x04", "\x1b", "\x1b[A", "\x01", "\x1bb"]);
+    s.sent.borrow_mut().clear();
+    s.cx.simulate_keystrokes("cmd-w cmd-s");
+    assert!(s.sent.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_engine_answers_the_program(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    s.feed("ab\x1b[6n");
+    assert_eq!(*s.sent.borrow(), ["\x1b[1;3R"]);
+}
+
+#[gpui_kit::test]
+fn paste_is_bracketed_only_when_asked(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    s.cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("a\nb\x1b[201~c".into())));
+    s.cx.simulate_keystrokes("cmd-v");
+    assert_eq!(*s.sent.borrow(), ["a\rb\x1b[201~c"]);
+    s.sent.borrow_mut().clear();
+    s.feed("\x1b[?2004h");
+    s.cx.simulate_keystrokes("cmd-v");
+    assert_eq!(*s.sent.borrow(), ["\x1b[200~a\rbc\x1b[201~"]);
+}
+
+#[gpui_kit::test]
+fn double_click_selects_a_word_and_cmd_c_copies_it(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    s.feed("hello world\r\n");
+    s.cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("old".into())));
+    let at = gpui_kit::point(gpui_kit::px(12.), gpui_kit::px(4.));
+    for count in [1, 2] {
+        s.cx.simulate_event(gpui_kit::MouseDownEvent {
+            position: at,
+            button: gpui_kit::MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: count,
+            first_mouse: false,
+        });
+    }
+    s.cx.simulate_event(gpui_kit::MouseUpEvent {
+        position: at,
+        button: gpui_kit::MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+    });
+    s.cx.simulate_keystrokes("cmd-c");
+    let copied = s.cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(copied.as_deref(), Some("hello"));
+    assert!(s.sent.borrow().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_wheel_scrolls_the_history(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    assert_ne!(s.view.read_with(&s.cx, |v, _| v.size()), (80, 24), "the window lays the grid out");
+    s.feed(&(0..100).map(|i| format!("line {i}\r\n")).collect::<String>());
+    assert_eq!(s.view.read_with(&s.cx, |v, _| v.display_offset()), 0);
+    s.cx.simulate_event(gpui_kit::ScrollEvent {
+        position: gpui_kit::point(gpui_kit::px(12.), gpui_kit::px(4.)),
+        delta: gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., 5.)),
+        modifiers: Default::default(),
+        touch_phase: gpui_kit::TouchPhase::Moved,
+        source: Default::default(),
+    });
+    assert_eq!(s.view.read_with(&s.cx, |v, _| v.display_offset()), 5);
+}
+
+#[gpui_kit::test]
+fn a_full_pipe_slows_the_writer_instead_of_growing(cx: &mut TestAppContext) {
+    let _ = cx;
+    let (sink, _feed) = pipe();
+    let writer = std::thread::spawn(move || (0..10_000).for_each(|_| sink.send("x".repeat(1024))));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!writer.is_finished(), "the writer must be waiting on the full queue");
+    drop(_feed);
+    writer.join().unwrap();
+}
+
+#[test]
+fn key_table() {
+    use gpui_kit::Modifiers;
+    let none = Modifiers::default();
+    let ctrl = Modifiers { control: true, ..none };
+    let alt = Modifiers { alt: true, ..none };
+    let shift = Modifiers { shift: true, ..none };
+    let cmd = Modifiers { platform: true, ..none };
+    let ctrl_shift = Modifiers { control: true, shift: true, ..none };
+    let k = |key: &str, ch: Option<&str>, m: &Modifiers, app: bool| ide_gpui::term::encode_key(key, ch, m, app);
+    type Row<'a> = (&'a str, Option<&'a str>, &'a Modifiers, bool, Option<&'a str>);
+    let table: &[Row] = &[
+        ("a", Some("a"), &none, false, Some("a")),
+        ("a", Some("A"), &shift, false, Some("A")),
+        ("a", None, &ctrl, false, Some("\x01")),
+        ("z", None, &ctrl, false, Some("\x1a")),
+        ("[", None, &ctrl, false, Some("\x1b")),
+        ("\\", None, &ctrl, false, Some("\x1c")),
+        ("space", None, &ctrl, false, Some("\0")),
+        ("a", None, &alt, false, Some("\x1ba")),
+        ("a", None, &Modifiers { alt: true, shift: true, ..none }, false, Some("\x1bA")),
+        ("enter", None, &none, false, Some("\r")),
+        ("tab", None, &none, false, Some("\t")),
+        ("tab", None, &shift, false, Some("\x1b[Z")),
+        ("escape", None, &none, false, Some("\x1b")),
+        ("backspace", None, &none, false, Some("\x7f")),
+        ("backspace", None, &alt, false, Some("\x1b\x7f")),
+        ("up", None, &none, false, Some("\x1b[A")),
+        ("up", None, &none, true, Some("\x1bOA")),
+        ("left", None, &ctrl, false, Some("\x1b[1;5D")),
+        ("right", None, &ctrl_shift, true, Some("\x1b[1;6C")),
+        ("home", None, &none, false, Some("\x1b[H")),
+        ("end", None, &none, true, Some("\x1bOF")),
+        ("pageup", None, &none, false, Some("\x1b[5~")),
+        ("delete", None, &none, false, Some("\x1b[3~")),
+        ("f1", None, &none, false, Some("\x1bOP")),
+        ("f5", None, &none, false, Some("\x1b[15~")),
+        ("f12", None, &shift, false, Some("\x1b[24;2~")),
+        ("c", Some("c"), &cmd, false, None),
+        ("w", None, &cmd, false, None),
+        ("shift", None, &shift, false, None),
+    ];
+    for (key, ch, m, app, want) in table {
+        assert_eq!(k(key, *ch, m, *app).as_deref(), *want, "{key} {m:?} app={app}");
+    }
+}

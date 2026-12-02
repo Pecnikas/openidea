@@ -92,7 +92,7 @@ impl Workspace {
             (ToolId::Git, cx.new(|_| GitPanel::new(weak.clone())).into()),
             (ToolId::Problems, cx.new(|_| ProblemsPanel::new(weak.clone())).into()),
             (ToolId::Search, cx.new(|_| SearchPanel::new(weak.clone())).into()),
-            (ToolId::Terminal, cx.new(|_| TermPanel::new(weak.clone())).into()),
+            (ToolId::Terminal, cx.new(|cx| TermPanel::new(weak.clone(), cx)).into()),
             (ToolId::Run, cx.new(|_| RunPanel::new(weak.clone())).into()),
             (ToolId::Debug, cx.new(|_| DebugPanel::new(weak.clone())).into()),
         ];

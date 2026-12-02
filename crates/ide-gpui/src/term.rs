@@ -1,22 +1,1033 @@
-//! The term tool window; filled in by a later step.
+//! The terminal: a VT engine (`alacritty_terminal`) behind a GPUI view, and the tool window with its tabs.
+//!
+//! Output reaches the view through a bounded [`pipe`]: the host thread that reads the pty blocks
+//! when the UI falls behind, so a flood (`yes`) costs time, not memory. The view drains the pipe
+//! in budgeted batches, one repaint per batch; the grid keeps at most [`SCROLLBACK`] lines.
 
+use crate::backend::{Backend, BackendEvent, WINDOW};
 use crate::workspace::Workspace;
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
+use alacritty_terminal::grid::{Dimensions, Grid, Scroll};
+use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::{Config, Term, TermMode};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, Processor, Rgb};
+use futures::StreamExt as _;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Selectable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use ide_core::{IdeEvent, TerminalId};
+use ide_host::ops::{self, Channel};
+use ide_terminal::TerminalOptions;
+use std::cell::{Cell as StdCell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::time::Duration;
+
+pub const SCROLLBACK: usize = 10_000;
+const QUEUED_CHUNKS: usize = 256;
+const BATCH_BYTES: usize = 256 * 1024;
+const FRAME: Duration = Duration::from_millis(8);
+
+actions!(terminal, [Copy, Paste, Tab, BackTab, Interrupt]);
+
+/// Key bindings that must beat the root's (tab moves focus, ctrl-c / cmd-c copy there).
+fn bind_keys(cx: &mut App) {
+    if cx.has_global::<Bound>() {
+        return;
+    }
+    cx.set_global(Bound);
+    let ctx = Some("Terminal");
+    cx.bind_keys([
+        KeyBinding::new("tab", Tab, ctx),
+        KeyBinding::new("shift-tab", BackTab, ctx),
+        KeyBinding::new("ctrl-c", Interrupt, ctx),
+        KeyBinding::new("cmd-c", Copy, ctx),
+        KeyBinding::new("cmd-v", Paste, ctx),
+    ]);
+}
+
+struct Bound;
+
+impl Global for Bound {}
+
+#[derive(Clone)]
+pub struct Sink {
+    tx: SyncSender<String>,
+    wake: UnboundedSender<()>,
+    armed: Arc<AtomicBool>,
+}
+
+pub struct Feed {
+    rx: Receiver<String>,
+    wake: UnboundedReceiver<()>,
+    armed: Arc<AtomicBool>,
+}
+
+pub fn pipe() -> (Sink, Feed) {
+    let (tx, rx) = sync_channel(QUEUED_CHUNKS);
+    let (wake_tx, wake) = unbounded();
+    let armed = Arc::new(AtomicBool::new(false));
+    (Sink { tx, wake: wake_tx, armed: armed.clone() }, Feed { rx, wake, armed })
+}
+
+impl Sink {
+    /// Blocks while the queue is full; for host threads only.
+    pub fn send(&self, text: String) {
+        if self.tx.send(text).is_ok() {
+            self.arm();
+        }
+    }
+
+    /// Drops the text instead of blocking; for the UI thread.
+    pub fn try_send(&self, text: String) {
+        if self.tx.try_send(text).is_ok() {
+            self.arm();
+        }
+    }
+
+    fn arm(&self) {
+        if !self.armed.swap(true, Ordering::SeqCst) {
+            self.wake.unbounded_send(()).ok();
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct Proxy(Rc<RefCell<Vec<Event>>>);
+
+impl EventListener for Proxy {
+    fn send_event(&self, event: Event) {
+        self.0.borrow_mut().push(event);
+    }
+}
+
+struct Dims {
+    cols: usize,
+    rows: usize,
+}
+
+impl Dimensions for Dims {
+    fn total_lines(&self) -> usize {
+        self.rows
+    }
+
+    fn screen_lines(&self) -> usize {
+        self.rows
+    }
+
+    fn columns(&self) -> usize {
+        self.cols
+    }
+}
+
+pub type Send_ = Box<dyn Fn(String, &mut App)>;
+pub type Resized = Box<dyn Fn(u16, u16, &mut App)>;
+
+pub struct TermView {
+    term: Term<Proxy>,
+    parser: Processor,
+    events: Rc<RefCell<Vec<Event>>>,
+    send: Send_,
+    resized: Resized,
+    /// A plain pipe has no line discipline: show what is typed and send `\n` for enter.
+    line_mode: bool,
+    pub title: String,
+    focus: FocusHandle,
+    cell: Size2,
+    bounds: Bounds<Pixels>,
+    selecting: bool,
+    scrolled: f32,
+    task: Option<Task<()>>,
+}
+
+#[derive(Clone, Copy)]
+struct Size2 {
+    w: Pixels,
+    h: Pixels,
+}
+
+impl EventEmitter<()> for TermView {}
+
+impl Focusable for TermView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl TermView {
+    pub fn new(send: Send_, resized: Resized, line_mode: bool, cx: &mut Context<Self>) -> Self {
+        bind_keys(cx);
+        let proxy = Proxy::default();
+        let config = Config { scrolling_history: SCROLLBACK, ..Config::default() };
+        Self {
+            events: proxy.0.clone(),
+            term: Term::new(config, &Dims { cols: 80, rows: 24 }, proxy),
+            parser: Processor::new(),
+            send,
+            resized,
+            line_mode,
+            title: String::new(),
+            focus: cx.focus_handle(),
+            cell: Size2 { w: px(8.), h: px(16.) },
+            bounds: Bounds::default(),
+            selecting: false,
+            scrolled: 0.,
+            task: None,
+        }
+    }
+
+    pub fn size(&self) -> (u16, u16) {
+        (self.term.columns() as u16, self.term.screen_lines() as u16)
+    }
+
+    pub fn grid(&self) -> &Grid<Cell> {
+        self.term.grid()
+    }
+
+    pub fn history(&self) -> usize {
+        self.term.history_size()
+    }
+
+    pub fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
+    /// Everything the terminal holds, scrollback included, rows joined by newlines.
+    pub fn text(&self) -> String {
+        let (top, bottom) = (self.term.topmost_line(), self.term.bottommost_line());
+        self.term.bounds_to_string(GridPoint::new(top, Column(0)), GridPoint::new(bottom, self.term.last_column()))
+    }
+
+    pub fn attach(&mut self, feed: Feed, cx: &mut Context<Self>) {
+        let Feed { rx, mut wake, armed } = feed;
+        self.task = Some(cx.spawn(async move |this, cx| {
+            while wake.next().await.is_some() {
+                armed.store(false, Ordering::SeqCst);
+                loop {
+                    let mut batch = String::new();
+                    let mut closed = false;
+                    while batch.len() < BATCH_BYTES {
+                        match rx.try_recv() {
+                            Ok(chunk) => batch.push_str(&chunk),
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Disconnected) => {
+                                closed = true;
+                                break;
+                            }
+                        }
+                    }
+                    if batch.is_empty() {
+                        break;
+                    }
+                    if this.update(cx, |this, cx| this.process(&batch, cx)).is_err() {
+                        return;
+                    }
+                    if closed {
+                        break;
+                    }
+                    if batch.len() >= BATCH_BYTES {
+                        cx.background_executor().timer(FRAME).await;
+                    }
+                }
+            }
+        }));
+    }
+
+    pub fn process(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.parser.advance(&mut self.term, text.as_bytes());
+        let events: Vec<Event> = self.events.borrow_mut().drain(..).collect();
+        for event in events {
+            match event {
+                Event::PtyWrite(reply) => (self.send)(reply, cx),
+                Event::Title(title) => self.title = title,
+                Event::ResetTitle => self.title.clear(),
+                Event::ClipboardStore(_, text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                Event::ColorRequest(index, format) => {
+                    let color = self.palette(index, cx);
+                    (self.send)(format(color), cx);
+                }
+                Event::TextAreaSizeRequest(format) => {
+                    let (cols, rows) = self.size();
+                    let size = WindowSize {
+                        num_lines: rows,
+                        num_cols: cols,
+                        cell_width: f32::from(self.cell.w) as u16,
+                        cell_height: f32::from(self.cell.h) as u16,
+                    };
+                    (self.send)(format(size), cx);
+                }
+                _ => {}
+            }
+        }
+        cx.emit(());
+        cx.notify();
+    }
+
+    /// Typed or pasted text to the process.
+    pub fn write(&mut self, text: String, cx: &mut Context<Self>) {
+        self.term.selection = None;
+        self.term.scroll_display(Scroll::Bottom);
+        if self.line_mode {
+            self.process(&text.replace('\r', "\r\n"), cx);
+            (self.send)(text.replace('\r', "\n"), cx);
+        } else {
+            (self.send)(text, cx);
+        }
+    }
+
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.term.selection_to_string().filter(|t| !t.is_empty()) {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+    }
+
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
+        let text = text.replace("\r\n", "\r").replace('\n', "\r");
+        if self.term.mode().contains(TermMode::BRACKETED_PASTE) {
+            // An embedded end marker would let pasted text escape the bracket.
+            let text = text.replace("\x1b[201~", "");
+            self.write(format!("\x1b[200~{text}\x1b[201~"), cx);
+        } else {
+            self.write(text, cx);
+        }
+    }
+
+    pub fn resize(&mut self, cols: u16, rows: u16, cx: &mut App) {
+        if self.size() != (cols, rows) {
+            self.term.resize(Dims { cols: cols as usize, rows: rows as usize });
+            (self.resized)(cols, rows, cx);
+        }
+    }
+
+    fn set_grid(&mut self, cols: u16, rows: u16, cell: Size2, bounds: Bounds<Pixels>, cx: &mut App) {
+        self.cell = cell;
+        self.bounds = bounds;
+        self.resize(cols, rows, cx);
+    }
+
+    fn palette(&self, index: usize, cx: &App) -> Rgb {
+        match self.term.colors()[index] {
+            Some(rgb) => rgb,
+            None => {
+                let c: Rgba = default_color(index, cx).into();
+                Rgb { r: (c.r * 255.) as u8, g: (c.g * 255.) as u8, b: (c.b * 255.) as u8 }
+            }
+        }
+    }
+
+    fn hsla(&self, color: Color, cx: &App) -> Hsla {
+        match color {
+            Color::Spec(rgb) => from_rgb(rgb),
+            Color::Named(name) => self.lookup(name as usize, cx),
+            Color::Indexed(i) => self.lookup(i as usize, cx),
+        }
+    }
+
+    fn lookup(&self, index: usize, cx: &App) -> Hsla {
+        self.term.colors()[index].map_or_else(|| default_color(index, cx), from_rgb)
+    }
+
+    fn cell_at(&self, position: Point<Pixels>) -> (GridPoint, Side) {
+        let local = position - self.bounds.origin;
+        let (cols, rows) = self.size();
+        let x = (local.x / self.cell.w).max(0.);
+        let column = (x as usize).min(cols as usize - 1);
+        let row = ((local.y / self.cell.h).max(0.) as usize).min(rows as usize - 1);
+        let side = if x.fract() < 0.5 { Side::Left } else { Side::Right };
+        let line = Line(row as i32 - self.display_offset() as i32);
+        (GridPoint::new(line, Column(column)), side)
+    }
+
+    fn report_mouse(&mut self, code: u8, press: bool, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let mode = *self.term.mode();
+        if !mode.intersects(TermMode::MOUSE_MODE) || !mode.contains(TermMode::SGR_MOUSE) {
+            return false;
+        }
+        let (point, _) = self.cell_at(position);
+        let row = point.line.0 + self.display_offset() as i32 + 1;
+        let report = format!("\x1b[<{code};{};{row}{}", point.column.0 + 1, if press { 'M' } else { 'm' });
+        (self.send)(report, cx);
+        true
+    }
+
+    fn on_mouse_down(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let button = match event.button {
+            MouseButton::Left => 0,
+            MouseButton::Middle => 1,
+            _ => 2,
+        };
+        if !event.modifiers.shift && self.report_mouse(button, true, event.position, cx) {
+            return;
+        }
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let ty = match event.click_count {
+            1 => SelectionType::Simple,
+            2 => SelectionType::Semantic,
+            _ => SelectionType::Lines,
+        };
+        let (point, side) = self.cell_at(event.position);
+        self.term.selection = Some(Selection::new(ty, point, side));
+        self.selecting = true;
+        cx.notify();
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.selecting || event.pressed_button != Some(MouseButton::Left) {
+            return;
+        }
+        let (point, side) = self.cell_at(event.position);
+        if let Some(selection) = self.term.selection.as_mut() {
+            selection.update(point, side);
+        }
+        cx.notify();
+    }
+
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.selecting {
+            self.selecting = false;
+        } else if !event.modifiers.shift {
+            let button = match event.button {
+                MouseButton::Left => 0,
+                MouseButton::Middle => 1,
+                _ => 2,
+            };
+            self.report_mouse(button, false, event.position, cx);
+        }
+    }
+
+    fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        self.scrolled += event.delta.pixel_delta(self.cell.h).y / self.cell.h;
+        let lines = self.scrolled as i32;
+        if lines == 0 {
+            return;
+        }
+        self.scrolled -= lines as f32;
+        let mode = *self.term.mode();
+        if mode.intersects(TermMode::MOUSE_MODE) && !event.modifiers.shift {
+            let code = if lines > 0 { 64 } else { 65 };
+            for _ in 0..lines.abs() {
+                self.report_mouse(code, true, event.position, cx);
+            }
+        } else if mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+            let key = if lines > 0 { "up" } else { "down" };
+            let arrow = encode_key(key, None, &Modifiers::default(), mode.contains(TermMode::APP_CURSOR));
+            (self.send)(arrow.unwrap_or_default().repeat(lines.unsigned_abs() as usize), cx);
+        } else {
+            self.term.scroll_display(Scroll::Delta(lines));
+            cx.notify();
+        }
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let app_cursor = self.term.mode().contains(TermMode::APP_CURSOR);
+        let key = &event.keystroke;
+        if let Some(text) = encode_key(&key.key, key.key_char.as_deref(), &key.modifiers, app_cursor) {
+            self.write(text, cx);
+            cx.stop_propagation();
+        }
+    }
+}
+
+impl Render for TermView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let view = cx.entity();
+        let (font, size) = (theme.mono_font_family.clone(), theme.mono_font_size);
+        let font_id = window.text_system().resolve_font(&Font { family: font, ..Font::default() });
+        let width = window.text_system().advance(font_id, size, 'm').map_or(size * 0.6, |s| s.width);
+        let cell = Size2 { w: width, h: (size * 1.3).round() };
+        let focused = self.focus.is_focused(window);
+        div()
+            .id("terminal")
+            .key_context("Terminal")
+            .track_focus(&self.focus)
+            .size_full()
+            .overflow_hidden()
+            .bg(theme.background)
+            .on_key_down(cx.listener(|this, event, _, cx| this.on_key(event, cx)))
+            .on_action(cx.listener(|this, _: &Tab, _, cx| this.write("\t".into(), cx)))
+            .on_action(cx.listener(|this, _: &BackTab, _, cx| this.write("\x1b[Z".into(), cx)))
+            .on_action(cx.listener(|this, _: &Interrupt, _, cx| this.write("\x03".into(), cx)))
+            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
+            .on_mouse_down_out(cx.listener(|this, _, _, _| this.selecting = false))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, e, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.on_mouse_down(e, cx)
+                }),
+            )
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, e, _, cx| this.on_mouse_down(e, cx)))
+            .on_mouse_move(cx.listener(|this, e, _, cx| this.on_mouse_move(e, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, e, _, cx| this.on_mouse_up(e, cx)))
+            .on_scroll(cx.listener(|this, e, _, cx| this.on_wheel(e, cx)))
+            .child(
+                canvas(
+                    {
+                        let view = view.clone();
+                        move |bounds, _, cx| {
+                            let cols = ((bounds.size.width / cell.w) as u16).max(2);
+                            let rows = ((bounds.size.height / cell.h) as u16).max(1);
+                            view.update(cx, |this, cx| this.set_grid(cols, rows, cell, bounds, cx));
+                        }
+                    },
+                    move |bounds, _, window, cx| view.update(cx, |this, cx| this.paint(bounds, focused, window, cx)),
+                )
+                .size_full(),
+            )
+    }
+}
+
+impl TermView {
+    fn paint(&self, bounds: Bounds<Pixels>, focused: bool, window: &mut Window, cx: &mut App) {
+        let theme = cx.theme();
+        let (family, size) = (theme.mono_font_family.clone(), theme.mono_font_size);
+        let (background, foreground) = (theme.background, theme.foreground);
+        let selection_bg = theme.selection;
+        let content = self.term.renderable_content();
+        let offset = content.display_offset as i32;
+        let cursor = (content.cursor.shape != CursorShape::Hidden).then_some(content.cursor.point);
+        let (cw, ch) = (self.cell.w, self.cell.h);
+        let origin = |row: i32, col: usize| bounds.origin + point(cw * col as f32, ch * row as f32);
+
+        let mut backgrounds: Vec<(i32, usize, usize, Hsla)> = Vec::new();
+        let mut run = Run::default();
+        for indexed in content.display_iter {
+            let cell = indexed.cell;
+            if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                continue;
+            }
+            let (row, col) = (indexed.point.line.0 + offset, indexed.point.column.0);
+            if row < 0 || row >= self.term.screen_lines() as i32 {
+                continue;
+            }
+            let wide = cell.flags.contains(Flags::WIDE_CHAR);
+            let (mut fg, mut bg) = (self.hsla(cell.fg, cx), self.hsla(cell.bg, cx));
+            let bold_named = matches!(cell.fg, Color::Named(n) if n as usize <= 7) && cell.flags.contains(Flags::BOLD);
+            if bold_named && let Color::Named(n) = cell.fg {
+                fg = self.hsla(Color::Named(n.to_bright()), cx);
+            }
+            if cell.flags.contains(Flags::DIM) {
+                fg = fg.opacity(0.66);
+            }
+            if cell.flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            let selected = content.selection.is_some_and(|s| s.contains(indexed.point));
+            let at_cursor = cursor == Some(indexed.point);
+            if selected {
+                bg = selection_bg;
+            }
+            if at_cursor && focused && content.cursor.shape == CursorShape::Block {
+                (fg, bg) = (background, foreground);
+            }
+            if bg != background || selected || at_cursor {
+                let width = if wide { 2 } else { 1 };
+                match backgrounds.last_mut() {
+                    Some((r, c, w, color)) if *r == row && *c + *w == col && *color == bg => *w += width,
+                    _ => backgrounds.push((row, col, width, bg)),
+                }
+            }
+            if cell.flags.contains(Flags::HIDDEN) {
+                continue;
+            }
+            let style = Style {
+                fg,
+                bold: cell.flags.intersects(Flags::BOLD),
+                italic: cell.flags.contains(Flags::ITALIC),
+                underline: cell.flags.intersects(Flags::ALL_UNDERLINES),
+                strike: cell.flags.contains(Flags::STRIKEOUT),
+            };
+            if wide || !cell.c.is_ascii() && cell.c.is_whitespace() {
+                run.flush();
+                if wide && cell.c != ' ' {
+                    run.done.push((row, col, cell.c.to_string(), style, true));
+                }
+                continue;
+            }
+            if run.style != Some(style) || run.row != row || run.next != col {
+                run.flush();
+                run.start(row, col, style);
+            }
+            if cell.c == ' ' && run.text.is_empty() {
+                run.skip();
+            } else {
+                run.push(cell.c);
+            }
+        }
+        run.flush();
+
+        // Painted after the text pass collected them, but the text is drawn over them: quads first.
+        for (row, col, width, color) in backgrounds {
+            let rect = Bounds { origin: origin(row, col), size: size_of(cw * width as f32, ch) };
+            window.paint_quad(fill(rect, color));
+        }
+        run.paint_all(origin, (&family, size, ch, cw), window, cx);
+
+        if let Some(cursor) = cursor {
+            let row = cursor.line.0 + offset;
+            if row >= 0 && row < self.term.screen_lines() as i32 {
+                let at = origin(row, cursor.column.0);
+                let shape = if focused { content.cursor.shape } else { CursorShape::HollowBlock };
+                let rect = match shape {
+                    CursorShape::Beam => Some(Bounds { origin: at, size: size_of(px(2.), ch) }),
+                    CursorShape::Underline => {
+                        Some(Bounds { origin: at + point(px(0.), ch - px(2.)), size: size_of(cw, px(2.)) })
+                    }
+                    CursorShape::HollowBlock => {
+                        window.paint_quad(outline(
+                            Bounds { origin: at, size: size_of(cw, ch) },
+                            foreground,
+                            BorderStyle::Solid,
+                        ));
+                        None
+                    }
+                    _ => None,
+                };
+                if let Some(rect) = rect {
+                    window.paint_quad(fill(rect, foreground));
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Style {
+    fg: Hsla,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+}
+
+/// A stretch of narrow cells in one style on one row, shaped as one line. Finished runs are kept
+/// so the caller can draw them after the cell backgrounds.
+#[derive(Default)]
+struct Run {
+    style: Option<Style>,
+    row: i32,
+    col: usize,
+    next: usize,
+    text: String,
+    done: Vec<(i32, usize, String, Style, bool)>,
+}
+
+impl Run {
+    fn start(&mut self, row: i32, col: usize, style: Style) {
+        (self.style, self.row, self.col, self.next) = (Some(style), row, col, col);
+    }
+
+    fn skip(&mut self) {
+        self.col += 1;
+        self.next += 1;
+    }
+
+    fn push(&mut self, c: char) {
+        self.text.push(c);
+        self.next += 1;
+    }
+
+    fn flush(&mut self) {
+        if let Some(style) = self.style.take()
+            && !self.text.trim_end().is_empty()
+        {
+            self.done.push((self.row, self.col, self.text.trim_end().to_owned(), style, false));
+        }
+        self.text.clear();
+    }
+
+    fn paint_all(
+        &mut self,
+        origin: impl Fn(i32, usize) -> Point<Pixels>,
+        font: (&SharedString, Pixels, Pixels, Pixels),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (family, size, line_height, cell_width) = font;
+        for (row, col, text, style, wide) in std::mem::take(&mut self.done) {
+            let font = Font {
+                family: family.clone(),
+                weight: if style.bold { FontWeight::BOLD } else { FontWeight::NORMAL },
+                style: if style.italic { FontStyle::Italic } else { FontStyle::Normal },
+                ..Font::default()
+            };
+            let run = TextRun {
+                len: text.len(),
+                font,
+                color: style.fg,
+                background_color: None,
+                underline: style.underline.then(|| UnderlineStyle { thickness: px(1.), color: None, wavy: false }),
+                strikethrough: style.strike.then(|| StrikethroughStyle { thickness: px(1.), color: None }),
+            };
+            // A forced advance keeps columns aligned whatever font a character falls back to.
+            let advance = if wide { cell_width * 2. } else { cell_width };
+            let line = window.text_system().shape_line(text.into(), size, &[run], Some(advance));
+            line.paint(origin(row, col), line_height, TextAlign::Left, None, window, cx).ok();
+        }
+    }
+}
+
+fn size_of(w: Pixels, h: Pixels) -> Size<Pixels> {
+    Size { width: w, height: h }
+}
+
+fn from_rgb(c: Rgb) -> Hsla {
+    gpui_kit::rgb(u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)).into()
+}
+
+const ANSI: [u32; 16] = [
+    0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666, 0xf14c4c, 0x23d18b,
+    0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
+];
+
+/// The palette for indices the program has not overridden: 0-15 ANSI, 16-231 cube, 232-255 greys,
+/// then foreground, background, cursor and the dim variants.
+fn default_color(index: usize, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match index {
+        0..=15 => gpui_kit::rgb(ANSI[index]).into(),
+        16..=231 => {
+            let i = index as u32 - 16;
+            let level = |n: u32| if n == 0 { 0 } else { 55 + n * 40 };
+            gpui_kit::rgb(level(i / 36) << 16 | level(i / 6 % 6) << 8 | level(i % 6)).into()
+        }
+        232..=255 => {
+            let v = 8 + (index as u32 - 232) * 10;
+            gpui_kit::rgb(v << 16 | v << 8 | v).into()
+        }
+        257 => theme.background,
+        259..=266 => default_color(index - 259, cx).opacity(0.66),
+        268 => theme.foreground.opacity(0.66),
+        _ => theme.foreground,
+    }
+}
+
+/// What a key sends to the program, or `None` when the key is not the terminal's (cmd-* stays
+/// with the app, plain text arrives as `key_char`).
+pub fn encode_key(key: &str, key_char: Option<&str>, m: &Modifiers, app_cursor: bool) -> Option<String> {
+    if m.platform {
+        return None;
+    }
+    let level = 1 + u8::from(m.shift) + 2 * u8::from(m.alt) + 4 * u8::from(m.control);
+    let arrow = |c: char| match (level, app_cursor) {
+        (1, true) => format!("\x1bO{c}"),
+        (1, false) => format!("\x1b[{c}"),
+        _ => format!("\x1b[1;{level}{c}"),
+    };
+    let tilde = |n: u8| if level == 1 { format!("\x1b[{n}~") } else { format!("\x1b[{n};{level}~") };
+    let function = |n: u8| match n {
+        1..=4 => {
+            let c = ['P', 'Q', 'R', 'S'][n as usize - 1];
+            if level == 1 { format!("\x1bO{c}") } else { format!("\x1b[1;{level}{c}") }
+        }
+        _ => tilde([15, 17, 18, 19, 20, 21, 23, 24][n as usize - 5]),
+    };
+    let text = match key {
+        "enter" => "\r".into(),
+        "escape" => "\x1b".into(),
+        "tab" if m.shift => "\x1b[Z".into(),
+        "tab" => "\t".into(),
+        "backspace" if m.alt => "\x1b\x7f".into(),
+        "backspace" if m.control => "\x08".into(),
+        "backspace" => "\x7f".into(),
+        "up" => arrow('A'),
+        "down" => arrow('B'),
+        "right" => arrow('C'),
+        "left" => arrow('D'),
+        "home" => arrow('H'),
+        "end" => arrow('F'),
+        "pageup" => tilde(5),
+        "pagedown" => tilde(6),
+        "delete" => tilde(3),
+        "insert" => tilde(2),
+        "space" if m.control => "\0".into(),
+        "space" if m.alt => "\x1b ".into(),
+        "space" => " ".into(),
+        f if f.starts_with('f') && f[1..].parse::<u8>().is_ok_and(|n| (1..=12).contains(&n)) => {
+            function(f[1..].parse().ok()?)
+        }
+        k if k.chars().count() == 1 => {
+            let c = k.chars().next()?;
+            if m.control && c.is_ascii() {
+                let code = match c.to_ascii_lowercase() {
+                    'a'..='z' => c.to_ascii_lowercase() as u8 - b'a' + 1,
+                    '@' | '2' => 0,
+                    '[' | '3' => 0x1b,
+                    '\\' | '4' => 0x1c,
+                    ']' | '5' => 0x1d,
+                    '^' | '6' => 0x1e,
+                    '_' | '/' | '7' => 0x1f,
+                    '?' | '8' => 0x7f,
+                    _ => return None,
+                };
+                let ctrl = char::from(code).to_string();
+                return Some(if m.alt { format!("\x1b{ctrl}") } else { ctrl });
+            }
+            if m.alt {
+                let base = if m.shift { c.to_uppercase().to_string() } else { c.to_string() };
+                return Some(format!("\x1b{base}"));
+            }
+            key_char.unwrap_or(k).to_owned()
+        }
+        _ => key_char?.to_owned(),
+    };
+    Some(text)
+}
+
+struct Tab_ {
+    view: Entity<TermView>,
+    id: Rc<StdCell<Option<TerminalId>>>,
+    sink: Sink,
+    serial: usize,
+    title: String,
+    exit: Option<Option<i32>>,
+}
 
 pub struct TermPanel {
-    #[allow(dead_code)]
     workspace: WeakEntity<Workspace>,
+    backend: Backend,
+    tabs: Vec<Tab_>,
+    active: usize,
+    root: Option<PathBuf>,
+    count: usize,
+    early: Vec<(TerminalId, Option<i32>)>,
+    _events: Subscription,
 }
 
 impl TermPanel {
-    pub fn new(workspace: WeakEntity<Workspace>) -> Self {
-        Self { workspace }
+    pub fn new(workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
+        let backend = Backend::get(cx);
+        let events = cx.subscribe(&backend.events.clone(), |this, _, event: &BackendEvent, cx| {
+            if let BackendEvent::Ide(IdeEvent::TerminalExited { terminal, code }) = event {
+                this.exited(*terminal, *code, cx);
+            }
+        });
+        Self {
+            workspace,
+            backend,
+            tabs: Vec::new(),
+            active: 0,
+            root: None,
+            count: 0,
+            early: Vec::new(),
+            _events: events,
+        }
+    }
+
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    pub fn active_view(&self) -> Option<&Entity<TermView>> {
+        self.tabs.get(self.active).map(|t| &t.view)
+    }
+
+    pub fn exit_code(&self, tab: usize) -> Option<Option<i32>> {
+        self.tabs.get(tab).and_then(|t| t.exit)
+    }
+
+    pub fn terminal_id(&self, tab: usize) -> Option<TerminalId> {
+        self.tabs.get(tab).and_then(|t| t.id.get())
+    }
+
+    fn exited(&mut self, id: TerminalId, code: Option<i32>, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter_mut().find(|t| t.id.get() == Some(id)) else {
+            self.early.push((id, code));
+            return;
+        };
+        tab.exit = Some(code);
+        let text = match code {
+            Some(code) => format!("\r\n[Process exited with code {code}]\r\n"),
+            None => "\r\n[Process exited]\r\n".into(),
+        };
+        tab.sink.try_send(text);
+        cx.notify();
+    }
+
+    /// A tab with a shell in the project root; `shell` is honoured only in a trusted project.
+    pub fn new_tab(&mut self, shell: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.workspace.read_with(cx, |w, _| w.project().map(|p| p.root.clone())).ok().flatten() else {
+            return;
+        };
+        self.count += 1;
+        let title = format!("Terminal {}", self.count);
+        let id = Rc::new(StdCell::new(None::<TerminalId>));
+        let (sink, feed) = pipe();
+        let backend = self.backend.clone();
+        let view = cx.new(|cx| {
+            let (send_id, resize_id) = (id.clone(), id.clone());
+            let (send_backend, resize_backend) = (backend.clone(), backend.clone());
+            let mut view = TermView::new(
+                Box::new(move |text, cx| {
+                    if let Some(id) = send_id.get() {
+                        send_backend
+                            .call(cx, move |host| async move { ops::term::term_write(&host, id, text) })
+                            .detach();
+                    }
+                }),
+                Box::new(move |cols, rows, cx| {
+                    if let Some(id) = resize_id.get() {
+                        resize_backend
+                            .call(cx, move |host| async move { ops::term::term_resize(&host, id, cols, rows) })
+                            .detach();
+                    }
+                }),
+                false,
+                cx,
+            );
+            view.attach(feed, cx);
+            view
+        });
+        window.focus(&view.focus_handle(cx), cx);
+        let (cols, rows) = view.read(cx).size();
+        let host_sink = sink.clone();
+        let options = TerminalOptions {
+            cwd: root.into(),
+            shell,
+            args: Vec::new(),
+            env: Default::default(),
+            cols,
+            rows,
+            shell_integration: false,
+        };
+        let spawned = self.backend.call(cx, move |host| async move {
+            let channel = Channel::new(move |chunk: String| host_sink.send(chunk));
+            ops::term::term_spawn(&host, WINDOW, options, channel).await
+        });
+        let serial = self.count;
+        self.tabs.push(Tab_ {
+            view: view.clone(),
+            id: id.clone(),
+            sink: sink.clone(),
+            serial: self.count,
+            title,
+            exit: None,
+        });
+        self.active = self.tabs.len() - 1;
+        cx.spawn(async move |this, cx| {
+            let result = spawned.await;
+            this.update(cx, |this, cx| match result {
+                Ok(info) => {
+                    id.set(Some(info.id));
+                    if let Some(i) = this.early.iter().position(|(t, _)| *t == info.id) {
+                        let (terminal, code) = this.early.remove(i);
+                        this.exited(terminal, code, cx);
+                    }
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.id.get() == Some(info.id)) {
+                        tab.title = if info.title.is_empty() { tab.title.clone() } else { info.title };
+                    }
+                    let (cols, rows) = view.read(cx).size();
+                    this.backend
+                        .call(cx, move |host| async move { ops::term::term_resize(&host, info.id, cols, rows) })
+                        .detach();
+                    cx.notify();
+                }
+                Err(e) => {
+                    sink.try_send(format!("Cannot start the terminal: {}\r\n", e.message));
+                    if let Some(tab) = this.tabs.iter_mut().find(|t| t.serial == serial) {
+                        tab.exit = Some(None);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn close_tab(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(index);
+        if let Some(id) = tab.id.get() {
+            self.backend.call(cx, move |host| async move { ops::term::term_kill(&host, id) }).detach();
+        }
+        self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        cx.notify();
+    }
+
+    fn sync_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.workspace.read_with(cx, |w, _| w.project().map(|p| p.root.clone())).ok().flatten();
+        if root == self.root {
+            return;
+        }
+        self.root = root.clone();
+        while !self.tabs.is_empty() {
+            self.close_tab(0, cx);
+        }
+        if root.is_some() {
+            self.new_tab(None, window, cx);
+        }
     }
 }
 
 impl Render for TermPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().p_3().text_color(cx.theme().muted_foreground).child("Not implemented yet")
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_project(window, cx);
+        let theme = cx.theme();
+        let tabs = self.tabs.iter().enumerate().map(|(i, tab)| {
+            let label = match tab.exit {
+                Some(_) => format!("{} (exited)", tab.title),
+                None => tab.title.clone(),
+            };
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .child(Button::new(("term-tab", i)).ghost().small().selected(i == self.active).label(label).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.active = i;
+                        if let Some(view) = this.active_view() {
+                            window.focus(&view.focus_handle(cx), cx);
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .child(
+                    Button::new(("term-close", i))
+                        .ghost()
+                        .small()
+                        .label("\u{00d7}")
+                        .on_click(cx.listener(move |this, _, _, cx| this.close_tab(i, cx))),
+                )
+        });
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .children(tabs)
+                    .child(
+                        Button::new("term-new")
+                            .ghost()
+                            .small()
+                            .label("+")
+                            .on_click(cx.listener(|this, _, window, cx| this.new_tab(None, window, cx))),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().p_1().when_some(self.active_view().cloned(), |d, view| d.child(view)))
     }
 }
