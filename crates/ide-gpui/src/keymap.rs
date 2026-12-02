@@ -10,7 +10,7 @@ use crate::menus::*;
 use crate::quick::{GoToLine, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
 use crate::tree;
-use crate::workspace::{CloseTab, NextTab, OpenFolder, PrevTab, Quit, Save};
+use crate::workspace::{CloseTab, NextSplitter, NextTab, OpenFolder, PrevSplitter, PrevTab, Quit, Save, SplitRight};
 use crate::find::{FindInFile, ReplaceInFile};
 use gpui_kit::component::input::{GoToDefinition, ShowHover, ToggleCodeActions};
 use gpui_kit::*;
@@ -46,6 +46,10 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-[", PrevTab, ws),
         KeyBinding::new("ctrl-right", NextTab, ws),
         KeyBinding::new("ctrl-left", PrevTab, ws),
+        // editor.splitRight, nextSplitter, prevSplitter
+        KeyBinding::new("cmd-\\", SplitRight, ws),
+        KeyBinding::new("alt-tab", NextSplitter, ws),
+        KeyBinding::new("alt-shift-tab", PrevSplitter, ws),
         // navigate.fileStructure
         KeyBinding::new("cmd-f12", FileStructure, ws),
         // find.inFile (kit), find.replaceInFile, find.next / previous, find.inPath, find.usages
