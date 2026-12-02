@@ -1912,7 +1912,34 @@ impl Render for DebugPanel {
                         Kind::Echo => theme.primary,
                         Kind::Out => theme.foreground,
                     };
-                    div().id(("dbg-line", i)).px_2().text_color(color).child(l.text.clone())
+                    let intel = self.debugger.read(cx).intel.clone();
+                    let root = self.debugger.read(cx).key.as_ref().map(|k| k.0.clone());
+                    let mut parts = div().id(("dbg-line", i)).px_2().flex().flex_row().flex_wrap().text_color(color);
+                    let mut at = 0;
+                    for (n, link) in dbgdata::links(&l.text).into_iter().enumerate() {
+                        parts = parts.child(div().whitespace_nowrap().child(l.text[at..link.range.start].to_owned()));
+                        at = link.range.end;
+                        let (intel, root) = (intel.clone(), root.clone());
+                        let pos = Pos::new(link.line, link.col);
+                        let path = PathBuf::from(&link.path);
+                        parts = parts.child(
+                            div()
+                                .id(("dbg-link", i * 1000 + n))
+                                .whitespace_nowrap()
+                                .cursor_pointer()
+                                .text_color(theme.primary)
+                                .underline()
+                                .child(l.text[link.range.clone()].to_owned())
+                                .on_click(move |_, _, cx| {
+                                    let path = match &root {
+                                        Some(root) if path.is_relative() => root.join(&path),
+                                        _ => path.clone(),
+                                    };
+                                    intel.update(cx, |i, cx| i.open(path, Some(pos), cx));
+                                }),
+                        );
+                    }
+                    parts.child(div().whitespace_nowrap().child(l.text[at..].to_owned()))
                 });
                                 div()
                     .flex_1()

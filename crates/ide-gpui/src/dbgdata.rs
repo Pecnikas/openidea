@@ -118,6 +118,45 @@ pub fn apply(text: &str, caret: usize, item: &DebugCompletion) -> (String, usize
     (format!("{}{insert}{}", &text[..start], &text[caret..]), start + insert.len())
 }
 
+/// A `path:line[:col]` in program output: byte range, path, 0-based line and column.
+pub struct Link {
+    pub range: std::ops::Range<usize>,
+    pub path: String,
+    pub line: u32,
+    pub col: u32,
+}
+
+/// The file places in a line of output (a path with a `/` or an extension, then `:line` and maybe `:col`).
+pub fn links(text: &str) -> Vec<Link> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find(':').map(|i| i + from) {
+        from = at + 1;
+        let number = |s: &str| -> Option<(u32, usize)> {
+            let n = s.bytes().take_while(u8::is_ascii_digit).count();
+            if n == 0 || n >= 8 { None } else { Some((s[..n].parse().ok()?, n)) }
+        };
+        let Some((line, n)) = number(&text[from..]) else { continue };
+        let start = text[..at]
+            .rfind(|c: char| c.is_whitespace() || "()[]\"'<>,=".contains(c))
+            .map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+        let path = &text[start..at];
+        if path.is_empty() || !(path.contains('/') || path.contains('.')) || path.contains("://") {
+            continue;
+        }
+        let mut end = from + n;
+        let mut col = 1;
+        if text[end..].starts_with(':')
+            && let Some((c, m)) = number(&text[end + 1..])
+        {
+            (col, end) = (c, end + 1 + m);
+        }
+        out.push(Link { range: start..end, path: path.to_owned(), line: line.saturating_sub(1), col: col.saturating_sub(1) });
+        from = end;
+    }
+    out
+}
+
 const INLINE_SPAN: usize = 60;
 const INLINE_PER_LINE: usize = 4;
 const INLINE_WIDTH: usize = 40;
@@ -282,6 +321,13 @@ mod tests {
         assert_eq!(inline_values("n", &long).unwrap().chars().count(), 2 + 3 + 40);
         let text = "a\nb\nc\nd";
         assert_eq!(inline_lines(text, 2, &locals).iter().map(|l| l.0).collect::<Vec<_>>(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn output_places_become_links() {
+        let l = links("panicked at src/main.rs:12:5: boom, see https://a.b/c:80 and (lib.rs:3)");
+        let found: Vec<_> = l.iter().map(|l| (l.path.as_str(), l.line, l.col, l.range.clone())).collect();
+        assert_eq!(found, [("src/main.rs", 11, 4, 12..28), ("lib.rs", 2, 0, 62..70)]);
     }
 
     #[test]
