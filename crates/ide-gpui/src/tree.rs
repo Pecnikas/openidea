@@ -2,14 +2,16 @@
 
 use crate::backend::{Backend, BackendEvent};
 use crate::editor::EditorArea;
+use crate::icons;
 use crate::prompt::{Choice, Level, Overlay, Prompt};
-use gpui_kit::component::ActiveTheme as _;
+use crate::theme::{self, metrics};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::IdeEvent;
 use ide_host::ops;
+use ide_vcs::{ChangeKind, FileStatus};
 use ide_vfs::{EntryKind, FileEntry};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -30,12 +32,24 @@ struct Row {
     dimmed: bool,
 }
 
+fn status_colour(kind: ChangeKind, p: &theme::Palette) -> Hsla {
+    match kind {
+        ChangeKind::Added => p.vcs_added,
+        ChangeKind::Modified | ChangeKind::Renamed => p.vcs_modified,
+        ChangeKind::Deleted => p.vcs_deleted,
+        ChangeKind::Untracked => p.vcs_untracked,
+        ChangeKind::Ignored => p.vcs_ignored,
+        ChangeKind::Conflicted => p.vcs_conflict,
+    }
+}
+
 pub struct Tree {
     root: Option<PathBuf>,
     children: HashMap<PathBuf, Vec<FileEntry>>,
     expanded: HashSet<PathBuf>,
     selected: Option<PathBuf>,
     rows: Vec<Row>,
+    status: HashMap<PathBuf, ChangeKind>,
     focus: FocusHandle,
     overlay: Entity<Overlay>,
     editors: Entity<EditorArea>,
@@ -72,6 +86,7 @@ impl Tree {
             expanded: HashSet::new(),
             selected: None,
             rows: Vec::new(),
+            status: HashMap::new(),
             focus: cx.focus_handle(),
             overlay,
             editors,
@@ -141,6 +156,16 @@ impl Tree {
             .ok();
         })
         .detach();
+    }
+
+    /// Colours the names of the files git reports as changed.
+    pub fn set_status(&mut self, changes: &[FileStatus], cx: &mut Context<Self>) {
+        let status: HashMap<PathBuf, ChangeKind> =
+            changes.iter().filter_map(|c| Some((c.path.to_path_buf(), c.unstaged.or(c.staged)?))).collect();
+        if status != self.status {
+            self.status = status;
+            cx.notify();
+        }
     }
 
     fn rebuild(&mut self) {
@@ -407,15 +432,13 @@ impl Focusable for Tree {
 
 impl Render for Tree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
         let toolbar = div()
             .flex()
             .flex_row()
             .flex_wrap()
             .gap_1()
-            .p_1()
-            .border_b_1()
-            .border_color(theme.border)
+            .px(px(8.))
+            .pb_1()
             .child(
                 Button::new("new-file")
                     .ghost()
@@ -448,27 +471,38 @@ impl Render for Tree {
             "tree-rows",
             self.rows.len(),
             cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                let theme = cx.theme();
+                let p = *theme::palette(cx);
                 range
                     .filter_map(|i| this.rows.get(i).map(|row| (i, row)))
                     .map(|(i, row)| {
                         let selected = this.selected.as_ref() == Some(&row.path);
-                        let glyph = match (row.dir, this.expanded.contains(&row.path)) {
-                            (true, true) => "\u{25BE} ",
-                            (true, false) => "\u{25B8} ",
-                            _ => "  ",
-                        };
+                        let open = this.expanded.contains(&row.path);
+                        let colour = this.status.get(&row.path).map(|k| status_colour(*k, &p));
                         div()
                             .id(("row", i))
-                            .h(px(22.))
-                            .pl(px(8. + row.depth as f32 * 14.))
+                            .h(metrics::ROW)
+                            .pl(px(4.) + metrics::TREE_INDENT * row.depth as f32)
                             .flex()
+                            .flex_row()
                             .items_center()
+                            .gap(px(4.))
                             .cursor_pointer()
-                            .when(selected, |d| d.bg(theme.list_active))
-                            .when(!selected, |d| d.hover(|d| d.bg(theme.list_hover)))
-                            .when(row.dimmed, |d| d.text_color(theme.muted_foreground))
-                            .child(format!("{glyph}{}", row.name))
+                            .when(selected, |d| d.bg(p.selected).rounded(metrics::CONTROL_RADIUS))
+                            .when(!selected, |d| d.hover(|d| d.bg(p.hover).rounded(metrics::CONTROL_RADIUS)))
+                            .text_color(if row.dimmed { p.fg_subtle } else { colour.unwrap_or(p.fg) })
+                            .child(div().size(metrics::ICON).flex_none().when(row.dir, |d| {
+                                d.child(icons::icon(
+                                    if open { "chevron-down" } else { "chevron-right" },
+                                    metrics::ICON,
+                                    cx,
+                                ))
+                            }))
+                            .child(if row.dir {
+                                icons::folder_icon(icons::FolderKind::Plain, metrics::ICON, cx)
+                            } else {
+                                icons::file_icon(&row.name, metrics::ICON, cx)
+                            })
+                            .child(div().min_w_0().truncate().child(row.name.clone()))
                             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                                 if event.click_count() >= 2 || this.rows.get(i).is_some_and(|r| r.dir) {
                                     this.activate(i, window, cx);
@@ -482,6 +516,7 @@ impl Render for Tree {
             }),
         )
         .track_scroll(&self.scroll)
+        .px(px(6.))
         .flex_1();
         let _ = window;
         div()

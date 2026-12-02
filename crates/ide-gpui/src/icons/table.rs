@@ -724,4 +724,3 @@ pub static EXTS: &[(&str, &str)] = &[
     ("zsh", "file-shell"),
     ("zst", "file-archive"),
 ];
-

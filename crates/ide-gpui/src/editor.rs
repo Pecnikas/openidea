@@ -4,10 +4,12 @@ use crate::backend::{Backend, BackendEvent};
 use crate::breakpoints::{Breakpoints, RowEdit};
 use crate::debug;
 use crate::docsync::{DocSync, Replace, Request};
+use crate::icons;
 use crate::lsp::{self, Diag, FindReferences, FormatDocument, Intel, IntelEvent, Provider, RenameSymbol};
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use crate::recovery::{self, BUSY, Found, QUIET, Recovery};
 use crate::serial::Serial;
+use crate::theme::{self, metrics};
 use crate::workspace::Services;
 use gpui_kit::EntityInputHandler as _;
 use gpui_kit::component::ActiveTheme as _;
@@ -798,7 +800,7 @@ impl Render for DocView {
                     .flex_1()
                     .min_h_0()
                     .capture_any_mouse_down(cx.listener(Self::gutter_click))
-                    .child(Editor::new(&self.state).h(relative(1.)).bordered(false)),
+                    .child(Editor::new(&self.state).h(relative(1.)).bordered(false).line_height(metrics::LH_CODE)),
             )
     }
 }
@@ -1152,35 +1154,78 @@ impl Render for EditorArea {
                 self.tab_scroll.scroll_to_item(self.active);
             }
         }
-        let theme = cx.theme();
+        let p = *theme::palette(cx);
         let tabs = self.tabs.iter().enumerate().map(|(i, view)| {
             let v = view.read(cx);
-            let label = format!("{}{}", v.name(), if v.is_dirty() { " \u{25CF}" } else { "" });
+            let dirty = v.is_dirty();
+            let name = v.name();
+            let icon = icons::file_icon(&name, metrics::ICON, cx);
             let active = i == self.active;
             let close_view = view.clone();
+            let middle_view = view.clone();
+            let group = SharedString::from(format!("tab-{i}"));
             div()
                 .id(("tab", i))
+                .debug_selector(move || format!("tab-{i}"))
+                .group(group.clone())
                 .flex()
                 .flex_none()
                 .flex_row()
                 .items_center()
-                .gap_2()
-                .px_3()
-                .py_1()
+                .gap(px(6.))
+                .h(metrics::TAB)
+                .max_w(px(260.))
+                .px(px(8.))
+                .rounded(metrics::TAB_RADIUS)
                 .cursor_pointer()
-                .border_r_1()
-                .border_color(theme.border)
-                .when(active, |d| d.bg(theme.background).font_weight(FontWeight::SEMIBOLD))
-                .when(!active, |d| d.bg(theme.muted).text_color(theme.muted_foreground))
-                .on_click(cx.listener(move |this, _, _, cx| this.activate(i, cx)))
-                .child(label)
+                .border_1()
+                .when(active, |d| d.bg(p.tab_selected).border_color(p.tab_selected_border).text_color(p.fg_strong))
+                .when(!active, |d| {
+                    d.border_color(gpui_kit::transparent_black())
+                        .text_color(p.fg_secondary)
+                        .hover(|d| d.bg(p.tab_hover))
+                })
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.modifiers().alt {
+                        if let Some(keep) = this.tabs.get(i).cloned() {
+                            this.close_others(&keep, window, cx);
+                        }
+                    } else {
+                        this.activate(i, cx);
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Middle,
+                    cx.listener(move |this, _, window, cx| this.close(&middle_view, window, cx)),
+                )
+                .child(icon)
+                .child(div().min_w_0().truncate().child(name))
                 .child(
                     div()
                         .id(("close", i))
-                        .px_1()
-                        .rounded_sm()
-                        .hover(|d| d.bg(theme.list_hover))
-                        .child("\u{00D7}")
+                        .debug_selector(move || format!("tab-close-{i}"))
+                        .size(px(20.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(metrics::CONTROL_RADIUS)
+                        .hover(|d| d.bg(p.toolbar_hover))
+                        .child(
+                            div()
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(p.fg_secondary)
+                                .when(!dirty, |d| d.invisible())
+                                .group_hover(group.clone(), |d| d.invisible()),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .when(!active || dirty, |d| d.invisible())
+                                .group_hover(group.clone(), |d| d.visible())
+                                .child(icons::icon("close", px(12.), cx)),
+                        )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close(&close_view, window, cx)
@@ -1203,9 +1248,9 @@ impl Render for EditorArea {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .bg(theme.muted)
+                    .flex_none()
+                    .h(metrics::HEADER)
+                    .px(px(8.))
                     .child(
                         div()
                             .id("tab-strip")
@@ -1213,6 +1258,7 @@ impl Render for EditorArea {
                             .flex_row()
                             .flex_1()
                             .min_w_0()
+                            .gap(px(4.))
                             .overflow_x_scroll()
                             .track_scroll(&self.tab_scroll)
                             .children(tabs),
@@ -1221,14 +1267,33 @@ impl Render for EditorArea {
             )
             .child(match self.active() {
                 Some(view) => div().flex_1().min_h_0().child(view.clone()).into_any_element(),
-                None => div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(theme.muted_foreground)
-                    .child("Open a file from the project tree")
-                    .into_any_element(),
+                None => {
+                    let hints =
+                        [("Go to File", "\u{21E7}\u{2318}O"), ("Project", "\u{2318}1"), ("Go to Line", "\u{2318}L")];
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.))
+                        .text_color(p.fg_subtle)
+                        .children(hints.map(|(label, keys)| {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(16.))
+                                .child(div().w(px(120.)).text_right().child(label))
+                                .child(
+                                    div()
+                                        .w(px(80.))
+                                        .font_family(theme::CODE_FONT)
+                                        .text_size(metrics::FS_SMALL)
+                                        .child(keys),
+                                )
+                        }))
+                        .into_any_element()
+                }
             })
     }
 }

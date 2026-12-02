@@ -2,7 +2,7 @@
 
 use crate::backend::{Backend, BackendEvent};
 use crate::lsp::Intel;
-use gpui_kit::component::ActiveTheme as _;
+use crate::theme::{self, metrics};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -261,22 +261,23 @@ impl Render for QuickOpen {
         if std::mem::take(&mut self.focus_pending) {
             self.input.update(cx, |i, cx| i.focus(window, cx));
         }
-        let theme = cx.theme();
+        let p = *theme::palette(cx);
         let rows = self.items.iter().enumerate().take(12).map(|(i, item)| {
             div()
                 .id(("quick", i))
                 .px_2()
-                .h(px(24.))
+                .h(metrics::ROW)
+                .rounded(metrics::CONTROL_RADIUS)
                 .flex()
                 .flex_row()
                 .gap_2()
                 .items_center()
                 .cursor_pointer()
                 .overflow_hidden()
-                .when(i == self.selected, |d| d.bg(theme.list_active))
-                .when(i != self.selected, |d| d.hover(|d| d.bg(theme.list_hover)))
+                .when(i == self.selected, |d| d.bg(p.selected))
+                .when(i != self.selected, |d| d.hover(|d| d.bg(p.hover)))
                 .child(item.label.clone())
-                .child(div().text_sm().text_color(theme.muted_foreground).child(item.detail.clone()))
+                .child(div().text_size(metrics::FS_SMALL).text_color(p.fg_secondary).child(item.detail.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(i, window, cx)))
         });
         div()
@@ -299,12 +300,13 @@ impl Render for QuickOpen {
                     .gap_1()
                     .flex()
                     .flex_col()
-                    .rounded_lg()
+                    .rounded(metrics::POPUP_RADIUS)
                     .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-                    .text_color(theme.popover_foreground)
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(self.title.clone()))
+                    .border_color(p.border_popup)
+                    .bg(p.popup)
+                    .text_color(p.fg)
+                    .shadow_lg()
+                    .child(div().text_size(metrics::FS_SMALL).text_color(p.fg_secondary).child(self.title.clone()))
                     .child(Input::new(&self.input))
                     .children(rows),
             )

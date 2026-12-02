@@ -68,8 +68,7 @@ fn colours(svg: &[u8]) -> Vec<String> {
     let text = String::from_utf8_lossy(svg).to_ascii_lowercase();
     let mut found = Vec::new();
     for (i, _) in text.match_indices('#') {
-        let run: String =
-            text[i + 1..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+        let run: String = text[i + 1..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
         if matches!(run.len(), 3 | 4 | 6 | 8) {
             found.push(format!("#{run}"));
         }
@@ -143,13 +142,13 @@ pub fn file_icon_name(file_name: &str) -> &'static str {
     }
     let Some(dot) = lower.rfind('.').filter(|d| *d > 0) else { return "file-text" };
     let two = lower[..dot].rfind('.').filter(|d| *d > 0).map(|d| &lower[d + 1..]);
-    two.and_then(|e| find(table::EXTS, e))
-        .or_else(|| find(table::EXTS, &lower[dot + 1..]))
-        .unwrap_or(if matches!(&lower[dot + 1..], "nim" | "wit" | "wat" | "sol" | "v" | "sv") {
+    two.and_then(|e| find(table::EXTS, e)).or_else(|| find(table::EXTS, &lower[dot + 1..])).unwrap_or(
+        if matches!(&lower[dot + 1..], "nim" | "wit" | "wat" | "sol" | "v" | "sv") {
             "file-code"
         } else {
             "file-unknown"
-        })
+        },
+    )
 }
 
 fn by_pattern(name: &str) -> Option<&'static str> {
@@ -162,7 +161,8 @@ fn by_pattern(name: &str) -> Option<&'static str> {
         return Some("file-dotenv");
     }
     let stem = name.split('.').next().unwrap_or("");
-    if (stem == "license" || stem == "licence" || stem == "copying") && (name == stem || ext(".md") || ext(".txt") || ext(".rst"))
+    if (stem == "license" || stem == "licence" || stem == "copying")
+        && (name == stem || ext(".md") || ext(".txt") || ext(".rst"))
     {
         return Some("file-license");
     }
@@ -170,10 +170,21 @@ fn by_pattern(name: &str) -> Option<&'static str> {
         return Some("file-requirements");
     }
     let config = (name.starts_with("tsconfig") || name.starts_with("jsconfig")) && ext(".json")
-        || [".config.js", ".config.ts", ".config.mjs", ".config.cjs", ".config.mts", ".config.cts"].iter().any(|e| ext(e))
-        || [".eslintrc", ".prettierrc", ".stylelintrc", ".babelrc", ".swcrc", ".lintstagedrc", ".commitlintrc", ".markdownlintrc"]
+        || [".config.js", ".config.ts", ".config.mjs", ".config.cjs", ".config.mts", ".config.cts"]
             .iter()
-            .any(|p| name == *p || name.starts_with(&format!("{p}.")));
+            .any(|e| ext(e))
+        || [
+            ".eslintrc",
+            ".prettierrc",
+            ".stylelintrc",
+            ".babelrc",
+            ".swcrc",
+            ".lintstagedrc",
+            ".commitlintrc",
+            ".markdownlintrc",
+        ]
+        .iter()
+        .any(|p| name == *p || name.starts_with(&format!("{p}.")));
     config.then_some("file-config")
 }
 

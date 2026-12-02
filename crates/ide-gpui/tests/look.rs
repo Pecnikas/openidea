@@ -4,9 +4,10 @@ mod common;
 
 use common::rig;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{AssetSource as _, TestAppContext};
+use gpui_kit::{AssetSource as _, Modifiers, TestAppContext};
 use ide_gpui::icons::Assets;
 use ide_gpui::theme::{self, Palette, Setting};
+use ide_gpui::workspace::ToolId;
 
 #[gpui_kit::test]
 fn the_kit_reads_the_islands_palettes_and_switches_at_run_time(cx: &mut TestAppContext) {
@@ -44,4 +45,32 @@ fn embedded_icons_rasterise_in_colour(cx: &mut TestAppContext) {
             cx.svg_renderer().render_single_frame(&bytes, 2.).unwrap_or_else(|e| panic!("{path}: {e}"));
         }
     });
+}
+
+#[gpui_kit::test]
+fn a_stripe_button_shows_and_hides_its_tool_window(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.run_until_parked();
+    let tools = |rig: &common::Rig| rig.ws.read_with(&rig.cx, |w, _| w.open_tools());
+    assert_eq!(tools(&rig), (Some(ToolId::Project), None));
+    for expected in [Some(ToolId::Terminal), None] {
+        let button = rig.cx.debug_bounds("stripe-Terminal").expect("the Terminal stripe button");
+        rig.cx.simulate_click(button.center(), Modifiers::default());
+        rig.cx.run_until_parked();
+        assert_eq!(tools(&rig).1, expected);
+    }
+}
+
+#[gpui_kit::test]
+fn the_close_button_of_the_active_tab_closes_it(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("a.rs", b"fn a() {}\n")]);
+    let file = rig.project().join("a.rs");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    let close = rig.cx.debug_bounds("tab-close-0").expect("the close button of the tab");
+    rig.cx.simulate_click(close.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    assert_eq!(rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).tabs().len()), 0);
 }
