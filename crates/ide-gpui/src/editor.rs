@@ -521,6 +521,22 @@ impl DocView {
         self.state.read(cx).text().to_string()
     }
 
+    /// A per-file indent chosen in the status bar; the text stays as it is.
+    pub fn set_indent(&mut self, indent: crate::indent::Indent, cx: &mut Context<Self>) {
+        self.indent = indent;
+        self.tab_size = indent.tab_size;
+        self.state.update(cx, |state, cx| {
+            state.set_tab_size(TabSize { tab_size: indent.width(), hard_tabs: !indent.insert_spaces }, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        self.read_only = read_only;
+        self.state.update(cx, |state, cx| state.set_readonly(read_only, cx));
+        cx.notify();
+    }
+
     pub fn cursor(&self, cx: &App) -> Position {
         self.state.read(cx).cursor_position()
     }

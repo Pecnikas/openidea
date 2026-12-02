@@ -1,0 +1,72 @@
+//! The status bar widgets, their popups and the background tasks.
+
+mod common;
+
+use common::{Rig, rig_with};
+use gpui_kit::{Entity, Modifiers, TestAppContext};
+use ide_core::{IdeEvent, TaskId};
+use ide_gpui::backend::BackendEvent;
+use ide_gpui::editor::DocView;
+use std::time::Duration;
+
+fn open(cx: &mut TestAppContext) -> (Rig, Entity<DocView>) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\ntwo\n")]);
+    let file = rig.project().join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    (rig, view)
+}
+
+fn click(rig: &mut Rig, selector: &'static str) {
+    let at = rig.cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}"));
+    rig.cx.simulate_click(at.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_indent_popup_changes_the_indent_of_the_file(cx: &mut TestAppContext) {
+    let (mut rig, view) = open(cx);
+    click(&mut rig, "status-indent");
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.status_bar().clone());
+    assert_eq!(bar.read_with(&rig.cx, |b, _| b.open_item()), Some(ide_gpui::statusbar::Item::Indent));
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    click(&mut rig, "indent-s-8");
+    assert_eq!(view.read_with(&rig.cx, |v, _| (v.indent.tab_size, v.indent.insert_spaces)), (8, true));
+    click(&mut rig, "status-indent");
+    click(&mut rig, "indent-t-8");
+    assert!(!view.read_with(&rig.cx, |v, _| v.indent.insert_spaces));
+}
+
+#[gpui_kit::test]
+fn the_line_separator_popup_converts_the_file(cx: &mut TestAppContext) {
+    let (mut rig, view) = open(cx);
+    click(&mut rig, "status-line-ending");
+    click(&mut rig, "eol-crlf");
+    let v = view.clone();
+    rig.until("the new line separator", |cx| v.read_with(cx, |v, _| v.line_ending == "crLf"));
+}
+
+#[gpui_kit::test]
+fn a_background_task_shows_its_progress_and_leaves_when_done(cx: &mut TestAppContext) {
+    let (mut rig, _) = open(cx);
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.status_bar().clone());
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let id = TaskId::next();
+    let send = |rig: &mut Rig, fraction: Option<f32>, done: bool| {
+        let event = IdeEvent::Task { id, title: "Test job".into(), message: None, fraction, done, cancellable: false };
+        rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
+        rig.cx.run_until_parked();
+    };
+    send(&mut rig, Some(0.5), false);
+    assert!(bar.read_with(&rig.cx, |b, _| b.tasks().contains(&("Test job".to_string(), false))));
+    click(&mut rig, "status-tasks");
+    assert_eq!(bar.read_with(&rig.cx, |b, _| b.open_item()), Some(ide_gpui::statusbar::Item::Tasks));
+    send(&mut rig, Some(1.0), true);
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+    rig.cx.run_until_parked();
+    assert!(!bar.read_with(&rig.cx, |b, _| b.tasks().iter().any(|t| t.0 == "Test job")));
+}
