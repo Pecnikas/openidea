@@ -776,7 +776,9 @@ impl DocView {
             // The backend holds `\n` only; the editor is fixed up below. Edits arrive from the highest
             // offset down, so the lines the paste adds do not move the offsets still to come.
             let insert = ide_text::normalize_line_endings(&insert);
-            self.sync.local_edit(edit.start_byte, edit.old_end_byte, &insert);
+            if self.sync.local_edit(edit.start_byte, edit.old_end_byte, &insert) {
+                self.refactor = None;
+            }
             last = Some(after);
         }
         if let Some(after) = last
