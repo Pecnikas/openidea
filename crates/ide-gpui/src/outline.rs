@@ -98,6 +98,11 @@ impl Outline {
         (0..self.nodes.len()).filter(|&n| self.nodes[n].parent == parent).collect()
     }
 
+    /// The node that holds `i`.
+    pub fn owner(&self, i: usize) -> Option<usize> {
+        self.nodes[i].parent.map(|p| p as usize)
+    }
+
     pub fn node(&self, i: usize) -> &Node {
         &self.nodes[i]
     }

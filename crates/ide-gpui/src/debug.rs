@@ -1026,6 +1026,7 @@ impl LineDecorationProvider for Gutter {
             let (icon, color) = match m.kind {
                 crate::decor::MarkKind::Run(_) => ("icons/play.svg", theme::palette(cx).success),
                 crate::decor::MarkKind::Implemented(_) => ("icons/arrow-down.svg", theme::palette(cx).fg_icon),
+                crate::decor::MarkKind::Overrides(_) => ("icons/arrow-up.svg", theme::palette(cx).fg_icon),
             };
             put(&mut out, m.row as usize, icon, color);
         });

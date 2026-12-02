@@ -98,3 +98,22 @@ fn cmd_u_goes_to_the_super_method_and_cmd_alt_f7_lists_usages(cx: &mut TestAppCo
     });
     rig.cx.executor().advance_clock(std::time::Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn a_method_with_a_super_method_gets_an_up_arrow_that_leads_there(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"class Base\n  fn run()\nclass Derived < Base\n  fn run()\n")]);
+    open(&mut rig, "a.fk");
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let v = view.clone();
+    rig.until("the up arrow", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        v.read_with(cx, |v, _| v.decor.marks.nth(3, 0).is_some())
+    });
+    view.read_with(&rig.cx, |v, _| {
+        assert!(v.decor.marks.nth(1, 0).is_none(), "the base method overrides nothing");
+        match v.decor.marks.nth(3, 0).unwrap().kind {
+            ide_gpui::decor::MarkKind::Overrides(places) => assert_eq!(places.len(), 1),
+            other => panic!("{other:?}"),
+        }
+    });
+}

@@ -40,6 +40,8 @@ const SELECTION_MATCHES: usize = 500;
 pub enum MarkKind {
     Run(Target),
     Implemented(Vec<(PathBuf, Pos)>),
+    /// The method overrides or implements these declarations (the up arrow).
+    Overrides(Vec<(PathBuf, Pos)>),
 }
 
 #[derive(Clone, Debug)]
@@ -53,6 +55,7 @@ pub struct Mark {
 pub struct Marks {
     run: RefCell<Vec<Mark>>,
     implemented: RefCell<Vec<Mark>>,
+    overrides: RefCell<Vec<Mark>>,
 }
 
 impl Marks {
@@ -66,12 +69,13 @@ impl Marks {
     pub fn for_rows(&self, rows: Range<usize>, mut f: impl FnMut(&Mark)) {
         Self::in_rows(&self.run, &rows, &mut f);
         Self::in_rows(&self.implemented, &rows, &mut f);
+        Self::in_rows(&self.overrides, &rows, &mut f);
     }
 
     /// The most icons any row holds, `extra` being a row that has one more.
     pub fn most_per_row(&self, extra: Option<usize>) -> usize {
         let mut rows: std::collections::BTreeMap<usize, usize> = extra.map(|r| (r, 1)).into_iter().collect();
-        for list in [&self.run, &self.implemented] {
+        for list in [&self.run, &self.implemented, &self.overrides] {
             for m in list.borrow().iter() {
                 *rows.entry(m.row as usize).or_default() += 1;
             }
@@ -87,7 +91,7 @@ impl Marks {
     }
 
     fn shift(&self, e: RowEdit) {
-        for list in [&self.run, &self.implemented] {
+        for list in [&self.run, &self.implemented, &self.overrides] {
             list.borrow_mut().retain_mut(|m| {
                 let (row, kept) = outline::map_row(m.row, e);
                 m.row = row;
@@ -120,7 +124,7 @@ pub struct Decor {
     pub outline: Outline,
     pub indent: (u8, bool),
     pub sticky_rows: usize,
-    tasks: [Option<Task<()>>; 5],
+    tasks: [Option<Task<()>>; 6],
 }
 
 #[derive(Clone, Copy)]
@@ -130,6 +134,7 @@ enum Slot {
     Occurrences,
     Run,
     Implemented,
+    Overrides,
 }
 
 impl Decor {
@@ -333,6 +338,7 @@ fn outline_later(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>)
             };
             v.decor.indent = outline::detect_indent(&head);
             implemented_later(v, cx);
+            overrides_later(v, cx);
             cx.notify();
         },
     );
@@ -382,7 +388,67 @@ fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
     view.decor.put(Slot::Implemented, task);
 }
 
+/// Up arrows: the methods of a type that has supertypes, matched by name in each supertype (as Super Method, cmd-U).
+fn overrides_later(view: &mut DocView, cx: &mut Context<DocView>) {
+    use ide_core::SymbolKind::{Class, Enum, Function, Interface, Method, Struct, Trait};
+    let outline = &view.decor.outline;
+    let mut owners: Vec<(Pos, Vec<(u32, String)>)> = Vec::new();
+    for i in (0..outline.len()).filter(|&i| matches!(outline.node(i).kind, Method | Function)) {
+        let Some(owner) = outline.owner(i).filter(|&o| matches!(outline.node(o).kind, Class | Struct | Interface | Trait | Enum))
+        else {
+            continue;
+        };
+        let at = outline.node(owner).at;
+        let at = Pos::new(at.0, at.1);
+        let node = outline.node(i);
+        match owners.iter_mut().find(|(p, _)| *p == at) {
+            Some((_, methods)) => methods.push((node.at.0, node.name.clone())),
+            None => owners.push((at, vec![(node.at.0, node.name.clone())])),
+        }
+    }
+    owners.truncate(40);
+    if owners.is_empty() {
+        view.decor.overrides_clear();
+        return;
+    }
+    let task = fetch(
+        cx,
+        IMPLEMENTED_AFTER,
+        true,
+        move |_, _| owners,
+        |host, w, doc, owners| async move {
+            let mut marks = Vec::new();
+            for (at, methods) in owners {
+                let supers =
+                    ide_host::ops::lsp::lsp_type_hierarchy(&host, &w, doc, at, ide_lsp::types::HierarchyDirection::Incoming)
+                        .await?;
+                let supers: Vec<_> = supers.into_iter().filter(|s| s.uri.is_none()).collect();
+                for (row, name) in methods {
+                    let places: Vec<(PathBuf, Pos)> =
+                        supers.iter().filter_map(|s| crate::hints::method_in(s, &name)).map(|(_, p, pos)| (p, pos)).collect();
+                    if !places.is_empty() {
+                        marks.push(Mark { row, kind: MarkKind::Overrides(places) });
+                    }
+                }
+            }
+            Ok(marks)
+        },
+        |v, found, cx| {
+            let mut marks: Vec<Mark> = found.unwrap_or_default();
+            marks.sort_by_key(|m| m.row);
+            *v.decor.marks.overrides.borrow_mut() = marks;
+            v.state.update(cx, |_, cx| cx.notify());
+        },
+    );
+    view.decor.put(Slot::Overrides, task);
+}
+
 impl Decor {
+    fn overrides_clear(&mut self) {
+        self.marks.overrides.borrow_mut().clear();
+        self.tasks[Slot::Overrides as usize] = None;
+    }
+
     fn implemented_clear(&mut self) {
         self.marks.implemented.borrow_mut().clear();
         self.tasks[Slot::Implemented as usize] = None;
@@ -667,7 +733,7 @@ pub fn icon_click(view: &mut DocView, row: usize, slot: usize, cx: &mut Context<
             view.decor.run_menu = Some((mark.row, target));
             cx.notify();
         }
-        MarkKind::Implemented(places) => {
+        MarkKind::Implemented(places) | MarkKind::Overrides(places) => {
             let items: Vec<(String, PathBuf, Pos)> = places
                 .iter()
                 .map(|(p, pos)| (format!("{}:{}", p.display(), pos.line + 1), p.clone(), *pos))
