@@ -5,7 +5,7 @@
 use super::{CommitRequest, Git, GitEvent, RepoState, list_of};
 use crate::ctxpop::{self, Row as MenuRow};
 use crate::theme::{self, metrics};
-use crate::workspace::{ToolId, Workspace};
+use crate::workspace::Workspace;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -355,11 +355,9 @@ impl CommitPanel {
         window.focus(&self.focus, cx);
     }
 
-    /// Shows the working tree diff of `path` (the staged one when only that exists).
+    /// Opens the diff of `path` as an editor tab.
     pub fn open_diff(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let staged = self.git.read(cx).changes.iter().find(|c| c.path.0 == path).is_some_and(|c| c.unstaged.is_none());
-        self.git.update(cx, |g, cx| g.show_file(path, staged, cx));
-        self.workspace.update(cx, |w, cx| w.show_tool(ToolId::Git, cx)).ok();
+        self.workspace.update(cx, |w, cx| w.open_diff(path, cx)).ok();
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

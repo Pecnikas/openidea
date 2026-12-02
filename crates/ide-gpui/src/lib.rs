@@ -8,6 +8,7 @@ pub mod ctxpop;
 pub mod deco_ui;
 pub mod debug;
 pub mod decor;
+pub mod difftab;
 pub mod docsync;
 pub mod editor;
 pub mod find;

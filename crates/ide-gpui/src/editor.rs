@@ -8,6 +8,7 @@ use crate::decor::{self, Decor};
 use crate::docsync::{DocSync, Replace, Request};
 use crate::hints::{self, Hints};
 use crate::ctxpop::{self, Row};
+use crate::difftab::DiffTab;
 use crate::groups::{Dir, Node};
 use crate::icons;
 use crate::lsp::{
@@ -1166,11 +1167,14 @@ struct Group {
     tabs: Vec<Entity<DocView>>,
     active: usize,
     scroll: ScrollHandle,
+    /// The diff viewer tab of this group, one at most; `diff_front` tells it is the shown one.
+    diff: Option<Entity<DiffTab>>,
+    diff_front: bool,
 }
 
 impl Group {
     fn new(id: usize) -> Self {
-        Self { id, tabs: Vec::new(), active: 0, scroll: ScrollHandle::new() }
+        Self { id, tabs: Vec::new(), active: 0, scroll: ScrollHandle::new(), diff: None, diff_front: false }
     }
 }
 
@@ -1319,6 +1323,7 @@ impl EditorArea {
                     g.tabs.push(view.clone());
                 }
                 g.active = g.tabs.iter().position(|t| *t == view).unwrap_or(0);
+                g.diff_front = false;
             }
             view.update(cx, |v, cx| v.request_focus(cx));
             return self.changed(cx);
@@ -1383,10 +1388,33 @@ impl EditorArea {
         cx.notify();
     }
 
+    /// Shows `tab` as the diff tab of the focused group, in place of the one it had.
+    pub fn open_diff(&mut self, tab: Entity<DiffTab>, cx: &mut Context<Self>) {
+        let g = self.cur_mut();
+        (g.diff, g.diff_front) = (Some(tab), true);
+        self.changed(cx);
+    }
+
+    /// The diff tab of the focused group and whether it is the shown one.
+    pub fn diff_tab(&self) -> Option<(Entity<DiffTab>, bool)> {
+        self.groups.get(self.at(self.focus)?).and_then(|g| Some((g.diff.clone()?, g.diff_front)))
+    }
+
+    pub fn close_diff(&mut self, gid: usize, cx: &mut Context<Self>) {
+        if let Some(gi) = self.at(gid) {
+            (self.groups[gi].diff, self.groups[gi].diff_front) = (None, false);
+            if self.groups[gi].tabs.is_empty() {
+                self.drop_group(gid);
+            }
+            self.changed(cx);
+        }
+    }
+
     /// Shows tab `index` of the active group.
     pub fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.cur().tabs.len() {
             self.cur_mut().active = index;
+            self.cur_mut().diff_front = false;
             self.reveal = true;
             self.cur().tabs[index].clone().update(cx, |v, cx| v.request_focus(cx));
             self.changed(cx);
@@ -1453,6 +1481,7 @@ impl EditorArea {
         };
         if activate {
             group.active = i;
+            group.diff_front = false;
             self.focus = target;
             self.reveal = true;
             view.update(cx, |v, cx| v.request_focus(cx));
@@ -1562,7 +1591,7 @@ impl EditorArea {
         }
         let focus = self.restoring.focus.take();
         self.restoring = Restoring::default();
-        for id in self.groups.iter().filter(|g| g.tabs.is_empty()).map(|g| g.id).collect::<Vec<_>>() {
+        for id in self.groups.iter().filter(|g| g.tabs.is_empty() && g.diff.is_none()).map(|g| g.id).collect::<Vec<_>>() {
             self.drop_group(id);
         }
         if let Some(id) = focus.filter(|id| self.at(*id).is_some()) {
@@ -1740,7 +1769,7 @@ impl EditorArea {
         let Some(t) = g.tabs.iter().position(|x| x == view) else { return };
         g.tabs.remove(t);
         g.active = g.active.saturating_sub(usize::from(t <= g.active && g.active > 0));
-        if g.tabs.is_empty() {
+        if g.tabs.is_empty() && g.diff.is_none() {
             self.drop_group(gid);
         }
     }
@@ -2225,6 +2254,52 @@ impl EditorArea {
         for (i, v) in views.iter().enumerate() {
             tabs.push(self.render_tab(id, gi, i, v, cx));
         }
+        if let Some(diff) = self.groups[gi].diff.clone() {
+            let front = self.groups[gi].diff_front;
+            let name = format!("{} (diff)", diff.read(cx).title());
+            tabs.push(
+                div()
+                    .id(("diff-tab", id))
+                    .debug_selector(move || format!("diff-tab-{id}"))
+                    .flex_none()
+                    .h(px(28.))
+                    .px(px(10.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(metrics::TAB_RADIUS)
+                    .cursor_pointer()
+                    .when(front, |d| d.bg(p.tab_selected))
+                    .when(!front, |d| d.hover(|d| d.bg(p.tab_hover)))
+                    .child(icons::icon("diff", metrics::ICON, cx))
+                    .child(name)
+                    .child(
+                        div()
+                            .id(("diff-tab-close", id))
+                            .debug_selector(move || format!("diff-tab-close-{id}"))
+                            .size(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(metrics::CONTROL_RADIUS)
+                            .hover(|d| d.bg(p.toolbar_hover))
+                            .child(icons::icon("close", px(12.), cx))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_diff(id, cx)
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(gi) = this.at(id) {
+                            this.groups[gi].diff_front = true;
+                            this.focus = id;
+                            this.changed(cx);
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
         let overflow = self.groups[gi].scroll.max_offset().x > px(0.);
         let more = overflow.then(|| {
             div()
@@ -2244,7 +2319,9 @@ impl EditorArea {
                     cx.notify();
                 }))
         });
+        let diff_body = self.groups[gi].diff.clone().filter(|_| self.groups[gi].diff_front);
         let body = match views.get(self.groups[gi].active) {
+            _ if diff_body.is_some() => div().size_full().child(diff_body.unwrap()).into_any_element(),
             Some(view) if live => div().size_full().child(view.clone()).into_any_element(),
             Some(view) => {
                 let name = view.read(cx).name();

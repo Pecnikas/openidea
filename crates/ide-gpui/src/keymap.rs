@@ -118,6 +118,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-k", GitPush, ws),
         KeyBinding::new("cmd-k", GitCommit, ws),
         KeyBinding::new("cmd-alt-k", GitCommitAndPush, ws),
+        KeyBinding::new("ctrl-alt-shift-down", crate::difftab::NextChange, Some("DiffTab")),
+        KeyBinding::new("ctrl-alt-shift-up", crate::difftab::PreviousChange, Some("DiffTab")),
         KeyBinding::new("ctrl-alt-m", crate::git::ToggleAmend, Some("CommitPanel")),
         KeyBinding::new("ctrl-m", crate::git::ShowHistory, Some("CommitPanel")),
         // project view: project.rename, project.open, project.delete

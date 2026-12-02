@@ -71,6 +71,8 @@ pub struct Git {
     key: Option<PathBuf>,
     pub repo: RepoState,
     pub changes: Vec<FileStatus>,
+    /// Counts the lists that were read from the repository: views that show file contents reload when it moves.
+    pub revision: u64,
     pub lists: ChangelistState,
     /// Messages of earlier commits of this project, newest first.
     pub history: Vec<String>,
@@ -107,6 +109,7 @@ impl Git {
             key: None,
             repo: RepoState::Unknown,
             changes: Vec::new(),
+            revision: 0,
             lists: ChangelistState::initial(),
             history: Vec::new(),
             info: None,
@@ -216,6 +219,7 @@ impl Git {
                 match result {
                     Ok((changes, info, branches, lists)) => {
                         this.repo = RepoState::Repo;
+                        this.revision += 1;
                         (this.changes, this.info, this.branches, this.lists) = (changes, Some(info), branches, lists);
                         this.reload_diff(cx);
                         if this.log_wanted {
@@ -523,6 +527,27 @@ impl Git {
             diff.state.update(cx, |s, cx| s.set_mode(mode, cx));
         }
         cx.notify();
+    }
+
+    /// The committed text and the working tree text of `path`, read off the UI thread.
+    pub fn read_sides(&self, path: PathBuf, cx: &App) -> Task<IdeResult<(String, String)>> {
+        let is_new = self
+            .changes
+            .iter()
+            .any(|c| c.path.0 == path && matches!(c.unstaged.or(c.staged), Some(ChangeKind::Untracked | ChangeKind::Added)));
+        self.backend.call(cx, move |host, w| async move {
+            let old = match vcs::vcs_file_at(&host, &w, path.clone(), Some("HEAD".into())).await {
+                Ok(text) => text.unwrap_or_default(),
+                Err(_) if is_new => String::new(),
+                Err(e) => return Err(e),
+            };
+            let new = match std::fs::read(&path) {
+                Ok(bytes) => String::from_utf8(bytes)
+                    .map_err(|_| ide_core::IdeError::new(ErrorKind::Unavailable, "Binary file: there is no text diff"))?,
+                Err(_) => String::new(),
+            };
+            Ok((old, new))
+        })
     }
 
     pub fn show_file(&mut self, path: PathBuf, staged: bool, cx: &mut Context<Self>) {

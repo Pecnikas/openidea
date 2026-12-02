@@ -473,6 +473,13 @@ impl Workspace {
         self.editors.read(cx).active().cloned()
     }
 
+    /// Opens the diff viewer of `path` as a tab of the focused editor group.
+    pub fn open_diff(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let (git, weak) = (self.git(cx), cx.weak_entity());
+        let tab = cx.new(|cx| crate::difftab::DiffTab::new(git, weak, path, cx));
+        self.editors.update(cx, |a, cx| a.open_diff(tab, cx));
+    }
+
     pub fn open_file(&mut self, path: PathBuf, pos: Option<Pos>, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.update(cx, |area, cx| area.open(path, pos, window, cx));
     }

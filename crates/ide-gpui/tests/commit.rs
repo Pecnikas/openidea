@@ -121,8 +121,8 @@ fn double_click_opens_the_diff_and_the_menu_rolls_back_after_asking(cx: &mut Tes
     rig.cx.simulate_event(MouseUpEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::none(), click_count: 1 });
     rig.cx.simulate_event(down(2));
     rig.cx.simulate_event(MouseUpEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::none(), click_count: 2 });
-    wait(&mut rig, &git, "the diff", |g| g.diff.as_ref().is_some_and(|d| d.title == "a.txt"));
-    assert_eq!(rig.ws.read_with(&rig.cx, |w, _| w.open_tools().1), Some(ToolId::Git));
+    let ws = rig.ws.clone();
+    rig.until("the diff tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).diff_tab().is_some_and(|(t, front)| front && t.read(cx).title() == "a.txt")));
 
     rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     rig.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
@@ -171,7 +171,6 @@ fn author_sign_off_hooks_history_and_commit_and_push(cx: &mut TestAppContext) {
     git_cli(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
     let hook = dir.join(".git/hooks/pre-commit");
     std::fs::write(&hook, "#!/bin/sh\necho no >&2\nexit 1\n").unwrap();
-    git_cli(&dir, &["update-index", "--chmod=+x", "b.txt"]);
     Command::new("chmod").args(["+x", hook.to_str().unwrap()]).status().unwrap();
 
     rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.message().update(cx, |m, cx| m.set_value("msg one", window, cx))));
@@ -223,4 +222,70 @@ fn cmd_k_shows_the_commit_window_with_the_cursor_in_the_message(cx: &mut TestApp
         gpui_kit::Focusable::focus_handle(message.read(cx), cx).is_focused(window)
     });
     assert!(focused);
+}
+
+fn diff_tab(rig: &Rig) -> Entity<ide_gpui::difftab::DiffTab> {
+    rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).diff_tab().expect("a diff tab").0)
+}
+
+#[gpui_kit::test]
+fn the_diff_tab_shows_words_modes_whitespace_folds_and_jumps(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::DiffMode;
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let old: String = (1..=60).map(|i| if i == 5 { "a  b\n".to_owned() } else { format!("line {i}\n") }).collect();
+    std::fs::write(dir.join("a.txt"), &old).unwrap();
+    git_cli(&dir, &["commit", "-qam", "wide"]);
+    let new: String = (1..=60)
+        .map(|i| match i {
+            5 => "a b\n".to_owned(),
+            50 => "line fifty\n".to_owned(),
+            _ => format!("line {i}\n"),
+        })
+        .collect();
+    std::fs::write(dir.join("a.txt"), new).unwrap();
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(&mut rig, &git, "the change", |g| g.changes.len() == 1);
+    let path = dir.join("a.txt");
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.open_diff(path, cx)));
+    let tab = diff_tab(&rig);
+    rig.until("the diff", |cx| tab.read_with(cx, |t, cx| !t.is_loading() && t.state().read(cx).files().len() == 1));
+    let counts = |rig: &Rig| tab.read_with(&rig.cx, |t, cx| {
+        let f = &t.state().read(cx).files()[0];
+        (f.additions(), f.deletions())
+    });
+    assert_eq!(counts(&rig), (2, 2), "the whitespace change counts");
+    assert_eq!(tab.read_with(&rig.cx, |t, cx| t.state().read(cx).context_lines()), Some(3), "unchanged parts start folded");
+
+    let at = bounds(&mut rig, "diff-ignore-whitespace").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    rig.until("the whitespace to be ignored", |cx| tab.read_with(cx, |t, _| !t.is_loading() && t.ignores_whitespace()));
+    assert_eq!(counts(&rig), (1, 1));
+
+    let at = bounds(&mut rig, "diff-split").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    assert_eq!(tab.read_with(&rig.cx, |t, cx| t.state().read(cx).mode()), DiffMode::Split);
+    let at = bounds(&mut rig, "diff-unified").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    assert_eq!(tab.read_with(&rig.cx, |t, cx| t.state().read(cx).mode()), DiffMode::Unified);
+
+    let at = bounds(&mut rig, "diff-fold").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    assert_eq!(tab.read_with(&rig.cx, |t, cx| t.state().read(cx).context_lines()), None, "every line is shown");
+
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.update(|window, cx| {
+        let handle = gpui_kit::Focusable::focus_handle(tab.read(cx), cx);
+        window.focus(&handle, cx)
+    });
+    rig.cx.simulate_keystrokes("ctrl-alt-shift-down");
+    let at = bounds(&mut rig, "diff-previous").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    assert_eq!(tab.read_with(&rig.cx, |t, _| t.jumps), 2);
+
+    // closing the tab leaves the file and the index alone
+    let close = bounds(&mut rig, "diff-tab-close-0").center();
+    rig.cx.simulate_click(close, Modifiers::none());
+    assert!(rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).diff_tab().is_none()));
+    assert!(git_cli(&dir, &["diff", "--cached", "--name-only"]).trim().is_empty());
 }
