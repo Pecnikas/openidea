@@ -2,17 +2,19 @@
 
 use crate::backend::{Backend, BackendEvent, WINDOW};
 use crate::docsync::{DocSync, Replace, Request};
+use crate::lsp::{self, Diag, FindReferences, FormatDocument, Intel, IntelEvent, Provider, RenameSymbol};
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, InputEditsEvent, Position};
+use gpui_kit::component::input::{Editor, EditorState, InputEditsEvent, Position, RopeExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_core::{DocId, IdeEvent, Pos};
+use ide_core::{DocId, FileEdit, IdeEvent, Pos, Severity, WorkspaceEdit};
 use ide_host::ops;
 use ide_workspace::DocumentInfo;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 pub enum DocEvent {
     Saved,
@@ -32,6 +34,11 @@ pub struct DocView {
     /// The file changed (`Some(false)`) or vanished (`Some(true)`) on disk under unsaved edits.
     pub conflict: Option<bool>,
     sync: DocSync,
+    provider: Option<Rc<Provider>>,
+    diags: Vec<Diag>,
+    focus_pending: bool,
+    overlay: Entity<Overlay>,
+    intel: Entity<Intel>,
     backend_dirty: bool,
     save_wanted: bool,
     saving: bool,
@@ -41,8 +48,9 @@ pub struct DocView {
 }
 
 impl DocView {
-    fn new(info: DocumentInfo, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(info: DocumentInfo, overlay: Entity<Overlay>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let backend = Backend::get(cx);
+        let intel = Intel::get(cx);
         let plain = info.too_large || info.large;
         let language = info.language.0.clone();
         let state = cx.new(|cx| {
@@ -59,8 +67,17 @@ impl DocView {
         if info.read_only || info.too_large {
             state.update(cx, |state, cx| state.set_readonly(true, cx));
         }
+        let provider = (!plain).then(|| Provider::new(cx.weak_entity(), info.id, backend.clone(), intel.clone()));
+        if let Some(provider) = &provider {
+            state.update(cx, |state, _| provider.install(state));
+        }
         let events = backend.events.clone();
         let subscriptions = vec![
+            cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, _, cx| {
+                if matches!(event, IntelEvent::Diagnostics(path) if *path == this.path) {
+                    this.refresh_diags(cx);
+                }
+            }),
             cx.subscribe_in(&state, window, |this, _, event: &InputEditsEvent, window, cx| {
                 this.on_edits(event, window, cx)
             }),
@@ -69,7 +86,7 @@ impl DocView {
             }),
             cx.observe(&state, |_, _, cx| cx.notify()),
         ];
-        Self {
+        let mut this = Self {
             path: info.path.to_path_buf(),
             doc: info.id,
             state,
@@ -79,13 +96,178 @@ impl DocView {
             read_only: info.read_only || info.too_large,
             conflict: None,
             sync: DocSync::new(&info.text, info.version),
+            provider,
+            diags: Vec::new(),
+            focus_pending: true,
+            overlay,
+            intel,
             backend_dirty: info.dirty,
             save_wanted: false,
             saving: false,
             reload_wanted: false,
             backend,
             _subscriptions: subscriptions,
+        };
+        this.refresh_diags(cx);
+        this
+    }
+
+    /// `Some(true)`: the host holds exactly the editor's `len` bytes; `Some(false)`: still on its way;
+    /// `None`: the text moved on, or edits cannot reach the host.
+    pub fn sync_state(&self, len: usize) -> Option<bool> {
+        (self.sync.len_bytes() == len && self.sync.failure().is_none()).then(|| self.sync.is_idle())
+    }
+
+    pub fn diagnostics_shown(&self, cx: &App) -> usize {
+        self.state.read(cx).diagnostics().map_or(0, |d| d.len())
+    }
+
+    pub fn request_focus(&mut self, cx: &mut Context<Self>) {
+        self.focus_pending = true;
+        cx.notify();
+    }
+
+    fn refresh_diags(&mut self, cx: &mut Context<Self>) {
+        let items = self.intel.read(cx).diagnostics_for(&self.path);
+        // The host analysed the text it held; with edits still on their way the columns can be a few off until it reports again.
+        self.diags = lsp::diags_in(self.state.read(cx).text(), &items);
+        self.push_diags(cx);
+    }
+
+    fn push_diags(&mut self, cx: &mut Context<Self>) {
+        let diags = self.diags.clone();
+        self.state.update(cx, |state, cx| {
+            let text = state.text().clone();
+            let Some(set) = state.diagnostics_mut() else { return };
+            set.reset(&text);
+            for d in diags {
+                let (start, end) = (text.offset_to_position(d.range.start), text.offset_to_position(d.range.end));
+                let severity = match d.severity {
+                    Severity::Error => lsp_types::DiagnosticSeverity::ERROR,
+                    Severity::Warning => lsp_types::DiagnosticSeverity::WARNING,
+                    Severity::Info => lsp_types::DiagnosticSeverity::INFORMATION,
+                    Severity::Hint => lsp_types::DiagnosticSeverity::HINT,
+                };
+                set.push(lsp_types::Diagnostic {
+                    range: lsp_types::Range::new(start, end),
+                    severity: Some(severity),
+                    message: d.message,
+                    ..Default::default()
+                });
+            }
+            cx.notify();
+        });
+    }
+
+    /// Runs `call` on the host once it holds the editor's text, then hands the answer to `done`.
+    fn ask<T, F>(
+        &mut self,
+        call: impl FnOnce(std::sync::Arc<ide_host::Host>, ide_core::RequestId, DocId, Pos) -> F + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        F: std::future::Future<Output = ide_core::IdeResult<T>> + Send + 'static,
+    {
+        let Some(provider) = self.provider.clone() else { return };
+        let state = self.state.read(cx);
+        let (len, pos) = (state.text().len(), lsp::pos_at(state.text(), state.cursor()));
+        let task = provider.ask(&provider.action, len, cx, move |host, id, doc| call(host, id, doc, pos));
+        cx.spawn_in(window, async move |this, cx| match task.await {
+            Ok(value) => {
+                this.update_in(cx, |this, window, cx| done(this, value, window, cx)).ok();
+            }
+            Err(e) => {
+                this.update(cx, |this, cx| this.say(Level::Error, e.to_string(), cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn say(&self, level: Level, text: String, cx: &mut Context<Self>) {
+        self.overlay.update(cx, |o, cx| o.notify(level, text, cx));
+    }
+
+    fn find_references(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let intel = self.intel.clone();
+        let word = self.word(cx);
+        self.ask(
+            |host, id, doc, pos| async move {
+                let sink = ide_host::ops::Channel::new(|_| {});
+                ide_host::ops::lsp::lsp_references(&host, WINDOW, id, doc, pos, true, false, false, sink).await
+            },
+            move |this, found, _, cx| {
+                if found.locations.is_empty() {
+                    return this.say(Level::Info, format!("No references to {word}"), cx);
+                }
+                let locations = found.locations.iter().map(|l| (l.path.to_path_buf(), l.range)).collect();
+                intel.update(cx, |i, cx| i.references(format!("References to {word}"), locations, cx));
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn word(&self, cx: &App) -> String {
+        let state = self.state.read(cx);
+        state.text().word_at(state.cursor())
+    }
+
+    fn rename_symbol(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (view, old) = (cx.entity(), self.word(cx));
+        if old.is_empty() || self.read_only {
+            return;
         }
+        let prompt = Prompt {
+            title: format!("Rename {old}"),
+            body: "Every reference is renamed.".into(),
+            input: Some(old.clone()),
+            choices: vec![
+                Choice::new("Rename", move |name, window, cx| {
+                    let Some(name) = name.filter(|n| !n.is_empty() && *n != old) else { return };
+                    view.update(cx, |this, cx| this.apply_rename(name, window, cx));
+                })
+                .primary(),
+                Choice::cancel(),
+            ],
+        };
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
+    }
+
+    fn apply_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask(
+            move |host, id, doc, pos| async move {
+                let renamed = ide_host::ops::lsp::lsp_rename(&host, WINDOW, id, doc, pos, name).await?;
+                let files = renamed.edit.files.len();
+                ide_host::ops::lsp::apply_workspace_edit(&host, WINDOW, renamed.edit).await?;
+                Ok(files)
+            },
+            |this, files, _, cx| {
+                this.say(Level::Info, format!("Renamed in {files} file(s); open files are unsaved"), cx)
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn format_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        self.ask(
+            move |host, _, doc, _| async move {
+                let options =
+                    ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
+                let edits = ide_host::ops::lsp::lsp_format(&host, WINDOW, doc, None, options).await?;
+                let edit = WorkspaceEdit {
+                    files: vec![FileEdit::Edit { path: path.into(), edits, version: None }],
+                    preconditions: Vec::new(),
+                };
+                ide_host::ops::lsp::apply_workspace_edit(&host, WINDOW, edit).await
+            },
+            |_, (), _, _| {},
+            window,
+            cx,
+        );
     }
 
     pub fn name(&self) -> String {
@@ -106,8 +288,9 @@ impl DocView {
     }
 
     pub fn goto(&mut self, pos: Pos, window: &mut Window, cx: &mut Context<Self>) {
-        let position = Position::new(pos.line, pos.col);
+        let position = lsp::char_pos(self.state.read(cx).text(), pos);
         self.state.update(cx, |state, cx| state.set_cursor_position(position, window, cx));
+        self.focus_pending = true;
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
@@ -130,6 +313,13 @@ impl DocView {
         let mut last = None;
         for (edit, after) in event.edits() {
             let insert = after.slice(edit.start_byte..edit.new_end_byte).to_string();
+            for d in &mut self.diags {
+                d.range = lsp::shift(d.range.clone(), edit.start_byte, edit.old_end_byte, edit.new_end_byte);
+            }
+            let extra = self.provider.as_ref().and_then(|p| p.extras.take(edit.start_byte, &insert));
+            if let Some(edits) = extra {
+                self.add_edits(edits, edit.start_byte, after, window, cx);
+            }
             if insert.contains('\r') {
                 // The editor keeps what was pasted; the backend holds `\n` only.
                 let clean = ide_text::normalize_line_endings(&insert).into_owned();
@@ -152,8 +342,32 @@ impl DocView {
         {
             self.sync.replace_local(&after.to_string());
         }
+        self.push_diags(cx);
         self.pump(cx);
         cx.notify();
+    }
+
+    /// The imports a completion brings along: edits above the inserted text, applied as ordinary typing.
+    /// shortcut: an edit at or after the insertion is dropped; servers put imports above it.
+    fn add_edits(
+        &mut self,
+        mut edits: Vec<ide_core::TextEdit>,
+        before: usize,
+        after: &gpui_kit::component::input::Rope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        edits.sort_by_key(|e| std::cmp::Reverse((e.range.start.line, e.range.start.col)));
+        let replaces = edits
+            .into_iter()
+            .map(|e| Replace {
+                start: lsp::offset_of(after, e.range.start),
+                end: lsp::offset_of(after, e.range.end),
+                text: e.new_text,
+            })
+            .filter(|r| r.end <= before)
+            .collect();
+        self.show(replaces, window, cx);
     }
 
     fn on_backend(&mut self, event: &BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -280,7 +494,7 @@ impl DocView {
 }
 
 impl Render for DocView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let bar = self.conflict.map(|deleted| {
             let text = if deleted { "This file was deleted on disk." } else { "This file changed on disk." };
@@ -306,10 +520,16 @@ impl Render for DocView {
                         .on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))),
                 )
         });
+        if std::mem::take(&mut self.focus_pending) {
+            self.state.read(cx).focus_handle(cx).focus(window, cx);
+        }
         div()
             .size_full()
             .flex()
             .flex_col()
+            .on_action(cx.listener(|this, _: &FindReferences, window, cx| this.find_references(window, cx)))
+            .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| this.rename_symbol(window, cx)))
+            .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
             .children(bar)
             .child(div().flex_1().min_h_0().child(Editor::new(&self.state).h(relative(1.)).bordered(false)))
     }
@@ -368,6 +588,7 @@ impl EditorArea {
     pub fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.tabs.len() {
             self.active = index;
+            self.tabs[index].update(cx, |v, cx| v.request_focus(cx));
             self.changed(cx);
         }
     }
@@ -399,7 +620,8 @@ impl EditorArea {
                         if this.tabs.iter().any(|t| t.read(cx).doc == info.id) {
                             return;
                         }
-                        let view = cx.new(|cx| DocView::new(info, window, cx));
+                        let overlay = this.overlay.clone();
+                        let view = cx.new(|cx| DocView::new(info, overlay, window, cx));
                         cx.subscribe_in(&view, window, Self::on_doc_event).detach();
                         cx.observe(&view, |_, _, cx| cx.notify()).detach();
                         this.tabs.push(view.clone());

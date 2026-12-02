@@ -1,0 +1,313 @@
+//! Quick open: files, symbols, go to line and short pick lists in one popup.
+
+use crate::backend::{Backend, WINDOW};
+use crate::lsp::Intel;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_core::Pos;
+use ide_host::ops;
+use ide_index::SymbolFilter;
+use std::path::PathBuf;
+
+actions!(quick, [OpenFile, OpenSymbol, GoToLine, QuickUp, QuickDown, QuickClose]);
+
+const LIMIT: u32 = 50;
+
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-p", OpenFile, Some("Workspace")),
+        KeyBinding::new("cmd-shift-o", OpenFile, Some("Workspace")),
+        KeyBinding::new("cmd-alt-o", OpenSymbol, Some("Workspace")),
+        KeyBinding::new("cmd-l", GoToLine, Some("Workspace")),
+        KeyBinding::new("up", QuickUp, Some("QuickOpen > Input")),
+        KeyBinding::new("down", QuickDown, Some("QuickOpen > Input")),
+        KeyBinding::new("escape", QuickClose, Some("QuickOpen > Input")),
+    ]);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Files,
+    Symbols,
+    Line,
+    List,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub label: String,
+    pub detail: String,
+    pub path: PathBuf,
+    pub pos: Option<Pos>,
+}
+
+/// `name:12` is the file `name` at line 12.
+pub fn split_line(query: &str) -> (&str, Option<u32>) {
+    match query.rsplit_once(':') {
+        Some((name, line)) if !line.is_empty() => match line.parse::<u32>() {
+            Ok(n) => (name, Some(n.saturating_sub(1))),
+            Err(_) => (query, None),
+        },
+        _ => (query, None),
+    }
+}
+
+pub struct QuickOpen {
+    input: Entity<InputState>,
+    mode: Mode,
+    title: String,
+    open: bool,
+    items: Vec<Item>,
+    selected: usize,
+    active: Option<PathBuf>,
+    generation: u64,
+    task: Option<Task<()>>,
+    restore: Option<FocusHandle>,
+    focus_pending: bool,
+    intel: Entity<Intel>,
+    backend: Backend,
+    _subscription: Subscription,
+}
+
+impl QuickOpen {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx));
+        let subscription = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => this.refresh(window, cx),
+            InputEvent::PressEnter { .. } => this.choose(this.selected, window, cx),
+            _ => {}
+        });
+        Self {
+            input,
+            mode: Mode::Files,
+            title: String::new(),
+            open: false,
+            items: Vec::new(),
+            selected: 0,
+            active: None,
+            generation: 0,
+            task: None,
+            restore: None,
+            focus_pending: false,
+            intel: Intel::get(cx),
+            backend: Backend::get(cx),
+            _subscription: subscription,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub fn input(&self) -> &Entity<InputState> {
+        &self.input
+    }
+
+    /// Opens the popup; `active` is the file Go to line applies to.
+    pub fn show(&mut self, mode: Mode, active: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore = window.focused(cx).filter(|_| !self.open);
+        self.title = match mode {
+            Mode::Files => "Go to file (name:line)",
+            Mode::Symbols => "Go to symbol",
+            Mode::Line => "Go to line (line or line:column)",
+            Mode::List => "",
+        }
+        .into();
+        self.mode = mode;
+        self.active = active;
+        self.open = true;
+        self.focus_pending = true;
+        self.input.update(cx, |i, cx| i.set_value("", window, cx));
+        self.refresh(window, cx);
+    }
+
+    /// A fixed list to choose from.
+    pub fn pick(&mut self, title: String, items: Vec<Item>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(Mode::List, None, window, cx);
+        self.title = title;
+        self.items = items;
+        cx.notify();
+    }
+
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = false;
+        self.task = None;
+        if let Some(handle) = self.restore.take() {
+            window.focus(&handle, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.selected = 0;
+        let query = self.input.read(cx).value().to_string();
+        let generation = self.generation;
+        let backend = self.backend.clone();
+        let (root, call) = match self.mode {
+            Mode::Files => {
+                let (name, line) = split_line(&query);
+                let (name, pos) = (name.to_owned(), line.map(|l| Pos::new(l, 0)));
+                let call = backend.call(cx, move |host| async move {
+                    let root = host.project(WINDOW)?.root.clone();
+                    let found = if name.is_empty() {
+                        let recent = ops::nav::recent_files(&host, WINDOW)?;
+                        recent.into_iter().take(LIMIT as usize).map(|p| (p.to_path_buf(), String::new())).collect()
+                    } else {
+                        let found = ops::nav::find_files(&host, WINDOW, name, LIMIT).await?;
+                        found.into_iter().map(|m| (m.path.to_path_buf(), m.rel_path)).collect::<Vec<_>>()
+                    };
+                    Ok(found
+                        .into_iter()
+                        .map(|(path, rel)| {
+                            let rel = if rel.is_empty() {
+                                path.strip_prefix(&root).unwrap_or(&path).display().to_string()
+                            } else {
+                                rel
+                            };
+                            let label =
+                                path.file_name().map_or_else(|| rel.clone(), |n| n.to_string_lossy().into_owned());
+                            Item { label, detail: rel, path, pos }
+                        })
+                        .collect::<Vec<_>>())
+                });
+                (true, Some(call))
+            }
+            Mode::Symbols if !query.is_empty() => {
+                let call = backend.call(cx, move |host| async move {
+                    let found = ops::nav::find_symbols(&host, WINDOW, query, SymbolFilter::All, LIMIT).await?;
+                    Ok(found
+                        .into_iter()
+                        .map(|m| Item {
+                            label: m.name,
+                            detail: format!("{} {}", m.container.unwrap_or_default(), m.rel_path).trim().to_owned(),
+                            path: m.path.to_path_buf(),
+                            pos: Some(m.range.start),
+                        })
+                        .collect::<Vec<_>>())
+                });
+                (true, Some(call))
+            }
+            _ => (false, None),
+        };
+        if !root {
+            self.items.clear();
+        }
+        self.task = call.map(|call| {
+            cx.spawn_in(window, async move |this, cx| {
+                let items = call.await.unwrap_or_default();
+                this.update(cx, |this, cx| {
+                    if this.generation == generation {
+                        this.items = items;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+        });
+        cx.notify();
+    }
+
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let n = self.items.len() as isize;
+        if n > 0 {
+            self.selected = (self.selected as isize + delta).rem_euclid(n) as usize;
+            cx.notify();
+        }
+    }
+
+    pub fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let target = if self.mode == Mode::Line {
+            let text = self.input.read(cx).value().to_string();
+            let (line, col) = text.split_once(':').unwrap_or((&text, "1"));
+            let (line, col) = (line.trim().parse::<u32>().ok(), col.trim().parse::<u32>().unwrap_or(1));
+            self.active
+                .clone()
+                .zip(line)
+                .map(|(path, line)| (path, Some(Pos::new(line.saturating_sub(1), col.saturating_sub(1)))))
+        } else {
+            self.items.get(index).map(|i| (i.path.clone(), i.pos))
+        };
+        let Some((path, pos)) = target else { return };
+        self.close(window, cx);
+        self.intel.update(cx, |i, cx| i.open(path, pos, cx));
+    }
+}
+
+impl Render for QuickOpen {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.open {
+            return div().into_any_element();
+        }
+        if std::mem::take(&mut self.focus_pending) {
+            self.input.update(cx, |i, cx| i.focus(window, cx));
+        }
+        let theme = cx.theme();
+        let rows = self.items.iter().enumerate().take(12).map(|(i, item)| {
+            div()
+                .id(("quick", i))
+                .px_2()
+                .h(px(24.))
+                .flex()
+                .flex_row()
+                .gap_2()
+                .items_center()
+                .cursor_pointer()
+                .overflow_hidden()
+                .when(i == self.selected, |d| d.bg(theme.list_active))
+                .when(i != self.selected, |d| d.hover(|d| d.bg(theme.list_hover)))
+                .child(item.label.clone())
+                .child(div().text_sm().text_color(theme.muted_foreground).child(item.detail.clone()))
+                .on_click(cx.listener(move |this, _, window, cx| this.choose(i, window, cx)))
+        });
+        div()
+            .key_context("QuickOpen")
+            .on_action(cx.listener(|this, _: &QuickUp, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &QuickDown, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &QuickClose, window, cx| this.close(window, cx)))
+            .absolute()
+            .top(px(50.))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .occlude()
+                    .w(px(560.))
+                    .p_2()
+                    .gap_1()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.popover)
+                    .text_color(theme.popover_foreground)
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(self.title.clone()))
+                    .child(Input::new(&self.input))
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_line;
+
+    #[test]
+    fn a_line_follows_the_name() {
+        assert_eq!(split_line("main.rs:12"), ("main.rs", Some(11)));
+        assert_eq!(split_line("main.rs"), ("main.rs", None));
+        assert_eq!(split_line("main.rs:"), ("main.rs:", None));
+        assert_eq!(split_line("a:b"), ("a:b", None));
+        assert_eq!(split_line(":3"), ("", Some(2)));
+    }
+}

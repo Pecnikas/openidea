@@ -7,10 +7,12 @@ use crate::backend::{Backend, BackendEvent, WINDOW};
 use crate::debug::DebugPanel;
 use crate::editor::{AreaEvent, DocView, EditorArea};
 use crate::git::GitPanel;
+use crate::lsp::{self, Intel, IntelEvent};
 use crate::problems::ProblemsPanel;
 use crate::prompt::{Choice, Level, Overlay, Prompt};
+use crate::quick::{GoToLine, Mode, OpenFile, OpenSymbol, QuickOpen};
 use crate::run::{Run, RunBar};
-use crate::search::SearchPanel;
+use crate::search::{FindInFiles, SearchPanel};
 use crate::term::TermPanel;
 use crate::tree::{Tree, TreeEvent};
 use crate::welcome::{Welcome, WelcomeEvent};
@@ -74,6 +76,7 @@ pub struct Workspace {
     editors: Entity<EditorArea>,
     overlay: Entity<Overlay>,
     run_bar: Entity<RunBar>,
+    quick: Entity<QuickOpen>,
     panels: Vec<(ToolId, AnyView)>,
     left: Option<ToolId>,
     bottom: Option<ToolId>,
@@ -90,11 +93,13 @@ impl Workspace {
         let welcome = cx.new(Welcome::new);
         let run = cx.new(|cx| Run::new(weak.clone(), cx));
         let run_bar = cx.new(|cx| RunBar::new(run.clone(), weak.clone(), window, cx));
+        let quick = cx.new(|cx| QuickOpen::new(window, cx));
+        let intel = Intel::get(cx);
         let panels: Vec<(ToolId, AnyView)> = vec![
             (ToolId::Project, tree.clone().into()),
             (ToolId::Git, cx.new(|_| GitPanel::new(weak.clone())).into()),
-            (ToolId::Problems, cx.new(|_| ProblemsPanel::new(weak.clone())).into()),
-            (ToolId::Search, cx.new(|_| SearchPanel::new(weak.clone())).into()),
+            (ToolId::Problems, cx.new(ProblemsPanel::new).into()),
+            (ToolId::Search, cx.new(|cx| SearchPanel::new(overlay.clone(), window, cx)).into()),
             (ToolId::Terminal, cx.new(|cx| TermPanel::new(weak.clone(), cx)).into()),
             (ToolId::Run, run.into()),
             (ToolId::Debug, cx.new(|_| DebugPanel::new(weak.clone())).into()),
@@ -112,6 +117,16 @@ impl Workspace {
             }),
             cx.observe(&editors, |_, _, cx| cx.notify()),
             cx.observe(&overlay, |_, _, cx| cx.notify()),
+            cx.observe(&quick, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| match event {
+                IntelEvent::Open(path, pos) => this.open_file(path.clone(), *pos, window, cx),
+                IntelEvent::Show(tool) => this.show_tool(*tool, cx),
+                IntelEvent::Pick(title, items) => {
+                    let items = items.iter().map(|(label, path, pos)| lsp::pick_item(label, path, *pos)).collect();
+                    this.quick.update(cx, |q, cx| q.pick(title.clone(), items, window, cx));
+                }
+                _ => {}
+            }),
             cx.subscribe(&editors, |_, _, _: &AreaEvent, cx| cx.notify()),
         ];
         let this = Self {
@@ -123,6 +138,7 @@ impl Workspace {
             editors,
             overlay,
             run_bar,
+            quick,
             panels,
             left: Some(ToolId::Project),
             bottom: None,
@@ -175,6 +191,11 @@ impl Workspace {
 
     pub fn open_file(&mut self, path: PathBuf, pos: Option<Pos>, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.update(cx, |area, cx| area.open(path, pos, window, cx));
+    }
+
+    fn quick_open(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active_editor(cx).map(|v| v.read(cx).path.clone());
+        self.quick.update(cx, |q, cx| q.show(mode, active, window, cx));
     }
 
     pub fn show_tool(&mut self, tool: ToolId, cx: &mut Context<Self>) {
@@ -418,7 +439,7 @@ impl Workspace {
             }))
             .children(restricted.then(|| div().text_color(theme.warning).child("Restricted mode")))
             .children(parts.into_iter().filter(|p| !p.is_empty()).map(|p| div().child(p)))
-            .child(div().text_color(theme.muted_foreground).child("LSP: off"))
+            .child(lsp::status_item(&Intel::get(cx), cx))
     }
 }
 
@@ -452,6 +473,13 @@ impl Render for Workspace {
                 }))
                 .on_action(cx.listener(|this, _: &NextTab, _, cx| this.editors.update(cx, |a, cx| a.next(1, cx))))
                 .on_action(cx.listener(|this, _: &PrevTab, _, cx| this.editors.update(cx, |a, cx| a.next(-1, cx))))
+                .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.quick_open(Mode::Files, window, cx)))
+                .on_action(cx.listener(|this, _: &OpenSymbol, window, cx| this.quick_open(Mode::Symbols, window, cx)))
+                .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.quick_open(Mode::Line, window, cx)))
+                .on_action(cx.listener(|this, _: &FindInFiles, _, cx| {
+                    this.show_tool(ToolId::Search, cx);
+                    Intel::get(cx).update(cx, |i, cx| i.focus_search(cx));
+                }))
                 .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.browse(window, cx)))
                 .on_action(cx.listener(|this, _: &Quit, window, cx| this.request_quit(window, cx)));
         let Some(project) = &self.project else {
@@ -535,6 +563,7 @@ impl Render for Workspace {
             )
             .child(bottom_strip)
             .child(self.status_bar(cx))
+            .child(self.quick.clone())
             .child(self.overlay.clone())
     }
 }
