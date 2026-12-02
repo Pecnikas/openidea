@@ -1,0 +1,278 @@
+//! The Push dialog (commits that go out, target, options) and the Update dialog (merge or rebase).
+
+use super::{Git, PushOptions, PushPlan};
+use crate::theme::{self, metrics};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Push,
+    Update,
+}
+
+pub struct SyncDialog {
+    git: Entity<Git>,
+    mode: Option<Mode>,
+    plan: Option<PushPlan>,
+    error: Option<String>,
+    tags: bool,
+    hooks: bool,
+    force: bool,
+    rebase: bool,
+    target: Entity<InputState>,
+    focus: FocusHandle,
+    generation: u64,
+    task: Option<Task<()>>,
+}
+
+impl SyncDialog {
+    pub fn new(git: Entity<Git>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let target = cx.new(|cx| InputState::new(window, cx).placeholder("Branch on the remote"));
+        Self {
+            git,
+            mode: None,
+            plan: None,
+            error: None,
+            tags: false,
+            hooks: true,
+            force: false,
+            rebase: false,
+            target,
+            focus: cx.focus_handle(),
+            generation: 0,
+            task: None,
+        }
+    }
+
+    pub fn mode(&self) -> Option<Mode> {
+        self.mode
+    }
+
+    pub fn plan(&self) -> Option<&PushPlan> {
+        self.plan.as_ref()
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn target(&self) -> &Entity<InputState> {
+        &self.target
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.mode = None;
+        self.generation += 1;
+        cx.notify();
+    }
+
+    pub fn open_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = Some(Mode::Push);
+        (self.plan, self.error) = (None, None);
+        self.generation += 1;
+        let generation = self.generation;
+        let read = self.git.read(cx).push_plan(cx);
+        self.task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = read.await;
+            this.update_in(cx, |this, window, cx| {
+                if generation != this.generation {
+                    return;
+                }
+                match result {
+                    Ok(plan) => {
+                        this.target.update(cx, |t, cx| t.set_value(plan.target.clone(), window, cx));
+                        this.plan = Some(plan);
+                    }
+                    Err(e) => this.error = Some(e.message),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn open_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = Some(Mode::Update);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn set_options(&mut self, tags: bool, hooks: bool, force: bool, rebase: bool, cx: &mut Context<Self>) {
+        (self.tags, self.hooks, self.force, self.rebase) = (tags, hooks, force, rebase);
+        cx.notify();
+    }
+
+    /// Pushes with the chosen options and closes.
+    pub fn run_push(&mut self, cx: &mut Context<Self>) {
+        let Some(plan) = self.plan.clone() else { return };
+        let target = self.target.read(cx).value().trim().to_owned();
+        let options = PushOptions {
+            tags: self.tags,
+            no_verify: !self.hooks,
+            force_with_lease: self.force,
+            target: (!target.is_empty() && target != plan.target).then_some(target),
+        };
+        self.git.update(cx, |g, cx| g.push_with(plan, options, cx));
+        self.close(cx);
+    }
+
+    pub fn run_update(&mut self, cx: &mut Context<Self>) {
+        let rebase = self.rebase;
+        self.git.update(cx, |g, cx| g.pull_with(rebase, cx));
+        self.close(cx);
+    }
+
+    fn check(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        on: bool,
+        cx: &mut Context<Self>,
+        set: fn(&mut Self, bool),
+    ) -> impl IntoElement {
+        div().debug_selector(move || id.to_owned()).child(Checkbox::new(id).label(label).checked(on).on_click(
+            cx.listener(move |this, value: &bool, _, cx| {
+                set(this, *value);
+                cx.notify();
+            }),
+        ))
+    }
+}
+
+impl Focusable for SyncDialog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for SyncDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(mode) = self.mode else { return div().into_any_element() };
+        let p = *theme::palette(cx);
+        let busy = self.git.read(cx).busy.is_some();
+        let body = match mode {
+            Mode::Push => {
+                let commits: Vec<_> = self
+                    .plan
+                    .iter()
+                    .flat_map(|plan| plan.commits.iter().enumerate())
+                    .map(|(i, c)| {
+                        div()
+                            .debug_selector(move || format!("push-dialog-commit-{i}"))
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(div().w(px(64.)).text_color(p.fg_muted).child(c.id.chars().take(7).collect::<String>()))
+                            .child(div().flex_1().truncate().child(c.summary.clone()))
+                            .child(div().text_color(p.fg_muted).child(c.author.clone()))
+                    })
+                    .collect();
+                let title = match &self.plan {
+                    Some(plan) => format!("Push {} commit(s) to {}", plan.commits.len(), plan.remote),
+                    None => "Push".to_owned(),
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.fg_strong).child(title))
+                    .children(self.error.clone().map(|e| div().text_color(p.danger).child(e)))
+                    .child(
+                        div()
+                            .id("push-dialog-commits")
+                            .h(px(160.))
+                            .overflow_y_scroll()
+                            .border_1()
+                            .border_color(p.border_popup)
+                            .rounded(metrics::CONTROL_RADIUS)
+                            .p_1()
+                            .children(commits),
+                    )
+                    .child(div().flex().flex_row().items_center().gap_2().child("Target branch").child(div().flex_1().child(Input::new(&self.target))))
+                    .child(self.check("push-dialog-tags", "Push tags", self.tags, cx, |d, v| d.tags = v))
+                    .child(self.check("push-dialog-hooks", "Run Git hooks", self.hooks, cx, |d, v| d.hooks = v))
+                    .child(self.check("push-dialog-force", "Force push (with lease)", self.force, cx, |d, v| d.force = v))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("push-dialog-cancel").label("Cancel").on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                            )
+                            .child(div().debug_selector(|| "push-dialog-run".to_owned()).child(
+                                Button::new("push-dialog-run")
+                                    .primary()
+                                    .label("Push")
+                                    .disabled(busy || self.plan.is_none())
+                                    .on_click(cx.listener(|this, _, _, cx| this.run_push(cx))),
+                            )),
+                    )
+            }
+            Mode::Update => div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.fg_strong).child("Update Project"))
+                .child(self.check("update-dialog-rebase", "Rebase instead of merge", self.rebase, cx, |d, v| d.rebase = v))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .justify_end()
+                        .gap_2()
+                        .child(Button::new("update-dialog-cancel").label("Cancel").on_click(cx.listener(|this, _, _, cx| this.close(cx))))
+                        .child(div().debug_selector(|| "update-dialog-fetch".to_owned()).child(
+                            Button::new("update-dialog-fetch").label("Fetch only").disabled(busy).on_click(cx.listener(|this, _, _, cx| {
+                                this.git.update(cx, |g, cx| g.fetch(cx));
+                                this.close(cx);
+                            })),
+                        ))
+                        .child(div().debug_selector(|| "update-dialog-run".to_owned()).child(
+                            Button::new("update-dialog-run")
+                                .primary()
+                                .label("Update")
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.run_update(cx))),
+                        )),
+                ),
+        };
+        div()
+            .id("sync-scrim")
+            .absolute()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(p.scrim)
+            .track_focus(&self.focus)
+            .occlude()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close(cx);
+                }
+            }))
+            .child(
+                div()
+                    .debug_selector(|| "sync-dialog".to_owned())
+                    .w(px(520.))
+                    .p_4()
+                    .rounded(metrics::DIALOG_RADIUS)
+                    .border_1()
+                    .border_color(p.border_popup)
+                    .bg(p.dialog)
+                    .text_color(p.fg)
+                    .shadow_lg()
+                    .child(body),
+            )
+            .into_any_element()
+    }
+}

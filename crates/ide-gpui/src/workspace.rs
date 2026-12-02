@@ -8,7 +8,7 @@ use crate::breakpoints::Breakpoints;
 use crate::debug::{DebugPanel, Debugger};
 use crate::editor::{AreaEvent, DocView, EditorArea};
 use crate::groups::Dir;
-use crate::git::{Git, GitBar, GitPanel};
+use crate::git::{CommitPanel, Git, GitBar, LogPanel, SyncDialog};
 use crate::icons;
 use crate::lsp::{self, Intel, IntelEvent};
 use crate::problems::ProblemsPanel;
@@ -100,6 +100,7 @@ fn resolve_start(start: PathBuf) -> (PathBuf, Option<PathBuf>) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToolId {
     Project,
+    Commit,
     Structure,
     Search,
     Run,
@@ -111,8 +112,9 @@ pub enum ToolId {
 
 impl ToolId {
     /// In stripe order: the upper group, then the bottom tools as the web orders them.
-    pub const ALL: [ToolId; 8] = [
+    pub const ALL: [ToolId; 9] = [
         ToolId::Project,
+        ToolId::Commit,
         ToolId::Structure,
         ToolId::Search,
         ToolId::Run,
@@ -125,6 +127,7 @@ impl ToolId {
     pub fn label(self) -> &'static str {
         match self {
             ToolId::Project => "Project",
+            ToolId::Commit => "Commit",
             ToolId::Structure => "Structure",
             ToolId::Git => "Git",
             ToolId::Problems => "Problems",
@@ -136,13 +139,14 @@ impl ToolId {
     }
 
     pub fn is_left(self) -> bool {
-        matches!(self, ToolId::Project | ToolId::Structure)
+        matches!(self, ToolId::Project | ToolId::Commit | ToolId::Structure)
     }
 
     /// The icon of the tool window's stripe button.
     pub fn icon(self) -> &'static str {
         match self {
             ToolId::Project => "toolwindow-project",
+            ToolId::Commit => "toolwindow-commit",
             ToolId::Structure => "toolwindow-structure",
             ToolId::Git => "toolwindow-git",
             ToolId::Problems => "toolwindow-problems",
@@ -193,6 +197,7 @@ pub struct Workspace {
     bottom_split: Entity<ResizableState>,
     quick: Entity<QuickOpen>,
     git_bar: Entity<GitBar>,
+    sync_dialog: Entity<SyncDialog>,
     project_widget: Entity<crate::titlebar::ProjectWidget>,
     status_bar: Entity<crate::statusbar::StatusBar>,
     status_branch: Entity<GitBar>,
@@ -229,6 +234,7 @@ impl Workspace {
         let run_bar = cx.new(|cx| RunBar::new(run.clone(), weak.clone(), debugger.clone(), window, cx));
         let quick = cx.new(|cx| QuickOpen::new(backend.clone(), intel.clone(), window, cx));
         let git = cx.new(|cx| Git::new(weak.clone(), backend.clone(), cx));
+        let sync_dialog = cx.new(|cx| SyncDialog::new(git.clone(), window, cx));
         let git_bar = cx.new(|cx| GitBar::new(git.clone(), window, cx));
         let project_widget = cx.new(|_| crate::titlebar::ProjectWidget::new(weak.clone(), backend.clone()));
         let status_branch = cx.new(|cx| GitBar::new_up(git.clone(), window, cx));
@@ -247,7 +253,8 @@ impl Workspace {
         let panels: Vec<(ToolId, AnyView)> = vec![
             (ToolId::Project, tree.clone().into()),
             (ToolId::Structure, cx.new(|cx| crate::structure::StructurePanel::new(editors.clone(), window, cx)).into()),
-            (ToolId::Git, cx.new(|cx| GitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
+            (ToolId::Commit, cx.new(|cx| CommitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
+            (ToolId::Git, cx.new(|cx| LogPanel::new(git.clone(), weak.clone(), cx)).into()),
             (ToolId::Problems, cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), cx)).into()),
             (
                 ToolId::Search,
@@ -347,6 +354,7 @@ impl Workspace {
             bottom_split: cx.new(|_| ResizableState::default()),
             quick,
             git_bar,
+            sync_dialog,
             project_widget,
             status_bar,
             status_branch,
@@ -452,6 +460,14 @@ impl Workspace {
         &self.status_branch
     }
 
+    pub fn sync_dialog(&self) -> &Entity<SyncDialog> {
+        &self.sync_dialog
+    }
+
+    pub fn commit_panel(&self) -> Entity<CommitPanel> {
+        self.panel(ToolId::Commit).downcast().expect("the commit panel")
+    }
+
     pub fn status_bar(&self) -> &Entity<crate::statusbar::StatusBar> {
         &self.status_bar
     }
@@ -470,6 +486,13 @@ impl Workspace {
 
     pub fn active_editor(&self, cx: &App) -> Option<Entity<DocView>> {
         self.editors.read(cx).active().cloned()
+    }
+
+    /// Opens the diff viewer of `path` as a tab of the focused editor group.
+    pub fn open_diff(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let (git, weak) = (self.git(cx), cx.weak_entity());
+        let tab = cx.new(|cx| crate::difftab::DiffTab::new(git, weak, path, cx));
+        self.editors.update(cx, |a, cx| a.open_diff(tab, cx));
     }
 
     pub fn open_file(&mut self, path: PathBuf, pos: Option<Pos>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1000,7 +1023,7 @@ impl Workspace {
     pub fn badge(&self, tool: ToolId, cx: &App) -> Option<String> {
         let n = match tool {
             ToolId::Problems => self.intel.read(cx).counts().0,
-            ToolId::Git => {
+            ToolId::Commit => {
                 let git = self.git_bar.read(cx).git().read(cx);
                 if git.repo == crate::git::RepoState::Repo { git.changes.len() } else { 0 }
             }
@@ -1291,6 +1314,7 @@ impl Render for Workspace {
             )
             .child(self.status_bar.clone())
             .child(self.quick.clone())
+            .child(self.sync_dialog.clone())
             .child(self.overlay.clone())
     }
 }
