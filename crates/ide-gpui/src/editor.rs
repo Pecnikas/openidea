@@ -7,6 +7,7 @@ use crate::deco_ui;
 use crate::decor::{self, Decor};
 use crate::docsync::{DocSync, Replace, Request};
 use crate::hints::{self, Hints};
+use crate::ctxpop::{self, Row};
 use crate::groups::{Dir, Node};
 use crate::icons;
 use crate::lsp::{
@@ -1183,7 +1184,39 @@ struct Restoring {
     focus: Option<usize>,
 }
 
+/// The menu being shown: a tab's, or the list of every tab of a group.
+enum Pop {
+    Tab { at: Point<Pixels>, gid: usize, view: Entity<DocView> },
+    Overflow { at: Point<Pixels>, gid: usize },
+}
+
+mod cmd {
+    pub const CLOSE: usize = 0;
+    pub const OTHERS: usize = 1;
+    pub const ALL: usize = 2;
+    pub const UNMODIFIED: usize = 3;
+    pub const LEFT: usize = 4;
+    pub const RIGHT: usize = 5;
+    pub const COPY_ABSOLUTE: usize = 6;
+    pub const COPY_NAME: usize = 7;
+    pub const COPY_RELATIVE: usize = 8;
+    pub const SPLIT_RIGHT: usize = 9;
+    pub const MOVE_RIGHT: usize = 10;
+    pub const SPLIT_DOWN: usize = 11;
+    pub const MOVE_DOWN: usize = 12;
+    pub const MOVE_OPPOSITE: usize = 13;
+    pub const OPEN_OPPOSITE: usize = 14;
+    pub const FLIP: usize = 15;
+    pub const MAXIMIZE: usize = 16;
+    pub const UNSPLIT: usize = 17;
+    pub const UNSPLIT_ALL: usize = 18;
+    /// Rows of the overflow list: `TAB + index`.
+    pub const TAB: usize = 100;
+}
+
 pub struct EditorArea {
+    menu: Option<Pop>,
+    root: Option<PathBuf>,
     /// Every open document once, whatever groups show it.
     tabs: Vec<Entity<DocView>>,
     groups: Vec<Group>,
@@ -1209,6 +1242,8 @@ pub struct EditorArea {
 impl EditorArea {
     pub fn new(overlay: Entity<Overlay>, services: Services, cx: &mut Context<Self>) -> Self {
         Self {
+            menu: None,
+            root: None,
             tabs: Vec::new(),
             groups: vec![Group::new(0)],
             layout: Node::Leaf(0),
@@ -1234,6 +1269,10 @@ impl EditorArea {
             recovered: HashMap::new(),
             restoring: Restoring::default(),
         }
+    }
+
+    pub fn set_root(&mut self, root: Option<PathBuf>) {
+        self.root = root;
     }
 
     /// Every open document once.
@@ -1892,6 +1931,165 @@ impl EditorArea {
         self.changed(cx);
     }
 
+    fn tab_rows(&self, gid: usize, view: &Entity<DocView>, cx: &App) -> Vec<Row> {
+        use cmd::*;
+        let Some(g) = self.at(gid).map(|i| &self.groups[i]) else { return Vec::new() };
+        let at = g.tabs.iter().position(|t| t == view).unwrap_or(0);
+        let split = self.groups.len() > 1;
+        let inside = self.root.as_ref().is_some_and(|r| view.read(cx).path.starts_with(r));
+        let mut rows = vec![
+            Row::item(CLOSE, "Close").hint("\u{2318}W"),
+            Row::item(OTHERS, "Close Other Tabs").when(g.tabs.len() > 1),
+            Row::item(ALL, "Close All Tabs"),
+            Row::item(UNMODIFIED, "Close Unmodified Tabs"),
+            Row::item(LEFT, "Close Tabs to the Left").when(at > 0),
+            Row::item(RIGHT, "Close Tabs to the Right").when(at + 1 < g.tabs.len()),
+            Row::Sep,
+            Row::Sub {
+                label: "Copy Path/Reference\u{2026}".into(),
+                rows: [Some(Row::item(COPY_ABSOLUTE, "Absolute Path")), Some(Row::item(COPY_NAME, "File Name")), inside.then(|| Row::item(COPY_RELATIVE, "Path From Content Root"))]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+            },
+            Row::Sep,
+            Row::item(SPLIT_RIGHT, "Split Right").hint("\u{2318}\\"),
+            Row::item(MOVE_RIGHT, "Split and Move Right"),
+            Row::item(SPLIT_DOWN, "Split Down"),
+            Row::item(MOVE_DOWN, "Split and Move Down"),
+        ];
+        if split {
+            rows.extend([
+                Row::item(MOVE_OPPOSITE, "Move to Opposite Group"),
+                Row::item(OPEN_OPPOSITE, "Open in Opposite Group"),
+                Row::item(FLIP, "Change Splitter Orientation"),
+                Row::item(MAXIMIZE, if self.maximized { "Normalize Splits" } else { "Maximize Editor" }),
+                Row::item(UNSPLIT, "Unsplit"),
+                Row::item(UNSPLIT_ALL, "Unsplit All"),
+            ]);
+        }
+        rows
+    }
+
+    /// Runs a command of the tab menu on `view` in group `gid`.
+    pub fn run_tab_command(&mut self, command: usize, gid: usize, view: &Entity<DocView>, window: &mut Window, cx: &mut Context<Self>) {
+        use cmd::*;
+        self.menu = None;
+        let Some(gi) = self.at(gid) else { return };
+        let tabs = self.groups[gi].tabs.clone();
+        let at = tabs.iter().position(|t| t == view).unwrap_or(0);
+        let close = |this: &mut Self, list: Vec<Entity<DocView>>, window: &mut Window, cx: &mut Context<Self>| {
+            for v in list {
+                this.close_in(&v, Some(gid), window, cx);
+            }
+        };
+        let path = view.read(cx).path.clone();
+        let copy = |text: String, cx: &mut Context<Self>| cx.write_to_clipboard(ClipboardItem::new_string(text));
+        match command {
+            CLOSE => close(self, vec![view.clone()], window, cx),
+            OTHERS => close(self, tabs.iter().filter(|t| *t != view).cloned().collect(), window, cx),
+            ALL => close(self, tabs, window, cx),
+            UNMODIFIED => close(self, tabs.iter().filter(|t| !t.read(cx).is_dirty()).cloned().collect(), window, cx),
+            LEFT => close(self, tabs[..at].to_vec(), window, cx),
+            RIGHT => close(self, tabs[at + 1..].to_vec(), window, cx),
+            COPY_ABSOLUTE => copy(path.display().to_string(), cx),
+            COPY_NAME => copy(view.read(cx).name(), cx),
+            COPY_RELATIVE => {
+                if let Some(rel) = self.root.as_ref().and_then(|r| path.strip_prefix(r).ok()) {
+                    copy(rel.display().to_string(), cx)
+                }
+            }
+            SPLIT_RIGHT | MOVE_RIGHT | SPLIT_DOWN | MOVE_DOWN => {
+                self.focus_tab(gid, view, cx);
+                let dir = if matches!(command, SPLIT_RIGHT | MOVE_RIGHT) { Dir::Row } else { Dir::Column };
+                self.split(dir, matches!(command, MOVE_RIGHT | MOVE_DOWN), cx);
+            }
+            MOVE_OPPOSITE | OPEN_OPPOSITE => {
+                let leaves = self.layout.leaves();
+                let from = leaves.iter().position(|l| *l == gid).unwrap_or(0);
+                let to = leaves[(from + 1) % leaves.len()];
+                if to != gid {
+                    self.place(view, to, true, cx);
+                    if command == MOVE_OPPOSITE {
+                        self.detach(view, gid);
+                    }
+                    self.changed(cx);
+                }
+            }
+            FLIP => {
+                self.focus = gid;
+                self.flip_split(cx)
+            }
+            MAXIMIZE => {
+                self.focus = gid;
+                self.toggle_maximized(cx)
+            }
+            UNSPLIT => self.unsplit(gid, cx),
+            UNSPLIT_ALL => self.unsplit_all(cx),
+            n if n >= TAB => self.activate_in(gid, n - TAB, cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    fn focus_tab(&mut self, gid: usize, view: &Entity<DocView>, cx: &mut Context<Self>) {
+        if let Some(i) = self.at(gid).and_then(|g| self.groups[g].tabs.iter().position(|t| t == view)) {
+            self.activate_in(gid, i, cx);
+        }
+    }
+
+    fn activate_in(&mut self, gid: usize, index: usize, cx: &mut Context<Self>) {
+        if self.at(gid).is_some() {
+            self.focus = gid;
+            self.activate(index, cx);
+        }
+    }
+
+    /// Opens the right-click menu of a tab.
+    pub fn open_tab_menu(&mut self, at: Point<Pixels>, gid: usize, view: Entity<DocView>, cx: &mut Context<Self>) {
+        self.menu = Some(Pop::Tab { at, gid, view });
+        cx.notify();
+    }
+
+    fn menu_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let me = cx.entity();
+        let (at, gid, view, rows, prefix) = match self.menu.as_ref()? {
+            Pop::Tab { at, gid, view } => (*at, *gid, Some(view.clone()), self.tab_rows(*gid, view, cx), "tab-menu"),
+            Pop::Overflow { at, gid } => {
+                let g = &self.groups[self.at(*gid)?];
+                let rows = g.tabs.iter().enumerate().map(|(i, t)| Row::item(cmd::TAB + i, t.read(cx).name()).hint(if i == g.active { "\u{2713}" } else { "" })).collect();
+                (*at, *gid, None, rows, "tabs-menu")
+            }
+        };
+        let (pick, close) = (me.clone(), me);
+        Some(
+            ctxpop::menu(
+                prefix,
+                at,
+                &rows,
+                move |id| {
+                    let (area, view) = (pick.clone(), view.clone());
+                    Box::new(move |_, window, cx| {
+                        area.update(cx, |a, cx| {
+                            let view = view.clone().or_else(|| a.at(gid).and_then(|g| a.groups[g].tabs.first().cloned()));
+                            if let Some(view) = view {
+                                a.run_tab_command(id, gid, &view, window, cx)
+                            }
+                        })
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |a, cx| {
+                        a.menu = None;
+                        cx.notify()
+                    })
+                },
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
     fn render_tab(&self, gid: usize, gi: usize, i: usize, view: &Entity<DocView>, cx: &mut Context<Self>) -> AnyElement {
         let p = *theme::palette(cx);
         let (status, errors) = self.mark(view, cx);
@@ -1933,6 +2131,10 @@ impl EditorArea {
                     this.activate(i, cx);
                 }
             }))
+            .on_mouse_down(MouseButton::Right, {
+                let view = view.clone();
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| this.open_tab_menu(event.position, gid, view.clone(), cx))
+            })
             .on_mouse_up(
                 MouseButton::Middle,
                 cx.listener(move |this, _, window, cx| this.close_in(&middle_view, Some(gid), window, cx)),
@@ -1996,16 +2198,25 @@ impl EditorArea {
         for (i, v) in views.iter().enumerate() {
             tabs.push(self.render_tab(id, gi, i, v, cx));
         }
-        let others = (id == self.focus && views.len() > 1)
-            .then(|| views.get(self.groups[gi].active).cloned())
-            .flatten()
-            .map(|keep| {
-                Button::new("close-others")
-                    .ghost()
-                    .small()
-                    .label("Close others")
-                    .on_click(cx.listener(move |this, _, window, cx| this.close_others(&keep, window, cx)))
-            });
+        let overflow = self.groups[gi].scroll.max_offset().x > px(0.);
+        let more = overflow.then(|| {
+            div()
+                .id(("tabs-more", id))
+                .debug_selector(move || format!("tabs-more-{id}"))
+                .flex_none()
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(metrics::CONTROL_RADIUS)
+                .cursor_pointer()
+                .hover(|d| d.bg(p.toolbar_hover))
+                .child(icons::icon("chevron-down", px(14.), cx))
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    this.menu = Some(Pop::Overflow { at: event.position(), gid: id });
+                    cx.notify();
+                }))
+        });
         let body = match views.get(self.groups[gi].active) {
             Some(view) if live => div().size_full().child(view.clone()).into_any_element(),
             Some(view) => {
@@ -2067,7 +2278,7 @@ impl EditorArea {
                             .track_scroll(&self.groups[gi].scroll)
                             .children(tabs),
                     )
-                    .children(others),
+                    .children(more),
             )
             .child(
                 div()
@@ -2121,6 +2332,7 @@ impl Render for EditorArea {
             seen.push(view);
         }
         let layout = if self.maximized { Node::Leaf(self.focus) } else { self.layout.clone() };
-        div().size_full().child(self.render_node(&layout, &live, cx))
+        let menu = self.menu_view(cx);
+        div().size_full().child(self.render_node(&layout, &live, cx)).children(menu)
     }
 }
