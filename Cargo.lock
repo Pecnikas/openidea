@@ -6778,6 +6778,7 @@ dependencies = [
  "ide-vcs",
  "ide-vfs",
  "ide-workspace",
+ "libc",
  "lsp-types",
  "rust-embed",
  "tempfile",
