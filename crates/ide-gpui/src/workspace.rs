@@ -109,15 +109,17 @@ pub enum ToolId {
     Debug,
     Problems,
     Git,
+    Build,
 }
 
 impl ToolId {
     /// In stripe order: the upper group, then the bottom tools as the web orders them.
-    pub const ALL: [ToolId; 9] = [
+    pub const ALL: [ToolId; 10] = [
         ToolId::Project,
         ToolId::Commit,
         ToolId::Structure,
         ToolId::Search,
+        ToolId::Build,
         ToolId::Run,
         ToolId::Terminal,
         ToolId::Debug,
@@ -136,6 +138,7 @@ impl ToolId {
             ToolId::Terminal => "Terminal",
             ToolId::Run => "Run",
             ToolId::Debug => "Debug",
+            ToolId::Build => "Build",
         }
     }
 
@@ -155,6 +158,7 @@ impl ToolId {
             ToolId::Terminal => "toolwindow-terminal",
             ToolId::Run => "toolwindow-run",
             ToolId::Debug => "toolwindow-debug",
+            ToolId::Build => "toolwindow-build",
         }
     }
 
@@ -191,6 +195,7 @@ pub struct Workspace {
     welcome: Entity<Welcome>,
     tree: Entity<Tree>,
     editors: Entity<EditorArea>,
+    build: Entity<crate::build::BuildPanel>,
     overlay: Entity<Overlay>,
     run_bar: Entity<RunBar>,
     /// Widths and heights the user dragged; kept for the session even while a tool window is hidden.
@@ -236,6 +241,7 @@ impl Workspace {
         let tree = cx.new(|cx| Tree::new(overlay.clone(), editors.clone(), backend.clone(), window, cx));
         let welcome = cx.new(|cx| Welcome::new(backend.clone(), cx));
         let run = cx.new(|cx| Run::new(weak.clone(), backend.clone(), cx));
+        let build = cx.new(|cx| crate::build::BuildPanel::new(weak.clone(), backend.clone(), cx));
         let run_bar = cx.new(|cx| RunBar::new(run.clone(), weak.clone(), debugger.clone(), window, cx));
         let quick = cx.new(|cx| QuickOpen::new(backend.clone(), intel.clone(), window, cx));
         let everywhere = cx.new(|cx| crate::everywhere::Everywhere::new(backend.clone(), intel.clone(), window, cx));
@@ -266,6 +272,7 @@ impl Workspace {
             (ToolId::Problems, cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), editors.clone(), cx)).into()),
             (ToolId::Search, search_panel.clone().into()),
             (ToolId::Terminal, cx.new(|cx| TermPanel::new(weak.clone(), backend.clone(), cx)).into()),
+            (ToolId::Build, build.clone().into()),
             (ToolId::Run, run.clone().into()),
             (
                 ToolId::Debug,
@@ -365,6 +372,7 @@ impl Workspace {
             editors,
             overlay,
             run_bar,
+            build,
             side_split: cx.new(|_| ResizableState::default()),
             bottom_split: cx.new(|_| ResizableState::default()),
             quick,
@@ -436,6 +444,10 @@ impl Workspace {
 
     pub fn tree(&self) -> &Entity<Tree> {
         &self.tree
+    }
+
+    pub fn build(&self) -> &Entity<crate::build::BuildPanel> {
+        &self.build
     }
 
     pub fn editors(&self) -> &Entity<EditorArea> {

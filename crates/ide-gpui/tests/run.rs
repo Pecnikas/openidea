@@ -387,3 +387,34 @@ fn the_form_picks_a_type_and_edits_the_before_launch_steps(cx: &mut TestAppConte
     click(&mut rig, "cfg-step-remove-0");
     assert!(form.read_with(&rig.cx, |f, _| f.before_launch().is_empty()));
 }
+
+#[gpui_kit::test]
+fn build_messages_are_listed_and_a_click_opens_the_file_at_the_place(cx: &mut TestAppContext) {
+    use ide_build::compile::{BuildEvent, BuildMessage, BuildSystem};
+    let mut rig = common::rig_with(cx, &[("src/lib.rs", b"a\nb\nc\n")]);
+    rig.trust();
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ToolId::Build, cx)));
+    rig.cx.run_until_parked();
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.build().clone());
+    let file = rig.project().join("src/lib.rs");
+    let message = BuildMessage {
+        severity: ide_core::Severity::Error,
+        text: "mismatched types".into(),
+        path: Some(file.into()),
+        range: Some(ide_core::Range { start: ide_core::Pos::new(2, 0), end: ide_core::Pos::new(2, 1) }),
+        code: None,
+    };
+    rig.cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.apply(BuildEvent::Started { system: BuildSystem::Cargo, title: "cargo".into() }, cx);
+            p.apply(BuildEvent::Message { message }, cx);
+        })
+    });
+    rig.cx.run_until_parked();
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.messages().len()), 1);
+    click(&mut rig, "build-row-0");
+    let ws = rig.ws.clone();
+    rig.until("the file", |cx| {
+        ws.read_with(cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/lib.rs")))
+    });
+}
