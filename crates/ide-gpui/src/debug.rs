@@ -257,28 +257,17 @@ impl Debugger {
             return;
         }
         cx.set_global(Bound);
+        let ws = Some("Workspace");
         cx.bind_keys([
-            KeyBinding::new("cmd-f8", ToggleBreakpoint, None),
-            KeyBinding::new("shift-f9", StartDebug, None),
-            KeyBinding::new("f8", StepOver, None),
-            KeyBinding::new("f7", StepInto, None),
-            KeyBinding::new("shift-f8", StepOut, None),
-            KeyBinding::new("f9", Resume, None),
-            KeyBinding::new("cmd-f2", StopDebug, None),
-            KeyBinding::new("alt-f9", RunToCursor, None),
+            KeyBinding::new("cmd-f8", ToggleBreakpoint, ws),
+            KeyBinding::new("shift-f9", StartDebug, ws),
+            KeyBinding::new("f8", StepOver, ws),
+            KeyBinding::new("f7", StepInto, ws),
+            KeyBinding::new("shift-f8", StepOut, ws),
+            KeyBinding::new("f9", Resume, ws),
+            KeyBinding::new("cmd-f2", StopDebug, ws),
+            KeyBinding::new("alt-f9", RunToCursor, ws),
         ]);
-        fn on<A: Action>(cx: &mut App, f: impl Fn(&mut Debugger, &mut Context<Debugger>) + 'static) {
-            cx.on_action(move |_: &A, cx| Debugger::get(cx).update(cx, |d, cx| f(d, cx)));
-        }
-        on::<ToggleBreakpoint>(cx, |d, cx| d.toggle_at_cursor(cx));
-        on::<StartDebug>(cx, |d, cx| d.start(cx));
-        on::<StepOver>(cx, |d, cx| d.step(StepKind::Over, cx));
-        on::<StepInto>(cx, |d, cx| d.step(StepKind::Into, cx));
-        on::<StepOut>(cx, |d, cx| d.step(StepKind::Out, cx));
-        on::<Resume>(cx, |d, cx| d.resume(cx));
-        on::<PauseDebug>(cx, |d, cx| d.pause(cx));
-        on::<StopDebug>(cx, |d, cx| d.stop(cx));
-        on::<RunToCursor>(cx, |d, cx| d.run_to_cursor(cx));
     }
 
     pub fn attach(&mut self, workspace: WeakEntity<Workspace>) {
@@ -954,6 +943,40 @@ impl Missing {
 
 // --- the editor's gutter -------------------------------------------------------------------------
 
+/// Handlers of the debug actions on the workspace root, each present only while it can run (so the
+/// menu greys the rest). They run later, outside the workspace's own update, because the debugger
+/// reads the workspace.
+pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
+    let Some(debugger) = cx.try_global::<Shared>().map(|s| s.0.clone()) else { return root };
+    let (stopped, live) = {
+        let d = debugger.read(cx);
+        (d.is_stopped(), d.is_live())
+    };
+    let (can_run, ..) = ws.run_state(cx);
+    let editor = ws.active_editor(cx).is_some();
+    macro_rules! on {
+        ($cond:expr, $action:ty, $call:expr) => {
+            if $cond {
+                let debugger = debugger.clone();
+                root = root.on_action(cx.listener(move |_, _: &$action, window, cx| {
+                    let debugger = debugger.clone();
+                    window.defer(cx, move |_, cx| debugger.update(cx, $call));
+                }));
+            }
+        };
+    }
+    on!(editor, ToggleBreakpoint, |d, cx| d.toggle_at_cursor(cx));
+    on!(can_run, StartDebug, |d, cx| d.start(cx));
+    on!(stopped, StepOver, |d, cx| d.step(StepKind::Over, cx));
+    on!(stopped, StepInto, |d, cx| d.step(StepKind::Into, cx));
+    on!(stopped, StepOut, |d, cx| d.step(StepKind::Out, cx));
+    on!(stopped, Resume, |d, cx| d.resume(cx));
+    on!(live && !stopped, PauseDebug, |d, cx| d.pause(cx));
+    on!(live, StopDebug, |d, cx| d.stop(cx));
+    on!(stopped && editor, RunToCursor, |d, cx| d.run_to_cursor(cx));
+    root
+}
+
 /// Breakpoint dots and the band of the line the session stands at, for one file.
 struct Gutter {
     path: PathBuf,
@@ -1080,6 +1103,7 @@ enum Tab {
 }
 
 pub struct DebugPanel {
+    workspace: WeakEntity<Workspace>,
     debugger: Entity<Debugger>,
     breakpoints: Entity<Breakpoints>,
     expr: Entity<InputState>,
@@ -1093,11 +1117,19 @@ impl DebugPanel {
     pub fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         Debugger::bind(cx);
         let debugger = Debugger::get(cx);
-        debugger.update(cx, |d, _| d.attach(workspace));
+        debugger.update(cx, |d, _| d.attach(workspace.clone()));
         let breakpoints = Breakpoints::get(cx);
         let expr = cx.new(|cx| InputState::new(window, cx).placeholder("Evaluate an expression, Enter to run"));
         let subscriptions = vec![
-            cx.observe(&debugger, |_, _, cx| cx.notify()),
+            // The workspace decides which debug actions exist from the debugger's state.
+            cx.observe(&debugger, |this, _, cx| {
+                let workspace = this.workspace.clone();
+                cx.spawn(async move |_, cx| {
+                    workspace.update(cx, |_, cx| cx.notify()).ok();
+                })
+                .detach();
+                cx.notify()
+            }),
             cx.observe(&breakpoints, |_, _, cx| cx.notify()),
             cx.subscribe_in(&expr, window, |this, expr, event: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
@@ -1108,6 +1140,7 @@ impl DebugPanel {
             }),
         ];
         Self {
+            workspace,
             debugger,
             breakpoints,
             expr,
