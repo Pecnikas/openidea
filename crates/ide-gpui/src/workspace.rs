@@ -271,7 +271,11 @@ impl Workspace {
             cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, _, cx| {
                 this.on_backend(event, cx)
             }),
-            cx.observe(&editors, |_, _, cx| cx.notify()),
+            cx.observe_in(&editors, window, |this, editors, window, cx| {
+                let path = editors.read(cx).active().map(|v| v.read(cx).path.clone());
+                this.tree.update(cx, |t, cx| t.follow(path, window, cx));
+                cx.notify()
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.sync_from_disk(cx);
