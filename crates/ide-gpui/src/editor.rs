@@ -746,6 +746,7 @@ impl DocView {
         let mut inside = None;
         self.block = None;
         let by_char = self.state.update(cx, |s, _| s.take_committed_by_char());
+        let accepted = self.state.update(cx, |s, _| s.take_accepted_data()).and_then(|d| d.as_u64()).map(|n| n as usize);
         for (edit, after) in event.edits() {
             let own = self.mirrored > 0;
             self.mirrored = self.mirrored.saturating_sub(1);
@@ -769,7 +770,7 @@ impl DocView {
             for d in &mut self.diags {
                 d.range = lsp::shift(d.range.clone(), edit.start_byte, edit.old_end_byte, edit.new_end_byte);
             }
-            let extra = self.provider.as_ref().and_then(|p| p.extras.take(edit.start_byte, &insert));
+            let extra = self.provider.as_ref().and_then(|p| p.extras.take(edit.start_byte, &insert, accepted));
             if let Some(taken) = extra {
                 if !by_char {
                     self.start_snippet(&taken.snippet, edit.start_byte, cx);

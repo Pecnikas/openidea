@@ -627,6 +627,7 @@ pub struct InputBaseState<M: InputModeKind> {
     /// A flag to indicate if we are currently inserting a completion item.
     pub(super) completion_inserting: bool,
     pub(super) committed_by_char: bool,
+    pub(super) accepted_data: Option<serde_json::Value>,
     pub(super) overlay_action_handler: Option<
         Rc<
             dyn Fn(
@@ -1136,6 +1137,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             enable_context_menu: true,
             completion_inserting: false,
             committed_by_char: false,
+            accepted_data: None,
             overlay_action_handler: None,
             silent_replace_text: false,
             emit_events: true,

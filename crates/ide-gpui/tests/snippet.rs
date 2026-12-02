@@ -171,3 +171,24 @@ fn a_commit_character_leaves_the_caret_after_the_call(cx: &mut TestAppContext) {
     assert_eq!(text(&rig, &state).0, "call().foo");
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn the_import_of_the_accepted_item_is_added_not_of_its_namesake(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let state = open(&mut rig);
+    accept(&mut rig, &state, "b", 2);
+    rig.cx.simulate_keystrokes("down");
+    for _ in 0..20 {
+        rig.cx.executor().advance_clock(Duration::from_millis(100));
+        rig.cx.run_until_parked();
+        if rig.asked("completionItem/resolve") >= 2 {
+            std::thread::sleep(Duration::from_millis(300));
+            rig.cx.run_until_parked();
+            break;
+        }
+    }
+    rig.cx.simulate_keystrokes("enter");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state).0, "use mod_two::Button;\nButton");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
