@@ -36,6 +36,7 @@ use gpui_kit::*;
 use ide_core::{DocId, FileEdit, IdeEvent, Pos, Severity, WorkspaceEdit};
 use ide_host::ops;
 use ide_workspace::DocumentInfo;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -113,6 +114,9 @@ pub struct DocView {
     owner: Option<WeakEntity<DocView>>,
     /// Versions of patches that come from a sibling view; they stay out of the undo history.
     quiet: Vec<u32>,
+    /// Set while this view has edits the host has not acknowledged; the owner reads it through `siblings`.
+    unsent: Rc<Cell<bool>>,
+    siblings: Vec<std::rc::Weak<Cell<bool>>>,
     save_wanted: bool,
     saving: bool,
     reload_wanted: bool,
@@ -270,6 +274,8 @@ impl DocView {
             client: cx.entity_id().as_u64(),
             owner: None,
             quiet: Vec::new(),
+            unsent: Rc::default(),
+            siblings: Vec::new(),
             save_wanted: false,
             saving: false,
             reload_wanted: false,
@@ -711,7 +717,26 @@ impl DocView {
 
     /// Unsaved work: what the backend holds unsaved, and what has not reached it yet.
     pub fn is_dirty(&self) -> bool {
-        self.backend_dirty || !self.sync.is_idle()
+        self.backend_dirty || !self.sync.is_idle() || self.siblings_unsent()
+    }
+
+    fn siblings_unsent(&self) -> bool {
+        self.siblings.iter().any(|s| s.upgrade().is_some_and(|s| s.get()))
+    }
+
+    fn publish_unsent(&self) {
+        self.unsent.set(!self.sync.is_idle() && self.sync.failure().is_none());
+    }
+
+    /// Lets the owner see when this view has unsent edits.
+    pub(crate) fn watch_sibling(&mut self, other: &Entity<DocView>, cx: &App) {
+        self.siblings.retain(|s| s.strong_count() > 0);
+        self.siblings.push(Rc::downgrade(&other.read(cx).unsent));
+    }
+
+    /// Sends what waits for the siblings to be acknowledged: a save, a reload.
+    pub(crate) fn poke(&mut self, cx: &mut Context<Self>) {
+        self.pump(cx);
     }
 
     pub fn text(&self, cx: &App) -> String {
@@ -801,7 +826,7 @@ impl DocView {
             return true;
         };
         let now = Instant::now();
-        if now - self.rec_last >= QUIET || now - first >= BUSY {
+        if (now - self.rec_last >= QUIET || now - first >= BUSY) && !self.siblings_unsent() {
             self.recovery_write(cx);
         }
         false
@@ -1175,6 +1200,7 @@ impl DocView {
                 let replaces = match result {
                     Ok(version) => {
                         let replaces = self.sync.edit_ok(*version);
+                        self.publish_unsent();
                         if let Some((base_version, version, changes)) = self.sync.take_acked() {
                             cx.emit(DocEvent::Acked { base_version, version, changes });
                         }
@@ -1276,6 +1302,7 @@ impl DocView {
             }),
             None => {}
         }
+        self.publish_unsent();
         if let Some(failure) = self.sync.failure()
             && (self.save_wanted || self.reload_wanted)
         {
@@ -1284,7 +1311,7 @@ impl DocView {
             cx.emit(DocEvent::SaveFailed(format!("{}: {failure}", self.name())));
             return;
         }
-        if !self.sync.is_idle() || self.saving {
+        if !self.sync.is_idle() || self.saving || self.siblings_unsent() {
             return;
         }
         if self.reload_wanted {
@@ -1786,6 +1813,7 @@ impl EditorArea {
                     let view = cx.new(|cx| DocView::new_sibling(info, &tab, overlay, services, window, cx));
                     cx.subscribe_in(&view, window, Self::on_doc_event).detach();
                     cx.observe(&view, |_, _, cx| cx.notify()).detach();
+                    tab.update(cx, |t, cx| t.watch_sibling(&view, cx));
                     if std::mem::take(&mut this.focus_mirror) {
                         view.update(cx, |v, cx| v.request_focus(cx));
                     }
@@ -2145,6 +2173,7 @@ impl EditorArea {
                 for other in others {
                     other.update(cx, |v, cx| v.sibling_patch(*base_version, *version, changes.clone(), window, cx));
                 }
+                self.tab_of(view, cx).update(cx, |v, cx| v.poke(cx));
             }
             DocEvent::Saved => {
                 // Typed again while saving: what was asked for is not true any more.

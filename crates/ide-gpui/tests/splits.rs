@@ -318,3 +318,45 @@ fn tool_window_sizes_come_back_with_the_session(first: &mut TestAppContext, seco
     b.until("the bottom tool", |r| r.ws.read_with(&r.cx, |w, _| w.open_tools().1).is_some());
     b.until("the height", |r| (height(r) - 333.).abs() < 2.);
 }
+
+fn type_in_frame(rig: &mut Rig, which: usize, text: &str) {
+    let state = views(rig)[which].read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.insert(text.to_owned(), window, cx)));
+}
+
+fn dirty_count(rig: &Rig) -> usize {
+    rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).dirty(cx).len())
+}
+
+#[gpui_kit::test]
+fn save_right_after_typing_in_the_sibling_keeps_the_last_keystroke(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = rig(cx, dir.path(), &[("a.txt", "hello\n")]);
+    split_open(&mut rig, "a.txt");
+    type_in_frame(&mut rig, 1, "A");
+    type_in_frame(&mut rig, 1, "B");
+    assert_eq!(dirty_count(&rig), 1, "the owner is dirty while the sibling has unsent edits");
+    let area = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
+    rig.cx.update(|_, cx| area.update(cx, |a, cx| a.save_all(cx)));
+    rig.until("both keystrokes saved", |r| std::fs::read_to_string(r.project.join("a.txt")).is_ok_and(|t| t == "ABhello\n"));
+}
+
+#[gpui_kit::test]
+fn close_and_quit_right_after_typing_in_the_sibling_ask_first(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = rig(cx, dir.path(), &[("a.txt", "hello\n")]);
+    rig.cx.update(|_, cx| Workspace::on_quit(cx, |_| {}));
+    split_open(&mut rig, "a.txt");
+    type_in_frame(&mut rig, 1, "A");
+    type_in_frame(&mut rig, 1, "B");
+    let area = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
+    let owner = views(&rig)[0].clone();
+    rig.cx.update(|window, cx| area.update(cx, |a, cx| a.close_everywhere(&owner, window, cx)));
+    assert_eq!(rig.prompt().as_deref(), Some("Save changes to a.txt?"));
+    rig.answer("Cancel");
+    type_in_frame(&mut rig, 1, "C");
+    type_in_frame(&mut rig, 1, "D");
+    rig.cx.dispatch_action(Quit);
+    rig.until("the question", |r| r.prompt().is_some());
+    rig.answer("Cancel");
+}
