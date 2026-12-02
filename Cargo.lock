@@ -6779,6 +6779,7 @@ dependencies = [
  "ide-vcs",
  "ide-vfs",
  "ide-workspace",
+ "libc",
  "lsp-types",
  "rust-embed",
  "serde",
@@ -6787,6 +6788,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "unicode-width",
 ]
 
 [[package]]

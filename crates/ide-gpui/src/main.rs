@@ -7,6 +7,7 @@ use std::path::PathBuf;
 fn main() {
     tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).init();
     // A Finder launch has no shell PATH. Both calls change the environment, so they run before any thread starts.
+    ide_gpui::signals::restore_defaults();
     let dirs = Dirs::from_env();
     let refresh_shell_path = ide_host::shell_env::inherit_login_shell_path(IDENTITY);
     ide_tools::extend_process_path(&dirs.data);
@@ -37,19 +38,16 @@ fn main() {
             KeyBinding::new("down", tree::Down, Some("Tree")),
         ]);
         ide_gpui::lsp::bind_keys(cx);
-        cx.set_menus([
-            Menu { name: "OpenIDEA".into(), items: vec![MenuItem::action("Quit", Quit)], disabled: false },
-            Menu {
-                name: "File".into(),
-                items: vec![
-                    MenuItem::action("Open Folder\u{2026}", OpenFolder),
-                    MenuItem::action("Save", Save),
-                    MenuItem::action("Save All", SaveAll),
-                    MenuItem::action("Close Tab", CloseTab),
-                ],
-                disabled: false,
-            },
-        ]);
+        let backend = Backend::get(cx);
+        let ended = ide_gpui::signals::on_terminate(move || {
+            futures::executor::block_on(backend.shutdown());
+            std::process::exit(143);
+        });
+        if let Err(e) = ended {
+            tracing::warn!("cannot handle SIGTERM: {e}");
+        }
+        ide_gpui::menus::bind_keys(cx);
+        cx.set_menus(ide_gpui::menus::menus());
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

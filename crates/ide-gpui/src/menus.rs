@@ -1,0 +1,192 @@
+//! The application menus. A menu item is available while some view in the focus path handles its
+//! action, so actions that cannot run now are simply not handled (and the menu disables them).
+
+use crate::lsp::{FindReferences, FormatDocument, RenameSymbol};
+use crate::quick::{GoToLine, OpenFile, OpenSymbol};
+use crate::search::FindInFiles;
+use crate::workspace::{CloseTab, NextTab, OpenFolder, PrevTab, Quit, Save, SaveAll, ToolId, Workspace};
+use gpui_kit::component::input::{
+    Copy, Cut, GoToDefinition, Paste, Redo, Replace, Search, SelectAll, ShowCompletions, Undo,
+};
+use gpui_kit::*;
+
+actions!(
+    menu,
+    [
+        ViewProject,
+        ViewGit,
+        ViewProblems,
+        ViewTerminal,
+        ViewRun,
+        ViewDebug,
+        RunSelected,
+        StopSelected,
+        NewConfiguration,
+        EditConfiguration,
+        DeleteConfiguration,
+        GitRefresh,
+        GitFetch,
+        GitPull,
+        GitPush,
+        GitInit,
+        GitCommit,
+        GitBranches,
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    let ws = Some("Workspace");
+    cx.bind_keys([
+        KeyBinding::new("cmd-1", ViewProject, ws),
+        KeyBinding::new("cmd-6", ViewProblems, ws),
+        KeyBinding::new("cmd-4", ViewRun, ws),
+        KeyBinding::new("cmd-5", ViewDebug, ws),
+        KeyBinding::new("cmd-9", ViewGit, ws),
+        KeyBinding::new("alt-f12", ViewTerminal, ws),
+        KeyBinding::new("cmd-r", RunSelected, ws),
+        KeyBinding::new("cmd-f2", StopSelected, ws),
+        KeyBinding::new("cmd-t", GitPull, ws),
+        KeyBinding::new("cmd-shift-k", GitPush, ws),
+        KeyBinding::new("cmd-k", GitCommit, ws),
+    ]);
+}
+
+/// Handlers for the actions that act on the workspace; each exists only while it can run.
+pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
+    macro_rules! on {
+        ($cond:expr, $action:ty, |$this:ident, $window:tt, $cx:ident| $body:expr) => {
+            if $cond {
+                root = root.on_action(cx.listener(|$this, _: &$action, $window, $cx| $body));
+            }
+        };
+    }
+    let project = ws.project().map(|p| p.trusted);
+    let (run, configured, running) = ws.run_state(cx);
+    let in_repo = ws.in_repo(cx);
+    on!(true, ViewProject, |this, _, cx| this.show_tool(ToolId::Project, cx));
+    on!(true, ViewGit, |this, _, cx| this.show_tool(ToolId::Git, cx));
+    on!(true, ViewProblems, |this, _, cx| this.show_tool(ToolId::Problems, cx));
+    on!(true, ViewTerminal, |this, _, cx| this.show_tool(ToolId::Terminal, cx));
+    on!(true, ViewRun, |this, _, cx| this.show_tool(ToolId::Run, cx));
+    on!(true, ViewDebug, |this, _, cx| this.show_tool(ToolId::Debug, cx));
+    on!(run, RunSelected, |this, _, cx| this.run_bar().update(cx, |b, cx| b.start(cx)));
+    on!(running, StopSelected, |this, _, cx| this.run_bar().update(cx, |b, cx| b.stop(cx)));
+    on!(project == Some(true), NewConfiguration, |this, window, cx| {
+        this.run_bar().update(cx, |b, cx| b.edit(true, window, cx))
+    });
+    on!(configured, EditConfiguration, |this, window, cx| {
+        this.run_bar().update(cx, |b, cx| b.edit(false, window, cx))
+    });
+    on!(configured, DeleteConfiguration, |this, window, cx| {
+        this.run_bar().update(cx, |b, cx| b.ask_delete(window, cx))
+    });
+    on!(in_repo, GitRefresh, |this, _, cx| this.git(cx).update(cx, |g, cx| g.refresh(cx)));
+    on!(in_repo, GitFetch, |this, _, cx| this.git(cx).update(cx, |g, cx| g.fetch(cx)));
+    on!(in_repo, GitPull, |this, _, cx| this.git(cx).update(cx, |g, cx| g.pull(cx)));
+    on!(in_repo, GitPush, |this, _, cx| this.git(cx).update(cx, |g, cx| g.push(cx)));
+    on!(project.is_some() && !in_repo, GitInit, |this, _, cx| this.git(cx).update(cx, |g, cx| g.init_repository(cx)));
+    on!(in_repo, GitCommit, |this, _, cx| this.show_tool(ToolId::Git, cx));
+    on!(in_repo, GitBranches, |this, _, cx| this.git_bar().update(cx, |b, cx| b.toggle(cx)));
+    root
+}
+
+fn tools() -> Vec<MenuItem> {
+    vec![
+        MenuItem::action("Project", ViewProject),
+        MenuItem::action("Git", ViewGit),
+        MenuItem::action("Problems", ViewProblems),
+        MenuItem::action("Find in Files", FindInFiles),
+        MenuItem::action("Terminal", ViewTerminal),
+        MenuItem::action("Run", ViewRun),
+        MenuItem::action("Debug", ViewDebug),
+    ]
+}
+
+/// Items of the Debug menu; the debugger fills it.
+pub fn debug_items() -> Vec<MenuItem> {
+    Vec::new()
+}
+
+pub fn menus() -> Vec<Menu> {
+    let menu = |name: &str, items: Vec<MenuItem>| Menu { name: name.to_owned().into(), items, disabled: false };
+    let mut run = vec![
+        MenuItem::action("Run", RunSelected),
+        MenuItem::action("Stop", StopSelected),
+        MenuItem::separator(),
+        MenuItem::action("New Configuration\u{2026}", NewConfiguration),
+        MenuItem::action("Edit Configuration\u{2026}", EditConfiguration),
+        MenuItem::action("Delete Configuration\u{2026}", DeleteConfiguration),
+    ];
+    let debug = debug_items();
+    if !debug.is_empty() {
+        run.push(MenuItem::separator());
+        run.extend(debug);
+    }
+    vec![
+        menu("OpenIDEA", vec![MenuItem::action("Quit", Quit)]),
+        menu(
+            "File",
+            vec![
+                MenuItem::action("Open Folder\u{2026}", OpenFolder),
+                MenuItem::separator(),
+                MenuItem::action("Save", Save),
+                MenuItem::action("Save All", SaveAll),
+                MenuItem::action("Close Tab", CloseTab),
+            ],
+        ),
+        menu(
+            "Edit",
+            vec![
+                MenuItem::action("Undo", Undo),
+                MenuItem::action("Redo", Redo),
+                MenuItem::separator(),
+                MenuItem::action("Cut", Cut),
+                MenuItem::action("Copy", Copy),
+                MenuItem::action("Paste", Paste),
+                MenuItem::action("Select All", SelectAll),
+                MenuItem::separator(),
+                MenuItem::action("Find\u{2026}", Search),
+                MenuItem::action("Replace\u{2026}", Replace),
+                MenuItem::action("Find in Files\u{2026}", FindInFiles),
+            ],
+        ),
+        menu("View", tools()),
+        menu(
+            "Navigate",
+            vec![
+                MenuItem::action("Go to File\u{2026}", OpenFile),
+                MenuItem::action("Go to Symbol\u{2026}", OpenSymbol),
+                MenuItem::action("Go to Line\u{2026}", GoToLine),
+                MenuItem::separator(),
+                MenuItem::action("Go to Definition", GoToDefinition),
+                MenuItem::action("Find References", FindReferences),
+                MenuItem::separator(),
+                MenuItem::action("Next Tab", NextTab),
+                MenuItem::action("Previous Tab", PrevTab),
+            ],
+        ),
+        menu(
+            "Code",
+            vec![
+                MenuItem::action("Rename\u{2026}", RenameSymbol),
+                MenuItem::action("Reformat Code", FormatDocument),
+                MenuItem::action("Completion", ShowCompletions),
+            ],
+        ),
+        menu("Run", run),
+        menu(
+            "Git",
+            vec![
+                MenuItem::action("Commit\u{2026}", GitCommit),
+                MenuItem::action("Branches\u{2026}", GitBranches),
+                MenuItem::separator(),
+                MenuItem::action("Fetch", GitFetch),
+                MenuItem::action("Pull", GitPull),
+                MenuItem::action("Push", GitPush),
+                MenuItem::action("Refresh", GitRefresh),
+                MenuItem::separator(),
+                MenuItem::action("Initialize Repository", GitInit),
+            ],
+        ),
+    ]
+}

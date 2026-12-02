@@ -17,6 +17,7 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input;
 use gpui_kit::component::{Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -24,6 +25,7 @@ use ide_core::{IdeEvent, TerminalId};
 use ide_host::ops::{self, Channel};
 use ide_terminal::TerminalOptions;
 use std::cell::{Cell as StdCell, RefCell};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -36,7 +38,7 @@ const QUEUED_CHUNKS: usize = 256;
 const BATCH_BYTES: usize = 256 * 1024;
 const FRAME: Duration = Duration::from_millis(8);
 
-actions!(terminal, [Copy, Paste, Tab, BackTab, Interrupt]);
+actions!(terminal, [Tab, BackTab, Interrupt]);
 
 /// Key bindings that must beat the root's (tab moves focus, ctrl-c / cmd-c copy there).
 fn bind_keys(cx: &mut App) {
@@ -49,8 +51,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", Tab, ctx),
         KeyBinding::new("shift-tab", BackTab, ctx),
         KeyBinding::new("ctrl-c", Interrupt, ctx),
-        KeyBinding::new("cmd-c", Copy, ctx),
-        KeyBinding::new("cmd-v", Paste, ctx),
+        KeyBinding::new("cmd-c", input::Copy, ctx),
+        KeyBinding::new("cmd-v", input::Paste, ctx),
     ]);
 }
 
@@ -145,6 +147,8 @@ pub struct TermView {
     bounds: Bounds<Pixels>,
     selecting: bool,
     scrolled: f32,
+    /// Text the input method is composing; shown at the cursor, sent when committed.
+    marked: Option<String>,
     task: Option<Task<()>>,
 }
 
@@ -180,6 +184,7 @@ impl TermView {
             bounds: Bounds::default(),
             selecting: false,
             scrolled: 0.,
+            marked: None,
             task: None,
         }
     }
@@ -272,7 +277,12 @@ impl TermView {
     }
 
     /// Typed or pasted text to the process.
+    pub fn marked(&self) -> Option<&str> {
+        self.marked.as_deref()
+    }
+
     pub fn write(&mut self, text: String, cx: &mut Context<Self>) {
+        self.marked = None;
         self.term.selection = None;
         self.term.scroll_display(Scroll::Bottom);
         if self.line_mode {
@@ -432,6 +442,11 @@ impl TermView {
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let app_cursor = self.term.mode().contains(TermMode::APP_CURSOR);
         let key = &event.keystroke;
+        let m = &key.modifiers;
+        // Text comes from the input method (layouts, composition, dead keys, emoji, dictation), not from key codes.
+        if (key.key == "space" || key.key.chars().count() == 1) && !m.control && !m.alt && !m.platform {
+            return;
+        }
         if let Some(text) = encode_key(&key.key, key.key_char.as_deref(), &key.modifiers, app_cursor) {
             self.write(text, cx);
             cx.stop_propagation();
@@ -459,8 +474,8 @@ impl Render for TermView {
             .on_action(cx.listener(|this, _: &Tab, _, cx| this.write("\t".into(), cx)))
             .on_action(cx.listener(|this, _: &BackTab, _, cx| this.write("\x1b[Z".into(), cx)))
             .on_action(cx.listener(|this, _: &Interrupt, _, cx| this.write("\x03".into(), cx)))
-            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(cx)))
-            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
+            .on_action(cx.listener(|this, _: &input::Copy, _, cx| this.copy(cx)))
+            .on_action(cx.listener(|this, _: &input::Paste, _, cx| this.paste(cx)))
             .on_mouse_down_out(cx.listener(|this, _, _, _| this.selecting = false))
             .on_mouse_down(
                 MouseButton::Left,
@@ -491,7 +506,8 @@ impl Render for TermView {
 }
 
 impl TermView {
-    fn paint(&self, bounds: Bounds<Pixels>, focused: bool, window: &mut Window, cx: &mut App) {
+    fn paint(&self, bounds: Bounds<Pixels>, focused: bool, window: &mut Window, cx: &mut Context<Self>) {
+        window.handle_input(&self.focus, ElementInputHandler::new(bounds, cx.entity()), cx);
         let theme = cx.theme();
         let (family, size) = (theme.mono_font_family.clone(), theme.mono_font_size);
         let (background, foreground) = (theme.background, theme.foreground);
@@ -599,8 +615,82 @@ impl TermView {
                 if let Some(rect) = rect {
                     window.paint_quad(fill(rect, foreground));
                 }
+                if let Some(marked) = &self.marked {
+                    let style = Style { fg: foreground, bold: false, italic: false, underline: true, strike: false };
+                    let mut shown = Run::default();
+                    let mut col = cursor.column.0;
+                    for c in marked.chars() {
+                        let wide = unicode_width::UnicodeWidthChar::width(c) == Some(2);
+                        let width = if wide { 2 } else { 1 };
+                        window.paint_quad(fill(
+                            Bounds { origin: origin(row, col), size: size_of(cw * width as f32, ch) },
+                            background,
+                        ));
+                        shown.done.push((row, col, c.to_string(), style, wide));
+                        col += width;
+                    }
+                    shown.paint_all(origin, (&family, size, ch, cw), window, cx);
+                }
             }
         }
+    }
+}
+
+impl EntityInputHandler for TermView {
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.as_ref().map(|m| 0..m.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        self.write(text.replace("\r\n", "\r").replace('\n', "\r"), cx);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = Some(text.to_owned()).filter(|t| !t.is_empty());
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        element: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let cursor = self.term.grid().cursor.point;
+        let origin = element.origin + point(self.cell.w * cursor.column.0 as f32, self.cell.h * cursor.line.0 as f32);
+        Some(Bounds { origin, size: size_of(self.cell.w, self.cell.h) })
+    }
+
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        Some(0)
     }
 }
 

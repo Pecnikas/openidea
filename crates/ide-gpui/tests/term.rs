@@ -297,3 +297,68 @@ fn key_table() {
         assert_eq!(k(key, *ch, m, *app).as_deref(), *want, "{key} {m:?} app={app}");
     }
 }
+
+#[gpui_kit::test]
+fn text_arrives_from_the_input_method_not_from_key_codes(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    s.cx.simulate_input("привет \u{1F600}");
+    assert_eq!(s.sent.borrow().concat(), "привет \u{1F600}");
+    s.sent.borrow_mut().clear();
+    // a key with a Russian layout's character and no text of its own: the key code must not be typed
+    s.cx.update(|window, cx| {
+        let stroke = gpui_kit::Keystroke { modifiers: Default::default(), key: "ф".into(), key_char: None };
+        window.dispatch_event(
+            gpui_kit::PlatformInput::KeyDown(gpui_kit::KeyDownEvent {
+                keystroke: stroke,
+                is_held: false,
+                prefer_character_input: false,
+            }),
+            cx,
+        )
+    });
+    assert!(s.sent.borrow().is_empty(), "{:?}", s.sent.borrow());
+    s.view.update_in(&mut s.cx, |v, window, cx| {
+        gpui_kit::EntityInputHandler::replace_text_in_range(v, None, "printf", window, cx)
+    });
+    assert_eq!(*s.sent.borrow(), ["printf"]);
+}
+
+#[gpui_kit::test]
+fn composition_is_shown_until_it_is_committed(cx: &mut TestAppContext) {
+    use gpui_kit::EntityInputHandler as _;
+    let mut s = standalone(cx);
+    s.view.update_in(&mut s.cx, |v, window, cx| v.replace_and_mark_text_in_range(None, "に", None, window, cx));
+    assert!(s.sent.borrow().is_empty());
+    assert_eq!(s.view.read_with(&s.cx, |v, _| v.marked().map(str::to_owned)).as_deref(), Some("に"));
+    s.view.update_in(&mut s.cx, |v, window, cx| v.replace_text_in_range(None, "日本", window, cx));
+    assert_eq!(*s.sent.borrow(), ["日本"]);
+    assert_eq!(s.view.read_with(&s.cx, |v, _| v.marked().map(str::to_owned)), None);
+}
+
+#[test]
+fn sigterm_runs_the_handler_instead_of_dying() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    ide_gpui::signals::on_terminate(move || tx.send(()).unwrap()).unwrap();
+    unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+    rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the handler ran");
+}
+
+#[gpui_kit::test]
+fn shutting_the_backend_down_kills_the_shells(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let panel = panel(&mut rig);
+    let view = view(&rig, &panel);
+    type_line(&mut rig, &view, "echo PID=$$");
+    let v = view.clone();
+    let mut pid = String::new();
+    rig.until("the pid", |cx| {
+        let text = v.read_with(cx, |v, _| v.text());
+        pid = text.lines().filter_map(|l| l.strip_prefix("PID=")).collect();
+        !pid.is_empty()
+    });
+    assert!(alive(&pid));
+    let backend = rig.cx.update(|_, cx| ide_gpui::backend::Backend::get(cx));
+    std::thread::spawn(move || futures::executor::block_on(backend.shutdown()));
+    rig.until("the shell to die", |_| !alive(&pid));
+}
