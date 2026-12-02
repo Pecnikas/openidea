@@ -23,6 +23,8 @@ ide-language.workspace = true
 ide-text.workspace = true
 ide-vfs.workspace = true
 ide-workspace.workspace = true
+# gpui-kit embeds its icons through this crate; without the feature a debug build reads them from the cargo registry at run time.
+rust-embed = { version = "8", features = ["debug-embed"] }
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

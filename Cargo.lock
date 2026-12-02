@@ -6730,6 +6730,7 @@ dependencies = [
  "ide-text",
  "ide-vfs",
  "ide-workspace",
+ "rust-embed",
  "tempfile",
  "tokio",
  "tracing",

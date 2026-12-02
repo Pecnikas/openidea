@@ -306,7 +306,12 @@ impl Render for DocView {
                         .on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))),
                 )
         });
-        div().size_full().flex().flex_col().children(bar).child(div().flex_1().child(Editor::new(&self.state)))
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(bar)
+            .child(div().flex_1().min_h_0().child(Editor::new(&self.state).h(relative(1.)).bordered(false)))
     }
 }
 
