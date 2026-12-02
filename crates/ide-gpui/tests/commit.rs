@@ -1,0 +1,163 @@
+//! The Commit tool window: the changes tree with ticks, the context menu, rollback and what a commit takes.
+
+mod common;
+
+use common::{Rig, rig};
+use gpui_kit::{Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext};
+use ide_gpui::git::{CommitPanel, Git, RepoState};
+use ide_gpui::workspace::ToolId;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub fn git_cli(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+pub fn wait(rig: &mut Rig, git: &Entity<Git>, what: &str, mut done: impl FnMut(&Git) -> bool) {
+    let git = git.clone();
+    rig.until(what, |cx| git.read_with(cx, |g, _| g.busy.is_none() && done(g)));
+}
+
+/// A trusted project that is a repository with `a.txt` and `b.txt` committed.
+pub fn repo(rig: &mut Rig) -> (Entity<Git>, PathBuf) {
+    rig.trust();
+    let git = rig.ws.read_with(&rig.cx, |w, cx| w.git_bar().read(cx).git().clone());
+    wait(rig, &git, "the repository state", |g| g.repo == RepoState::NotRepo);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.init_repository(cx)));
+    wait(rig, &git, "init", |g| g.repo == RepoState::Repo);
+    let dir = rig.project();
+    for args in [["config", "user.name", "Tester"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]] {
+        git_cli(&dir, &args);
+    }
+    std::fs::write(dir.join("a.txt"), "a\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-m", "first"]);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(rig, &git, "a clean tree", |g| g.changes.is_empty() && g.branch_name().is_some());
+    (git, dir)
+}
+
+pub fn panel(rig: &mut Rig) -> Entity<CommitPanel> {
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ToolId::Commit, cx)));
+    rig.ws.read_with(&rig.cx, |w, _| w.commit_panel())
+}
+
+pub fn bounds(rig: &mut Rig, selector: &'static str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    rig.cx.debug_bounds(selector).unwrap_or_else(|| panic!("no element {selector}"))
+}
+
+fn ticked(rig: &Rig, panel: &Entity<CommitPanel>, suffix: &str) -> Option<bool> {
+    panel.read_with(&rig.cx, |p, _| p.visible().into_iter().find(|(k, _, _)| k.ends_with(suffix)).map(|r| r.2))
+}
+
+/// Three changes: a.txt modified (unstaged), b.txt modified and staged, n.txt untracked.
+fn changed(rig: &mut Rig) -> (Entity<Git>, PathBuf, Entity<CommitPanel>) {
+    let (git, dir) = repo(rig);
+    std::fs::write(dir.join("a.txt"), "a changed\n").unwrap();
+    std::fs::write(dir.join("b.txt"), "b changed\n").unwrap();
+    std::fs::write(dir.join("n.txt"), "new\n").unwrap();
+    git_cli(&dir, &["add", "b.txt"]);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(rig, &git, "three changes", |g| g.changes.len() == 3);
+    let panel = panel(rig);
+    rig.cx.run_until_parked();
+    (git, dir, panel)
+}
+
+#[gpui_kit::test]
+fn the_tree_has_groups_folders_and_ticks_that_choose_the_commit(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, panel) = changed(&mut rig);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub/c.txt"), "c\n").unwrap();
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(&mut rig, &git, "four changes", |g| g.changes.len() == 4);
+    rig.cx.run_until_parked();
+    let keys = panel.read_with(&rig.cx, |p, _| p.visible());
+    assert!(keys.iter().any(|(k, d, _)| k == "list:default" && *d == 0), "{keys:?}");
+    assert!(keys.iter().any(|(k, d, _)| k.starts_with("dir:list:unversioned:sub") && *d == 1), "{keys:?}");
+    assert!(keys.iter().any(|(k, d, _)| k.ends_with("sub/c.txt") && *d == 2), "{keys:?}");
+    assert_eq!(ticked(&rig, &panel, "b.txt"), Some(true), "a staged file starts ticked");
+    assert_eq!(ticked(&rig, &panel, "a.txt"), Some(false));
+
+    let at = bounds(&mut rig, "commit-file-a.txt-check").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    rig.cx.run_until_parked();
+    assert_eq!(ticked(&rig, &panel, "a.txt"), Some(true));
+    let at = bounds(&mut rig, "commit-file-b.txt-check").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    rig.cx.run_until_parked();
+    assert_eq!(ticked(&rig, &panel, "b.txt"), Some(false));
+    // the ticks never touch the index
+    assert_eq!(git_cli(&dir, &["diff", "--cached", "--name-only"]).trim(), "b.txt");
+
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.message().update(cx, |m, cx| m.set_value("take a", window, cx))));
+    let at = bounds(&mut rig, "commit-button").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    wait(&mut rig, &git, "the commit", |g| g.changes.len() == 3);
+    assert_eq!(git_cli(&dir, &["show", "--name-only", "--format=%s", "HEAD"]).trim(), "take a\n\na.txt");
+    assert_eq!(git_cli(&dir, &["diff", "--cached", "--name-only"]).trim(), "b.txt", "the unticked staged file stays staged");
+}
+
+#[gpui_kit::test]
+fn double_click_opens_the_diff_and_the_menu_rolls_back_after_asking(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, panel) = changed(&mut rig);
+    let at = bounds(&mut rig, "commit-file-a.txt").center();
+    let down = |click_count| MouseDownEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::none(), click_count, first_mouse: false };
+    rig.cx.simulate_event(down(1));
+    rig.cx.simulate_event(MouseUpEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::none(), click_count: 1 });
+    rig.cx.simulate_event(down(2));
+    rig.cx.simulate_event(MouseUpEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::none(), click_count: 2 });
+    wait(&mut rig, &git, "the diff", |g| g.diff.as_ref().is_some_and(|d| d.title == "a.txt"));
+    assert_eq!(rig.ws.read_with(&rig.cx, |w, _| w.open_tools().1), Some(ToolId::Git));
+
+    rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    rig.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    let at = bounds(&mut rig, "commit-menu-5").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    rig.cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a changed\n", "nothing is lost before the answer");
+    rig.cx.update(|window, cx| {
+        let overlay = rig.ws.read(cx).overlay().clone();
+        overlay.update(cx, |o, cx| o.choose("Revert", window, cx))
+    });
+    wait(&mut rig, &git, "the rollback", |g| g.changes.len() == 2);
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a\n");
+    assert!(panel.read_with(&rig.cx, |p, _| !p.menu_open()));
+}
+
+#[gpui_kit::test]
+fn a_change_list_takes_files_and_the_commit_window_lists_it(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, _dir, panel) = changed(&mut rig);
+    rig.cx.update(|_, cx| {
+        git.update(cx, |g, cx| {
+            g.edit_lists(
+                |s| {
+                    let id = ide_gpui::git::add_list(s, "Work");
+                    ide_gpui::git::move_files(s, &["a.txt".into()], &id);
+                },
+                cx,
+            )
+        })
+    });
+    rig.cx.run_until_parked();
+    let keys: Vec<String> = panel.read_with(&rig.cx, |p, _| p.visible().into_iter().map(|r| r.0).collect());
+    let work = keys.iter().position(|k| k.starts_with("list:list-")).expect("the new list");
+    assert!(keys[work + 1].ends_with("a.txt"), "{keys:?}");
+    let file = rig.project().join(".openidea/changelists.json");
+    rig.until("the list is saved", |_| std::fs::read_to_string(&file).is_ok_and(|s| s.contains("Work")));
+}

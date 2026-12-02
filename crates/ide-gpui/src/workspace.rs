@@ -8,7 +8,7 @@ use crate::breakpoints::Breakpoints;
 use crate::debug::{DebugPanel, Debugger};
 use crate::editor::{AreaEvent, DocView, EditorArea};
 use crate::groups::Dir;
-use crate::git::{Git, GitBar, GitPanel};
+use crate::git::{CommitPanel, Git, GitBar, LogPanel};
 use crate::icons;
 use crate::lsp::{self, Intel, IntelEvent};
 use crate::problems::ProblemsPanel;
@@ -100,6 +100,7 @@ fn resolve_start(start: PathBuf) -> (PathBuf, Option<PathBuf>) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToolId {
     Project,
+    Commit,
     Structure,
     Search,
     Run,
@@ -111,8 +112,9 @@ pub enum ToolId {
 
 impl ToolId {
     /// In stripe order: the upper group, then the bottom tools as the web orders them.
-    pub const ALL: [ToolId; 8] = [
+    pub const ALL: [ToolId; 9] = [
         ToolId::Project,
+        ToolId::Commit,
         ToolId::Structure,
         ToolId::Search,
         ToolId::Run,
@@ -125,6 +127,7 @@ impl ToolId {
     pub fn label(self) -> &'static str {
         match self {
             ToolId::Project => "Project",
+            ToolId::Commit => "Commit",
             ToolId::Structure => "Structure",
             ToolId::Git => "Git",
             ToolId::Problems => "Problems",
@@ -136,13 +139,14 @@ impl ToolId {
     }
 
     pub fn is_left(self) -> bool {
-        matches!(self, ToolId::Project | ToolId::Structure)
+        matches!(self, ToolId::Project | ToolId::Commit | ToolId::Structure)
     }
 
     /// The icon of the tool window's stripe button.
     pub fn icon(self) -> &'static str {
         match self {
             ToolId::Project => "toolwindow-project",
+            ToolId::Commit => "toolwindow-commit",
             ToolId::Structure => "toolwindow-structure",
             ToolId::Git => "toolwindow-git",
             ToolId::Problems => "toolwindow-problems",
@@ -247,7 +251,8 @@ impl Workspace {
         let panels: Vec<(ToolId, AnyView)> = vec![
             (ToolId::Project, tree.clone().into()),
             (ToolId::Structure, cx.new(|cx| crate::structure::StructurePanel::new(editors.clone(), window, cx)).into()),
-            (ToolId::Git, cx.new(|cx| GitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
+            (ToolId::Commit, cx.new(|cx| CommitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
+            (ToolId::Git, cx.new(|cx| LogPanel::new(git.clone(), weak.clone(), cx)).into()),
             (ToolId::Problems, cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), cx)).into()),
             (
                 ToolId::Search,
@@ -442,6 +447,10 @@ impl Workspace {
 
     pub fn status_branch(&self) -> &Entity<GitBar> {
         &self.status_branch
+    }
+
+    pub fn commit_panel(&self) -> Entity<CommitPanel> {
+        self.panel(ToolId::Commit).downcast().expect("the commit panel")
     }
 
     pub fn status_bar(&self) -> &Entity<crate::statusbar::StatusBar> {
@@ -992,7 +1001,7 @@ impl Workspace {
     pub fn badge(&self, tool: ToolId, cx: &App) -> Option<String> {
         let n = match tool {
             ToolId::Problems => self.intel.read(cx).counts().0,
-            ToolId::Git => {
+            ToolId::Commit => {
                 let git = self.git_bar.read(cx).git().read(cx);
                 if git.repo == crate::git::RepoState::Repo { git.changes.len() } else { 0 }
             }

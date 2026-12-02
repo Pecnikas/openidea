@@ -71,7 +71,7 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     on!(in_repo, GitPull, |this, _, cx| this.git(cx).update(cx, |g, cx| g.pull(cx)));
     on!(in_repo, GitPush, |this, _, cx| this.git(cx).update(cx, |g, cx| g.push(cx)));
     on!(project.is_some() && !in_repo, GitInit, |this, _, cx| this.git(cx).update(cx, |g, cx| g.init_repository(cx)));
-    on!(in_repo, GitCommit, |this, _, cx| this.show_tool(ToolId::Git, cx));
+    on!(in_repo, GitCommit, |this, _, cx| this.show_tool(ToolId::Commit, cx));
     on!(in_repo, GitBranches, |this, _, cx| this.git_bar().update(cx, |b, cx| b.toggle(cx)));
     crate::debug::attach(root, ws, cx)
 }

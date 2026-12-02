@@ -1,0 +1,753 @@
+//! The Commit tool window on the left: the changes as a tree of change lists and folders with a
+//! checkbox per row, and the commit message box. The ticks only choose what a commit takes; the
+//! index changes only from Stage and Unstage.
+
+use super::{CommitRequest, Git, GitEvent, RepoState, list_of};
+use crate::ctxpop::{self, Row as MenuRow};
+use crate::theme::{self, metrics};
+use crate::workspace::{ToolId, Workspace};
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_vcs::{ChangeKind, ChangelistState, FileStatus};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+const UNVERSIONED: &str = "unversioned";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    List { id: String, name: String, active: bool },
+    Dir { name: String },
+    File { path: PathBuf, rel: String },
+}
+
+/// One visible row of the changes tree with every file below it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeRow {
+    pub key: String,
+    pub depth: usize,
+    pub item: Item,
+    pub files: Vec<PathBuf>,
+    pub collapsed: bool,
+}
+
+/// The rows of the tree: one group per change list (an empty one only when it is not the default)
+/// and the unversioned files; inside a group the files sit under their folder or flat.
+pub fn build(
+    changes: &[FileStatus],
+    lists: &ChangelistState,
+    by_dir: bool,
+    collapsed: &HashSet<String>,
+) -> Vec<TreeRow> {
+    let mut groups: Vec<(String, Item, Vec<&FileStatus>)> = lists
+        .lists
+        .iter()
+        .map(|l| {
+            let own = changes
+                .iter()
+                .filter(|c| c.unstaged != Some(ChangeKind::Untracked) && list_of(lists, &c.rel_path) == l.id)
+                .collect();
+            (format!("list:{}", l.id), Item::List { id: l.id.clone(), name: l.name.clone(), active: l.id == lists.active }, own)
+        })
+        .collect();
+    let untracked: Vec<_> = changes.iter().filter(|c| c.unstaged == Some(ChangeKind::Untracked)).collect();
+    groups.push((
+        format!("list:{UNVERSIONED}"),
+        Item::List { id: UNVERSIONED.into(), name: "Unversioned Files".into(), active: false },
+        untracked,
+    ));
+    let mut rows = Vec::new();
+    for (key, item, mut files) in groups {
+        if files.is_empty() && (key == format!("list:{UNVERSIONED}") || matches!(&item, Item::List { id, .. } if id == &lists.active)) {
+            continue;
+        }
+        files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        let closed = collapsed.contains(&key);
+        rows.push(TreeRow { key: key.clone(), depth: 0, item, files: files.iter().map(|f| f.path.0.clone()).collect(), collapsed: closed });
+        if closed {
+            continue;
+        }
+        let file_row = |f: &FileStatus, depth| TreeRow {
+            key: format!("file:{}", f.path.0.display()),
+            depth,
+            item: Item::File { path: f.path.0.clone(), rel: f.rel_path.clone() },
+            files: vec![f.path.0.clone()],
+            collapsed: false,
+        };
+        if !by_dir {
+            rows.extend(files.iter().map(|f| file_row(f, 1)));
+            continue;
+        }
+        let dir_of = |f: &FileStatus| Path::new(&f.rel_path).parent().map(|p| p.display().to_string()).unwrap_or_default();
+        let mut dirs: Vec<String> = files.iter().map(|f| dir_of(f)).filter(|d| !d.is_empty()).collect();
+        dirs.dedup();
+        for dir in dirs {
+            let inside: Vec<_> = files.iter().filter(|f| dir_of(f) == dir).collect();
+            let dir_key = format!("dir:{key}:{dir}");
+            let closed = collapsed.contains(&dir_key);
+            rows.push(TreeRow {
+                key: dir_key,
+                depth: 1,
+                item: Item::Dir { name: dir },
+                files: inside.iter().map(|f| f.path.0.clone()).collect(),
+                collapsed: closed,
+            });
+            if !closed {
+                rows.extend(inside.into_iter().map(|f| file_row(f, 2)));
+            }
+        }
+        rows.extend(files.iter().filter(|f| dir_of(f).is_empty()).map(|f| file_row(f, 1)));
+    }
+    rows
+}
+
+mod cmd {
+    pub const SHOW_DIFF: usize = 1;
+    pub const JUMP: usize = 2;
+    pub const STAGE: usize = 3;
+    pub const UNSTAGE: usize = 4;
+    pub const ROLLBACK: usize = 5;
+    pub const COPY_PATH: usize = 6;
+    pub const COPY_NAME: usize = 7;
+    pub const NEW_LIST: usize = 8;
+    pub const RENAME: usize = 9;
+    pub const SET_ACTIVE: usize = 10;
+    pub const DELETE_LIST: usize = 11;
+    pub const MOVE: usize = 100;
+}
+
+struct Menu {
+    at: Point<Pixels>,
+    /// The list whose header was clicked.
+    list: Option<String>,
+    files: Vec<PathBuf>,
+}
+
+pub struct CommitPanel {
+    git: Entity<Git>,
+    workspace: WeakEntity<Workspace>,
+    message: Entity<TextareaState>,
+    amend: bool,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    by_dir: bool,
+    collapsed: HashSet<String>,
+    checked: HashSet<PathBuf>,
+    seen: HashSet<PathBuf>,
+    rows: Vec<TreeRow>,
+    selected: Vec<String>,
+    menu: Option<Menu>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl CommitPanel {
+    pub fn new(
+        git: Entity<Git>,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let message = cx.new(|cx| TextareaState::new(window, cx).placeholder("Commit message"));
+        let subscriptions = vec![
+            cx.observe(&git, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&git, window, |this, _, event: &GitEvent, window, cx| match event {
+                GitEvent::Committed => {
+                    this.amend = false;
+                    this.message.update(cx, |m, cx| m.set_value("", window, cx));
+                }
+            }),
+        ];
+        Self {
+            git,
+            workspace,
+            message,
+            amend: false,
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            by_dir: true,
+            collapsed: HashSet::new(),
+            checked: HashSet::new(),
+            seen: HashSet::new(),
+            rows: Vec::new(),
+            selected: Vec::new(),
+            menu: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn git(&self) -> &Entity<Git> {
+        &self.git
+    }
+
+    pub fn message(&self) -> &Entity<TextareaState> {
+        &self.message
+    }
+
+    pub fn set_amend(&mut self, amend: bool, cx: &mut Context<Self>) {
+        self.amend = amend;
+        cx.notify();
+    }
+
+    /// The ticked files.
+    pub fn checked(&self) -> Vec<PathBuf> {
+        let mut files: Vec<_> = self.checked.iter().cloned().collect();
+        files.sort();
+        files
+    }
+
+    pub fn set_checked(&mut self, files: &[PathBuf], on: bool, cx: &mut Context<Self>) {
+        for f in files {
+            if on {
+                self.checked.insert(f.clone());
+            } else {
+                self.checked.remove(f);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The visible rows as `(key, depth, ticked)`.
+    pub fn visible(&self) -> Vec<(String, usize, bool)> {
+        self.rows.iter().map(|r| (r.key.clone(), r.depth, self.ticked(r))).collect()
+    }
+
+    pub fn set_by_dir(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.by_dir = on;
+        cx.notify();
+    }
+
+    pub fn commit(&mut self, cx: &mut Context<Self>) {
+        let request = CommitRequest {
+            message: self.message.read(cx).value().to_string(),
+            amend: self.amend,
+            include: Some(self.checked()),
+            ..Default::default()
+        };
+        self.git.update(cx, |g, cx| g.commit_with(request, cx));
+    }
+
+    /// A file that is staged when it first shows up starts ticked; ticks of files that left the list go.
+    fn sync_checks(&mut self, cx: &App) {
+        let git = self.git.read(cx);
+        let present: HashSet<&PathBuf> = git.changes.iter().map(|c| &c.path.0).collect();
+        self.checked.retain(|p| present.contains(p));
+        self.seen.retain(|p| present.contains(p));
+        for c in git.changes.iter().filter(|c| c.staged.is_some()) {
+            if self.seen.insert(c.path.0.clone()) {
+                self.checked.insert(c.path.0.clone());
+            }
+        }
+        self.seen.extend(git.changes.iter().map(|c| c.path.0.clone()));
+        self.rows = build(&git.changes, &git.lists, self.by_dir, &self.collapsed);
+        self.selected.retain(|k| self.rows.iter().any(|r| &r.key == k));
+    }
+
+    fn ticked(&self, row: &TreeRow) -> bool {
+        !row.files.is_empty() && row.files.iter().all(|f| self.checked.contains(f))
+    }
+
+    fn toggle_row(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.iter().find(|r| r.key == key) else { return };
+        let (files, on) = (row.files.clone(), !self.ticked(row));
+        self.set_checked(&files, on, cx);
+    }
+
+    /// Selects a row; with `add` it joins the selection.
+    pub fn select(&mut self, key: &str, add: bool, cx: &mut Context<Self>) {
+        if add {
+            match self.selected.iter().position(|k| k == key) {
+                Some(i) => drop(self.selected.remove(i)),
+                None => self.selected.push(key.to_owned()),
+            }
+        } else {
+            self.selected = vec![key.to_owned()];
+        }
+        cx.notify();
+    }
+
+    pub fn selected(&self) -> &[String] {
+        &self.selected
+    }
+
+    fn fold(&mut self, key: &str, closed: bool, cx: &mut Context<Self>) {
+        if closed {
+            self.collapsed.insert(key.to_owned());
+        } else {
+            self.collapsed.remove(key);
+        }
+        cx.notify();
+    }
+
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let at = self.selected.last().and_then(|k| self.rows.iter().position(|r| &r.key == k));
+        let next = match at {
+            Some(i) => (i as isize + delta).clamp(0, self.rows.len() as isize - 1) as usize,
+            None => 0,
+        };
+        if let Some(row) = self.rows.get(next) {
+            let key = row.key.clone();
+            self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+            self.select(&key, false, cx);
+        }
+    }
+
+    /// Enter: the diff of a file, or fold a group.
+    pub fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.selected.last().and_then(|k| self.rows.iter().find(|r| &r.key == k)).cloned() else {
+            return;
+        };
+        match &row.item {
+            Item::File { path, .. } => self.open_diff(path.clone(), cx),
+            _ => self.fold(&row.key, !row.collapsed, cx),
+        }
+        window.focus(&self.focus, cx);
+    }
+
+    /// Shows the working tree diff of `path` (the staged one when only that exists).
+    pub fn open_diff(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let staged = self.git.read(cx).changes.iter().find(|c| c.path.0 == path).is_some_and(|c| c.unstaged.is_none());
+        self.git.update(cx, |g, cx| g.show_file(path, staged, cx));
+        self.workspace.update(cx, |w, cx| w.show_tool(ToolId::Git, cx)).ok();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        match key {
+            "up" => self.step(-1, cx),
+            "down" => self.step(1, cx),
+            "enter" => self.open_selected(window, cx),
+            "space" => {
+                let keys = self.selected.clone();
+                keys.iter().for_each(|k| self.toggle_row(k, cx));
+            }
+            "left" | "right" => {
+                if let Some(row) = self.selected.last().and_then(|k| self.rows.iter().find(|r| &r.key == k)).cloned() {
+                    if !matches!(row.item, Item::File { .. }) {
+                        self.fold(&row.key, key == "left", cx);
+                    }
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    pub fn open_menu(&mut self, key: &str, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.selected.iter().any(|k| k == key) {
+            self.selected = vec![key.to_owned()];
+        }
+        let rows: Vec<&TreeRow> = self.rows.iter().filter(|r| self.selected.contains(&r.key)).collect();
+        let mut files: Vec<PathBuf> = rows.iter().flat_map(|r| r.files.iter().cloned()).collect();
+        files.sort();
+        files.dedup();
+        let list = match rows.as_slice() {
+            [TreeRow { item: Item::List { id, .. }, .. }] if id != UNVERSIONED => Some(id.clone()),
+            _ => None,
+        };
+        self.menu = Some(Menu { at, list, files });
+        cx.notify();
+    }
+
+    pub fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    fn menu_rows(&self, menu: &Menu, cx: &App) -> Vec<MenuRow> {
+        let git = self.git.read(cx);
+        let status: Vec<&FileStatus> = git.changes.iter().filter(|c| menu.files.contains(&c.path.0)).collect();
+        let (can_stage, can_unstage, can_roll) = (
+            status.iter().any(|c| c.unstaged.is_some()),
+            status.iter().any(|c| c.staged.is_some()),
+            status.iter().any(|c| c.unstaged.is_some()),
+        );
+        let common = |rows: &mut Vec<MenuRow>| {
+            rows.push(MenuRow::Sep);
+            rows.push(MenuRow::item(cmd::STAGE, "Stage").when(can_stage));
+            rows.push(MenuRow::item(cmd::UNSTAGE, "Unstage").when(can_unstage));
+            rows.push(MenuRow::item(cmd::ROLLBACK, "Rollback\u{2026}").when(can_roll));
+        };
+        if menu.list.is_some() {
+            let active = menu.list.as_deref() == Some(git.lists.active.as_str());
+            let mut rows = vec![
+                MenuRow::item(cmd::NEW_LIST, "New Changelist\u{2026}"),
+                MenuRow::item(cmd::RENAME, "Edit Changelist\u{2026}"),
+                MenuRow::item(cmd::SET_ACTIVE, "Set Active Changelist").when(!active),
+                MenuRow::item(cmd::DELETE_LIST, "Delete Changelist").when(!active),
+            ];
+            common(&mut rows);
+            return rows;
+        }
+        let mut rows = vec![
+            MenuRow::item(cmd::SHOW_DIFF, "Show Diff").when(menu.files.len() == 1),
+            MenuRow::item(cmd::JUMP, "Jump to Source").when(menu.files.len() == 1),
+        ];
+        common(&mut rows);
+        rows.push(MenuRow::Sep);
+        rows.push(MenuRow::item(cmd::COPY_PATH, "Copy Path"));
+        rows.push(MenuRow::item(cmd::COPY_NAME, "Copy File Name"));
+        rows.push(MenuRow::Sep);
+        let mut moves: Vec<MenuRow> =
+            git.lists.lists.iter().enumerate().map(|(i, l)| MenuRow::item(cmd::MOVE + i, l.name.clone())).collect();
+        moves.push(MenuRow::item(cmd::NEW_LIST, "New Changelist\u{2026}"));
+        rows.push(MenuRow::Sub { label: "Move to Another Changelist".into(), rows: moves });
+        rows
+    }
+
+    pub fn run_command(&mut self, command: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.menu.take() else { return };
+        cx.notify();
+        let git = self.git.clone();
+        let status: Vec<FileStatus> =
+            git.read(cx).changes.iter().filter(|c| menu.files.contains(&c.path.0)).cloned().collect();
+        let paths = |keep: &dyn Fn(&FileStatus) -> bool| -> Vec<PathBuf> {
+            status.iter().filter(|c| keep(c)).map(|c| c.path.0.clone()).collect()
+        };
+        let rels: Vec<String> = status.iter().map(|c| c.rel_path.clone()).collect();
+        match command {
+            cmd::SHOW_DIFF => menu.files.first().cloned().into_iter().for_each(|p| self.open_diff(p, cx)),
+            cmd::JUMP => {
+                if let Some(path) = menu.files.first().cloned() {
+                    self.workspace.update(cx, |w, cx| w.open_file(path, None, window, cx)).ok();
+                }
+            }
+            cmd::STAGE => {
+                let files = paths(&|c| c.unstaged.is_some());
+                self.set_checked(&files, true, cx);
+                git.update(cx, |g, cx| g.stage(files, cx));
+            }
+            cmd::UNSTAGE => {
+                let files = paths(&|c| c.staged.is_some());
+                self.set_checked(&files, false, cx);
+                git.update(cx, |g, cx| g.unstage(files, cx));
+            }
+            cmd::ROLLBACK => {
+                let files = paths(&|c| c.unstaged.is_some());
+                git.update(cx, |g, cx| g.confirm_rollback(files, window, cx));
+            }
+            cmd::COPY_PATH | cmd::COPY_NAME => {
+                let text: Vec<String> = menu
+                    .files
+                    .iter()
+                    .map(|p| {
+                        if command == cmd::COPY_PATH {
+                            p.display().to_string()
+                        } else {
+                            p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                        }
+                    })
+                    .collect();
+                cx.write_to_clipboard(ClipboardItem::new_string(text.join("\n")));
+            }
+            cmd::NEW_LIST => self.ask_list("New Changelist", String::new(), None, rels, window, cx),
+            cmd::RENAME => {
+                let id = menu.list.clone().unwrap_or_default();
+                let name = git.read(cx).lists.lists.iter().find(|l| l.id == id).map(|l| l.name.clone()).unwrap_or_default();
+                self.ask_list("Edit Changelist", name, Some(id), Vec::new(), window, cx);
+            }
+            cmd::SET_ACTIVE => {
+                let id = menu.list.clone().unwrap_or_default();
+                git.update(cx, |g, cx| g.edit_lists(|s| s.active = id, cx));
+            }
+            cmd::DELETE_LIST => {
+                let id = menu.list.clone().unwrap_or_default();
+                git.update(cx, |g, cx| g.edit_lists(|s| drop(super::remove_list(s, &id)), cx));
+            }
+            n if n >= cmd::MOVE => {
+                let id = git.read(cx).lists.lists.get(n - cmd::MOVE).map(|l| l.id.clone());
+                if let Some(id) = id {
+                    git.update(cx, |g, cx| g.edit_lists(|s| super::move_files(s, &rels, &id), cx));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Asks for a list name; `rename` edits that list, else a new one is made and `rels` move into it.
+    fn ask_list(
+        &mut self,
+        title: &str,
+        name: String,
+        rename: Option<String>,
+        rels: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let git = self.git.clone();
+        let prompt = crate::prompt::Prompt {
+            title: title.to_owned(),
+            body: String::new(),
+            input: Some(name),
+            choices: vec![
+                crate::prompt::Choice::new("OK", move |text, _, cx| {
+                    let name = text.unwrap_or_default().trim().to_owned();
+                    if name.is_empty() {
+                        return;
+                    }
+                    git.update(cx, |g, cx| {
+                        g.edit_lists(
+                            |s| match rename {
+                                Some(id) => s.lists.iter_mut().filter(|l| l.id == id).for_each(|l| l.name = name.clone()),
+                                None => {
+                                    let id = super::add_list(s, &name);
+                                    super::move_files(s, &rels, &id);
+                                }
+                            },
+                            cx,
+                        )
+                    });
+                })
+                .primary(),
+                crate::prompt::Choice::cancel(),
+            ],
+        };
+        if let Ok(overlay) = self.workspace.read_with(cx, |w, _| w.overlay().clone()) {
+            overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
+        }
+    }
+
+    fn row_view(&self, i: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = *theme::palette(cx);
+        let row = &self.rows[i];
+        let key = row.key.clone();
+        let (ticked, selected) = (self.ticked(row), self.selected.contains(&row.key));
+        let git = self.git.read(cx);
+        let status = |path: &PathBuf| git.changes.iter().find(|c| c.path.0 == *path);
+        let (label, hint, tone, sel) = match &row.item {
+            Item::List { name, active, .. } => {
+                let text = format!("{name}{}", if *active { " (active)" } else { "" });
+                (text, format!("{} files", row.files.len()), p.fg_strong, format!("commit-group-{name}"))
+            }
+            Item::Dir { name } => (name.clone(), format!("{} files", row.files.len()), p.fg, format!("commit-dir-{name}")),
+            Item::File { path, rel } => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let dir = Path::new(rel).parent().filter(|d| !self.by_dir && !d.as_os_str().is_empty());
+                let kind = status(path).and_then(|c| c.unstaged.or(c.staged));
+                let tone = match kind {
+                    Some(ChangeKind::Added) => p.vcs_added,
+                    Some(ChangeKind::Deleted) => p.vcs_deleted,
+                    Some(ChangeKind::Untracked) => p.vcs_untracked,
+                    Some(ChangeKind::Conflicted) => p.vcs_conflict,
+                    _ => p.vcs_modified,
+                };
+                (name, dir.map(|d| d.display().to_string()).unwrap_or_default(), tone, format!("commit-file-{rel}"))
+            }
+        };
+        let is_file = matches!(row.item, Item::File { .. });
+        let icon = match &row.item {
+            Item::File { path, .. } => crate::icons::file_icon(&path.file_name().unwrap_or_default().to_string_lossy(), metrics::ICON, cx),
+            _ => crate::icons::icon(if row.collapsed { "chevron-right" } else { "chevron-down" }, metrics::ICON, cx),
+        };
+        let (click_key, menu_key, check_key) = (key.clone(), key.clone(), key.clone());
+        let check_id = SharedString::from(format!("{sel}-check"));
+        let check_sel = format!("{sel}-check");
+        let path = if let Item::File { path, .. } = &row.item { Some(path.clone()) } else { None };
+        let (collapsed, focused) = (row.collapsed, self.focus.contains_focused(window, cx));
+        div()
+            .id(("commit-row", i))
+            .debug_selector(move || sel.clone())
+            .h(px(22.))
+            .pl(px(6. + 16. * row.depth as f32))
+            .pr(px(8.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .cursor_pointer()
+            .when(selected, |d| d.bg(if focused { p.selected } else { p.selected_inactive }))
+            .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
+            .child(icon)
+            .child(
+                div()
+                    .debug_selector(move || check_sel.clone())
+                    .child(Checkbox::new(check_id).checked(ticked).on_click(cx.listener(
+                        move |this, _: &bool, _, cx| this.toggle_row(&check_key, cx),
+                    ))),
+            )
+            .child(div().truncate().text_color(if is_file { tone } else { p.fg }).child(label))
+            .child(div().flex_1().truncate().text_size(metrics::FS_SMALL).text_color(p.fg_muted).child(hint))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                window.focus(&this.focus, cx);
+                this.select(&click_key, event.modifiers().platform, cx);
+                if event.click_count() >= 2 {
+                    if let Some(path) = path.clone() {
+                        this.open_diff(path, cx);
+                    }
+                } else if !is_file {
+                    this.fold(&click_key, !collapsed, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.open_menu(&menu_key, event.position, cx);
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn menu_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.menu.as_ref()?;
+        let (at, rows) = (menu.at, self.menu_rows(menu, cx));
+        let (pick, close) = (cx.entity(), cx.entity());
+        Some(
+            ctxpop::menu(
+                "commit-menu",
+                at,
+                &rows,
+                move |id| {
+                    let panel = pick.clone();
+                    Box::new(move |_, window, cx| panel.update(cx, |p, cx| p.run_command(id, window, cx)))
+                },
+                move |_, cx| {
+                    close.update(cx, |p, cx| {
+                        p.menu = None;
+                        cx.notify()
+                    })
+                },
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn commit_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let text = self.message.read(cx).value().to_string();
+        let git = self.git.read(cx);
+        let block = git.commit_block_for(&text, self.amend, self.checked.len());
+        let theme = cx.theme();
+        div()
+            .id("git-commit")
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(Textarea::new(&self.message).h(px(64.)))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Checkbox::new("git-amend")
+                            .label("Amend")
+                            .checked(self.amend)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_amend(*checked, cx))),
+                    )
+                    .child(div().debug_selector(|| "commit-button".to_owned()).child(
+                        Button::new("git-commit-button")
+                            .primary()
+                            .small()
+                            .label("Commit")
+                            .disabled(block.is_some())
+                            .on_click(cx.listener(|this, _, _, cx| this.commit(cx))),
+                    )),
+            )
+            .children(block.map(|reason| div().text_sm().text_color(theme.muted_foreground).child(reason)))
+            .children(git.busy.clone().map(|b| div().text_sm().child(format!("{b} {}", git.progress))))
+            .when(!git.output.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("git-output")
+                        .max_h(px(120.))
+                        .overflow_y_scroll()
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .child(git.output.clone()),
+                )
+            })
+    }
+}
+
+impl Focusable for CommitPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for CommitPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.git.update(cx, |g, cx| g.sync(cx));
+        let (repo, busy) = {
+            let g = self.git.read(cx);
+            (g.repo, g.busy.is_some())
+        };
+        let root = div().size_full().flex().flex_col();
+        if repo == RepoState::NotRepo {
+            let git = self.git.clone();
+            return root
+                .p_3()
+                .gap_2()
+                .child("This project is not a git repository.")
+                .child(
+                    div().child(
+                        Button::new("commit-init")
+                            .primary()
+                            .small()
+                            .label("Initialize repository")
+                            .disabled(busy)
+                            .on_click(move |_, _, cx| git.update(cx, |g, cx| g.init_repository(cx))),
+                    ),
+                )
+                .into_any_element();
+        }
+        self.sync_checks(cx);
+        let p = *theme::palette(cx);
+        let count = self.rows.len();
+        let list = uniform_list(
+            "commit-rows",
+            count,
+            cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
+                range.filter(|i| *i < this.rows.len()).map(|i| this.row_view(i, window, cx)).collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .flex_1()
+        .min_h_0();
+        let empty = self.git.read(cx).changes.is_empty();
+        root.relative()
+            .child(
+                div()
+                    .flex_none()
+                    .h(px(28.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .child(
+                        Button::new("commit-group-by-dir")
+                            .ghost()
+                            .small()
+                            .selected(self.by_dir)
+                            .label("Group by folder")
+                            .on_click(cx.listener(|this, _, _, cx| this.set_by_dir(!this.by_dir, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("commit-tree")
+                    .key_context("CommitTree")
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(list)
+                    .when(empty, |d| d.child(div().p_2().text_color(p.fg_muted).child("No changes"))),
+            )
+            .child(self.commit_box(cx))
+            .children(self.menu_view(cx))
+            .into_any_element()
+    }
+}

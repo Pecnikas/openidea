@@ -4,9 +4,13 @@
 //! ([`GitBar`]); every backend call goes through it and ends with a refresh. Remote operations run
 //! only from an explicit call and never force.
 
+mod commit;
+mod log;
 mod panel;
 
-pub use panel::{GitBar, GitPanel};
+pub use commit::{CommitPanel, TreeRow, build as build_tree};
+pub use log::LogPanel;
+pub use panel::GitBar;
 
 use crate::backend::{Backend, BackendEvent};
 use crate::prompt::{Choice, Level, Prompt};
@@ -18,7 +22,10 @@ use ide_core::error::ErrorKind;
 use ide_core::{IdeEvent, IdeResult, RequestId};
 use ide_host::ops::vcs::commands::{self as vcs, PatchSource, RemoteOp};
 use ide_host::ops::{self, Channel};
-use ide_vcs::{Branch, BranchInfo, ChangeKind, CheckoutOutcome, Commit, CommitOptions, FileStatus, LineHunk, LogQuery};
+use ide_vcs::{
+    Branch, BranchInfo, ChangeKind, ChangelistState, CheckoutOutcome, Commit, CommitOptions, FileStatus, LineHunk,
+    LogQuery,
+};
 use std::path::{Path, PathBuf};
 
 const PAGE: u32 = 50;
@@ -64,6 +71,9 @@ pub struct Git {
     key: Option<PathBuf>,
     pub repo: RepoState,
     pub changes: Vec<FileStatus>,
+    pub lists: ChangelistState,
+    /// Messages of earlier commits of this project, newest first.
+    pub history: Vec<String>,
     pub info: Option<BranchInfo>,
     pub branches: Vec<Branch>,
     pub diff: Option<DiffView>,
@@ -97,6 +107,8 @@ impl Git {
             key: None,
             repo: RepoState::Unknown,
             changes: Vec::new(),
+            lists: ChangelistState::initial(),
+            history: Vec::new(),
             info: None,
             branches: Vec::new(),
             diff: None,
@@ -124,6 +136,8 @@ impl Git {
         self.key = key;
         self.repo = RepoState::Unknown;
         self.changes.clear();
+        self.lists = ChangelistState::initial();
+        self.history = key_history(&self.backend, self.key.as_deref());
         self.info = None;
         self.branches.clear();
         self.diff = None;
@@ -166,6 +180,19 @@ impl Git {
         }
     }
 
+    /// Why Commit is disabled when `selected` files are ticked in the Commit window.
+    pub fn commit_block_for(&self, message: &str, amend: bool, selected: usize) -> Option<&'static str> {
+        if self.busy.is_some() {
+            Some("Another operation is running")
+        } else if message.trim().is_empty() {
+            Some("Enter a commit message")
+        } else if !amend && selected == 0 {
+            Some("Nothing is selected")
+        } else {
+            None
+        }
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.key.is_none() {
             return;
@@ -179,16 +206,17 @@ impl Git {
             let status = ops::vcs::vcs_status(&host, &w).await?;
             let info = vcs::vcs_branch_info(&host, &w, None).await?;
             let branches = vcs::vcs_branches(&host, &w, None).await?;
-            Ok((status, info, branches))
+            let lists = vcs::vcs_changelists_load(&host, &w).await.unwrap_or_else(|_| ChangelistState::initial());
+            Ok((status, info, branches, lists))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 this.refreshing = false;
                 match result {
-                    Ok((changes, info, branches)) => {
+                    Ok((changes, info, branches, lists)) => {
                         this.repo = RepoState::Repo;
-                        (this.changes, this.info, this.branches) = (changes, Some(info), branches);
+                        (this.changes, this.info, this.branches, this.lists) = (changes, Some(info), branches, lists);
                         this.reload_diff(cx);
                         if this.log_wanted {
                             this.load_log(true, cx);
@@ -281,24 +309,28 @@ impl Git {
 
     /// Asks before throwing away the working tree changes of `path`; Cancel changes nothing.
     pub fn confirm_revert(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let untracked = self.untracked().iter().any(|c| c.path.0 == path);
-        let name = self
-            .changes
-            .iter()
-            .find(|c| c.path.0 == path)
-            .map_or_else(|| path.display().to_string(), |c| c.rel_path.clone());
+        self.confirm_rollback(vec![path], window, cx);
+    }
+
+    /// Asks before throwing away the working tree changes of `paths`; Cancel changes nothing.
+    pub fn confirm_rollback(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let rel = |p: &PathBuf| {
+            self.changes.iter().find(|c| c.path.0 == *p).map_or_else(|| p.display().to_string(), |c| c.rel_path.clone())
+        };
+        let untracked = paths.iter().any(|p| self.untracked().iter().any(|c| c.path.0 == *p));
+        let name = if let [one] = paths.as_slice() { rel(one) } else { format!("{} files", paths.len()) };
         let body = if untracked {
-            format!("{name} is not tracked by git. Reverting deletes the file; this cannot be undone.")
+            format!("{name}: untracked files are deleted by a rollback; this cannot be undone.")
         } else {
             format!("All uncommitted changes to {name} in the working tree are lost; this cannot be undone.")
         };
         let git = cx.entity();
         let prompt = Prompt {
-            title: format!("Revert {name}?"),
+            title: format!("Roll back {name}?"),
             body,
             input: None,
             choices: vec![
-                Choice::new("Revert", move |_, _, cx| git.update(cx, |g, cx| g.revert(path, cx))).danger(),
+                Choice::new("Revert", move |_, _, cx| git.update(cx, |g, cx| g.revert(paths, cx))).danger(),
                 Choice::cancel(),
             ],
         };
@@ -307,28 +339,86 @@ impl Git {
         }
     }
 
-    fn revert(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    fn revert(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let task =
-            self.backend.call_trusted(cx, move |host, w| async move { vcs::vcs_discard(&host, &w, vec![path]).await });
+            self.backend.call_trusted(cx, move |host, w| async move { vcs::vcs_discard(&host, &w, paths).await });
         self.exec("Reverting\u{2026}", task, cx, |_, (), _| {});
     }
 
     pub fn commit(&mut self, message: String, amend: bool, cx: &mut Context<Self>) {
-        if self.commit_block(&message, amend).is_some() {
-            return;
-        }
-        self.after_saving(move |this, cx| this.do_commit(message, amend, cx), cx);
+        self.commit_with(CommitRequest { message, amend, ..Default::default() }, cx);
     }
 
-    fn do_commit(&mut self, message: String, amend: bool, cx: &mut Context<Self>) {
-        let options = CommitOptions { amend, run_hooks: true, ..Default::default() };
-        let task = self
-            .backend
-            .call_trusted(cx, move |host, w| async move { vcs::vcs_commit(&host, &w, None, message, options).await });
-        self.exec("Committing\u{2026}", task, cx, |this, _, cx| {
+    /// Commits what the request names: with `include` only the ticked files (unstaged ones are taken
+    /// with their working tree content, staged ones that are not ticked stay staged), else the index.
+    pub fn commit_with(&mut self, request: CommitRequest, cx: &mut Context<Self>) {
+        let selected = request.include.as_ref().map_or_else(|| self.staged().len(), Vec::len);
+        if self.commit_block_for(&request.message, request.amend, selected).is_some() {
+            return;
+        }
+        self.after_saving(move |this, cx| this.do_commit(request, cx), cx);
+    }
+
+    fn do_commit(&mut self, request: CommitRequest, cx: &mut Context<Self>) {
+        let mut options = CommitOptions {
+            amend: request.amend,
+            sign_off: request.sign_off,
+            author: request.author.filter(|a| !a.trim().is_empty()),
+            run_hooks: !request.no_hooks,
+            ..Default::default()
+        };
+        if let Some(include) = &request.include {
+            for c in &self.changes {
+                let on = include.contains(&c.path.0);
+                if on && c.staged.is_none() && c.unstaged.is_some() {
+                    options.stage.push(c.path.clone());
+                } else if !on && c.staged.is_some() {
+                    options.exclude.push(c.path.clone());
+                }
+            }
+        }
+        let (message, push) = (request.message.clone(), request.push);
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            vcs::vcs_commit(&host, &w, None, request.message, options).await
+        });
+        self.exec("Committing\u{2026}", task, cx, move |this, _, cx| {
+            this.remember(message);
             this.log_wanted.then(|| this.load_log(true, cx));
             cx.emit(GitEvent::Committed);
+            if push {
+                this.push(cx);
+            }
         });
+    }
+
+    fn remember(&mut self, message: String) {
+        let message = message.trim().to_owned();
+        self.history.retain(|m| *m != message);
+        self.history.insert(0, message);
+        self.history.truncate(50);
+        save_history(&self.backend, self.key.as_deref(), &self.history);
+    }
+
+    /// Changes the change lists; files not yet assigned are pinned to the active list first so a
+    /// new active list does not take them over.
+    pub fn edit_lists(&mut self, edit: impl FnOnce(&mut ChangelistState), cx: &mut Context<Self>) {
+        let rels: Vec<String> = self.changes.iter().map(|c| c.rel_path.clone()).collect();
+        for rel in rels {
+            let id = list_of(&self.lists, &rel).to_owned();
+            self.lists.files.insert(rel, id);
+        }
+        edit(&mut self.lists);
+        let state = self.lists.clone();
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            vcs::vcs_changelists_save(&host, &w, state)
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(e) = task.await {
+                this.update(cx, |this, cx| this.fail(e.message, cx)).ok();
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     pub fn checkout(&mut self, branch: String, cx: &mut Context<Self>) {
@@ -522,6 +612,13 @@ impl Git {
         self.exec("Staging the hunk\u{2026}", task, cx, |_, (), _| {});
     }
 
+    /// Loads the first page of the log the first time it is shown.
+    pub fn ensure_log(&mut self, cx: &mut Context<Self>) {
+        if !self.log_wanted && self.repo == RepoState::Repo {
+            self.load_log(true, cx);
+        }
+    }
+
     /// Loads the first page of the log, or the next one. A page from before the latest reset is
     /// dropped, and a "load more" asked during a reset runs after it.
     pub fn load_log(&mut self, reset: bool, cx: &mut Context<Self>) {
@@ -579,6 +676,76 @@ impl Git {
             .ok();
         })
         .detach();
+    }
+}
+
+/// What `commit_with` commits and how.
+#[derive(Clone, Default)]
+pub struct CommitRequest {
+    pub message: String,
+    pub amend: bool,
+    pub sign_off: bool,
+    pub author: Option<String>,
+    pub no_hooks: bool,
+    /// The ticked files of the Commit window; `None` commits the index as it is.
+    pub include: Option<Vec<PathBuf>>,
+    /// Push once the commit is made.
+    pub push: bool,
+}
+
+/// The change list a file belongs to: its own, or the active one.
+pub fn list_of<'a>(state: &'a ChangelistState, rel: &str) -> &'a str {
+    state.files.get(rel).filter(|id| state.lists.iter().any(|l| &l.id == *id)).unwrap_or(&state.active)
+}
+
+pub fn move_files(state: &mut ChangelistState, rels: &[String], id: &str) {
+    if state.lists.iter().any(|l| l.id == id) {
+        for rel in rels {
+            state.files.insert(rel.clone(), id.to_owned());
+        }
+    }
+}
+
+/// Adds a list named `name` and returns its id.
+pub fn add_list(state: &mut ChangelistState, name: &str) -> String {
+    let n = state.lists.iter().filter_map(|l| l.id.strip_prefix("list-")?.parse::<u32>().ok()).max().unwrap_or(0) + 1;
+    let id = format!("list-{n}");
+    state.lists.push(ide_vcs::Changelist {
+        id: id.clone(),
+        name: name.trim().to_owned(),
+        comment: String::new(),
+        applied_commit: None,
+    });
+    id
+}
+
+/// Removes a list that is not the active one; its files go back to the active list.
+pub fn remove_list(state: &mut ChangelistState, id: &str) -> bool {
+    if id == state.active || !state.lists.iter().any(|l| l.id == id) {
+        return false;
+    }
+    state.lists.retain(|l| l.id != id);
+    state.files.retain(|_, v| v != id);
+    true
+}
+
+fn history_file(backend: &Backend, root: &Path) -> PathBuf {
+    let hash = root.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+    backend.dirs.data.join("commit-messages").join(format!("{hash:016x}.json"))
+}
+
+fn key_history(backend: &Backend, root: Option<&Path>) -> Vec<String> {
+    root.and_then(|r| std::fs::read(history_file(backend, r)).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_history(backend: &Backend, root: Option<&Path>, history: &[String]) {
+    let Some(root) = root else { return };
+    let file = history_file(backend, root);
+    let bytes = serde_json::to_vec(history).unwrap_or_default();
+    if let Err(e) = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&file, bytes)) {
+        tracing::warn!("commit message history {}: {e}", file.display());
     }
 }
 
@@ -668,6 +835,20 @@ mod tests {
             old_lines: 1,
             old_text: String::new(),
         }
+    }
+
+    #[test]
+    fn change_lists_assign_add_and_remove() {
+        let mut state = ChangelistState::initial();
+        assert_eq!(list_of(&state, "a.txt"), "default");
+        let id = add_list(&mut state, " Work ");
+        assert_eq!(state.lists[1].name, "Work");
+        move_files(&mut state, &["a.txt".into()], &id);
+        move_files(&mut state, &["b.txt".into()], "nope");
+        assert_eq!((list_of(&state, "a.txt"), list_of(&state, "b.txt")), (id.as_str(), "default"));
+        assert!(!remove_list(&mut state, "default"));
+        assert!(remove_list(&mut state, &id));
+        assert_eq!(list_of(&state, "a.txt"), "default");
     }
 
     #[test]
