@@ -76,24 +76,35 @@ fn resolve_start(start: PathBuf) -> (PathBuf, Option<PathBuf>) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ToolId {
     Project,
-    Git,
-    Problems,
+    Structure,
     Search,
-    Terminal,
     Run,
+    Terminal,
     Debug,
+    Problems,
+    Git,
 }
 
 impl ToolId {
-    pub const ALL: [ToolId; 7] =
-        [ToolId::Project, ToolId::Git, ToolId::Problems, ToolId::Search, ToolId::Terminal, ToolId::Run, ToolId::Debug];
+    /// In stripe order: the upper group, then the bottom tools as the web orders them.
+    pub const ALL: [ToolId; 8] = [
+        ToolId::Project,
+        ToolId::Structure,
+        ToolId::Search,
+        ToolId::Run,
+        ToolId::Terminal,
+        ToolId::Debug,
+        ToolId::Problems,
+        ToolId::Git,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             ToolId::Project => "Project",
+            ToolId::Structure => "Structure",
             ToolId::Git => "Git",
             ToolId::Problems => "Problems",
-            ToolId::Search => "Search",
+            ToolId::Search => "Find",
             ToolId::Terminal => "Terminal",
             ToolId::Run => "Run",
             ToolId::Debug => "Debug",
@@ -101,13 +112,14 @@ impl ToolId {
     }
 
     pub fn is_left(self) -> bool {
-        matches!(self, ToolId::Project)
+        matches!(self, ToolId::Project | ToolId::Structure)
     }
 
     /// The icon of the tool window's stripe button.
     pub fn icon(self) -> &'static str {
         match self {
             ToolId::Project => "toolwindow-project",
+            ToolId::Structure => "toolwindow-structure",
             ToolId::Git => "toolwindow-git",
             ToolId::Problems => "toolwindow-problems",
             ToolId::Search => "toolwindow-find",
@@ -194,6 +206,7 @@ impl Workspace {
         let status_branch = cx.new(|cx| GitBar::new_up(git.clone(), window, cx));
         let panels: Vec<(ToolId, AnyView)> = vec![
             (ToolId::Project, tree.clone().into()),
+            (ToolId::Structure, cx.new(|cx| crate::structure::StructurePanel::new(editors.clone(), window, cx)).into()),
             (ToolId::Git, cx.new(|cx| GitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
             (ToolId::Problems, cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), cx)).into()),
             (
@@ -239,6 +252,7 @@ impl Workspace {
                     let items = items.iter().map(|(label, path, pos)| lsp::pick_item(label, path, *pos)).collect();
                     this.quick.update(cx, |q, cx| q.pick(title.clone(), items, window, cx));
                 }
+                IntelEvent::Diagnostics(_) => cx.notify(),
                 _ => {}
             }),
             cx.subscribe(&editors, |this, _, event: &AreaEvent, cx| {
@@ -378,6 +392,10 @@ impl Workspace {
 
     pub fn project_widget(&self) -> &Entity<crate::titlebar::ProjectWidget> {
         &self.project_widget
+    }
+
+    pub fn structure(&self) -> Entity<crate::structure::StructurePanel> {
+        self.panel(ToolId::Structure).downcast().expect("the structure panel")
     }
 
     pub fn git_bar(&self) -> &Entity<GitBar> {
@@ -863,6 +881,19 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The count on a stripe button: errors on Problems, changed files on Git.
+    pub fn badge(&self, tool: ToolId, cx: &App) -> Option<String> {
+        let n = match tool {
+            ToolId::Problems => self.intel.read(cx).counts().0,
+            ToolId::Git => {
+                let git = self.git_bar.read(cx).git().read(cx);
+                if git.repo == crate::git::RepoState::Repo { git.changes.len() } else { 0 }
+            }
+            _ => 0,
+        };
+        (n > 0).then(|| if n > 99 { "99+".into() } else { n.to_string() })
+    }
+
     fn stripe_button(&self, tool: ToolId, cx: &mut Context<Self>) -> Stateful<Div> {
         let active = if tool.is_left() { self.left } else { self.bottom } == Some(tool);
         let p = *theme::palette(cx);
@@ -882,7 +913,25 @@ impl Workspace {
             .cursor_pointer()
             .when(active, |d| d.bg(p.stripe_selected))
             .when(!active, |d| d.hover(|d| d.bg(p.stripe_hover)))
+            .relative()
             .child(icons::icon(tool.icon(), metrics::ICON_STRIPE, cx))
+            .children(self.badge(tool, cx).map(|text| {
+                div()
+                    .absolute()
+                    .top(px(-2.))
+                    .right(px(-2.))
+                    .min_w(px(14.))
+                    .h(px(14.))
+                    .px(px(3.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .bg(p.counter_bg)
+                    .text_color(p.counter_fg)
+                    .text_size(px(10.))
+                    .child(text)
+            }))
             .tooltip(theme::tooltip(tip))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(tool, cx)))
     }
