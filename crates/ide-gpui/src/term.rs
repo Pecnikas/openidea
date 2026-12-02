@@ -5,7 +5,10 @@
 //! in budgeted batches, one repaint per batch; the grid keeps at most [`SCROLLBACK`] lines.
 
 use crate::backend::{Backend, BackendEvent};
+use crate::ctxpop;
+use crate::icons;
 use crate::links::{self, Link};
+use crate::theme::{self, metrics};
 use crate::serial::Serial;
 use crate::workspace::Workspace;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
@@ -1042,7 +1045,30 @@ struct Tab_ {
     sink: Sink,
     serial: usize,
     title: String,
+    custom: Option<String>,
     exit: Option<Option<i32>>,
+}
+
+#[derive(Clone)]
+struct DraggedTerm(usize, String);
+
+impl Render for DraggedTerm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        div().px(px(8.)).py(px(3.)).rounded(metrics::TAB_RADIUS).bg(p.tab_selected).child(self.1.clone())
+    }
+}
+
+/// "zsh", or "bash (/opt/homebrew/bin/bash)" when several shells share a name.
+pub fn shell_labels(paths: &[String]) -> Vec<String> {
+    let name = |p: &str| {
+        let n = p.rsplit(['/', '\\']).next().unwrap_or(p);
+        n.strip_suffix(".exe").or_else(|| n.strip_suffix(".EXE")).unwrap_or(n).to_owned()
+    };
+    paths
+        .iter()
+        .map(|p| if paths.iter().filter(|q| name(q) == name(p)).count() > 1 { format!("{} ({p})", name(p)) } else { name(p) })
+        .collect()
 }
 
 pub struct TermPanel {
@@ -1053,6 +1079,10 @@ pub struct TermPanel {
     root: Option<PathBuf>,
     count: usize,
     early: Vec<(TerminalId, Option<i32>)>,
+    window: Rc<StdCell<Option<AnyWindowHandle>>>,
+    rename: Option<(usize, Entity<input::InputState>, Subscription)>,
+    shells: Vec<String>,
+    shell_menu: Option<Point<Pixels>>,
     _events: Subscription,
 }
 
@@ -1071,6 +1101,10 @@ impl TermPanel {
             root: None,
             count: 0,
             early: Vec::new(),
+            window: Rc::new(StdCell::new(None)),
+            rename: None,
+            shells: Vec::new(),
+            shell_menu: None,
             _events: events,
         }
     }
@@ -1081,6 +1115,81 @@ impl TermPanel {
 
     pub fn active_view(&self) -> Option<&Entity<TermView>> {
         self.tabs.get(self.active).map(|t| &t.view)
+    }
+
+    pub fn tab_title(&self, tab: usize) -> Option<&str> {
+        self.tabs.get(tab).map(|t| t.custom.as_deref().unwrap_or(&t.title))
+    }
+
+    pub fn active_tab(&self) -> usize {
+        self.active
+    }
+
+    pub fn shells(&self) -> &[String] {
+        &self.shells
+    }
+
+    /// An empty name returns the tab to its own title.
+    pub fn rename_tab(&mut self, tab: usize, name: &str, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.get_mut(tab) {
+            let name = name.trim();
+            t.custom = (!name.is_empty()).then(|| name.to_owned());
+            cx.notify();
+        }
+    }
+
+    fn begin_rename(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = self.tab_title(tab).map(str::to_owned) else { return };
+        let state = cx.new(|cx| input::InputState::new(window, cx).default_value(current));
+        let sub = cx.subscribe_in(&state, window, move |this, _, event: &input::InputEvent, window, cx| match event {
+            input::InputEvent::PressEnter { .. } => this.end_rename(true, window, cx),
+            input::InputEvent::Blur => this.end_rename(false, window, cx),
+            _ => {}
+        });
+        state.update(cx, |s, cx| s.focus(window, cx));
+        self.rename = Some((tab, state, sub));
+        cx.notify();
+    }
+
+    fn end_rename(&mut self, apply: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((tab, state, _)) = self.rename.take() else { return };
+        if apply {
+            let name = state.read(cx).value().to_string();
+            self.rename_tab(tab, &name, cx);
+        }
+        if let Some(view) = self.active_view() {
+            window.focus(&view.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let active_serial = self.tabs.get(self.active).map(|t| t.serial);
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.tabs.iter().position(|t| Some(t.serial) == active_serial).unwrap_or(0);
+        cx.notify();
+    }
+
+    /// Opens the menu of installed shells at `at`; the list is read once.
+    pub fn open_shell_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.shell_menu = Some(at);
+        if self.shells.is_empty() {
+            let found = cx.background_spawn(async { ops::term::term_available_shells() });
+            cx.spawn(async move |this, cx| {
+                let shells = found.await;
+                this.update(cx, |this, cx| {
+                    this.shells = shells;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
     }
 
     pub fn exit_code(&self, tab: usize) -> Option<Option<i32>> {
@@ -1115,6 +1224,8 @@ impl TermPanel {
         let id = Rc::new(StdCell::new(None::<TerminalId>));
         let (sink, feed) = pipe();
         let backend = self.backend.clone();
+        let (workspace, link_backend, handle, cwd) =
+            (self.workspace.clone(), self.backend.clone(), self.window.clone(), None::<PathBuf>);
         let view = cx.new(|cx| {
             let (send_id, resize_id) = (id.clone(), id.clone());
             let resize_backend = backend.clone();
@@ -1138,6 +1249,9 @@ impl TermPanel {
                 cx,
             );
             view.attach(feed, cx);
+            view.on_link(Rc::new(move |link, cx| {
+                crate::run::open_link(link, &workspace, handle.get(), &link_backend, cwd.clone(), cx)
+            }));
             view
         });
         window.focus(&view.focus_handle(cx), cx);
@@ -1163,6 +1277,7 @@ impl TermPanel {
             sink: sink.clone(),
             serial: self.count,
             title,
+            custom: None,
             exit: None,
         });
         self.active = self.tabs.len() - 1;
@@ -1227,36 +1342,107 @@ impl TermPanel {
 
 impl Render for TermPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window.set(Some(window.window_handle()));
         self.sync_project(window, cx);
+        let p = *theme::palette(cx);
         let theme = cx.theme();
         let tabs = self.tabs.iter().enumerate().map(|(i, tab)| {
-            let label = match tab.exit {
-                Some(_) => format!("{} (exited)", tab.title),
-                None => tab.title.clone(),
-            };
+            let dead = tab.exit.is_some();
+            let name = tab.custom.clone().unwrap_or_else(|| tab.title.clone());
+            let ghost = DraggedTerm(i, name.clone());
             div()
+                .id(("term-tab", i))
+                .debug_selector(move || format!("term-tab-{i}"))
+                .flex_none()
+                .h(px(22.))
+                .px(px(6.))
                 .flex()
                 .flex_row()
                 .items_center()
-                .child(Button::new(("term-tab", i)).ghost().small().selected(i == self.active).label(label).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.active = i;
-                        if let Some(view) = this.active_view() {
-                            window.focus(&view.focus_handle(cx), cx);
-                        }
-                        cx.notify();
-                    }),
-                ))
+                .gap(px(4.))
+                .rounded(metrics::TAB_RADIUS)
+                .cursor_pointer()
+                .when(i == self.active, |d| d.bg(p.tab_selected))
+                .when(i != self.active, |d| d.hover(|d| d.bg(p.tab_hover)))
+                .when(dead, |d| d.italic().text_color(p.fg_muted))
+                .on_drag(ghost, |d, _, _, cx| cx.new(|_| d.clone()))
+                .on_drop(cx.listener(move |this, d: &DraggedTerm, _, cx| this.move_tab(d.0, i, cx)))
+                .child(icons::icon("toolwindow-terminal", px(14.), cx))
+                .child(name)
                 .child(
-                    Button::new(("term-close", i))
-                        .ghost()
-                        .small()
-                        .label("\u{00d7}")
-                        .on_click(cx.listener(move |this, _, _, cx| this.close_tab(i, cx))),
+                    div()
+                        .id(("term-close", i))
+                        .debug_selector(move || format!("term-close-{i}"))
+                        .size(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(metrics::CONTROL_RADIUS)
+                        .hover(|d| d.bg(p.toolbar_hover))
+                        .child(icons::icon("close", px(12.), cx))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.close_tab(i, cx)
+                        })),
                 )
+                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                    if e.click_count() >= 2 {
+                        this.begin_rename(i, window, cx);
+                        return;
+                    }
+                    this.active = i;
+                    if let Some(view) = this.active_view() {
+                        window.focus(&view.focus_handle(cx), cx);
+                    }
+                    cx.notify();
+                }))
+        });
+        let rename = self.rename.as_ref().map(|(_, state, _)| {
+            div()
+                .absolute()
+                .top(px(28.))
+                .left(px(8.))
+                .w(px(220.))
+                .child(ctxpop::frame(vec![input::Input::new(state).small().into_any_element()], cx))
+        });
+        let shell_menu = self.shell_menu.map(|at| {
+            let mut rows: Vec<ctxpop::Row> =
+                shell_labels(&self.shells).into_iter().enumerate().map(|(i, l)| ctxpop::Row::item(i, l)).collect();
+            if rows.is_empty() {
+                rows.push(ctxpop::Row::item(usize::MAX, "No shells found").when(false));
+            }
+            let (pick, close) = (cx.entity().downgrade(), cx.entity().downgrade());
+            ctxpop::menu(
+                "term-shell",
+                at,
+                &rows,
+                move |id| {
+                    let this = pick.clone();
+                    Box::new(move |_, window, cx| {
+                        this.update(cx, |this, cx| {
+                            this.shell_menu = None;
+                            if let Some(shell) = this.shells.get(id).cloned() {
+                                this.new_tab(Some(shell), window, cx);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |this, cx| {
+                        this.shell_menu = None;
+                        cx.notify();
+                    })
+                    .ok();
+                },
+                cx,
+            )
+            .into_any_element()
         });
         div()
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .child(
@@ -1270,13 +1456,41 @@ impl Render for TermPanel {
                     .border_color(theme.border)
                     .children(tabs)
                     .child(
-                        Button::new("term-new")
-                            .ghost()
-                            .small()
-                            .label("+")
+                        div()
+                            .id("term-new")
+                            .debug_selector(|| "term-new".into())
+                            .size(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(metrics::CONTROL_RADIUS)
+                            .cursor_pointer()
+                            .hover(|d| d.bg(p.toolbar_hover))
+                            .child(icons::icon("plus", metrics::ICON, cx))
+                            .tooltip(theme::tooltip("New Tab".to_owned()))
                             .on_click(cx.listener(|this, _, window, cx| this.new_tab(None, window, cx))),
+                    )
+                    .child(
+                        div()
+                            .id("term-shells")
+                            .debug_selector(|| "term-shells".into())
+                            .size(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(metrics::CONTROL_RADIUS)
+                            .cursor_pointer()
+                            .hover(|d| d.bg(p.toolbar_hover))
+                            .child(icons::icon("chevron-down", metrics::ICON, cx))
+                            .tooltip(theme::tooltip("New Predefined Session".to_owned()))
+                            .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                                let at = e.position();
+                                this.open_shell_menu(point(at.x, at.y + px(12.)), cx)
+                            })),
                     ),
             )
+            .children(rename)
+            .children(shell_menu)
             .child(div().flex_1().min_h_0().p_1().when_some(self.active_view().cloned(), |d, view| d.child(view)))
     }
 }

@@ -363,3 +363,39 @@ fn shutting_the_backend_down_kills_the_shells(cx: &mut TestAppContext) {
     std::thread::spawn(move || futures::executor::block_on(backend.shutdown()));
     rig.until("the shell to die", |_| !alive(&pid));
 }
+
+#[test]
+fn shells_with_one_name_show_their_path() {
+    let paths = ["/bin/zsh".to_owned(), "/bin/bash".to_owned(), "/opt/homebrew/bin/bash".to_owned(), "C:\\x\\pwsh.exe".to_owned()];
+    assert_eq!(
+        ide_gpui::term::shell_labels(&paths),
+        ["zsh", "bash (/bin/bash)", "bash (/opt/homebrew/bin/bash)", "pwsh"]
+    );
+}
+
+#[gpui_kit::test]
+fn tabs_rename_reorder_and_offer_shells(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let panel = panel(&mut rig);
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.new_tab(Some("/bin/sh".into()), window, cx)));
+    let p = panel.clone();
+    rig.until("the second shell", |cx| p.read_with(cx, |p, _| p.terminal_id(1).is_some()));
+    let title = |rig: &Rig, i| panel.read_with(&rig.cx, |p, _| p.tab_title(i).map(str::to_owned));
+    let first = title(&rig, 0).unwrap();
+
+    panel.update(&mut rig.cx, |p, cx| p.rename_tab(0, "  build  ", cx));
+    assert_eq!(title(&rig, 0).as_deref(), Some("build"));
+    panel.update(&mut rig.cx, |p, cx| p.rename_tab(0, " ", cx));
+    assert_eq!(title(&rig, 0), Some(first.clone()));
+
+    panel.update(&mut rig.cx, |p, cx| p.rename_tab(0, "one", cx));
+    let id0 = panel.read_with(&rig.cx, |p, _| p.terminal_id(0));
+    panel.update(&mut rig.cx, |p, cx| p.move_tab(0, 1, cx));
+    assert_eq!(title(&rig, 1).as_deref(), Some("one"));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.terminal_id(1)), id0);
+
+    panel.update(&mut rig.cx, |p, cx| p.open_shell_menu(Default::default(), cx));
+    let p = panel.clone();
+    rig.until("the shell list", |cx| p.read_with(cx, |p, _| !p.shells().is_empty()));
+}

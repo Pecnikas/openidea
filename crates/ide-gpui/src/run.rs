@@ -565,7 +565,7 @@ fn show(workspace: WeakEntity<Workspace>, window: Option<AnyWindowHandle>, path:
 
 /// Opens what the user clicked in the output: a URL in the browser, a file at its line. A frame of a JVM stack or a
 /// path that is not under the run directory is looked up in the project index.
-fn open_link(
+pub(crate) fn open_link(
     link: Link,
     workspace: &WeakEntity<Workspace>,
     window: Option<AnyWindowHandle>,
