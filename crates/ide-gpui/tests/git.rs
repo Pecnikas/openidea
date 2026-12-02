@@ -1,0 +1,293 @@
+//! Git through a real host and temporary repositories: changes, commit, revert, hunks, branches, remotes, log.
+
+mod common;
+
+use common::{Rig, rig};
+use gpui_kit::{Entity, TestAppContext};
+use ide_gpui::git::{Git, RepoState};
+use std::path::Path;
+use std::process::Command;
+
+fn git_cli(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn model(rig: &Rig) -> Entity<Git> {
+    rig.ws.read_with(&rig.cx, |w, cx| w.git_bar().read(cx).git().clone())
+}
+
+fn wait(rig: &mut Rig, git: &Entity<Git>, what: &str, mut done: impl FnMut(&Git) -> bool) {
+    let git = git.clone();
+    rig.until(what, |cx| git.read_with(cx, |g, _| g.busy.is_none() && done(g)));
+}
+
+fn refresh(rig: &mut Rig, git: &Entity<Git>) {
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+}
+
+/// A trusted project turned into a repository with one commit of a 40 line file.
+fn repo(rig: &mut Rig) -> (Entity<Git>, std::path::PathBuf) {
+    rig.trust();
+    let git = model(rig);
+    wait(rig, &git, "the repository state", |g| g.repo == RepoState::NotRepo);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.init_repository(cx)));
+    wait(rig, &git, "init", |g| g.repo == RepoState::Repo);
+    let dir = rig.project();
+    for args in [
+        ["config", "user.name", "Tester"],
+        ["config", "user.email", "t@example.com"],
+        ["config", "commit.gpgsign", "false"],
+    ] {
+        git_cli(&dir, &args);
+    }
+    let text: String = (1..=40).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(dir.join("a.txt"), text).unwrap();
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-m", "first"]);
+    refresh(rig, &git);
+    wait(rig, &git, "a clean tree", |g| g.changes.is_empty() && g.branch_name().is_some());
+    (git, dir)
+}
+
+#[gpui_kit::test]
+fn a_plain_folder_offers_init(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let git = model(&rig);
+    wait(&mut rig, &git, "not a repository", |g| g.repo == RepoState::NotRepo);
+    rig.trust();
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.init_repository(cx)));
+    wait(&mut rig, &git, "init", |g| g.repo == RepoState::Repo);
+    assert!(rig.project().join(".git").exists());
+}
+
+#[gpui_kit::test]
+fn stage_unstage_and_commit(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "two changes", |g| g.unstaged().len() == 1 && g.untracked().len() == 1);
+
+    let (a, new) = (dir.join("a.txt"), dir.join("new.txt"));
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.stage(vec![a.clone(), new.clone()], cx)));
+    wait(&mut rig, &git, "staged", |g| g.staged().len() == 2);
+    assert!(git_cli(&dir, &["status", "--porcelain"]).contains("M  a.txt"));
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.unstage(vec![new.clone()], cx)));
+    wait(&mut rig, &git, "unstaged", |g| g.staged().len() == 1 && g.untracked().len() == 1);
+    assert!(git_cli(&dir, &["status", "--porcelain"]).contains("?? new.txt"));
+
+    git.read_with(&rig.cx, |g, _| {
+        assert_eq!(g.commit_block("", false), Some("Enter a commit message"));
+        assert_eq!(g.commit_block("m", false), None);
+    });
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.commit("second".into(), false, cx)));
+    wait(&mut rig, &git, "committed", |g| g.staged().is_empty() && g.output.is_empty());
+    assert!(git_cli(&dir, &["log", "--format=%s"]).starts_with("second"));
+    git.read_with(&rig.cx, |g, _| assert_eq!(g.commit_block("m", false), Some("Nothing is staged")));
+    assert!(git_cli(&dir, &["status", "--porcelain"]).contains("?? new.txt"));
+
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.stage(vec![new.clone()], cx)));
+    wait(&mut rig, &git, "staged", |g| g.staged().len() == 1);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.commit("third".into(), true, cx)));
+    wait(&mut rig, &git, "amended", |g| g.staged().is_empty());
+    assert_eq!(git_cli(&dir, &["log", "--format=%s"]).lines().collect::<Vec<_>>(), ["third", "first"]);
+}
+
+#[gpui_kit::test]
+fn a_failing_hook_is_shown_in_full(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let hook = dir.join(".git/hooks/pre-commit");
+    std::fs::write(&hook, "#!/bin/sh\necho 'hook says no: line one'\necho 'hook says no: line two' >&2\nexit 1\n")
+        .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "untracked", |g| g.untracked().len() == 1);
+    let b = dir.join("b.txt");
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.stage(vec![b], cx)));
+    wait(&mut rig, &git, "staged", |g| g.staged().len() == 1);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.commit("nope".into(), false, cx)));
+    wait(&mut rig, &git, "the error", |g| !g.output.is_empty());
+    git.read_with(&rig.cx, |g, _| {
+        assert!(
+            g.output.contains("hook says no: line one") && g.output.contains("hook says no: line two"),
+            "{}",
+            g.output
+        );
+        assert_eq!(g.staged().len(), 1);
+    });
+}
+
+#[gpui_kit::test]
+fn revert_asks_first_and_cancel_keeps_the_file(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("a.txt"), "precious\n").unwrap();
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "a change", |g| g.unstaged().len() == 1);
+    let a = dir.join("a.txt");
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.confirm_revert(a.clone(), window, cx)));
+    overlay.read_with(&rig.cx, |o, _| {
+        assert!(o.title().is_some_and(|t| t.contains("a.txt")), "{:?}", o.title());
+        assert_eq!(o.labels(), ["Revert", "Cancel"]);
+    });
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Cancel", window, cx)));
+    rig.cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "precious\n");
+
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.confirm_revert(a.clone(), window, cx)));
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Revert", window, cx)));
+    wait(&mut rig, &git, "the revert", |g| g.changes.is_empty());
+    assert!(std::fs::read_to_string(&a).unwrap().starts_with("line 1\n"));
+}
+
+#[gpui_kit::test]
+fn one_hunk_can_be_staged(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let text: String = (1..=40)
+        .map(|i| match i {
+            2 => "TWO\n".to_owned(),
+            38 => "THIRTY-EIGHT\n".to_owned(),
+            _ => format!("line {i}\n"),
+        })
+        .collect();
+    std::fs::write(dir.join("a.txt"), &text).unwrap();
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "a change", |g| g.unstaged().len() == 1);
+    let a = git.read_with(&rig.cx, |g, _| g.changes[0].path.0.clone());
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.show_file(a.clone(), false, cx)));
+    wait(&mut rig, &git, "two hunks", |g| g.diff.as_ref().is_some_and(|d| d.hunks.len() == 2));
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.stage_hunk(0, cx)));
+    wait(&mut rig, &git, "one staged hunk", |g| g.staged().len() == 1);
+    let cached = git_cli(&dir, &["diff", "--cached"]);
+    assert!(cached.contains("+TWO") && !cached.contains("THIRTY-EIGHT"), "{cached}");
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), text);
+    let rest = git_cli(&dir, &["diff"]);
+    assert!(rest.contains("+THIRTY-EIGHT") && !rest.contains("+TWO"), "{rest}");
+}
+
+#[gpui_kit::test]
+fn branches_checkout_create_and_a_blocked_checkout(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.create_branch("feature".into(), cx)));
+    wait(&mut rig, &git, "the new branch", |g| g.branch_name() == Some("feature"));
+    assert_eq!(git_cli(&dir, &["branch", "--show-current"]).trim(), "feature");
+    git.read_with(&rig.cx, |g, _| assert!(g.branches.iter().any(|b| b.name == base && !b.remote)));
+
+    std::fs::write(dir.join("a.txt"), "feature version\n").unwrap();
+    git_cli(&dir, &["commit", "-am", "on feature"]);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.checkout(base.clone(), cx)));
+    wait(&mut rig, &git, "back on the base", |g| g.branch_name() == Some(base.as_str()));
+
+    // a local edit of a file that differs between the branches blocks the switch
+    std::fs::write(dir.join("a.txt"), "unsaved work\n").unwrap();
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.checkout("feature".into(), cx)));
+    wait(&mut rig, &git, "the message", |g| !g.output.is_empty());
+    git.read_with(&rig.cx, |g, _| {
+        assert!(g.output.contains("a.txt") && g.output.contains("Nothing was changed"), "{}", g.output);
+        assert_eq!(g.branch_name(), Some(base.as_str()));
+    });
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "unsaved work\n");
+}
+
+#[gpui_kit::test]
+fn push_goes_to_a_local_bare_repository_and_only_on_request(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let bare = rig.dir.path().join("remote.git");
+    git_cli(rig.dir.path(), &["init", "--bare", bare.to_str().unwrap()]);
+    git_cli(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    rig.cx.run_until_parked();
+    assert!(git_cli(&bare, &["branch", "--list"]).trim().is_empty());
+
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.push(cx)));
+    wait(&mut rig, &git, "the push", |g| g.info.as_ref().is_some_and(|i| i.upstream.is_some()));
+    git.read_with(&rig.cx, |g, _| assert!(g.output.is_empty(), "{}", g.output));
+    assert_eq!(git_cli(&bare, &["log", "--format=%s", "-1", "--all"]).trim(), "first");
+
+    std::fs::write(dir.join("c.txt"), "c\n").unwrap();
+    git_cli(&dir, &["add", "c.txt"]);
+    git_cli(&dir, &["commit", "-m", "second"]);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.push(cx)));
+    wait(&mut rig, &git, "the second push", |g| g.info.as_ref().is_some_and(|i| i.ahead == 0));
+    assert_eq!(git_cli(&bare, &["log", "--format=%s", "-1", "--all"]).trim(), "second");
+
+    // a rewritten history is rejected, never forced
+    git_cli(&dir, &["commit", "--amend", "-m", "rewritten"]);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.push(cx)));
+    wait(&mut rig, &git, "the rejection", |g| !g.output.is_empty());
+    assert_eq!(git_cli(&bare, &["log", "--format=%s", "-1", "--all"]).trim(), "second");
+}
+
+#[gpui_kit::test]
+fn the_log_pages_and_a_commit_shows_its_diff(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("n.txt"), "start\n").unwrap();
+    git_cli(&dir, &["add", "n.txt"]);
+    for i in 0..55 {
+        std::fs::write(dir.join("n.txt"), format!("{i}\n")).unwrap();
+        git_cli(&dir, &["commit", "-qam", &format!("c{i}")]);
+    }
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.load_log(true, cx)));
+    wait(&mut rig, &git, "the first page", |g| g.log.len() == 50 && g.log_more);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.load_log(false, cx)));
+    wait(&mut rig, &git, "the second page", |g| g.log.len() == 56 && !g.log_more);
+    let (id, subject) = git.read_with(&rig.cx, |g, _| (g.log[0].id.clone(), g.log[0].summary.clone()));
+    assert_eq!(subject, "c54");
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.show_commit(id, cx)));
+    wait(&mut rig, &git, "the commit diff", |g| g.diff.is_some());
+    git.read_with(&rig.cx, |g, cx| {
+        let diff = g.diff.as_ref().unwrap();
+        assert_eq!(diff.title, "c54");
+        assert_eq!(diff.state.read(cx).files().len(), 1);
+    });
+}
+
+#[gpui_kit::test]
+fn changes_made_outside_show_up_on_their_own(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("out.txt"), "x\n").unwrap();
+    git_cli(&dir, &["add", "out.txt"]);
+    wait(&mut rig, &git, "the staged file", |g| g.staged().len() == 1);
+}
+
+#[gpui_kit::test]
+fn the_tool_window_and_branch_popup_render(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("a.txt"), "x\n").unwrap();
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "a change", |g| g.unstaged().len() == 1);
+    let a = git.read_with(&rig.cx, |g, _| g.changes[0].path.0.clone());
+    rig.cx.update(|_, cx| {
+        git.update(cx, |g, cx| {
+            g.show_file(a.clone(), false, cx);
+            g.load_log(true, cx);
+        });
+        rig.ws.update(cx, |w, cx| {
+            w.show_tool(ide_gpui::workspace::ToolId::Git, cx);
+            w.git_bar().update(cx, |b, cx| b.toggle(cx));
+        });
+    });
+    wait(&mut rig, &git, "the diff and log", |g| g.diff.is_some() && !g.log.is_empty());
+    rig.cx.run_until_parked();
+    assert!(rig.ws.read_with(&rig.cx, |w, cx| w.git_bar().read(cx).is_open()));
+}
