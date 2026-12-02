@@ -256,7 +256,7 @@ impl Git {
                         }
                         this.reload_diff(cx);
                         if this.log_wanted {
-                            this.load_log(true, cx);
+                            this.reload_log(cx);
                         }
                     }
                     Err(e) if e.kind == ErrorKind::Unavailable && e.message.contains("not a git repository") => {
@@ -421,7 +421,7 @@ impl Git {
         });
         self.exec("Committing\u{2026}", task, cx, move |this, _, cx| {
             this.remember(message);
-            this.log_wanted.then(|| this.load_log(true, cx));
+            this.log_wanted.then(|| this.reload_log(cx));
             cx.emit(GitEvent::Committed);
             if push {
                 this.push(cx);
@@ -757,9 +757,19 @@ impl Git {
     /// Loads the first page of the log, or the next one. A page from before the latest reset is
     /// dropped, and a "load more" asked during a reset runs after it.
     pub fn load_log(&mut self, reset: bool, cx: &mut Context<Self>) {
+        self.load_log_sized(reset, PAGE, cx);
+    }
+
+    /// Starts over like `load_log(true)` but as far down as the log was already loaded.
+    fn reload_log(&mut self, cx: &mut Context<Self>) {
+        self.load_log_sized(true, (self.log.len() as u32).max(PAGE), cx);
+    }
+
+    fn load_log_sized(&mut self, reset: bool, limit: u32, cx: &mut Context<Self>) {
         self.log_wanted = true;
         let Some((generation, skip)) = self.log_gate.begin(reset, self.log.len() as u32) else { return };
-        let query = self.filter.query(skip);
+        let mut query = self.filter.query(skip);
+        query.limit = limit;
         let task = self.backend.call(cx, move |host, w| async move { vcs::vcs_log(&host, &w, None, query).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -767,7 +777,7 @@ impl Git {
                 let (landed, more_now) = this.log_gate.finish(generation, reset);
                 match (result, landed) {
                     (Ok(page), Landed::Replace) => {
-                        this.log_more = page.len() as u32 == PAGE;
+                        this.log_more = page.len() as u32 == limit;
                         this.log = page;
                         this.graph.clear();
                         this.graph_state = graph::GraphState::default();

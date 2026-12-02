@@ -697,3 +697,21 @@ fn a_file_resolved_by_hand_starts_the_resolver_from_its_own_text(cx: &mut TestAp
     let result = dialog.read_with(&rig.cx, |d, cx| d.result().unwrap().read(cx).value().to_string());
     assert_eq!(result, "resolved by hand\n");
 }
+
+#[gpui_kit::test]
+fn a_refresh_keeps_as_many_commits_as_were_loaded(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    for i in 0..59 {
+        std::fs::write(dir.join("a.txt"), format!("{i}\n")).unwrap();
+        git_cli(&dir, &["commit", "-qam", &format!("c{i}")]);
+    }
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.load_log(true, cx)));
+    wait(&mut rig, &git, "the first page", |g| g.log.len() == 50);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.load_log(false, cx)));
+    wait(&mut rig, &git, "all commits", |g| g.log.len() == 60);
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "the refresh", |g| g.revision > 2);
+    rig.cx.run_until_parked();
+    wait(&mut rig, &git, "the log back", |g| g.log.len() == 60);
+}

@@ -310,11 +310,18 @@ impl Workspace {
             cx.observe(&overlay, |_, _, cx| cx.notify()),
             cx.observe(&quick, |_, _, cx| cx.notify()),
             cx.observe(&run, |_, _, cx| cx.notify()),
-            cx.observe(&git, |this, git, cx| {
-                let changes = git.read(cx).changes.clone();
-                this.tree.update(cx, |t, cx| t.set_status(&changes, cx));
-                this.editors.update(cx, |a, cx| a.set_status(&changes, cx));
-                cx.notify()
+            cx.observe(&git, {
+                let mut stamp = (u64::MAX, 0);
+                move |this, git, cx| {
+                    let g = git.read(cx);
+                    if stamp != (g.revision, g.changes.len()) {
+                        stamp = (g.revision, g.changes.len());
+                        let changes = g.changes.clone();
+                        this.tree.update(cx, |t, cx| t.set_status(&changes, cx));
+                        this.editors.update(cx, |a, cx| a.set_status(&changes, cx));
+                    }
+                    cx.notify()
+                }
             }),
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| match event {
                 IntelEvent::Open(path, pos) => this.open_file(path.clone(), *pos, window, cx),
