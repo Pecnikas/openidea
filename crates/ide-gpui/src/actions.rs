@@ -577,10 +577,10 @@ pub fn surround(t: &str, sels: &[Sel], ch: char) -> Option<Out> {
 
 /// Tab between an empty pair steps over the closing character.
 /// shortcut: any caret between `()`, `[]`, `{}` or a pair of quotes, not only pairs the editor inserted.
-pub fn tab_out(t: &str, at: usize) -> Option<usize> {
-    let (before, after) = (t[..at].chars().next_back()?, t[at..].chars().next()?);
+pub fn tab_out(before: Option<char>, after: Option<char>) -> Option<usize> {
+    let (before, after) = (before?, after?);
     let pair = matches!((before, after), ('(', ')') | ('[', ']') | ('{', '}') | ('"', '"') | ('\'', '\'') | ('`', '`'));
-    pair.then_some(at + after.len_utf8())
+    pair.then_some(after.len_utf8())
 }
 
 /// A file opens with its import block folded (the web editor does the same).
@@ -876,12 +876,13 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
             if m.control || m.alt || m.platform || this.read_only {
                 return;
             }
-            let Some(ch) = ch else { return };
+            let Some(ch) = ch.filter(|c| matches!(c, '(' | '[' | '{' | '"' | '\'' | '`')) else { return };
             let state = this.state.clone();
-            let (text, sels) = {
-                let s = state.read(cx);
-                (s.text().to_string(), selections(s))
-            };
+            let sels = selections(state.read(cx));
+            if sels.iter().any(|s| s.range().is_empty()) {
+                return;
+            }
+            let text = state.read(cx).text().to_string();
             if let Some(out) = surround(&text, &sels, ch) {
                 state.update(cx, |s, cx| apply(s, out, w, cx));
                 cx.stop_propagation();
@@ -894,11 +895,15 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
             let state = this.state.clone();
             let (text, sels) = {
                 let s = state.read(cx);
-                (s.text().to_string(), selections(s))
+                (s.text().clone(), selections(s))
             };
             let to: Option<Vec<Sel>> = sels
                 .iter()
-                .map(|s| s.range().is_empty().then(|| tab_out(&text, s.head).map(Sel::caret)).flatten())
+                .map(|s| {
+                    let mut around = text.chars_at(s.head);
+                    let before = around.clone().reversed().next();
+                    s.range().is_empty().then(|| tab_out(before, around.next()).map(|w| Sel::caret(s.head + w))).flatten()
+                })
                 .collect();
             if let Some(list) = to {
                 state.update(cx, |s, cx| set_selections(s, &list, cx));
@@ -1081,8 +1086,9 @@ mod tests {
 
     #[test]
     fn tab_steps_over_an_empty_pair() {
-        assert_eq!(tab_out("f()", 2), Some(3));
-        assert_eq!(tab_out("f(a)", 2), None);
+        assert_eq!(tab_out(Some('('), Some(')')), Some(1));
+        assert_eq!(tab_out(Some('a'), Some(')')), None);
+        assert_eq!(tab_out(Some('('), None), None);
     }
 
     #[test]
