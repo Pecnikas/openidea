@@ -767,10 +767,10 @@ impl DocView {
             }
             let extra = self.provider.as_ref().and_then(|p| p.extras.take(edit.start_byte, &insert));
             if let Some(taken) = extra {
+                self.start_snippet(&taken.snippet, edit.start_byte, cx);
                 if !taken.edits.is_empty() {
                     self.add_edits(taken.edits, edit.start_byte, after, window, cx);
                 }
-                self.start_snippet(&taken.snippet, edit.start_byte, cx);
             }
             pasted_cr |= insert.contains('\r');
             // The backend holds `\n` only; the editor is fixed up below. Edits arrive from the highest

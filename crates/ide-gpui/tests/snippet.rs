@@ -98,3 +98,24 @@ fn enter_accepts_a_completion_without_a_newline(cx: &mut TestAppContext) {
     assert_eq!(state.read_with(&rig.cx, |s, _| s.text().to_string()), "call()");
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn a_completion_with_an_import_and_a_stop_selects_the_stop(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let state = open(&mut rig);
+    accept(&mut rig, &state, "i", 1);
+    for _ in 0..20 {
+        rig.cx.executor().advance_clock(Duration::from_millis(100));
+        rig.cx.run_until_parked();
+        if rig.asked("completionItem/resolve") >= 1 {
+            break;
+        }
+    }
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("enter");
+    rig.cx.run_until_parked();
+    let (t, sel) = text(&rig, &state);
+    assert_eq!(t, "use late::imp;\nimp(arg)");
+    assert_eq!(&t[sel], "arg");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
