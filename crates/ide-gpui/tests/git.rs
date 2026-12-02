@@ -504,3 +504,18 @@ fn applying_a_merge_keeps_the_encoding_and_line_endings_and_updates_the_open_tab
         ws.read_with(cx, |w, cx| w.active_editor(cx).is_some_and(|v| v.read(cx).text(cx).contains("side \u{e9}\n")))
     });
 }
+
+#[gpui_kit::test]
+fn the_tree_git_menu_adds_a_file(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("new.txt"), "x\n").unwrap();
+    let tree = rig.ws.read_with(&rig.cx, |w, _| w.tree().clone());
+    rig.cx.update(|window, cx| {
+        tree.update(cx, |t, cx| {
+            t.select(dir.join("new.txt"), cx);
+            t.run_command(13, window, cx);
+        })
+    });
+    wait(&mut rig, &git, "the file staged", |_| git_cli(&dir, &["diff", "--cached", "--name-only"]).contains("new.txt"));
+}

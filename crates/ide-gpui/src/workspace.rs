@@ -276,6 +276,17 @@ impl Workspace {
         let subscriptions = vec![
             cx.subscribe_in(&tree, window, |this, _, event: &TreeEvent, window, cx| match event {
                 TreeEvent::Open(path) => this.open_file(path.clone(), None, window, cx),
+                TreeEvent::Git(command, paths) => {
+                    let (git, paths) = (this.git(cx), paths.clone());
+                    let command = *command;
+                    window.defer(cx, move |window, cx| {
+                        git.update(cx, |g, cx| match command {
+                            crate::tree::GitCommand::Add => g.stage(paths, cx),
+                            crate::tree::GitCommand::Unstage => g.unstage(paths, cx),
+                            crate::tree::GitCommand::Rollback => g.confirm_rollback(paths, window, cx),
+                        })
+                    })
+                }
             }),
             cx.subscribe_in(&welcome, window, |this, _, event: &WelcomeEvent, window, cx| match event {
                 WelcomeEvent::Browse => this.browse(window, cx),

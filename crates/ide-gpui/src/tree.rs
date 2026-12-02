@@ -61,6 +61,9 @@ mod cmd {
     pub const DELETE: usize = 10;
     pub const BESIDE: usize = 11;
     pub const FINDER: usize = 12;
+    pub const GIT_ADD: usize = 13;
+    pub const GIT_UNSTAGE: usize = 14;
+    pub const GIT_ROLLBACK: usize = 15;
     pub const AUTOSCROLL: usize = 20;
     pub const FOLDERS_FIRST: usize = 21;
     pub const SORT_NAME: usize = 22;
@@ -83,6 +86,14 @@ struct Inline {
 
 pub enum TreeEvent {
     Open(PathBuf),
+    Git(GitCommand, Vec<PathBuf>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitCommand {
+    Add,
+    Unstage,
+    Rollback,
 }
 
 impl EventEmitter<TreeEvent> for Tree {}
@@ -844,6 +855,15 @@ impl Tree {
             MenuRow::Sep,
             MenuRow::item(BESIDE, "Open in Right Split").when(file),
             MenuRow::Sub { label: "Open In".into(), rows: vec![MenuRow::item(FINDER, "Finder").when(single)] },
+            MenuRow::Sub {
+                label: "Git".into(),
+                rows: vec![
+                    MenuRow::item(GIT_ADD, "Add"),
+                    MenuRow::item(GIT_UNSTAGE, "Unstage"),
+                    MenuRow::item(GIT_ROLLBACK, "Rollback\u{2026}"),
+                ],
+            }
+            .when(inside),
         ]
     }
 
@@ -920,6 +940,14 @@ impl Tree {
                 if let Some(path) = paths.into_iter().next() {
                     self.editors.update(cx, |a, cx| a.open_beside(path, window, cx));
                 }
+            }
+            GIT_ADD | GIT_UNSTAGE | GIT_ROLLBACK => {
+                let kind = match command {
+                    GIT_ADD => GitCommand::Add,
+                    GIT_UNSTAGE => GitCommand::Unstage,
+                    _ => GitCommand::Rollback,
+                };
+                cx.emit(TreeEvent::Git(kind, paths));
             }
             FINDER => {
                 if let Some(path) = paths.first() {
