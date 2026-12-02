@@ -2949,6 +2949,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.set_ignoring(paused);
     }
 
+    /// OpenIDEA: forgets every undo and redo step, for an edit that was made while the history was paused.
+    pub fn clear_history(&mut self) {
+        self.undo_manager.clear();
+    }
+
     /// OpenIDEA: moves the top undo step to the redo stack (or back) without replaying it, for a change that was
     /// undone or redone elsewhere (a refactoring over several files).
     pub fn skip_history_step(&mut self, redo: bool) {

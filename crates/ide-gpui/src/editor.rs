@@ -85,6 +85,7 @@ pub struct DocView {
     format_indent: crate::indent::Indent,
     pub find: crate::find::Find,
     refactor: Option<Refactor>,
+    host_undo: bool,
     pub(crate) rename: Option<crate::rename::Session>,
     pub(crate) rename_old: Option<(String, usize)>,
     pub(crate) rename_marks: gpui_kit::component::input::RangeDecorationCollection,
@@ -236,6 +237,7 @@ impl DocView {
             format_indent,
             find,
             refactor: None,
+            host_undo: false,
             rename: None,
             rename_old: None,
             rename_marks,
@@ -777,7 +779,11 @@ impl DocView {
             // offset down, so the lines the paste adds do not move the offsets still to come.
             let insert = ide_text::normalize_line_endings(&insert);
             if self.sync.local_edit(edit.start_byte, edit.old_end_byte, &insert) {
-                self.refactor = None;
+                if self.host_undo {
+                    self.state.update(cx, |s, _| s.clear_history());
+                } else {
+                    self.refactor = None;
+                }
             }
             last = Some(after);
         }
@@ -914,6 +920,7 @@ impl DocView {
                 self.refactor = Some(Refactor { id: *id, hash: recovery::hash(&self.text(cx)), undone: false });
             }
             BackendEvent::Refactored { id, redo, result } if self.refactor.is_some_and(|r| r.id == *id) => {
+                self.host_undo = false;
                 self.state.update(cx, |s, _| s.set_history_paused(false));
                 match result {
                     Ok(_) => {
@@ -948,6 +955,7 @@ impl DocView {
     /// Edits that come from the host while a refactoring is undone stay out of the history.
     fn pause_for(&mut self, id: u32, cx: &mut Context<Self>) {
         if self.refactor.is_some_and(|r| r.id == id) {
+            self.host_undo = true;
             self.state.update(cx, |s, _| s.set_history_paused(true));
         }
     }

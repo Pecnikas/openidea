@@ -126,3 +126,28 @@ fn leaving_the_name_renames_the_name_not_the_word_under_the_caret(cx: &mut TestA
     settle(&mut rig, "let bar = 1;\notherword(bar);\n");
     assert_eq!(text(&rig), "let bar = 1;\notherword(bar);\n");
 }
+
+#[gpui_kit::test]
+fn an_edit_outside_the_name_ends_the_session_and_undo_stays_consistent(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", BODY)]);
+    open(&mut rig, BODY.len());
+    let state = view(&rig).read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(BODY.len()..BODY.len(), cx)));
+    rig.cx.simulate_input("q");
+    start_at(&mut rig, 5);
+    rig.cx.simulate_input("bar");
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("cmd-d");
+    settle(&mut rig, "");
+    for _ in 0..3 {
+        rig.cx.update(|window, _| window.refresh());
+        rig.cx.run_until_parked();
+    }
+    assert!(!session(&rig));
+    let after = text(&rig);
+    assert!(after.contains("use(foo)"), "the old name is back, no project rename: {after:?}");
+    rig.cx.simulate_keystrokes("cmd-z");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig), after, "undo does not replay a step at stale offsets");
+}

@@ -144,7 +144,12 @@ pub fn tick(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) 
         (st.selected_range(), st.selections().len() > 1, st.text().to_string())
     };
     let outside = sel.start < s.primary.start || sel.end > s.primary.end;
-    if s.leave || many || outside {
+    if s.leave {
+        cancel(view, window, cx);
+        view.state.update(cx, |st, _| st.clear_history());
+        return;
+    }
+    if many || outside {
         end_and_rename(view, window, cx);
         return;
     }
