@@ -27,12 +27,14 @@ fn a_key_in_a_50000_line_file_costs_what_the_kit_costs(cx: &mut gpui_kit::TestAp
     rig.cx.run_until_parked();
 
     let mut typed = 0;
-    let mut round = |rig: &mut common::Rig, what: &str| {
+    let mut round = |rig: &mut common::Rig, what: &str, refresh: bool| {
         let mut times = Vec::new();
         for _ in 0..50 {
             let start = std::time::Instant::now();
             rig.cx.simulate_input("x");
-            rig.cx.update(|window, _| window.refresh());
+            if refresh {
+                rig.cx.update(|window, _| window.refresh());
+            }
             rig.cx.run_until_parked();
             times.push(start.elapsed());
         }
@@ -40,7 +42,8 @@ fn a_key_in_a_50000_line_file_costs_what_the_kit_costs(cx: &mut gpui_kit::TestAp
         times.sort();
         println!("{what}: median of one key incl. draw {:?} (min {:?}, max {:?})", times[25], times[0], times[49]);
     };
-    round(&mut rig, "plain");
+    round(&mut rig, "plain", true);
+    round(&mut rig, "plain, no forced refresh", false);
     rig.cx.update(|window, cx| view.update(cx, |v, cx| ide_gpui::find::open(v, false, window, cx)));
     rig.cx.update(|window, cx| {
         view.update(cx, |v, cx| {
@@ -51,6 +54,18 @@ fn a_key_in_a_50000_line_file_costs_what_the_kit_costs(cx: &mut gpui_kit::TestAp
         })
     });
     rig.cx.run_until_parked();
-    round(&mut rig, "find bar open, 9999+ matches");
+    round(&mut rig, "find bar open, 9999+ matches", true);
+    rig.cx.update(|window, cx| view.update(cx, |v, cx| ide_gpui::find::close(v, window, cx)));
+    rig.cx.update(|_, cx| {
+        rig.ws.update(cx, |w, cx| {
+            w.toggle_tool(ide_gpui::workspace::ToolId::Structure, cx);
+            w.toggle_tool(ide_gpui::workspace::ToolId::Git, cx);
+        })
+    });
+    rig.cx.run_until_parked();
+    round(&mut rig, "Structure and Git windows open, no forced refresh", false);
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.toggle_tool(ide_gpui::workspace::ToolId::Commit, cx)));
+    rig.cx.run_until_parked();
+    round(&mut rig, "Commit and Git windows open, no forced refresh", false);
     assert_eq!(view.read_with(&rig.cx, |v, cx| v.text(cx).len()), src.len() + typed, "the keys reached the text");
 }

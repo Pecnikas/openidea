@@ -1158,7 +1158,7 @@ impl Workspace {
             .rounded(metrics::ISLAND_RADIUS)
             .bg(p.island)
             .child(self.header(tool, cx))
-            .child(div().flex_1().min_h_0().child(self.panel(tool)))
+            .child(div().flex_1().min_h_0().child(self.panel(tool).cached(StyleRefinement::default().size_full())))
     }
 
     fn title_button(&self, id: &'static str, icon: &'static str, tip: &'static str, cx: &App) -> Stateful<Div> {
@@ -1397,7 +1397,7 @@ impl Render for Workspace {
                     ),
                 ),
             )
-            .child(self.status_bar.clone())
+            .child(self.status_bar.clone().cached(StyleRefinement::default().w_full().h(metrics::STATUSBAR)))
             .child(self.quick.clone())
             .child(self.sync_dialog.clone())
             .child(self.conflicts.clone())
