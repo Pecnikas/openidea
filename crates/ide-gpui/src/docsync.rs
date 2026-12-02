@@ -350,6 +350,18 @@ impl DocSync {
         self.failed.as_deref()
     }
 
+    /// Replaces applied to the editor that it has not reported back yet.
+    pub fn has_echoes(&self) -> bool {
+        !self.echoes.is_empty()
+    }
+
+    /// The snapshot could not be fetched: stop asking, so Save can say why.
+    pub fn snapshot_failed(&mut self, message: String) {
+        self.awaiting = Awaiting::Nothing;
+        self.need_snapshot = false;
+        self.failed = Some(message);
+    }
+
     pub fn retry(&mut self) {
         if self.failed.take().is_some() {
             self.retried = false;
