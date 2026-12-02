@@ -933,7 +933,8 @@ impl RunBar {
     pub fn edit(&mut self, blank: bool, window: &mut Window, cx: &mut Context<Self>) {
         let base = if blank { None } else { self.run.read(cx).selected_config().cloned() };
         let templates = self.run.read(cx).templates.clone();
-        let form = cx.new(|cx| ConfigForm::new(base, templates, window, cx));
+        let all = self.run.read(cx).configs().to_vec();
+        let form = cx.new(|cx| ConfigForm::new(base, templates, all, window, cx));
         self.form = Some(form.clone());
         let run = self.run.clone();
         window.open_dialog(cx, move |dialog, _, _| {
@@ -1103,6 +1104,7 @@ pub struct ConfigForm {
     base: Option<RunConfig>,
     kind: String,
     templates: Vec<RunConfig>,
+    all: Vec<RunConfig>,
     pub name: Entity<InputState>,
     pub command: Entity<InputState>,
     pub args: Entity<InputState>,
@@ -1121,7 +1123,7 @@ pub struct ConfigForm {
 }
 
 impl ConfigForm {
-    fn new(base: Option<RunConfig>, templates: Vec<RunConfig>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(base: Option<RunConfig>, templates: Vec<RunConfig>, all: Vec<RunConfig>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let text = |value: String, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
@@ -1149,6 +1151,7 @@ impl ConfigForm {
         let launch_target = text(String::new(), "Target of the new step", window, cx);
         name.update(cx, |s, cx| s.focus(window, cx));
         Self {
+            all,
             kind: b.map_or_else(|| "shell".to_owned(), |c| c.kind.clone()),
             before_launch: x.map(|x| x.before_launch.clone()).unwrap_or_default(),
             allow_parallel: b.is_some_and(|c| c.allow_parallel),
@@ -1213,8 +1216,54 @@ impl ConfigForm {
     }
 
     pub fn is_complete(&self, cx: &App) -> bool {
-        let value = |s: &Entity<InputState>| s.read(cx).value().trim().is_empty();
-        !value(&self.name) && (self.kind == "compound" || !value(&self.command))
+        self.errors(cx).is_empty()
+    }
+
+    /// The messages of `validateConfig` (`features/run/configs.ts`), by the field they belong to.
+    pub fn errors(&self, cx: &App) -> BTreeMap<&'static str, String> {
+        let config = self.config(cx);
+        let mut errors = BTreeMap::new();
+        let same = |c: &&RunConfig| c.id != config.id && c.name.trim() == config.name.trim();
+        if config.name.trim().is_empty() {
+            errors.insert("name", "Name is required".to_owned());
+        } else if self.all.iter().any(|c| same(&c)) {
+            errors.insert("name", "Another configuration has this name".to_owned());
+        }
+        if config.kind == "compound" {
+            let members = &config.extras.compound;
+            if members.is_empty() {
+                errors.insert("compound", "Add at least one configuration".to_owned());
+            } else if members.contains(&config.id) {
+                errors.insert("compound", "A compound configuration can't include itself".to_owned());
+            } else if members.iter().any(|m| !self.all.iter().any(|c| &c.id == m)) {
+                errors.insert("compound", "Some configurations no longer exist".to_owned());
+            }
+        } else if config.command.trim().is_empty() {
+            errors.insert("command", "Command is required".to_owned());
+        }
+        for t in &config.extras.before_launch {
+            let missing = !self.all.iter().any(|c| c.id == t.target) || t.target == config.id;
+            if t.kind == "run" || (t.kind == "build" && !t.target.is_empty()) {
+                if missing {
+                    errors.insert("beforeLaunch", "A before launch task runs a missing configuration or this one".to_owned());
+                }
+            } else if !matches!(t.kind.as_str(), "build" | "buildArtifacts" | "dotnetBuild") && t.target.trim().is_empty() {
+                errors.insert("beforeLaunch", "A before launch task is incomplete".to_owned());
+            }
+        }
+        errors
+    }
+
+    /// Labels of the command and arguments fields, and whether the type uses a working directory and environment.
+    fn labels(kind: &str) -> (&'static str, &'static str) {
+        match kind {
+            "program" => ("Executable", "Program arguments"),
+            "shell" => ("Script or command", "Arguments"),
+            "npm" => ("Package manager", "Command and arguments"),
+            "python" => ("Interpreter", "Script and arguments"),
+            "cargo" => ("Cargo", "Arguments"),
+            _ => ("Command", "Arguments"),
+        }
     }
 
     /// The configuration the fields describe; everything the form does not show stays as it was.
@@ -1260,6 +1309,8 @@ impl Render for ConfigForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
         let muted = cx.theme().muted_foreground;
+        let errors = self.errors(cx);
+        let danger = cx.theme().danger;
         let row = |label: &'static str, state: &Entity<InputState>| {
             div()
                 .flex()
@@ -1269,6 +1320,12 @@ impl Render for ConfigForm {
                 .child(div().w(px(130.)).flex_none().text_color(muted).child(label))
                 .child(div().flex_1().child(Input::new(state)))
         };
+        let error = |key: &'static str| {
+            errors.get(key).map(|m| {
+                div().id(format!("cfg-error-{key}")).debug_selector(move || format!("cfg-error-{key}")).pl(px(138.)).text_color(danger).text_size(metrics::FS_SMALL).child(m.clone())
+            })
+        };
+        let (command_label, args_label) = Self::labels(&self.kind);
         let chip = |id: String, label: &str, on: bool| {
             div()
                 .id(SharedString::from(id.clone()))
@@ -1314,13 +1371,18 @@ impl Render for ConfigForm {
             .gap_2()
             .child(div().flex().flex_row().items_center().gap_1().child(div().w(px(130.)).text_color(muted).child("Type")).children(kinds))
             .child(row("Name", &self.name))
-            .when(!compound, |d| d.child(row("Command", &self.command)).child(row("Arguments", &self.args)))
-            .when(compound, |d| d.child(row("Configurations", &self.compound)))
-            .child(row("Working dir", &self.cwd))
-            .child(row("Environment", &self.env))
-            .child(row(".env files", &self.env_files))
-            .child(row("Redirect input", &self.stdin_file))
-            .child(row("Save output to", &self.output_file))
+            .children(error("name"))
+            .when(!compound, |d| {
+                d.child(row(command_label, &self.command))
+                    .children(error("command"))
+                    .child(row(args_label, &self.args))
+                    .child(row("Working dir", &self.cwd))
+                    .child(row("Environment", &self.env))
+                    .child(row(".env files", &self.env_files))
+                    .child(row("Redirect input", &self.stdin_file))
+                    .child(row("Save output to", &self.output_file))
+            })
+            .when(compound, |d| d.child(row("Configurations", &self.compound)).children(error("compound")))
             .child(
                 div()
                     .flex()
@@ -1350,6 +1412,7 @@ impl Render for ConfigForm {
             )
             .child(div().text_color(muted).child("Before launch"))
             .children(steps)
+            .children(error("beforeLaunch"))
             .child(div().flex().flex_row().items_center().gap_1().children(launch_kinds))
             .child(
                 div()

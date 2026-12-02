@@ -383,9 +383,13 @@ fn the_form_picks_a_type_and_edits_the_before_launch_steps(cx: &mut TestAppConte
     });
     click(&mut rig, "cfg-step-add");
     let config = form.read_with(&rig.cx, |f, cx| {
-        assert!(f.is_complete(cx), "a compound needs no command");
+        let errors = f.errors(cx);
+        assert_eq!(errors.keys().copied().collect::<Vec<&str>>(), ["compound"], "a compound needs no command, only members that exist");
+        assert_eq!(errors["compound"], "Some configurations no longer exist");
         f.config(cx)
     });
+    assert!(rig.cx.debug_bounds("cfg-error-compound").is_some());
+    assert!(rig.cx.debug_bounds("cfg-error-command").is_none(), "a compound has no command field");
     assert_eq!((config.kind.as_str(), config.extras.compound.clone()), ("compound", vec!["a".to_owned(), "b".into()]));
     assert_eq!(config.extras.before_launch.len(), 1);
     assert_eq!(config.extras.before_launch[0].kind, "command");
@@ -453,4 +457,31 @@ fn a_finished_test_run_recolours_the_play_icons_of_open_files(cx: &mut TestAppCo
     wait_exit(&mut rig, &run, 0);
     rig.until("the icons", |cx| view.read_with(cx, |v, cx| v.decor.marks.run_look(4, cx).0.ends_with("runError.svg")));
     assert!(look(&rig, 1).ends_with("runSuccess.svg"));
+}
+
+#[gpui_kit::test]
+fn the_form_shows_the_fields_of_its_type_and_says_what_is_missing(cx: &mut TestAppContext) {
+    let mut rig = common::rig(cx);
+    rig.trust();
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.edit(true, window, cx)));
+    rig.cx.run_until_parked();
+    let form = bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone());
+    let errors = |rig: &Rig| form.read_with(&rig.cx, |f, cx| f.errors(cx).into_iter().collect::<Vec<_>>());
+    assert_eq!(
+        errors(&rig),
+        [("command", "Command is required".to_owned()), ("name", "Name is required".to_owned())]
+    );
+    assert!(rig.cx.debug_bounds("cfg-error-name").is_some() && rig.cx.debug_bounds("cfg-error-command").is_some());
+    click(&mut rig, "cfg-kind-compound");
+    assert!(rig.cx.debug_bounds("cfg-error-command").is_none());
+    assert_eq!(errors(&rig), [("compound", "Add at least one configuration".to_owned()), ("name", "Name is required".to_owned())]);
+    click(&mut rig, "cfg-kind-shell");
+    assert_eq!(form.read_with(&rig.cx, |f, _| f.kind().to_owned()), "shell");
+    rig.cx.update(|window, cx| {
+        let (name, command) = form.read_with(cx, |f, _| (f.name.clone(), f.command.clone()));
+        name.update(cx, |s, cx| s.set_value("Build".to_owned(), window, cx));
+        command.update(cx, |s, cx| s.set_value("make".to_owned(), window, cx));
+    });
+    assert!(errors(&rig).is_empty());
 }
