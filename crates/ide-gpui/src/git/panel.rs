@@ -116,8 +116,11 @@ impl Render for GitBar {
             label.push_str(&format!(" \u{2193}{}", info.behind));
         }
         let needle = self.search.read(cx).value().to_lowercase();
-        let shown: Vec<(usize, &Branch)> =
-            git.branches.iter().enumerate().filter(|(_, b)| b.name.to_lowercase().contains(&needle)).collect();
+        let shown: Vec<(usize, &Branch)> = if self.open {
+            git.branches.iter().enumerate().filter(|(_, b)| b.name.to_lowercase().contains(&needle)).collect()
+        } else {
+            Vec::new()
+        };
         let branches: Vec<_> = shown
             .iter()
             .map(|&(i, b)| {

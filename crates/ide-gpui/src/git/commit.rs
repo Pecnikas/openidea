@@ -14,7 +14,7 @@ use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_vcs::{ChangeKind, ChangelistState, FileStatus};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const UNVERSIONED: &str = "unversioned";
@@ -99,10 +99,20 @@ pub fn build(
         }
         let dir_of =
             |f: &FileStatus| Path::new(&f.rel_path).parent().map(|p| p.display().to_string()).unwrap_or_default();
-        let mut dirs: Vec<String> = files.iter().map(|f| dir_of(f)).filter(|d| !d.is_empty()).collect();
-        dirs.dedup();
-        for dir in dirs {
-            let inside: Vec<_> = files.iter().filter(|f| dir_of(f) == dir).collect();
+        let mut dirs: Vec<(String, Vec<&FileStatus>)> = Vec::new();
+        let mut at: HashMap<String, usize> = HashMap::new();
+        for f in &files {
+            let dir = dir_of(f);
+            if dir.is_empty() {
+                continue;
+            }
+            let i = *at.entry(dir.clone()).or_insert_with(|| {
+                dirs.push((dir, Vec::new()));
+                dirs.len() - 1
+            });
+            dirs[i].1.push(f);
+        }
+        for (dir, inside) in dirs {
             let dir_key = format!("dir:{key}:{dir}");
             let closed = collapsed.contains(&dir_key);
             rows.push(TreeRow {
@@ -160,6 +170,7 @@ pub struct CommitPanel {
     checked: HashSet<PathBuf>,
     seen: HashSet<PathBuf>,
     rows: Vec<TreeRow>,
+    built: Option<(u64, u64, bool, usize, usize)>,
     selected: Vec<String>,
     menu: Option<Menu>,
     _subscriptions: Vec<Subscription>,
@@ -200,6 +211,7 @@ impl CommitPanel {
             checked: HashSet::new(),
             seen: HashSet::new(),
             rows: Vec::new(),
+            built: None,
             selected: Vec::new(),
             menu: None,
             _subscriptions: subscriptions,
@@ -294,6 +306,11 @@ impl CommitPanel {
     /// A file that is staged when it first shows up starts ticked; ticks of files that left the list go.
     fn sync_checks(&mut self, cx: &App) {
         let git = self.git.read(cx);
+        let stamp = (git.revision, git.lists_edits, self.by_dir, self.collapsed.len(), git.changes.len());
+        if self.built == Some(stamp) {
+            return;
+        }
+        self.built = Some(stamp);
         let present: HashSet<&PathBuf> = git.changes.iter().map(|c| &c.path.0).collect();
         self.checked.retain(|p| present.contains(p));
         self.seen.retain(|p| present.contains(p));
