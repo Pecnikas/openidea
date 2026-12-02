@@ -70,3 +70,27 @@ fn a_background_task_shows_its_progress_and_leaves_when_done(cx: &mut TestAppCon
     rig.cx.run_until_parked();
     assert!(!bar.read_with(&rig.cx, |b, _| b.tasks().iter().any(|t| t.0 == "Test job")));
 }
+
+#[gpui_kit::test]
+fn a_tab_with_errors_is_marked(cx: &mut TestAppContext) {
+    use ide_core::{Diagnostic, Pos, Range, Severity};
+    let (mut rig, _) = open(cx);
+    let editors = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
+    assert_eq!(editors.read_with(&rig.cx, |a, cx| a.tab_marks(cx)), vec![(None, false)]);
+    let item = Diagnostic {
+        range: Range::new(Pos::new(0, 0), Pos::new(0, 1)),
+        severity: Severity::Error,
+        message: "bad".into(),
+        source: None,
+        code: None,
+        unnecessary: false,
+        deprecated: false,
+        server: None,
+    };
+    let path = rig.project().join("a.txt");
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let event = IdeEvent::Diagnostics { path: path.into(), source: "test".into(), items: vec![item] };
+    rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
+    rig.cx.run_until_parked();
+    assert_eq!(editors.read_with(&rig.cx, |a, cx| a.tab_marks(cx)), vec![(None, true)]);
+}

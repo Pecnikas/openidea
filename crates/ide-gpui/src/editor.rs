@@ -1138,6 +1138,7 @@ pub struct EditorArea {
     wanted: Option<PathBuf>,
     overlay: Entity<Overlay>,
     services: Services,
+    status: std::collections::HashMap<PathBuf, ide_vcs::ChangeKind>,
     /// Opens and closes of documents run in the order they were asked: a reopen must see the close before it.
     docs: Serial<DocOp>,
     tab_scroll: ScrollHandle,
@@ -1165,6 +1166,7 @@ impl EditorArea {
                 }
             }),
             services,
+            status: std::collections::HashMap::new(),
             tab_scroll: ScrollHandle::new(),
             reveal: true,
             close_when_clean: Vec::new(),
@@ -1186,6 +1188,29 @@ impl EditorArea {
 
     pub fn active(&self) -> Option<&Entity<DocView>> {
         self.tabs.get(self.active)
+    }
+
+    /// Colours the tab labels of the files git reports as changed.
+    pub fn set_status(&mut self, changes: &[ide_vcs::FileStatus], cx: &mut Context<Self>) {
+        let status: std::collections::HashMap<PathBuf, ide_vcs::ChangeKind> =
+            changes.iter().filter_map(|c| Some((c.path.to_path_buf(), c.unstaged.or(c.staged)?))).collect();
+        if status != self.status {
+            self.status = status;
+            cx.notify();
+        }
+    }
+
+    /// Per tab: the VCS status of its file and whether the file has errors.
+    pub fn tab_marks(&self, cx: &App) -> Vec<(Option<ide_vcs::ChangeKind>, bool)> {
+        let intel = self.services.intel.read(cx);
+        self.tabs
+            .iter()
+            .map(|view| {
+                let path = &view.read(cx).path;
+                let errors = intel.diagnostics_for(path).iter().any(|d| d.severity == ide_core::Severity::Error);
+                (self.status.get(path).copied(), errors)
+            })
+            .collect()
     }
 
     pub fn dirty(&self, cx: &App) -> Vec<Entity<DocView>> {
@@ -1462,7 +1487,9 @@ impl Render for EditorArea {
             }
         }
         let p = *theme::palette(cx);
+        let marks = self.tab_marks(cx);
         let tabs = self.tabs.iter().enumerate().map(|(i, view)| {
+            let (status, errors) = marks[i];
             let v = view.read(cx);
             let dirty = v.is_dirty();
             let name = v.name();
@@ -1506,7 +1533,14 @@ impl Render for EditorArea {
                     cx.listener(move |this, _, window, cx| this.close(&middle_view, window, cx)),
                 )
                 .child(icon)
-                .child(div().min_w_0().truncate().child(name))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .when_some(status, |d, kind| d.text_color(crate::tree::status_colour(kind, &p)))
+                        .when(errors, |d| d.underline().text_decoration_wavy().text_decoration_color(p.wave_error))
+                        .child(name),
+                )
                 .child(
                     div()
                         .id(("close", i))

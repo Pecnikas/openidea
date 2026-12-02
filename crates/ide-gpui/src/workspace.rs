@@ -256,6 +256,7 @@ impl Workspace {
             cx.observe(&git, |this, git, cx| {
                 let changes = git.read(cx).changes.clone();
                 this.tree.update(cx, |t, cx| t.set_status(&changes, cx));
+                this.editors.update(cx, |a, cx| a.set_status(&changes, cx));
                 cx.notify()
             }),
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| match event {
