@@ -13,7 +13,7 @@ extern "C" fn on_signal(_: libc::c_int) {
 }
 
 /// Runs `then` once on a thread when SIGTERM or SIGHUP arrives; the default action (dying with
-/// every child left behind) no longer applies.
+/// every child left behind) no longer applies. A second signal ends the process at once.
 pub fn on_terminate(then: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
     let mut fds = [0; 2];
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
@@ -23,8 +23,14 @@ pub fn on_terminate(then: impl FnOnce() + Send + 'static) -> std::io::Result<()>
     let mut read_end = unsafe { std::fs::File::from_raw_fd(fds[0]) };
     std::thread::Builder::new().name("terminate".into()).spawn(move || {
         let mut byte = [0u8; 1];
-        if read_end.read_exact(&mut byte).is_ok() {
-            then();
+        let mut then = Some(then);
+        while read_end.read_exact(&mut byte).is_ok() {
+            match then.take() {
+                Some(then) => {
+                    std::thread::Builder::new().name("terminate-run".into()).spawn(then).ok();
+                }
+                None => unsafe { libc::_exit(143) },
+            }
         }
     })?;
     for signal in [libc::SIGTERM, libc::SIGHUP] {

@@ -4,6 +4,7 @@
 //! them (document edits) travel through one channel to a single foreground task, which emits them
 //! from [`Events`]; the UI thread never waits for the host.
 
+use crate::recovery::Store;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::{App, AppContext as _, Entity, EventEmitter, Global, Task, WeakEntity};
@@ -16,7 +17,12 @@ use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How long a quit or a termination signal waits for the host to stop its children.
+pub const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 pub const IDENTITY: &str = "ai.l0ng.openidea.gpui";
 
@@ -66,17 +72,29 @@ pub struct Core {
     host: Arc<Host>,
     runtime: Arc<tokio::runtime::Runtime>,
     labels: Mutex<BTreeSet<Arc<str>>>,
+    /// A quit that waits for the host is under way: the app-quit hook must not repeat it.
+    quitting: AtomicBool,
 }
 
 impl Core {
-    /// Closes the project of every window, then stops the host.
-    pub async fn shutdown(self: &Arc<Self>) {
+    pub fn quitting(&self) -> bool {
+        self.quitting.load(Ordering::SeqCst)
+    }
+
+    pub fn begin_quit(&self) -> bool {
+        !self.quitting.swap(true, Ordering::SeqCst)
+    }
+
+    /// Closes the project of every window, then stops the host; gives up after `limit`.
+    pub async fn shutdown(self: &Arc<Self>, limit: Duration) {
         let core = self.clone();
         let (done, finished) = futures::channel::oneshot::channel();
         self.runtime.spawn(async move {
             let labels = core.labels.lock().map(|l| l.clone()).unwrap_or_default();
             labels.iter().for_each(|label| core.host.close_project_detached(label));
-            core.host.shutdown().await;
+            if tokio::time::timeout(limit, core.host.shutdown()).await.is_err() {
+                tracing::warn!("the host did not stop within {limit:?}");
+            }
             done.send(()).ok();
         });
         finished.await.ok();
@@ -88,6 +106,7 @@ struct Shared {
     recent: Arc<RecentProjects>,
     dirs: Dirs,
     core: Arc<Core>,
+    store: Arc<Store>,
     tx: UnboundedSender<Tagged>,
     routes: Rc<RefCell<HashMap<Arc<str>, WeakEntity<Events>>>>,
     next: Cell<u64>,
@@ -105,6 +124,7 @@ pub struct Backend {
     pub window: Arc<str>,
     pub events: Entity<Events>,
     core: Arc<Core>,
+    pub store: Arc<Store>,
     tx: UnboundedSender<Tagged>,
 }
 
@@ -141,7 +161,7 @@ impl Backend {
             runtime: runtime.handle().clone(),
             project_environment: false,
         }));
-        let core = Arc::new(Core { host, runtime, labels: Mutex::default() });
+        let core = Arc::new(Core { host, runtime, labels: Mutex::default(), quitting: AtomicBool::new(false) });
         let routes: Rc<RefCell<HashMap<Arc<str>, WeakEntity<Events>>>> = Rc::default();
         let router = routes.clone();
         cx.spawn(async move |cx| {
@@ -169,11 +189,16 @@ impl Backend {
         let on_quit = core.clone();
         cx.on_app_quit(move |_| {
             let core = on_quit.clone();
-            async move { core.shutdown().await }
+            async move {
+                if !core.quitting() {
+                    core.shutdown(SHUTDOWN_LIMIT).await
+                }
+            }
         })
         .detach();
         cx.set_global(Shared {
             recent: Arc::new(RecentProjects::load(&dirs.config)),
+            store: Store::new(dirs.data.join("recovery")),
             dirs,
             core,
             tx,
@@ -187,14 +212,24 @@ impl Backend {
     pub fn for_window(cx: &mut App) -> Backend {
         let shared = cx.global::<Shared>();
         let label: Arc<str> = format!("w{}", shared.next.replace(shared.next.get() + 1)).into();
-        let (recent, dirs, core, tx, routes) =
-            (shared.recent.clone(), shared.dirs.clone(), shared.core.clone(), shared.tx.clone(), shared.routes.clone());
+        let (recent, dirs, core, tx, routes, store) = (
+            shared.recent.clone(),
+            shared.dirs.clone(),
+            shared.core.clone(),
+            shared.tx.clone(),
+            shared.routes.clone(),
+            shared.store.clone(),
+        );
         let events = cx.new(|_| Events);
         routes.borrow_mut().insert(label.clone(), events.downgrade());
         if let Ok(mut labels) = core.labels.lock() {
             labels.insert(label.clone());
         }
-        Backend { host: core.host.clone(), recent, dirs, window: label, events, core, tx }
+        Backend { host: core.host.clone(), recent, dirs, window: label, events, core, store, tx }
+    }
+
+    pub fn store(cx: &App) -> Arc<Store> {
+        cx.global::<Shared>().store.clone()
     }
 
     pub fn core(cx: &App) -> Arc<Core> {
@@ -267,6 +302,6 @@ impl Backend {
 
     /// Closes the projects of all windows and stops the host.
     pub async fn shutdown(&self) {
-        self.core.shutdown().await
+        self.core.shutdown(SHUTDOWN_LIMIT).await
     }
 }

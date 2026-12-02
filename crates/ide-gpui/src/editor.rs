@@ -6,6 +6,7 @@ use crate::debug;
 use crate::docsync::{DocSync, Replace, Request};
 use crate::lsp::{self, Diag, FindReferences, FormatDocument, Intel, IntelEvent, Provider, RenameSymbol};
 use crate::prompt::{Choice, Level, Overlay, Prompt};
+use crate::recovery::{self, BUSY, Found, QUIET, Recovery};
 use crate::serial::Serial;
 use crate::workspace::Services;
 use gpui_kit::EntityInputHandler as _;
@@ -20,8 +21,10 @@ use gpui_kit::*;
 use ide_core::{DocId, FileEdit, IdeEvent, Pos, Severity, WorkspaceEdit};
 use ide_host::ops;
 use ide_workspace::DocumentInfo;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 pub enum DocEvent {
     Saved,
@@ -57,6 +60,15 @@ pub struct DocView {
     held: Vec<BackendEvent>,
     watching: Option<Task<()>>,
     backend: Backend,
+    recovery: Recovery,
+    /// Hash of the disk text the buffer is based on, when known.
+    base: Option<u64>,
+    save_base: Option<u64>,
+    rec_first: Option<Instant>,
+    rec_last: Instant,
+    rec_task: Option<Task<()>>,
+    /// The user threw the unsaved text away: nothing is written until they type again.
+    discarded: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -68,7 +80,7 @@ impl DocView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let Services { backend, intel, breakpoints, debugger } = services;
+        let Services { backend, intel, breakpoints, debugger, recovery } = services;
         let plain = info.too_large || info.large;
         let language = info.language.0.clone();
         let state = cx.new(|cx| {
@@ -139,6 +151,13 @@ impl DocView {
             held: Vec::new(),
             watching: None,
             backend,
+            recovery,
+            base: (!info.dirty).then(|| recovery::hash(&info.text)),
+            save_base: None,
+            rec_first: None,
+            rec_last: Instant::now(),
+            rec_task: None,
+            discarded: false,
             _subscriptions: subscriptions,
         };
         this.refresh_diags(cx);
@@ -361,6 +380,80 @@ impl DocView {
         self.pump(cx);
     }
 
+    fn recovery_touch(&mut self, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.discarded = false;
+        self.rec_last = now;
+        self.rec_first.get_or_insert(now);
+        if self.rec_task.is_some() {
+            return;
+        }
+        self.rec_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                if this.update(cx, |this, cx| this.recovery_tick(cx)).unwrap_or(true) {
+                    return;
+                }
+            }
+        }));
+    }
+
+    fn recovery_tick(&mut self, cx: &App) -> bool {
+        let Some(first) = self.rec_first else {
+            self.rec_task = None;
+            return true;
+        };
+        let now = Instant::now();
+        if now - self.rec_last >= QUIET || now - first >= BUSY {
+            self.recovery_write(cx);
+        }
+        false
+    }
+
+    fn recovery_write(&mut self, cx: &App) {
+        self.rec_first = None;
+        if self.discarded {
+            return;
+        }
+        if self.is_dirty() {
+            self.recovery.write(&self.path, self.base, self.text(cx));
+        } else {
+            self.recovery.delete(&self.path);
+        }
+    }
+
+    /// Quit: writes what still waits for its turn.
+    pub fn recovery_flush(&mut self, cx: &App) {
+        if self.rec_first.is_some() {
+            self.recovery_write(cx);
+        }
+    }
+
+    /// The user chose not to keep the unsaved text.
+    pub fn recovery_discard(&mut self) {
+        self.discarded = true;
+        self.rec_first = None;
+        self.recovery.delete(&self.path);
+    }
+
+    /// Puts recovered text into the fresh tab as an ordinary unsaved edit; the file on disk is not touched.
+    fn restore(&mut self, text: String, base: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.text(cx);
+        if self.read_only || current == text {
+            return self.recovery.delete(&self.path);
+        }
+        if !self.backend_dirty && base.is_some_and(|b| b != recovery::hash(&current)) {
+            self.conflict = Some(false);
+        }
+        self.base = base;
+        self.state.update(cx, |state, cx| {
+            state.set_selected_range(0..state.text().len(), cx);
+            state.replace(text, window, cx);
+        });
+        self.recovery_touch(cx);
+        cx.notify();
+    }
+
     pub fn reload_from_disk(&mut self, cx: &mut Context<Self>) {
         self.reload_wanted = true;
         self.pump(cx);
@@ -425,6 +518,7 @@ impl DocView {
         }
         self.settle_echoes(window, cx);
         self.push_diags(cx);
+        self.recovery_touch(cx);
         self.pump(cx);
         self.release_held(window, cx);
         cx.notify();
@@ -512,6 +606,15 @@ impl DocView {
                 self.backend_dirty = *dirty;
                 if !dirty {
                     self.conflict = None;
+                    if !self.saving {
+                        self.base = Some(recovery::hash(&self.text(cx)));
+                    }
+                    if self.sync.is_idle() {
+                        self.rec_first = None;
+                        self.recovery.delete(&self.path);
+                    } else {
+                        self.recovery_touch(cx);
+                    }
                 }
             }
             BackendEvent::Ide(IdeEvent::DocDiskConflict { doc, deleted, .. }) if *doc == self.doc => {
@@ -543,16 +646,19 @@ impl DocView {
                 match result {
                     Ok(()) => {
                         self.conflict = None;
+                        self.base = self.save_base.take().or(self.base);
                         cx.emit(DocEvent::Saved);
                     }
-                    Err(e) => cx.emit(DocEvent::SaveFailed(e.message.clone())),
+                    Err(e) => {
+                        self.save_base = None;
+                        cx.emit(DocEvent::SaveFailed(e.message.clone()))
+                    }
                 }
             }
-            BackendEvent::Reloaded { doc, result } if *doc == self.doc => {
-                if let Err(e) = result {
-                    cx.emit(DocEvent::SaveFailed(e.message.clone()));
-                }
-            }
+            BackendEvent::Reloaded { doc, result } if *doc == self.doc => match result {
+                Ok(()) => self.base = Some(recovery::hash(&self.text(cx))),
+                Err(e) => cx.emit(DocEvent::SaveFailed(e.message.clone())),
+            },
             _ => return,
         }
         self.pump(cx);
@@ -637,6 +743,7 @@ impl DocView {
         } else if self.save_wanted {
             self.save_wanted = false;
             self.saving = true;
+            self.save_base = Some(recovery::hash(&self.text(cx)));
             self.backend.call_ordered(move |host, w| async move {
                 let result = ops::doc::doc_save(&host, &w, doc).await;
                 BackendEvent::Saved { doc, result }
@@ -743,6 +850,8 @@ pub struct EditorArea {
     reveal: bool,
     close_when_clean: Vec<Entity<DocView>>,
     when_clean: Option<Then>,
+    /// Recovered text waiting for its tab to open.
+    recovered: HashMap<PathBuf, Found>,
 }
 
 impl EditorArea {
@@ -766,6 +875,7 @@ impl EditorArea {
             reveal: true,
             close_when_clean: Vec::new(),
             when_clean: None,
+            recovered: HashMap::new(),
         }
     }
 
@@ -816,6 +926,7 @@ impl EditorArea {
     pub fn open(&mut self, path: PathBuf, pos: Option<Pos>, window: &mut Window, cx: &mut Context<Self>) {
         self.wanted = Some(path.clone());
         if let Some(i) = self.tabs.iter().position(|t| t.read(cx).path == path) {
+            self.apply_recovered(&self.tabs[i].clone(), window, cx);
             self.activate(i, cx);
             if let Some(pos) = pos {
                 self.tabs[i].update(cx, |view, cx| view.goto(pos, window, cx));
@@ -833,6 +944,7 @@ impl EditorArea {
                         // open as one more reference, give it back and show the tab that exists.
                         if let Some(i) = this.tabs.iter().position(|t| t.read(cx).doc == info.id) {
                             this.docs.push(DocOp::Close(info.id));
+                            this.apply_recovered(&this.tabs[i].clone(), window, cx);
                             if this.wanted.as_ref() == Some(&path) {
                                 this.activate(i, cx);
                             }
@@ -846,6 +958,7 @@ impl EditorArea {
                         cx.subscribe_in(&view, window, Self::on_doc_event).detach();
                         cx.observe(&view, |_, _, cx| cx.notify()).detach();
                         this.tabs.push(view.clone());
+                        this.apply_recovered(&view, window, cx);
                         if this.wanted.as_ref() == Some(&path) {
                             this.active = this.tabs.len() - 1;
                             this.reveal = true;
@@ -858,13 +971,50 @@ impl EditorArea {
                     .ok();
                 }
                 Err(e) => {
-                    let message = format!("Cannot open {}: {}", path.display(), e.message);
-                    this.update(cx, |this, cx| this.overlay.update(cx, |o, cx| o.notify(Level::Error, message, cx)))
-                        .ok();
+                    this.update(cx, |this, cx| {
+                        let message = match this.recovered.remove(&path) {
+                            Some(found) => format!(
+                                "Cannot restore {}: {}. Its unsaved text stays in {}",
+                                path.display(),
+                                e.message,
+                                found.file.display()
+                            ),
+                            None => format!("Cannot open {}: {}", path.display(), e.message),
+                        };
+                        this.overlay.update(cx, |o, cx| o.notify(Level::Error, message, cx))
+                    })
+                    .ok();
                 }
             }
         })
         .detach();
+    }
+
+    /// Opens `found.entry.path` and puts the recovered text into its tab.
+    pub fn open_recovered(&mut self, found: Found, window: &mut Window, cx: &mut Context<Self>) {
+        let path = found.entry.path.clone();
+        self.recovered.insert(path.clone(), found);
+        self.open(path, None, window, cx);
+    }
+
+    fn apply_recovered(&mut self, view: &Entity<DocView>, window: &mut Window, cx: &mut Context<Self>) {
+        let path = view.read(cx).path.clone();
+        if let Some(found) = self.recovered.remove(&path) {
+            view.update(cx, |v, cx| v.restore(found.entry.text, found.entry.base, window, cx));
+        }
+    }
+
+    pub fn flush_recovery(&mut self, cx: &mut Context<Self>) {
+        for view in self.tabs.clone() {
+            view.update(cx, |v, cx| v.recovery_flush(cx));
+        }
+    }
+
+    /// "Don't Save": the unsaved text of every dirty tab is gone for good.
+    pub fn discard_recovery(&mut self, cx: &mut Context<Self>) {
+        for view in self.dirty(cx) {
+            view.update(cx, |v, _| v.recovery_discard());
+        }
     }
 
     fn on_doc_event(&mut self, view: &Entity<DocView>, event: &DocEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -959,7 +1109,9 @@ impl EditorArea {
     /// Drops the tab and its backend document, whatever it holds.
     pub fn remove(&mut self, view: &Entity<DocView>, _: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.tabs.iter().position(|t| t == view) else { return };
-        let doc = self.tabs.remove(i).read(cx).doc;
+        let gone = self.tabs.remove(i);
+        gone.update(cx, |v, _| v.recovery_discard());
+        let doc = gone.read(cx).doc;
         self.close_when_clean.retain(|v| v != view);
         self.active = self.active.saturating_sub(usize::from(i <= self.active && self.active > 0));
         self.docs.push(DocOp::Close(doc));

@@ -11,6 +11,7 @@ pub mod menus;
 pub mod problems;
 pub mod prompt;
 pub mod quick;
+pub mod recovery;
 pub mod run;
 pub mod search;
 pub mod serial;

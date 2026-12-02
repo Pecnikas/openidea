@@ -12,6 +12,7 @@ use crate::lsp::{self, Intel, IntelEvent};
 use crate::problems::ProblemsPanel;
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use crate::quick::{GoToLine, Mode, OpenFile, OpenSymbol, QuickOpen};
+use crate::recovery::{Found, Recovery};
 use crate::run::{Run, RunBar};
 use crate::search::{FindInFiles, SearchPanel};
 use crate::term::TermPanel;
@@ -28,6 +29,7 @@ use ide_host::ops;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Duration;
 
 actions!(ide, [Save, SaveAll, CloseTab, NextTab, PrevTab, OpenFolder, Quit, NewWindow, OpenInNewWindow]);
 
@@ -38,6 +40,7 @@ pub struct Services {
     pub intel: Entity<Intel>,
     pub breakpoints: Entity<Breakpoints>,
     pub debugger: Entity<Debugger>,
+    pub recovery: Recovery,
 }
 
 type QuitHook = Rc<dyn Fn(&mut App)>;
@@ -49,6 +52,8 @@ struct Windows {
     /// A quit is asking window by window.
     quitting: bool,
     quit: Option<QuitHook>,
+    /// The host is being stopped before the process ends.
+    closing: bool,
 }
 
 impl Global for Windows {}
@@ -113,6 +118,7 @@ pub struct Workspace {
     intel: Entity<Intel>,
     breakpoints: Entity<Breakpoints>,
     debugger: Entity<Debugger>,
+    recovery: Recovery,
     project: Option<ProjectState>,
     /// The folder being opened or open (canonical), so a second request for it finds this window.
     claim: Option<PathBuf>,
@@ -146,7 +152,9 @@ impl Workspace {
             intel: intel.clone(),
             breakpoints: breakpoints.clone(),
             debugger: debugger.clone(),
+            recovery: Recovery::new(backend.store.clone()),
         };
+        let recovery = services.recovery.clone();
         let weak = cx.entity().downgrade();
         let overlay = cx.new(Overlay::new);
         let editors = cx.new(|cx| EditorArea::new(overlay.clone(), services, cx));
@@ -209,6 +217,7 @@ impl Workspace {
             intel,
             breakpoints,
             debugger,
+            recovery,
             project: None,
             claim: None,
             loading: false,
@@ -237,6 +246,14 @@ impl Workspace {
         windows.list.retain(|(_, w)| w.upgrade().is_some());
         windows.list.push(me);
         cx.on_release(|this, cx| this.backend.close_window(cx)).detach();
+        cx.on_app_quit(|this, cx| {
+            this.editors.update(cx, |a, cx| a.flush_recovery(cx));
+            let recovery = this.recovery.clone();
+            async move {
+                recovery.sync(Duration::from_millis(100));
+            }
+        })
+        .detach();
         if let Some(start) = start {
             let (root, file) = resolve_start(start);
             this.claim = Some(canonical(&root));
@@ -381,7 +398,8 @@ impl Workspace {
         if dirty == 0 {
             return window.defer(cx, then);
         }
-        let (save_editors, then) = (self.editors.clone(), std::rc::Rc::new(std::cell::RefCell::new(Some(then))));
+        let (save_editors, discard_editors, then) =
+            (self.editors.clone(), self.editors.clone(), std::rc::Rc::new(std::cell::RefCell::new(Some(then))));
         let (skip, run) = (then.clone(), then);
         let prompt = Prompt {
             title: format!("{dirty} file{} with unsaved changes", if dirty == 1 { "" } else { "s" }),
@@ -395,6 +413,7 @@ impl Workspace {
                 })
                 .primary(),
                 Choice::new("Don't Save", move |_, window, cx| {
+                    discard_editors.update(cx, |a, cx| a.discard_recovery(cx));
                     if let Some(then) = skip.borrow_mut().take() {
                         then(window, cx);
                     }
@@ -420,7 +439,7 @@ impl Workspace {
         let asking =
             windows.iter().any(|(_, ws)| ws.read_with(cx, |w, cx| w.overlay.read(cx).is_open()).unwrap_or(false));
         let state = cx.default_global::<Windows>();
-        if state.quitting && asking {
+        if state.closing || (state.quitting && asking) {
             return;
         }
         state.quitting = true;
@@ -442,8 +461,32 @@ impl Workspace {
         }
         match cx.default_global::<Windows>().quit.clone() {
             Some(quit) => quit(cx),
-            None => cx.quit(),
+            None => Workspace::shutdown_and_quit(cx),
         }
+    }
+
+    /// Writes the unsaved text still waiting, stops the host (children, language servers) for at most
+    /// `SHUTDOWN_LIMIT`, then quits. A second call does nothing.
+    pub fn shutdown_and_quit(cx: &mut App) {
+        let core = Backend::core(cx);
+        if !core.begin_quit() {
+            return;
+        }
+        cx.default_global::<Windows>().closing = true;
+        Workspace::flush_recovery(cx);
+        cx.spawn(async move |cx| {
+            core.shutdown(crate::backend::SHUTDOWN_LIMIT).await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// Hands every window's pending recovery text to the writer and waits briefly for it.
+    pub fn flush_recovery(cx: &mut App) {
+        for (_, ws) in Workspace::live(cx) {
+            ws.update(cx, |w, cx| w.editors.update(cx, |a, cx| a.flush_recovery(cx))).ok();
+        }
+        Backend::store(cx).sync(Duration::from_millis(100));
     }
 
     /// Replaces what the end of a quit does; the headless test platform ignores `App::quit`.
@@ -634,6 +677,7 @@ impl Workspace {
                     Ok(info) => {
                         let root = info.root.to_path_buf();
                         this.claim = Some(canonical(&root));
+                        this.recovery.set_root(this.claim.clone());
                         this.editors.update(cx, |a, cx| a.close_all(window, cx));
                         if let Err(e) = this.backend.recent.touch(&root, None) {
                             tracing::warn!("recent projects: {e}");
@@ -649,6 +693,7 @@ impl Workspace {
                         for file in file.into_iter().chain(std::mem::take(&mut this.pending)) {
                             this.open_file(file, None, window, cx);
                         }
+                        this.offer_recovery(window, cx);
                         cx.notify();
                     }
                     Err(e) => {
@@ -662,6 +707,47 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    /// Unsaved text a crashed or killed session left behind for this project: one question for all files.
+    fn offer_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.claim.clone() else { return };
+        let store = self.backend.store.clone();
+        let task = self.backend.call(cx, move |_, _| async move { Ok(store.scan(&root)) });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(found) = task.await else { return };
+            if !found.is_empty() {
+                this.update_in(cx, |this, window, cx| this.ask_recovery(found, window, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn ask_recovery(&mut self, found: Vec<Found>, window: &mut Window, cx: &mut Context<Self>) {
+        let (editors, store, files) = (
+            self.editors.clone(),
+            self.backend.store.clone(),
+            found.iter().map(|f| f.file.clone()).collect::<Vec<_>>(),
+        );
+        let n = found.len();
+        let prompt = Prompt {
+            title: format!(
+                "Unsaved changes of {n} file{} {} recovered",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "was" } else { "were" }
+            ),
+            body: "Restore them as unsaved edits, or discard them. Closing this keeps them for the next start.".into(),
+            input: None,
+            choices: vec![
+                Choice::new("Restore", move |_, window, cx| {
+                    editors.update(cx, |a, cx| found.into_iter().for_each(|f| a.open_recovered(f, window, cx)));
+                })
+                .primary(),
+                Choice::new("Discard", move |_, _, _| files.iter().for_each(|f| store.remove_file(f))).danger(),
+                Choice::cancel(),
+            ],
+        };
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
     pub fn trust_project(&mut self, cx: &mut Context<Self>) {

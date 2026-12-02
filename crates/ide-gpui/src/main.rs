@@ -1,7 +1,7 @@
 use gpui_kit::*;
 use ide_gpui::backend::{Backend, Dirs, IDENTITY};
 use ide_gpui::tree;
-use ide_gpui::workspace::{CloseTab, NewWindow, NextTab, OpenFolder, PrevTab, Quit, Save, SaveAll};
+use ide_gpui::workspace::{CloseTab, NewWindow, NextTab, OpenFolder, PrevTab, Quit, Save, SaveAll, Workspace};
 use std::path::PathBuf;
 
 fn main() {
@@ -42,7 +42,7 @@ fn main() {
         ide_gpui::lsp::bind_keys(cx);
         let core = Backend::core(cx);
         let ended = ide_gpui::signals::on_terminate(move || {
-            futures::executor::block_on(core.shutdown());
+            futures::executor::block_on(core.shutdown(ide_gpui::backend::SHUTDOWN_LIMIT));
             std::process::exit(143);
         });
         if let Err(e) = ended {
@@ -52,7 +52,7 @@ fn main() {
         cx.set_menus(ide_gpui::menus::menus());
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
-                cx.quit();
+                Workspace::shutdown_and_quit(cx);
             }
         })
         .detach();
