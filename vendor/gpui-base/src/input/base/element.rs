@@ -60,7 +60,8 @@ const BOTTOM_MARGIN_ROWS: usize = 3;
 pub(super) const RIGHT_MARGIN: Pixels = px(10.);
 pub(super) const LINE_NUMBER_RIGHT_MARGIN: Pixels = px(6.);
 const FOLD_ICON_WIDTH: Pixels = px(14.);
-const FOLD_ICON_HITBOX_WIDTH: Pixels = px(18.);
+// OpenIDEA: the web fold column is 16 px.
+const FOLD_ICON_HITBOX_WIDTH: Pixels = px(16.);
 /// The side of a line decoration's gutter icon, as a fraction of the line height.
 const GUTTER_ICON_SIZE: f32 = 0.6;
 /// Space between a gutter icon and the line numbers, as a fraction of the line height.
@@ -2554,7 +2555,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
     fn paint_fold_icons(
         &mut self,
         fold_icon_layout: &mut FoldIconLayout,
-        current_row: Option<usize>,
+        _current_row: Option<usize>,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -2576,10 +2577,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 }
             });
         }
-        for (display_row, is_folded, icon) in fold_icon_layout.icons.iter_mut() {
-            let is_current_line = current_row == Some(*display_row);
-
-            if !is_hovered && !is_current_line && !*is_folded {
+        for (_, is_folded, icon) in fold_icon_layout.icons.iter_mut() {
+            // OpenIDEA: chevrons show on gutter hover only (the web fold gutter), not on the current line.
+            if !is_hovered && !*is_folded {
                 continue;
             }
 

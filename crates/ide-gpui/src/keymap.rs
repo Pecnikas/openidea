@@ -20,6 +20,7 @@ pub const EDITOR: &str = "Input && mode == editor";
 const WS: &str = "Workspace";
 
 pub fn bind(cx: &mut App) {
+    crate::indent::install_rules(cx);
     let (ws, ed) = (Some(WS), Some(EDITOR));
     cx.bind_keys([
         // navigate.back / forward (Meta+[ Meta+]) belong to history; the kit's indent on those keys is gone.

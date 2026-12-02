@@ -13,6 +13,7 @@ pub mod find;
 pub mod git;
 pub mod hints;
 pub mod icons;
+pub mod indent;
 pub mod keymap;
 pub mod launch;
 pub mod lsp;

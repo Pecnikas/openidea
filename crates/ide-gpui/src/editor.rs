@@ -22,7 +22,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
-    Editor, EditorState, GutterColumn, InputEditsEvent, InputHitArea, Position, RopeExt as _,
+    Editor, EditorState, GutterColumn, InputEditsEvent, InputHitArea, Position, RopeExt as _, TabSize,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -71,6 +71,8 @@ pub struct DocView {
     pub(crate) chord: crate::carets::Chord,
     pub(crate) block: Option<crate::carets::Block>,
     pub tab_size: usize,
+    pub indent: crate::indent::Indent,
+    format_indent: crate::indent::Indent,
     pub find: crate::find::Find,
     refactor: Option<Refactor>,
     pub(crate) rename: Option<crate::rename::Session>,
@@ -104,6 +106,17 @@ pub struct DocView {
 }
 
 impl DocView {
+    /// The `\u{2026}` chip of a folded block, in the colour of the current theme.
+    fn fold_chip(state: &Entity<EditorState>, cx: &mut App) {
+        let chip = theme::palette(cx).fold_placeholder;
+        state.update(cx, |state, cx| {
+            state.set_fold_placeholder_renderer(
+                Some(Rc::new(move |_| div().mx(px(4.)).px(px(4.)).rounded(px(4.)).bg(chip).child("\u{2026}").into_any_element())),
+                cx,
+            );
+        });
+    }
+
     fn new(
         info: DocumentInfo,
         overlay: Entity<Overlay>,
@@ -126,13 +139,18 @@ impl DocView {
             }
             state
         });
-        let chip = theme::palette(cx).fold_placeholder;
+        let settings = ide_host::ops::project::settings_get(&backend.host, &backend.window);
+        let indent = crate::indent::effective(
+            &settings,
+            &language,
+            info.editorconfig.as_ref(),
+            crate::indent::detect(&info.text),
+        );
+        let format_indent = crate::indent::effective(&settings, &language, info.editorconfig.as_ref(), None);
         state.update(cx, |state, cx| {
-            state.set_fold_placeholder_renderer(
-                Some(Rc::new(move |_| div().mx(px(4.)).px(px(4.)).rounded(px(4.)).bg(chip).child("\u{2026}").into_any_element())),
-                cx,
-            );
+            state.set_tab_size(TabSize { tab_size: indent.width(), hard_tabs: !indent.insert_spaces }, cx);
         });
+        Self::fold_chip(&state, cx);
         if info.read_only || info.too_large {
             state.update(cx, |state, cx| state.set_readonly(true, cx));
         }
@@ -168,6 +186,7 @@ impl DocView {
                 this.on_backend(event, window, cx)
             }),
             cx.observe(&state, |_, _, cx| cx.notify()),
+            cx.observe_global::<gpui_kit::component::Theme>(|this, cx| Self::fold_chip(&this.state, cx)),
         ];
         let mut this = Self {
             path: info.path.to_path_buf(),
@@ -192,7 +211,9 @@ impl DocView {
             grown: Vec::new(),
             chord: Default::default(),
             block: None,
-            tab_size: 4,
+            tab_size: indent.tab_size,
+            indent,
+            format_indent,
             find,
             refactor: None,
             rename: None,
@@ -432,10 +453,16 @@ impl DocView {
             (!r.is_empty()).then(|| ide_core::Range { start: lsp::pos_at(s.text(), r.start), end: lsp::pos_at(s.text(), r.end) })
         };
         let path = self.path.clone();
+        let format = self.format_indent;
         self.ask(
             move |host, w, _, doc, _| async move {
                 let options =
-                    ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
+                    ide_lsp::types::FormatOptions {
+                        tab_size: format.tab_size as u32,
+                        insert_spaces: format.insert_spaces,
+                        on_save: false,
+                        tool: None,
+                    };
                 let version = ops::doc::doc_snapshot(&host, &w, doc).await?.version;
                 let edits = ide_host::ops::lsp::lsp_format(&host, &w, doc, range, options).await?;
                 apply_format(&host, &w, path, edits, version).await
