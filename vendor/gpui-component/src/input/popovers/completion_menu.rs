@@ -3,8 +3,8 @@ use std::{ops::Range, rc::Rc};
 use gpui::{
     Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
-    RenderOnce, SharedString, Styled, StyledText, Subscription, WeakEntity, Window, deferred, div,
-    prelude::FluentBuilder, px, rems,
+    RenderOnce, SharedString, Styled, StyledText, Subscription, Task, WeakEntity, Window, deferred, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_base::TestSupportExt as _;
 use gpui_base::input::CompletionHighlighter;
@@ -36,7 +36,9 @@ fn kind_icon(kind: CompletionItemKind) -> &'static str {
     }
 }
 
-const MAX_MENU_HEIGHT: Pixels = px(240.);
+/// OpenIDEA: rows the menu shows before it scrolls (web: 11 rows and 8 px of padding).
+const VISIBLE_ROWS: f32 = 11.;
+const ROW_GAP: Pixels = px(2.);
 const POPOVER_GAP: Pixels = px(4.);
 
 /// Drop ranges a custom highlighter cannot safely paint, then order the rest.
@@ -91,6 +93,7 @@ struct ContextMenuDelegate {
     items: Vec<Rc<CompletionItem>>,
     selected_ix: usize,
     highlight: Rc<CompletionHighlighter>,
+    row_height: Pixels,
 }
 
 impl ContextMenuDelegate {
@@ -107,6 +110,7 @@ impl ContextMenuDelegate {
 #[derive(IntoElement)]
 struct CompletionMenuItem {
     ix: usize,
+    row_height: Pixels,
     item: Rc<CompletionItem>,
     children: Vec<AnyElement>,
     selected: bool,
@@ -120,9 +124,11 @@ impl CompletionMenuItem {
         item: Rc<CompletionItem>,
         query: SharedString,
         highlight: Rc<CompletionHighlighter>,
+        row_height: Pixels,
     ) -> Self {
         Self {
             ix,
+            row_height,
             item,
             children: vec![],
             selected: false,
@@ -174,7 +180,7 @@ impl RenderOnce for CompletionMenuItem {
             .text_sm()
             .py_0()
             .px_2()
-            .h(rems(26. / 16.))
+            .h(self.row_height)
             .mb_0p5()
             .rounded(cx.theme().radius)
             .when(item.deprecated.unwrap_or(false), |this| this.line_through())
@@ -235,6 +241,7 @@ impl ListDelegate for ContextMenuDelegate {
             item.clone(),
             self.query.clone(),
             self.highlight.clone(),
+            self.row_height,
         ))
     }
 
@@ -245,6 +252,11 @@ impl ListDelegate for ContextMenuDelegate {
         cx: &mut Context<ListState<Self>>,
     ) {
         self.selected_ix = ix.map(|i| i.row).unwrap_or(0);
+        let (menu, selected) = (self.menu.clone(), self.selected_ix);
+        cx.spawn(async move |_, cx| {
+            menu.update(cx, |menu, cx| menu.selection_changed(selected, cx))
+        })
+        .detach();
         cx.notify();
     }
 
@@ -269,6 +281,9 @@ pub struct CompletionMenu {
     /// The offset of the first character that triggered the completion.
     pub(crate) trigger_start_offset: Option<usize>,
     query: SharedString,
+    /// OpenIDEA: the user moved the selection with the keys.
+    focused: bool,
+    _resolve: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -289,6 +304,7 @@ impl CompletionMenu {
                 items: vec![],
                 selected_ix: 0,
                 highlight: Rc::new(gpui_base::input::highlight_prefix),
+                row_height: px(26.),
             };
 
             let list = cx.new(|cx| ListState::new(menu, window, cx));
@@ -313,6 +329,8 @@ impl CompletionMenu {
                 open: false,
                 trigger_start_offset: None,
                 query: SharedString::default(),
+                focused: false,
+                _resolve: Task::ready(()),
                 _subscriptions,
             }
         })
@@ -372,14 +390,49 @@ impl CompletionMenu {
     }
 
     fn on_action_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focused = true;
         self.list.update(cx, |this, cx| {
             this.on_action_select_prev(&actions::SelectUp, window, cx)
         });
     }
 
     fn on_action_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focused = true;
         self.list.update(cx, |this, cx| {
             this.on_action_select_next(&actions::SelectDown, window, cx)
+        });
+    }
+
+    /// OpenIDEA: tells the editor which row is selected (commit characters) and asks the provider
+    /// to resolve it (documentation, late edits), as web does for the selected lookup item.
+    fn selection_changed(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.list.read(cx).delegate().items.get(ix).cloned() else {
+            return;
+        };
+        let (editor, focused) = (self.editor.clone(), self.focused);
+        let label = item.label.clone();
+        self._resolve = cx.spawn(async move |menu, cx| {
+            let Ok(Some(task)) = editor.update(cx, |editor, cx| {
+                editor.set_completion_selection(ix, focused);
+                let provider = editor.lsp().completion_provider.clone()?;
+                Some(provider.resolve_item(&item, cx))
+            }) else {
+                return;
+            };
+            let Ok(resolved) = task.await else { return };
+            let resolved = Rc::new(resolved);
+            menu.update(cx, |menu, cx| {
+                menu.list.update(cx, |list, cx| {
+                    if let Some(slot) = list.delegate_mut().items.get_mut(ix).filter(|i| i.label == label) {
+                        *slot = resolved.clone();
+                        cx.notify();
+                    }
+                });
+            })
+            .ok();
+            editor
+                .update(cx, |editor, _| editor.replace_completion_item(ix, (*resolved).clone()))
+                .ok();
         });
     }
 
@@ -418,6 +471,7 @@ impl CompletionMenu {
         let items = items.into();
         self.offset = offset;
         self.open = true;
+        self.focused = false;
         self.list.update(cx, |this, cx| {
             let longest_ix = items
                 .iter()
@@ -469,7 +523,11 @@ impl Render for CompletionMenu {
         };
         // The anchor is resolved in the popup's deferred prepaint from the
         // input's current-frame geometry; the content below is built there.
-        let configured_max = editor.read(cx).lsp().completion_menu.max_width;
+        let options = editor.read(cx).lsp().completion_menu;
+        let configured_max = options.max_width;
+        let row_height = options.row_height;
+        self.list.update(cx, |list, _| list.delegate_mut().row_height = row_height);
+        let max_height = (row_height + ROW_GAP) * VISIBLE_ROWS + px(8.);
         let list = self.list.clone();
         let menu = cx.weak_entity();
 
@@ -503,7 +561,7 @@ impl Render for CompletionMenu {
                             .test_support()
                             .max_w(max_width)
                             .min_w(px(120.))
-                            .child(List::new(&list).max_h(MAX_MENU_HEIGHT)),
+                            .child(List::new(&list).max_h(max_height)),
                     )
                     .when_some(selected_documentation, |this, documentation| {
                         let mut doc = match documentation {

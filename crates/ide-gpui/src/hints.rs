@@ -265,6 +265,8 @@ impl Hints {
             cache: Rc::default(),
         }));
         lsp.completion_menu.max_width = px(720.);
+        // web: max(--h-list-row 24 px, 1.7 x the 13 px editor font)
+        lsp.completion_menu.row_height = px(24.);
     }
 
     /// Called from the render of the tab: starts the debounced lookups when the text or the caret moved.

@@ -10,6 +10,9 @@ pub struct CompletionMenuState {
     pub trigger_start_offset: Option<usize>,
     pub query: String,
     pub items: Vec<CompletionItem>,
+    /// OpenIDEA: the row the menu has selected and whether the user moved it with the keys.
+    pub selected: usize,
+    pub focused: bool,
     revision: u64,
 }
 
@@ -64,6 +67,56 @@ pub enum InputOverlayKind {
 }
 
 impl InputBaseState<EditorMode> {
+    /// OpenIDEA: the menu reports its selection here.
+    pub fn set_completion_selection(&mut self, selected: usize, focused: bool) {
+        let menu = &mut self.extras.context_menu_content.completion;
+        menu.selected = selected;
+        menu.focused = focused;
+    }
+
+    /// OpenIDEA: replaces one item (resolved documentation, late edits) without redrawing the list.
+    pub fn replace_completion_item(&mut self, ix: usize, item: CompletionItem) {
+        if let Some(slot) = self.extras.context_menu_content.completion.items.get_mut(ix) {
+            *slot = item;
+        }
+    }
+
+    /// OpenIDEA: a typed commit character accepts the selected item when the user navigated to it
+    /// (web: `commitsLookup`). Returns true when the typed `(` was already inserted by the item.
+    pub(crate) fn commit_completion_on(
+        &mut self,
+        typed: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        const COMMIT_CHARS: [char; 7] = ['.', ',', ';', '=', ' ', ':', '('];
+        let menu = &self.extras.context_menu_content.completion;
+        let mut chars = typed.chars();
+        let (Some(c), None) = (chars.next(), chars.next()) else {
+            return false;
+        };
+        if !menu.open || !menu.focused || self.completion_inserting {
+            return false;
+        }
+        let Some(item) = menu.items.get(menu.selected).cloned() else {
+            return false;
+        };
+        let by_item = item
+            .commit_characters
+            .as_ref()
+            .is_some_and(|all| all.iter().any(|s| s.chars().eq([c])));
+        if !COMMIT_CHARS.contains(&c) && !by_item {
+            return false;
+        }
+        let end = self.cursor();
+        let start = menu.trigger_start_offset.unwrap_or(end).min(end);
+        self.insert_completion(&item, start..end, window, cx);
+        self.hide_context_menu(cx);
+        let head = self.cursor();
+        let before = self.text.slice(head.saturating_sub(2)..head).to_string();
+        c == '(' && (before.ends_with('(') || before == "()")
+    }
+
     pub fn present_completion_items(
         &mut self,
         trigger_start_offset: usize,

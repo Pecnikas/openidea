@@ -220,6 +220,7 @@ pub fn diags_in(text: &Rope, items: &[ide_core::Diagnostic]) -> Vec<Diag> {
 }
 
 struct Extra {
+    label: String,
     start: usize,
     text: String,
     edits: Vec<ide_core::TextEdit>,
@@ -233,7 +234,14 @@ impl Extras {
     pub fn take(&self, start: usize, text: &str) -> Option<Vec<ide_core::TextEdit>> {
         let mut all = self.0.borrow_mut();
         let i = all.iter().position(|e| e.start == start && e.text == text)?;
-        Some(all.swap_remove(i).edits)
+        Some(all.swap_remove(i).edits).filter(|e| !e.is_empty())
+    }
+
+    /// The edits a resolve brought for the item `label` (a late import).
+    fn resolved(&self, label: &str, edits: Vec<ide_core::TextEdit>) {
+        if let Some(e) = self.0.borrow_mut().iter_mut().find(|e| e.label == label) {
+            e.edits = edits;
+        }
     }
 }
 
@@ -287,6 +295,16 @@ pub struct Provider {
     definition: Slot,
     pub action: Slot,
     definitions: Rc<RefCell<Vec<Location>>>,
+    listed: Rc<RefCell<Listed>>,
+    resolving: Slot,
+}
+
+/// The last completion answer: what a resolve needs to turn an item back into the host's.
+#[derive(Default)]
+struct Listed {
+    text: Option<Rope>,
+    offset: usize,
+    items: Vec<CompletionItem>,
 }
 
 impl Provider {
@@ -309,6 +327,8 @@ impl Provider {
             definition: Slot::default(),
             action: Slot::default(),
             definitions: Rc::default(),
+            listed: Rc::default(),
+            resolving: Slot::default(),
         })
     }
 
@@ -474,6 +494,7 @@ impl CompletionProvider for Provider {
             ide_host::ops::lsp::lsp_completion(&host, &w, id, doc, pos, character).await
         });
         let extras_cell = self.extras.clone();
+        let listed_cell = self.listed.clone();
         cx.spawn(async move |_| {
             let mut list = ask.await?;
             list.items
@@ -481,18 +502,45 @@ impl CompletionProvider for Provider {
             let extras: Vec<Extra> = list
                 .items
                 .iter()
-                .filter(|i| !i.additional_edits.is_empty())
                 .map(|i| {
                     let range = i.replace_range.map_or(word_start(&text, offset)..offset, |r| {
                         offset_of(&text, r.start)..offset_of(&text, r.end)
                     });
                     let new_text = if i.is_snippet { snippet_text(&i.insert_text) } else { i.insert_text.clone() };
-                    Extra { start: range.start, text: new_text, edits: i.additional_edits.clone() }
+                    Extra { label: i.label.clone(), start: range.start, text: new_text, edits: i.additional_edits.clone() }
                 })
                 .collect();
             let items = list.items.iter().map(|i| lsp_item(i, &text, offset)).collect();
             *extras_cell.0.borrow_mut() = extras;
+            *listed_cell.borrow_mut() = Listed { text: Some(text), offset, items: list.items };
             Ok(lsp_types::CompletionResponse::Array(items))
+        })
+    }
+
+    fn resolve_item(&self, item: &lsp_types::CompletionItem, cx: &mut App) -> Task<Result<lsp_types::CompletionItem>> {
+        let found = {
+            let listed = self.listed.borrow();
+            listed
+                .items
+                .iter()
+                .find(|i| i.label == item.label && i.sort_text == item.sort_text && i.data.is_some())
+                .cloned()
+                .zip(listed.text.clone())
+                .map(|(i, t)| (i, t, listed.offset))
+        };
+        let Some((host_item, text, offset)) = found else { return Task::ready(Ok(item.clone())) };
+        let asked = host_item.clone();
+        let ask = self.ask(&self.resolving, text.len(), cx, move |host, w, _, doc| async move {
+            ide_host::ops::lsp::lsp_resolve_completion(&host, &w, doc, asked).await
+        });
+        let extras = self.extras.clone();
+        cx.spawn(async move |_| {
+            let mut resolved = ask.await?;
+            if resolved.documentation.is_none() {
+                resolved.documentation = host_item.documentation.clone();
+            }
+            extras.resolved(&host_item.label, resolved.additional_edits.clone());
+            Ok(lsp_item(&resolved, &text, offset))
         })
     }
 

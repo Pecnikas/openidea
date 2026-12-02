@@ -120,6 +120,7 @@ fn chars_eq_ignore_case(left: char, right: char) -> bool {
 /// use gpui_base::input::CompletionMenuOptions;
 /// let options = CompletionMenuOptions {
 ///     max_width: gpui::px(480.),
+///     row_height: gpui::px(24.),
 /// };
 /// let _copied = options;
 /// let _again = options;
@@ -132,12 +133,15 @@ pub struct CompletionMenuOptions {
     /// truncate longer labels. Widen this when hosting an editor that
     /// surfaces long completion labels.
     pub max_width: Pixels,
+    /// OpenIDEA: height of a row; the menu shows 11 of them (web: `lookupRowHeight`).
+    pub row_height: Pixels,
 }
 
 impl Default for CompletionMenuOptions {
     fn default() -> Self {
         Self {
             max_width: px(320.),
+            row_height: px(26.),
         }
     }
 }
@@ -191,6 +195,15 @@ pub trait CompletionProvider {
     #[inline]
     fn inline_completion_debounce(&self) -> Duration {
         DEFAULT_INLINE_COMPLETION_DEBOUNCE
+    }
+
+    /// OpenIDEA: the selection moved to `item`; the answer replaces it (documentation, late edits).
+    fn resolve_item(
+        &self,
+        item: &lsp_types::CompletionItem,
+        _: &mut App,
+    ) -> Task<Result<lsp_types::CompletionItem>> {
+        Task::ready(Ok(item.clone()))
     }
 
     fn resolve_completions(
@@ -409,7 +422,10 @@ impl InputBaseState<EditorMode> {
                         return;
                     }
 
-                    editor.extras.context_menu_content.completion.open = !completions.is_empty();
+                    let menu = &mut editor.extras.context_menu_content.completion;
+                    menu.focused &= menu.open;
+                    menu.selected = 0;
+                    menu.open = !completions.is_empty();
                     editor.extras.context_menu_content.completion.items = completions;
                     editor.extras.context_menu_content.completion.bump();
                     cx.notify();

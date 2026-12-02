@@ -267,6 +267,16 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
         SyntaxContext::Code
     }
 
+    /// OpenIDEA: runs before typed text is inserted; true swallows the text.
+    fn before_text_typed(
+        _state: &mut InputBaseState<Self>,
+        _text: &str,
+        _window: &mut Window,
+        _cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) -> bool {
+        false
+    }
+
     /// Slides decoration ranges along with an edit.
     fn adjust_annotations(
         _state: &mut InputBaseState<Self>,

@@ -5111,6 +5111,12 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         if !self.is_editable() {
             return;
         }
+        if range_utf16.is_none()
+            && !self.replaying_history
+            && M::before_text_typed(self, new_text, window, cx)
+        {
+            return;
+        }
         let selection_before = *self.active_selection();
         // Committing a composition ends the transaction it opened, whether or
         // not the platform follows up with `unmark_text`.
