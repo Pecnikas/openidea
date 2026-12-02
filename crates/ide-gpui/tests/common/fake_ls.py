@@ -185,6 +185,8 @@ def handle(req):
                                                     "end": {"line": 0, "character": 0}},
                                           "newText": "use " + (params["data"]["module"] if isinstance(params.get("data"), dict) else "late") + "::" + params["label"] + ";\n"}]
         reply(req, params)
+        if log:
+            log.write("completionItem/resolved\n")
     elif method == "textDocument/hover":
         reply(req, {"contents": {"kind": "markdown", "value": "hover text"}})
     elif method in ("textDocument/definition", "textDocument/references"):
