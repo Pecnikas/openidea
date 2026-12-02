@@ -6,7 +6,6 @@
 
 use crate::editor::DocView;
 use crate::lsp::{Provider, Slot, pos_at, utf16_to_byte};
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{
     CodeActionProvider, DocumentRangeSemanticTokensProvider, EditorState, Rope, RopeExt as _,
 };
@@ -18,7 +17,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// Colours of this file in one place, until the shared theme module exists.
+/// Colours of the popups and the lightbulb, from the shared palette.
 pub struct Look {
     pub bulb: Hsla,
     pub popup: Hsla,
@@ -28,8 +27,8 @@ pub struct Look {
 
 impl Look {
     pub fn of(cx: &App) -> Self {
-        let t = cx.theme();
-        Self { bulb: t.warning, popup: t.popover, popup_text: t.popover_foreground, border: t.border }
+        let p = crate::theme::palette(cx);
+        Self { bulb: p.warning, popup: p.popup, popup_text: p.fg, border: p.border_popup }
     }
 }
 

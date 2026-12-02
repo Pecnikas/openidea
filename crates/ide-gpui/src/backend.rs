@@ -236,6 +236,12 @@ impl Backend {
         cx.global::<Shared>().core.clone()
     }
 
+    /// The global appearance settings, or `None` before [`Backend::init`].
+    pub fn appearance(cx: &App) -> Option<ide_core::settings::AppearanceSettings> {
+        let shared = cx.try_global::<Shared>()?;
+        Some(ide_host::ops::project::settings_get_global(&shared.core.host).appearance)
+    }
+
     /// Raises an event for this window the way the host's sink does.
     pub fn emit(&self, event: IdeEvent) {
         self.tx.unbounded_send((self.window.clone(), BackendEvent::Ide(event))).ok();
