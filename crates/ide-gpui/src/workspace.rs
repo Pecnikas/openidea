@@ -9,7 +9,7 @@ use crate::editor::{AreaEvent, DocView, EditorArea};
 use crate::git::GitPanel;
 use crate::problems::ProblemsPanel;
 use crate::prompt::{Choice, Level, Overlay, Prompt};
-use crate::run::RunPanel;
+use crate::run::{Run, RunBar};
 use crate::search::SearchPanel;
 use crate::term::TermPanel;
 use crate::tree::{Tree, TreeEvent};
@@ -73,6 +73,7 @@ pub struct Workspace {
     tree: Entity<Tree>,
     editors: Entity<EditorArea>,
     overlay: Entity<Overlay>,
+    run_bar: Entity<RunBar>,
     panels: Vec<(ToolId, AnyView)>,
     left: Option<ToolId>,
     bottom: Option<ToolId>,
@@ -87,13 +88,15 @@ impl Workspace {
         let editors = cx.new(|cx| EditorArea::new(overlay.clone(), cx));
         let tree = cx.new(|cx| Tree::new(overlay.clone(), editors.clone(), window, cx));
         let welcome = cx.new(Welcome::new);
+        let run = cx.new(|cx| Run::new(weak.clone(), cx));
+        let run_bar = cx.new(|cx| RunBar::new(run.clone(), weak.clone(), window, cx));
         let panels: Vec<(ToolId, AnyView)> = vec![
             (ToolId::Project, tree.clone().into()),
             (ToolId::Git, cx.new(|_| GitPanel::new(weak.clone())).into()),
             (ToolId::Problems, cx.new(|_| ProblemsPanel::new(weak.clone())).into()),
             (ToolId::Search, cx.new(|_| SearchPanel::new(weak.clone())).into()),
             (ToolId::Terminal, cx.new(|cx| TermPanel::new(weak.clone(), cx)).into()),
-            (ToolId::Run, cx.new(|_| RunPanel::new(weak.clone())).into()),
+            (ToolId::Run, run.into()),
             (ToolId::Debug, cx.new(|_| DebugPanel::new(weak.clone())).into()),
         ];
         let subscriptions = vec![
@@ -119,6 +122,7 @@ impl Workspace {
             tree,
             editors,
             overlay,
+            run_bar,
             panels,
             left: Some(ToolId::Project),
             bottom: None,
@@ -159,6 +163,10 @@ impl Workspace {
 
     pub fn overlay(&self) -> &Entity<Overlay> {
         &self.overlay
+    }
+
+    pub fn run_bar(&self) -> &Entity<RunBar> {
+        &self.run_bar
     }
 
     pub fn active_editor(&self, cx: &App) -> Option<Entity<DocView>> {
@@ -488,6 +496,7 @@ impl Render for Workspace {
             .child(div().font_weight(FontWeight::SEMIBOLD).child(project.name.clone()))
             .child(div().text_color(theme.muted_foreground).text_sm().child(project.root.display().to_string()))
             .child(div().flex_1())
+            .child(self.run_bar.clone())
             .child(
                 Button::new("open-folder")
                     .ghost()

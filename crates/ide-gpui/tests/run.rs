@@ -1,0 +1,182 @@
+//! Run configurations through a real host: output, exit codes, stdin, stop, trust and the editor form.
+
+mod common;
+
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::vte::ansi::{Color, NamedColor};
+use common::{Rig, rig};
+use gpui_kit::{Entity, TestAppContext};
+use ide_gpui::run::Run;
+use ide_run::RunConfig;
+
+fn sh(name: &str, script: &str) -> RunConfig {
+    RunConfig {
+        id: format!("test:{name}"),
+        name: name.into(),
+        kind: "shell".into(),
+        command: "sh".into(),
+        args: vec!["-c".into(), script.into()],
+        cwd: None,
+        env: Default::default(),
+        detected: false,
+        is_test: false,
+        debug_adapter: None,
+        allow_parallel: false,
+        extras: Default::default(),
+    }
+}
+
+fn run(rig: &Rig) -> Entity<Run> {
+    rig.ws.read_with(&rig.cx, |w, cx| w.run_bar().read(cx).run().clone())
+}
+
+fn start(rig: &mut Rig, config: RunConfig) {
+    let run = run(rig);
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.start(config, cx)));
+}
+
+fn text(rig: &Rig, run: &Entity<Run>, tab: usize) -> String {
+    run.read_with(&rig.cx, |r, cx| r.view(tab).map(|v| v.read(cx).text()).unwrap_or_default())
+}
+
+fn wait_text(rig: &mut Rig, run: &Entity<Run>, tab: usize, needle: &str) {
+    let run = run.clone();
+    rig.until(needle, |cx| run.read_with(cx, |r, cx| r.view(tab).is_some_and(|v| v.read(cx).text().contains(needle))));
+}
+
+fn wait_exit(rig: &mut Rig, run: &Entity<Run>, tab: usize) -> Option<i32> {
+    let r = run.clone();
+    rig.until("the exit", |cx| r.read_with(cx, |r, _| r.exit_code(tab).is_some()));
+    run.read_with(&rig.cx, |r, _| r.exit_code(tab).unwrap())
+}
+
+#[gpui_kit::test]
+fn stdout_stderr_and_exit_code_are_shown(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    start(&mut rig, sh("out", "echo to-out; echo to-err >&2; exit 3"));
+    assert_eq!(wait_exit(&mut rig, &run, 0), Some(3));
+    wait_text(&mut rig, &run, 0, "Process finished with exit code 3");
+    let shown = text(&rig, &run, 0);
+    assert!(shown.contains("to-out") && shown.contains("to-err"), "{shown}");
+    run.read_with(&rig.cx, |r, cx| {
+        let view = r.view(0).unwrap().read(cx);
+        let grid = view.grid();
+        let find = |word: &str| {
+            (0..24)
+                .find(|&l| word.chars().enumerate().all(|(i, c)| grid[Point::new(Line(l), Column(i))].c == c))
+                .map(|l| grid[Point::new(Line(l), Column(0))].fg)
+        };
+        assert_eq!(find("to-err"), Some(Color::Named(NamedColor::Red)));
+        assert_eq!(find("to-out"), Some(Color::Named(NamedColor::Foreground)));
+    });
+}
+
+#[gpui_kit::test]
+fn stop_kills_the_process_and_rerun_reuses_the_tab(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    let config = sh("sleeper", "echo pid=$$; exec sleep 300");
+    start(&mut rig, config.clone());
+    let mut pid = String::new();
+    rig.until("the pid", |cx| {
+        let t = run.read_with(cx, |r, cx| r.view(0).map(|v| v.read(cx).text()).unwrap_or_default());
+        pid = t.lines().filter_map(|l| l.strip_prefix("pid=")).collect();
+        !pid.is_empty() && run.read_with(cx, |r, _| r.run_id(0).is_some())
+    });
+    let alive = |pid: &str| {
+        std::process::Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(alive(&pid));
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.stop(0, cx)));
+    wait_exit(&mut rig, &run, 0);
+    rig.until("the process to die", |_| !alive(&pid));
+
+    start(&mut rig, config);
+    rig.until("the second run", |cx| run.read_with(cx, |r, _| r.exit_code(0).is_none() && r.run_id(0).is_some()));
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.tab_count()), 1);
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.close_tab(0, cx)));
+}
+
+#[gpui_kit::test]
+fn typed_input_reaches_stdin(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    start(&mut rig, sh("stdin", "read a; echo got=$a"));
+    let r = run.clone();
+    rig.until("the run", |cx| r.read_with(cx, |r, _| r.run_id(0).is_some()));
+    let view = run.read_with(&rig.cx, |r, _| r.view(0).unwrap().clone());
+    rig.cx.update(|_, cx| view.update(cx, |v, cx| v.write("hello\r".into(), cx)));
+    wait_text(&mut rig, &run, 0, "got=hello");
+    assert_eq!(wait_exit(&mut rig, &run, 0), Some(0));
+}
+
+#[gpui_kit::test]
+fn a_pty_run_renders_as_a_terminal(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    let mut config = sh("pty", r"printf '\033[32mgreen\033[0m\n'");
+    config.extras.emulate_terminal = true;
+    start(&mut rig, config);
+    wait_text(&mut rig, &run, 0, "green");
+    assert_eq!(wait_exit(&mut rig, &run, 0), Some(0));
+}
+
+#[gpui_kit::test]
+fn a_restricted_project_does_not_run(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let run = run(&rig);
+    start(&mut rig, sh("no", "echo should-not-run"));
+    rig.cx.run_until_parked();
+    run.read_with(&rig.cx, |r, _| {
+        assert_eq!(r.tab_count(), 0);
+        assert!(r.message().is_some_and(|m| m.contains("restricted mode")));
+    });
+    let notice = rig.ws.read_with(&rig.cx, |w, cx| w.overlay().read(cx).notice().map(|n| n.1.clone()));
+    assert!(notice.is_some_and(|n| n.contains("restricted mode")));
+}
+
+#[gpui_kit::test]
+fn the_editor_form_saves_a_configuration(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.edit(true, window, cx)));
+    let form = bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone());
+    rig.cx.update(|window, cx| {
+        let set =
+            |state: &Entity<gpui_kit::component::input::InputState>,
+             text: &str,
+             window: &mut gpui_kit::Window,
+             cx: &mut gpui_kit::App| { state.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx)) };
+        let f = form.read(cx);
+        let (name, command, args, cwd, env) =
+            (f.name.clone(), f.command.clone(), f.args.clone(), f.cwd.clone(), f.env.clone());
+        set(&name, "Say hi", window, cx);
+        set(&command, "sh", window, cx);
+        set(&args, "-c 'echo'", window, cx);
+        set(&cwd, "", window, cx);
+        set(&env, "A=1 B=two", window, cx);
+        let config = form.read(cx).config(cx);
+        assert_eq!((config.name.as_str(), config.command.as_str()), ("Say hi", "sh"));
+        assert_eq!(config.env.get("B").map(String::as_str), Some("two"));
+        run.update(cx, |r, cx| r.save(config, cx));
+    });
+    let r = run.clone();
+    rig.until("the saved configuration", |cx| {
+        r.read_with(cx, |r, _| r.selected_config().is_some_and(|c| c.name == "Say hi"))
+    });
+    let saved = std::fs::read_to_string(rig.project().join(".openidea/run.toml")).unwrap();
+    assert!(saved.contains("Say hi"), "{saved}");
+    assert!(run.read_with(&rig.cx, |r, _| r.configs().iter().any(|c| c.name == "Say hi" && !c.detected)));
+}
