@@ -30,8 +30,12 @@ fn session(rig: &Rig) -> bool {
 }
 
 fn start(rig: &mut Rig) {
+    start_at(rig, 5);
+}
+
+fn start_at(rig: &mut Rig, at: usize) {
     let state = view(rig).read_with(&rig.cx, |v, _| v.state.clone());
-    rig.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(5..5, cx)));
+    rig.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(at..at, cx)));
     rig.cx.simulate_keystrokes("shift-f6");
     for _ in 0..50 {
         if session(rig) {
@@ -81,4 +85,44 @@ fn enter_renames_through_the_server_from_the_original_text(cx: &mut TestAppConte
     }
     assert_eq!(text(&rig), "let bar = 1;\nuse(bar);\n");
     assert!(!session(&rig));
+}
+
+fn settle(rig: &mut Rig, want: &str) {
+    let v = view(rig);
+    for _ in 0..100 {
+        if v.read_with(&rig.cx, |v, cx| v.text(cx)) == want && !session(rig) {
+            break;
+        }
+        rig.cx.executor().advance_clock(std::time::Duration::from_millis(100));
+        rig.cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[gpui_kit::test]
+fn typing_in_the_last_occurrence_keeps_the_session(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", BODY)]);
+    open(&mut rig, BODY.len());
+    start_at(&mut rig, 18);
+    rig.cx.simulate_input("b");
+    for _ in 0..3 {
+        rig.cx.update(|window, _| window.refresh());
+        rig.cx.run_until_parked();
+    }
+    assert_eq!(text(&rig), "let b = 1;\nuse(b);\n");
+    assert!(session(&rig), "the caret is still in the name");
+}
+
+#[gpui_kit::test]
+fn leaving_the_name_renames_the_name_not_the_word_under_the_caret(cx: &mut TestAppContext) {
+    let body: &[u8] = b"let foo = 1;\notherword(foo);\n";
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", body)]);
+    open(&mut rig, body.len());
+    start(&mut rig);
+    rig.cx.simulate_input("bar");
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("down");
+    settle(&mut rig, "let bar = 1;\notherword(bar);\n");
+    assert_eq!(text(&rig), "let bar = 1;\notherword(bar);\n");
 }

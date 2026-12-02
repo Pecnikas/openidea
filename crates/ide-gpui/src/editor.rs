@@ -86,7 +86,7 @@ pub struct DocView {
     pub find: crate::find::Find,
     refactor: Option<Refactor>,
     pub(crate) rename: Option<crate::rename::Session>,
-    pub(crate) rename_old: Option<String>,
+    pub(crate) rename_old: Option<(String, usize)>,
     pub(crate) rename_marks: gpui_kit::component::input::RangeDecorationCollection,
     /// The import block folds once, when the parser has found the folds.
     fold_open: bool,
@@ -347,9 +347,25 @@ impl DocView {
         T: Send + 'static,
         F: std::future::Future<Output = ide_core::IdeResult<T>> + Send + 'static,
     {
+        self.ask_at(None, call, done, window, cx)
+    }
+
+    pub(crate) fn ask_at<T, F>(
+        &mut self,
+        at: Option<usize>,
+        call: impl FnOnce(std::sync::Arc<ide_host::Host>, std::sync::Arc<str>, ide_core::RequestId, DocId, Pos) -> F
+        + Send
+        + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) where
+        T: Send + 'static,
+        F: std::future::Future<Output = ide_core::IdeResult<T>> + Send + 'static,
+    {
         let Some(provider) = self.provider.clone() else { return };
         let state = self.state.read(cx);
-        let (len, pos) = (state.text().len(), lsp::pos_at(state.text(), state.cursor()));
+        let (len, pos) = (state.text().len(), lsp::pos_at(state.text(), at.unwrap_or_else(|| state.cursor())));
         let task = provider.ask(&provider.action, len, cx, move |host, w, id, doc| call(host, w, id, doc, pos));
         cx.spawn_in(window, async move |this, cx| match task.await {
             Ok(value) => {
@@ -501,7 +517,7 @@ impl DocView {
             choices: vec![
                 Choice::new("Rename", move |name, window, cx| {
                     let Some(name) = name.filter(|n| !n.is_empty() && *n != old) else { return };
-                    view.update(cx, |this, cx| this.apply_rename(name, window, cx));
+                    view.update(cx, |this, cx| this.apply_rename(name, None, window, cx));
                 })
                 .primary(),
                 Choice::cancel(),
@@ -510,8 +526,9 @@ impl DocView {
         self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
-    pub(crate) fn apply_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask(
+    pub(crate) fn apply_rename(&mut self, name: String, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask_at(
+            at,
             move |host, w, id, doc, pos| async move {
                 let renamed = ide_host::ops::lsp::lsp_rename(&host, &w, id, doc, pos, name).await?;
                 let files = renamed.edit.files.len();
