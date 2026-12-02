@@ -10,6 +10,7 @@ pub mod prompt;
 pub mod quick;
 pub mod run;
 pub mod search;
+pub mod signals;
 pub mod term;
 pub mod tree;
 pub mod welcome;

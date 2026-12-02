@@ -334,3 +334,31 @@ fn composition_is_shown_until_it_is_committed(cx: &mut TestAppContext) {
     assert_eq!(*s.sent.borrow(), ["日本"]);
     assert_eq!(s.view.read_with(&s.cx, |v, _| v.marked().map(str::to_owned)), None);
 }
+
+#[test]
+fn sigterm_runs_the_handler_instead_of_dying() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    ide_gpui::signals::on_terminate(move || tx.send(()).unwrap()).unwrap();
+    unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+    rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the handler ran");
+}
+
+#[gpui_kit::test]
+fn shutting_the_backend_down_kills_the_shells(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let panel = panel(&mut rig);
+    let view = view(&rig, &panel);
+    type_line(&mut rig, &view, "echo PID=$$");
+    let v = view.clone();
+    let mut pid = String::new();
+    rig.until("the pid", |cx| {
+        let text = v.read_with(cx, |v, _| v.text());
+        pid = text.lines().filter_map(|l| l.strip_prefix("PID=")).collect();
+        !pid.is_empty()
+    });
+    assert!(alive(&pid));
+    let backend = rig.cx.update(|_, cx| ide_gpui::backend::Backend::get(cx));
+    std::thread::spawn(move || futures::executor::block_on(backend.shutdown()));
+    rig.until("the shell to die", |_| !alive(&pid));
+}

@@ -27,6 +27,7 @@ ide-terminal.workspace = true
 ide-lsp.workspace = true
 ide-search.workspace = true
 ide-text.workspace = true
+libc = "0.2"
 ide-tools = { path = "../ide-tools" }
 ide-vcs.workspace = true
 ide-vfs.workspace = true

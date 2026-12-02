@@ -37,6 +37,14 @@ fn main() {
             KeyBinding::new("down", tree::Down, Some("Tree")),
         ]);
         ide_gpui::lsp::bind_keys(cx);
+        let backend = Backend::get(cx);
+        let ended = ide_gpui::signals::on_terminate(move || {
+            futures::executor::block_on(backend.shutdown());
+            std::process::exit(143);
+        });
+        if let Err(e) = ended {
+            tracing::warn!("cannot handle SIGTERM: {e}");
+        }
         ide_gpui::menus::bind_keys(cx);
         cx.set_menus(ide_gpui::menus::menus());
         cx.on_window_closed(|cx, _| {
