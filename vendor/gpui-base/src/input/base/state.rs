@@ -2919,6 +2919,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.undo_manager.set_selections_after(now);
     }
 
+    /// OpenIDEA: while paused, edits are not recorded in the undo history (rename in place).
+    pub fn set_history_paused(&mut self, paused: bool) {
+        self.undo_manager.set_ignoring(paused);
+    }
+
     /// OpenIDEA: column mode, a plain drag makes a block.
     pub fn set_column_mode(&mut self, on: bool, cx: &mut Context<Self>) {
         self.column_mode = on;

@@ -63,6 +63,9 @@ pub struct DocView {
     pub(crate) block: Option<crate::carets::Block>,
     pub tab_size: usize,
     pub find: crate::find::Find,
+    pub(crate) rename: Option<crate::rename::Session>,
+    pub(crate) rename_old: Option<String>,
+    pub(crate) rename_marks: gpui_kit::component::input::RangeDecorationCollection,
     /// The import block folds once, when the parser has found the folds.
     fold_open: bool,
     pub decor: Decor,
@@ -133,6 +136,7 @@ impl DocView {
         }
         let hints = Hints::new();
         let find = crate::find::Find::new(&state, window, cx);
+        let rename_marks = crate::rename::new_marks(&state, cx);
         let path = info.path.to_path_buf();
         let decor = state.update(cx, |state, cx| Decor::new(state, cx));
         state.update(cx, |state, cx| {
@@ -180,6 +184,9 @@ impl DocView {
             block: None,
             tab_size: 4,
             find,
+            rename: None,
+            rename_old: None,
+            rename_marks,
             fold_open: !plain,
             decor,
             focus_pending: true,
@@ -348,12 +355,25 @@ impl DocView {
         );
     }
 
-    fn word(&self, cx: &App) -> String {
+    /// Enter and Tab finish a rename in place, Escape and undo cancel it; other keys are not touched.
+    fn rename_key(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rename.is_none() {
+            return;
+        }
+        if commit { crate::rename::commit(self, window, cx) } else { crate::rename::cancel(self, window, cx) }
+        cx.stop_propagation();
+    }
+
+    pub fn rename_active(&self) -> bool {
+        self.rename.is_some()
+    }
+
+    pub(crate) fn word(&self, cx: &App) -> String {
         let state = self.state.read(cx);
         state.text().word_at(state.cursor())
     }
 
-    fn rename_symbol(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn rename_dialog(&mut self, initial: String, window: &mut Window, cx: &mut Context<Self>) {
         let (view, old) = (cx.entity(), self.word(cx));
         if old.is_empty() || self.read_only {
             return;
@@ -361,7 +381,7 @@ impl DocView {
         let prompt = Prompt {
             title: format!("Rename {old}"),
             body: "Every reference is renamed.".into(),
-            input: Some(old.clone()),
+            input: Some(initial),
             choices: vec![
                 Choice::new("Rename", move |name, window, cx| {
                     let Some(name) = name.filter(|n| !n.is_empty() && *n != old) else { return };
@@ -374,7 +394,7 @@ impl DocView {
         self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
-    fn apply_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn apply_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.ask(
             move |host, w, id, doc, pos| async move {
                 let renamed = ide_host::ops::lsp::lsp_rename(&host, &w, id, doc, pos, name).await?;
@@ -574,6 +594,7 @@ impl DocView {
                 new_end: (edit.new_end_position.row, edit.new_end_position.column),
             };
             let path = self.path.clone();
+            crate::rename::edited(self, edit.start_byte, edit.old_end_byte, edit.new_end_byte);
             decor::shifted(self, row_edit);
             breakpoints.update(cx, |b, cx| b.shift(&path, row_edit, cx));
             let insert = after.slice(edit.start_byte..edit.new_end_byte).to_string();
@@ -907,16 +928,18 @@ impl Render for DocView {
             self.fold_open = false;
             self.state.update(cx, |s, cx| crate::actions::fold_imports(s, cx));
         }
+        crate::rename::tick(self, window, cx);
         decor::tick(self, cx);
         crate::find::tick(self, cx);
         let find_bar = crate::find::bar(self, cx);
         let crumbs = deco_ui::breadcrumbs(self, cx);
+        let rename_hint = crate::rename::hint(self, cx);
         div()
             .size_full()
             .flex()
             .flex_col()
             .on_action(cx.listener(|this, _: &FindReferences, window, cx| this.find_references(window, cx)))
-            .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| this.rename_symbol(window, cx)))
+            .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| crate::rename::start(this, window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
             .on_action(cx.listener(|this, _: &GotoImplementation, window, cx| {
                 this.goto_kind(ide_lsp::types::GotoKind::Implementation, "Implementations", window, cx)
@@ -930,8 +953,13 @@ impl Render for DocView {
                     this.hints.show_signature(&provider, &state, cx);
                 }
             }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Enter, w, cx| this.rename_key(true, w, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::IndentInline, w, cx| this.rename_key(true, w, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Escape, w, cx| this.rename_key(false, w, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Undo, w, cx| this.rename_key(false, w, cx)))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.hints.close_signature() {
+                let key = event.keystroke.key.as_str();
+                if key == "escape" && this.hints.close_signature() {
                     cx.notify();
                 }
             }))
@@ -949,6 +977,7 @@ impl Render for DocView {
                     .children(signature)
                     .children(deco_ui::overlays(self, cx)),
             )
+            .children(rename_hint)
             .children(crumbs)
     }
 }

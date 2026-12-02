@@ -21,3 +21,4 @@ marked with `OpenIDEA:` in the code and listed here, one line per purpose (file,
 | `src/input/editor/lsp/{hover,mod}.rs` | `Lsp::hover_delay` instead of the fixed 150 ms | hover delay 500 ms as web (B31) |
 
 | `src/input/base/{state,cursor,undo_manager}.rs` | `selections()`, `set_selections()`, `edit_atomic()` (one undo step for several edits, selections kept for redo), `replace_text_in_ranges` public; alt+shift click adds or removes a caret, alt click, middle button and column mode (`set_column_mode`) start a block | several carets (B19); the in-kit tests that click with alt only were not adapted (not run by `-p ide-gpui`) |
+| `src/input/base/state.rs` | `set_history_paused(bool)` (edits are not recorded while paused) | rename in place keeps its live edits out of the undo history (B34) |
