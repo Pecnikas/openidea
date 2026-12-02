@@ -15,6 +15,7 @@ use crate::lsp::{
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use crate::recovery::{self, BUSY, Found, QUIET, Recovery};
 use crate::serial::Serial;
+use crate::snippet::{self, Session};
 use crate::theme::{self, metrics};
 use crate::workspace::Services;
 use gpui_kit::EntityInputHandler as _;
@@ -22,7 +23,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
-    Editor, EditorState, GutterColumn, InputEditsEvent, InputHitArea, Position, RopeExt as _,
+    Editor, EditorState, GutterColumn, IndentInline, InputEditsEvent, InputHitArea, OutdentInline, Position,
+    RopeExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -56,6 +58,10 @@ pub struct DocView {
     pub conflict: Option<bool>,
     sync: DocSync,
     provider: Option<Rc<Provider>>,
+    /// The tab stops of the snippet just inserted, while the user walks them.
+    snippet: Option<Session>,
+    /// Edits of the snippet's mirrors still to come back through `on_edits`.
+    mirrored: usize,
     hints: Hints,
     pub(crate) diags: Vec<Diag>,
     pub decor: Decor,
@@ -158,6 +164,8 @@ impl DocView {
             conflict: None,
             sync: DocSync::new(&info.text, info.version),
             provider,
+            snippet: None,
+            mirrored: 0,
             hints,
             diags: Vec::new(),
             decor,
@@ -541,7 +549,17 @@ impl DocView {
         let mut last = None;
         let mut pasted_cr = false;
         let breakpoints = self.breakpoints.clone();
+        let mut inside = None;
         for (edit, after) in event.edits() {
+            let own = self.mirrored > 0;
+            self.mirrored = self.mirrored.saturating_sub(1);
+            if !own && let Some(session) = &mut self.snippet {
+                match session.edit(edit.start_byte, edit.old_end_byte, edit.new_end_byte) {
+                    snippet::Edit::Inside(k) => inside = Some(k),
+                    snippet::Edit::Before => {}
+                    snippet::Edit::Outside => self.snippet = None,
+                }
+            }
             let row_edit = RowEdit {
                 start: (edit.start_position.row, edit.start_position.column),
                 old_end: (edit.old_end_position.row, edit.old_end_position.column),
@@ -555,8 +573,11 @@ impl DocView {
                 d.range = lsp::shift(d.range.clone(), edit.start_byte, edit.old_end_byte, edit.new_end_byte);
             }
             let extra = self.provider.as_ref().and_then(|p| p.extras.take(edit.start_byte, &insert));
-            if let Some(edits) = extra {
-                self.add_edits(edits, edit.start_byte, after, window, cx);
+            if let Some(taken) = extra {
+                if !taken.edits.is_empty() {
+                    self.add_edits(taken.edits, edit.start_byte, after, window, cx);
+                }
+                self.start_snippet(&taken.snippet, edit.start_byte, cx);
             }
             pasted_cr |= insert.contains('\r');
             // The backend holds `\n` only; the editor is fixed up below. Edits arrive from the highest
@@ -590,6 +611,9 @@ impl DocView {
         {
             self.sync.replace_local(&after.to_string());
         }
+        if let (Some(k), Some(after)) = (inside, last) {
+            self.mirror_snippet(k, after, window, cx);
+        }
         self.settle_echoes(window, cx);
         self.push_diags(cx);
         decor::edited(self, cx);
@@ -597,6 +621,56 @@ impl DocView {
         self.pump(cx);
         self.release_held(window, cx);
         cx.notify();
+    }
+
+    fn start_snippet(&mut self, snippet: &snippet::Snippet, at: usize, cx: &mut Context<Self>) {
+        self.snippet = Session::start(snippet, at);
+        let first = snippet.stops.first().map(|s| s[0].start + at..s[0].end + at);
+        if let Some(range) = first {
+            self.state.update(cx, |state, cx| state.set_selected_range(range, cx));
+        }
+    }
+
+    /// Tab and shift-tab while a snippet is being walked; false when there is none.
+    fn snippet_step(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some(session) = &mut self.snippet else { return false };
+        let range = session.go(forward);
+        if session.finished() {
+            self.snippet = None;
+        }
+        self.state.update(cx, |state, cx| state.set_selected_range(range, cx));
+        true
+    }
+
+    /// The user typed into range `k` of the current stop: its mirrors take the same text, the caret stays.
+    fn mirror_snippet(
+        &mut self,
+        k: usize,
+        after: &gpui_kit::component::input::Rope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = &mut self.snippet else { return };
+        let edits = session.mirror(k, |r| after.slice(r.start.min(after.len())..r.end.min(after.len())).to_string());
+        if edits.is_empty() {
+            return;
+        }
+        self.mirrored = edits.len();
+        let text = after.to_string();
+        let units = |bytes: usize| text[..bytes].encode_utf16().count();
+        self.state.update(cx, |state, cx| {
+            let caret = state.selected_range();
+            let moved: isize = edits
+                .iter()
+                .filter(|(r, _)| r.end <= caret.start)
+                .map(|(r, t)| t.len() as isize - r.len() as isize)
+                .sum();
+            for (r, t) in &edits {
+                state.replace_text_in_range_silent(Some(units(r.start)..units(r.end)), t, window, cx);
+            }
+            let shift = |p: usize| p.saturating_add_signed(moved);
+            state.set_selected_range(shift(caret.start)..shift(caret.end), cx);
+        });
     }
 
     /// The imports a completion brings along: edits above the inserted text, applied as ordinary typing.
@@ -886,9 +960,22 @@ impl Render for DocView {
                     this.hints.show_signature(&provider, &state, cx);
                 }
             }))
+            .capture_action(cx.listener(|this, _: &IndentInline, _, cx| {
+                if this.snippet_step(true, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &OutdentInline, _, cx| {
+                if this.snippet_step(false, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && this.hints.close_signature() {
-                    cx.notify();
+                if event.keystroke.key == "escape" {
+                    this.snippet = None;
+                    if this.hints.close_signature() {
+                        cx.notify();
+                    }
                 }
             }))
             .children(note)

@@ -21,6 +21,7 @@ pub mod run;
 pub mod search;
 pub mod serial;
 pub mod signals;
+pub mod snippet;
 pub mod targets;
 pub mod term;
 pub mod theme;

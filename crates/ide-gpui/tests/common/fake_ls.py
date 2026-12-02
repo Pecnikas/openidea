@@ -111,11 +111,22 @@ def handle(req):
         params["command"] = {"title": "2 usages", "command": "fake.usages"}
         reply(req, params)
     elif method == "textDocument/completion":
-        reply(req, {"isIncomplete": False, "items": [
-            {"label": "alpha", "kind": 5, "detail": "i32", "sortText": "1", "data": "alpha",
-             "commitCharacters": ["(", "."]},
-            {"label": "beta", "kind": 2, "detail": "fn()", "sortText": "2", "data": "beta"},
-        ]})
+        pos = params["position"]
+        before = lines_of(params["textDocument"]["uri"])[pos["line"]][: pos["character"]]
+        if before.endswith("s"):
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "snip", "kind": 15, "insertTextFormat": 2, "sortText": "1",
+                 "insertText": "${1:a}+${1:a}=${2:b} $0"}]})
+        elif before.endswith("c"):
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "call", "kind": 2, "detail": "(x: i32)", "sortText": "1"},
+                {"label": "calm", "kind": 2, "detail": "()", "sortText": "2"}]})
+        else:
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "alpha", "kind": 5, "detail": "i32", "sortText": "1", "data": "alpha",
+                 "commitCharacters": ["(", "."]},
+                {"label": "beta", "kind": 2, "detail": "fn()", "sortText": "2", "data": "beta"},
+            ]})
     elif method == "completionItem/resolve":
         params["documentation"] = {"kind": "markdown", "value": "docs of " + params["label"]}
         params["additionalTextEdits"] = [{"range": {"start": {"line": 0, "character": 0},
