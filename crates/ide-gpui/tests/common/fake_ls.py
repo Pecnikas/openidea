@@ -104,6 +104,7 @@ def handle(req):
             "definitionProvider": True,
             "referencesProvider": True,
             "documentSymbolProvider": True,
+            "typeHierarchyProvider": True,
             "documentHighlightProvider": True,
             "renameProvider": {"prepareProvider": True},
         }})
@@ -125,13 +126,24 @@ def handle(req):
                 prev = n
         reply(req, {"data": data})
     elif method == "textDocument/documentSymbol":
-        out = []
-        for n, line in enumerate(lines_of(params["textDocument"]["uri"])):
+        all_lines = lines_of(params["textDocument"]["uri"])
+        fns = []
+        for n, line in enumerate(all_lines):
             m = re.match(r"\s*fn (\w+)", line)
             if m:
                 name = {"start": {"line": n, "character": m.start(1)}, "end": {"line": n, "character": m.end(1)}}
-                out.append({"name": m.group(1), "kind": 12, "selectionRange": name,
-                            "range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": len(line)}}})
+                fns.append((n, {"name": m.group(1), "kind": 12, "selectionRange": name,
+                                "range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": len(line)}}}))
+        starts = [n for n, l in enumerate(all_lines) if l.startswith("class ")]
+        out = []
+        for k, n in enumerate(starts):
+            end = (starts[k + 1] - 1) if k + 1 < len(starts) else len(all_lines) - 1
+            m = re.match(r"class (\w+)", all_lines[n])
+            out.append({"name": m.group(1), "kind": 5,
+                        "selectionRange": {"start": {"line": n, "character": 6}, "end": {"line": n, "character": 6 + len(m.group(1))}},
+                        "range": {"start": {"line": n, "character": 0}, "end": {"line": end, "character": len(all_lines[end])}},
+                        "children": [f for r, f in fns if n < r <= end]})
+        out += [f for r, f in fns if not any(st <= r for st in starts)]
         reply(req, out)
     elif method == "textDocument/codeLens":
         reply(req, lenses(params["textDocument"]["uri"]))
@@ -167,6 +179,25 @@ def handle(req):
         uri = params["textDocument"]["uri"]
         loc = {"uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
         reply(req, [loc] if method.endswith("definition") else [loc, loc])
+    elif method == "textDocument/prepareTypeHierarchy":
+        uri = params["textDocument"]["uri"]
+        n = params["position"]["line"]
+        name = re.match(r"class (\w+)", lines_of(uri)[n]).group(1)
+        reply(req, [{"name": name, "kind": 5, "uri": uri, "data": uri,
+                     "range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": 1}},
+                     "selectionRange": {"start": {"line": n, "character": 6}, "end": {"line": n, "character": 7}}}])
+    elif method == "typeHierarchy/supertypes":
+        uri = params["item"]["uri"]
+        ls = lines_of(uri)
+        n = params["item"]["range"]["start"]["line"]
+        base = re.match(r"class \w+ < (\w+)", ls[n])
+        out = []
+        for i, l in enumerate(ls):
+            if base and l.startswith("class " + base.group(1)):
+                out.append({"name": base.group(1), "kind": 5, "uri": uri,
+                            "range": {"start": {"line": i, "character": 0}, "end": {"line": len(ls) - 1, "character": 0}},
+                            "selectionRange": {"start": {"line": i, "character": 6}, "end": {"line": i, "character": 7}}})
+        reply(req, out)
     elif method in ("textDocument/prepareRename", "textDocument/documentHighlight", "textDocument/rename"):
         uri = params["textDocument"]["uri"]
         word = word_at(uri, params["position"])

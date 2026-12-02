@@ -29,7 +29,7 @@ use std::time::Duration;
 
 actions!(
     lsp,
-    [FindReferences, RenameSymbol, FormatDocument, GotoImplementation, GotoTypeDeclaration, ParameterInfo, NavBack, NavForward]
+    [FindReferences, RenameSymbol, FormatDocument, GotoImplementation, GotoTypeDeclaration, ParameterInfo, NavBack, NavForward, ShowUsages, GotoSuperMethod]
 );
 
 /// The host column (UTF-16 units) of byte `offset`.

@@ -465,6 +465,20 @@ pub fn goto_items(found: &[ide_core::Location]) -> Vec<(String, std::path::PathB
         .collect()
 }
 
+/// Where the supertype `s` declares `method`: a line of its range with `method(` in it.
+pub fn method_in(s: &ide_lsp::types::HierarchyItem, method: &str) -> Option<(String, std::path::PathBuf, Pos)> {
+    let text = std::fs::read_to_string(s.path.to_path_buf()).ok()?;
+    let (from, to) = (s.range.start.line as usize, s.range.end.line as usize);
+    text.lines().enumerate().skip(from).take(to + 1 - from).find_map(|(row, line)| {
+        let col = line.match_indices(method).find_map(|(i, _)| {
+            let before = line[..i].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            (before && line[i + method.len()..].trim_start().starts_with('(')).then_some(i)
+        })?;
+        let pos = Pos::new(row as u32, line[..col].encode_utf16().count() as u32);
+        Some((format!("{}:{}", s.path.display(), row + 1), s.path.to_path_buf(), pos))
+    })
+}
+
 pub const GOTO_IMPLEMENTATION: GotoKind = GotoKind::Implementation;
 pub const GOTO_TYPE: GotoKind = GotoKind::TypeDefinition;
 

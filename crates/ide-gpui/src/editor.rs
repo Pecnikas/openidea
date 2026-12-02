@@ -11,7 +11,7 @@ use crate::icons;
 use crate::lens::{self, Lens};
 use crate::nav::{History, Place};
 use crate::lsp::{
-    self, Diag, FindReferences, FormatDocument, GotoImplementation, GotoTypeDeclaration, Intel, IntelEvent,
+    self, Diag, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, ShowUsages, GotoTypeDeclaration, Intel, IntelEvent,
     ParameterInfo, Provider, RenameSymbol,
 };
 use crate::prompt::{Choice, Level, Overlay, Prompt};
@@ -361,6 +361,46 @@ impl DocView {
         );
     }
 
+    /// The usages of the symbol at the caret in a chooser that opens the one picked (the web's usages popup).
+    fn show_usages_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let intel = self.intel.clone();
+        let word = self.word(cx);
+        self.ask(
+            |host, w, id, doc, pos| async move {
+                let sink = ide_host::ops::Channel::new(|_| {});
+                ide_host::ops::lsp::lsp_references(&host, &w, id, doc, pos, true, false, false, sink).await
+            },
+            move |this, found, _, cx| match found.locations.as_slice() {
+                [] => this.say(Level::Info, format!("No usages of {word}"), cx),
+                locations => intel.update(cx, |i, cx| i.pick(&format!("Usages of {word}"), hints::goto_items(locations), cx)),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// The declaration the method at the caret overrides: the same-named method of the nearest supertype that has one.
+    fn super_method(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chain = self.decor.outline.chain(self.cursor(cx).line);
+        let [.., owner, method] = chain.as_slice() else { return self.say(Level::Info, "No super method".into(), cx) };
+        let at = self.decor.outline.node(*owner).at;
+        let (owner_at, name) = (Pos::new(at.0, at.1), self.decor.outline.node(*method).name.clone());
+        let intel = self.intel.clone();
+        self.ask(
+            move |host, w, _, doc, _| async move {
+                let supers = ide_host::ops::lsp::lsp_type_hierarchy(&host, &w, doc, owner_at, ide_lsp::types::HierarchyDirection::Incoming).await?;
+                Ok(supers.iter().filter(|s| s.uri.is_none()).filter_map(|s| hints::method_in(s, &name)).collect::<Vec<_>>())
+            },
+            move |this, found, _, cx| match found.as_slice() {
+                [] => this.say(Level::Info, "No super method".into(), cx),
+                [(_, path, pos)] => intel.update(cx, |i, cx| i.open(path.clone(), Some(*pos), cx)),
+                _ => intel.update(cx, |i, cx| i.pick("Super methods", found.clone(), cx)),
+            },
+            window,
+            cx,
+        );
+    }
+
     fn goto_kind(
         &mut self,
         kind: ide_lsp::types::GotoKind,
@@ -468,6 +508,8 @@ impl DocView {
     /// what the pointer is over: a click on the line numbers or the icon column toggles a
     /// breakpoint, a right click opens its popup. Everything else reaches the editor untouched.
     fn gutter_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A mouse click that moves the caret to another line is a navigation: the history keeps the line it left.
+        self.jumped |= event.button == MouseButton::Left;
         if deco_ui::over_sticky(self, event.position, cx) {
             return;
         }
@@ -1044,6 +1086,8 @@ impl Render for DocView {
             .flex()
             .flex_col()
             .on_action(cx.listener(|this, _: &FindReferences, window, cx| this.find_references(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowUsages, window, cx| this.show_usages_popup(window, cx)))
+            .on_action(cx.listener(|this, _: &GotoSuperMethod, window, cx| this.super_method(window, cx)))
             .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| crate::rename::start(this, window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
             .on_action(cx.listener(|this, _: &GotoImplementation, window, cx| {

@@ -42,3 +42,59 @@ fn cmd_brackets_go_back_and_forward_across_files(cx: &mut TestAppContext) {
     assert_eq!(active(&rig), b, "nothing is left to go forward to");
     rig.cx.executor().advance_clock(std::time::Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn a_click_far_away_leaves_its_place_for_back(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, point, px};
+    let text: String = (0..30).map(|i| format!("line {i}\n")).collect();
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", text.as_bytes())]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    open(&mut rig, "a.fk");
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let line = |rig: &Rig| state.read_with(&rig.cx, |s, _| s.cursor_position().line);
+    assert_eq!(line(&rig), 0);
+    let rb = state.read_with(&rig.cx, |s, _| s.row_bounds(12)).unwrap();
+    rig.cx.simulate_click(point(rb.origin.x + px(80.), rb.origin.y + rb.size.height / 2.), Modifiers::none());
+    rig.cx.run_until_parked();
+    assert_eq!(line(&rig), 12);
+    rig.cx.simulate_keystrokes("cmd-[");
+    rig.cx.run_until_parked();
+    assert_eq!(line(&rig), 0, "back returns to the line the click left");
+    rig.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn cmd_u_goes_to_the_super_method_and_cmd_alt_f7_lists_usages(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"class Base\n  fn run()\nclass Derived < Base\n  fn run()\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    open(&mut rig, "a.fk");
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let v = view.clone();
+    rig.until("the outline", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(500));
+        v.read_with(cx, |v, _| v.decor.outline.len() == 4)
+    });
+    let line = |rig: &Rig| state.read_with(&rig.cx, |s, _| s.cursor_position().line);
+    rig.cx.update(|window, cx| {
+        state.update(cx, |s, cx| {
+            s.set_cursor_position(gpui_kit::component::input::Position::new(3, 5), window, cx);
+            s.focus(window, cx);
+        })
+    });
+    rig.cx.simulate_keystrokes("cmd-u");
+    rig.until("the super method", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        state.read_with(cx, |s, _| s.cursor_position().line == 1)
+    });
+    assert_eq!(line(&rig), 1);
+
+    let quick = rig.ws.read_with(&rig.cx, |w, _| w.quick().clone());
+    rig.cx.simulate_keystrokes("cmd-alt-f7");
+    rig.until("the usages", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        quick.read_with(cx, |q, _| q.is_open())
+    });
+    rig.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+}

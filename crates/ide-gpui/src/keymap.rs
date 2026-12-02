@@ -5,7 +5,7 @@
 
 use crate::actions::*;
 use crate::debug::{Resume, RunToCursor, StartDebug, StepInto, StepOut, StepOver, StopDebug, ToggleBreakpoint};
-use crate::lsp::{FindReferences, FormatDocument, GotoImplementation, GotoTypeDeclaration, NavBack, NavForward, ParameterInfo, RenameSymbol};
+use crate::lsp::{FindReferences, FormatDocument, GotoImplementation, GotoTypeDeclaration, NavBack, NavForward, GotoSuperMethod, ParameterInfo, ShowUsages, RenameSymbol};
 use crate::menus::*;
 use crate::quick::{GoToLine, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
@@ -59,6 +59,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-f", FindInFiles, Some("Input")),
         KeyBinding::new("cmd-shift-f", FindInFiles, ws),
         KeyBinding::new("alt-f7", FindReferences, ws),
+        KeyBinding::new("cmd-alt-f7", ShowUsages, ws),
+        // navigate.superMethod
+        KeyBinding::new("cmd-u", GotoSuperMethod, ws),
         // code.reformat, code.optimizeImports
         KeyBinding::new("cmd-alt-l", FormatDocument, ws),
         KeyBinding::new("ctrl-alt-o", OptimizeImports, ws),
