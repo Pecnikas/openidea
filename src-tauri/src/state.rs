@@ -187,17 +187,33 @@ impl AppState {
         Ok(project)
     }
 
-    /// Called on the event-loop thread (window destruction, the `close_project`
-    /// command), so it must not wait for the project's workers to shut down.
+    /// The `close_project` command (Close Project, Disconnect). Called on the event-loop
+    /// thread, so it must not wait for the project's workers to shut down.
     pub fn close_project(&self, window: &str) {
-        self.close_project_with(window, ide_agent::AgentShutdownReason::WindowClose);
+        self.close_project_inner(window, ide_agent::AgentShutdownReason::WindowClose, false);
     }
 
+    /// The window is being destroyed.
     pub fn close_project_with(&self, window: &str, reason: ide_agent::AgentShutdownReason) {
+        self.close_project_inner(window, reason, true);
+    }
+
+    fn close_project_inner(&self, window: &str, reason: ide_agent::AgentShutdownReason, window_closed: bool) {
         crate::system_notifications::clear_window(window);
-        let quitting = matches!(reason, ide_agent::AgentShutdownReason::Quit | ide_agent::AgentShutdownReason::Restart);
-        self.remote_dev.disconnect_because(window, if quitting { "exit" } else { "windowClosed" });
+        self.remote_dev.disconnect_because(window, seal_reason(reason, window_closed));
         self.host.close_project_detached_with(window, reason);
+    }
+}
+
+/// Why a closing project's remote audit log is sealed: quit, the window going away, or the user leaving the project.
+fn seal_reason(reason: ide_agent::AgentShutdownReason, window_closed: bool) -> &'static str {
+    use ide_agent::AgentShutdownReason::{Quit, Restart};
+    if matches!(reason, Quit | Restart) {
+        "exit"
+    } else if window_closed {
+        "windowClosed"
+    } else {
+        "disconnect"
     }
 }
 
@@ -265,5 +281,19 @@ fn start_askpass(app: &AppHandle) -> Option<ide_ssh::askpass::AskpassServer> {
             tracing::warn!("askpass unavailable: {}", e.message);
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seal_reason;
+    use ide_agent::AgentShutdownReason::{Quit, Restart, WindowClose};
+
+    #[test]
+    fn audit_seal_reason_tells_disconnect_from_window_close_and_exit() {
+        assert_eq!(seal_reason(WindowClose, false), "disconnect");
+        assert_eq!(seal_reason(WindowClose, true), "windowClosed");
+        assert_eq!(seal_reason(Quit, true), "exit");
+        assert_eq!(seal_reason(Restart, true), "exit");
     }
 }

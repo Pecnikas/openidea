@@ -50,6 +50,7 @@
   "app.keymap.other": "Other",
   "app.keymap.preset": "Keymap: {preset}",
   "app.keymap.title": "Keymap Reference",
+  "app.remoteActivity.title": "Remote Activity",
   "app.lightEdit.openProject": "Open as Project",
   "app.lightEdit.openProjectTooltip": "Open {folder} as a project",
   "app.lightEdit.pickFolderTooltip": "Pick a folder to open as a project",

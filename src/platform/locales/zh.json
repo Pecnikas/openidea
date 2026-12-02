@@ -50,6 +50,7 @@
   "app.keymap.other": "其他",
   "app.keymap.preset": "键位映射：{preset}",
   "app.keymap.title": "快捷键参考",
+  "app.remoteActivity.title": "远程活动",
   "app.lightEdit.openProject": "作为项目打开",
   "app.lightEdit.openProjectTooltip": "将 {folder} 作为项目打开",
   "app.lightEdit.pickFolderTooltip": "选择一个文件夹作为工程打开",
