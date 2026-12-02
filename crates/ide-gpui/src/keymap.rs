@@ -20,6 +20,7 @@ pub const EDITOR: &str = "Input && mode == editor";
 const WS: &str = "Workspace";
 
 pub fn bind(cx: &mut App) {
+    crate::exprfield::bind_keys(cx);
     crate::indent::install_rules(cx);
     let (ws, ed) = (Some(WS), Some(EDITOR));
     cx.bind_keys([

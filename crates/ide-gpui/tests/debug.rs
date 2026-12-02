@@ -195,6 +195,12 @@ fn a_real_session_stops_steps_evaluates_and_ends(cx: &mut TestAppContext) {
     let (frames, location, vars) = dbg.read_with(&rig.cx, |d, _| (d.frames(), d.location(), d.variable_rows()));
     assert_eq!(location, Some((file.clone(), LOOP_LINE)), "{frames:?}");
     assert!(frames[0].0.contains("main"), "{frames:?}");
+    let (states, list) = dbg.read_with(&rig.cx, |d, _| (d.thread_states(), d.frame_list()));
+    assert!(states.iter().any(|t| t.2 == ide_gpui::debug::ThreadState::AtBreakpoint), "{states:?}");
+    assert!(!list[0].library, "the program's own frame is not library code");
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.copy_stack(cx)));
+    let copied = rig.cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert!(copied.is_some_and(|t| t.contains("main") && t.contains("main.rs")), "the stack is on the clipboard");
     let value = |name: &str| vars.iter().find(|v| v.1 == name).map(|v| v.2.clone());
     assert_eq!(value("i").as_deref(), Some("3"), "{vars:?}");
     assert_eq!(value("total").as_deref(), Some("6"), "{vars:?}");
@@ -715,4 +721,27 @@ fn the_toolbar_has_icon_buttons_in_the_web_order_and_mute_reaches_the_breakpoint
     rig.cx.simulate_keystrokes("cmd-shift-f8");
     rig.cx.run_until_parked();
     assert!(rig.cx.debug_bounds("dbg-tab-bps").is_some());
+}
+
+#[gpui_kit::test]
+fn watches_are_edited_removed_and_kept_for_the_project(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let dbg = debugger(&mut rig);
+    rig.cx.run_until_parked();
+    let names = |rig: &Rig, dbg: &Entity<Debugger>| {
+        dbg.read_with(&rig.cx, |d, _| d.watch_rows().into_iter().map(|r| r.0).collect::<Vec<_>>())
+    };
+    rig.cx.update(|_, cx| {
+        dbg.update(cx, |d, cx| {
+            d.add_watch("x + 1".into(), cx);
+            d.add_watch("y".into(), cx);
+            d.edit_watch(0, "x + 2".into(), cx);
+        })
+    });
+    assert_eq!(names(&rig, &dbg), ["x + 2", "y"]);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.remove_watch(1, cx)));
+    let root = rig.ws.read_with(&rig.cx, |w, _| w.project().unwrap().root.clone());
+    let saved = ide_gpui::dbgdata::load(&rig.dir.path().join("config/debugger.json"), &root);
+    assert_eq!(saved.watches, ["x + 2"]);
 }
