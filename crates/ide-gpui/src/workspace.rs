@@ -1397,7 +1397,7 @@ impl Render for Workspace {
                     ),
                 ),
             )
-            .child(self.status_bar.clone().cached(StyleRefinement::default().w_full().h(metrics::STATUSBAR)))
+            .child(self.status_bar.clone())
             .child(self.quick.clone())
             .child(self.sync_dialog.clone())
             .child(self.conflicts.clone())
