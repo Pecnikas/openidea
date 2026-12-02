@@ -531,6 +531,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) selecting: bool,
     /// Anchor point of an in-progress columnar (block) selection.
     pub(super) column_select_start: Option<ColumnarPoint>,
+    /// OpenIDEA: column mode, a plain drag makes a block.
+    pub(super) column_mode: bool,
     /// The selection a long press made, with its handles and edit menu.
     pub(super) touch_selection: super::touch::TouchSelection,
     pub(crate) disabled: bool,
@@ -1094,6 +1096,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             last_selected_range: None,
             last_input_edits: Vec::new(),
             column_select_start: None,
+            column_mode: false,
             last_cursor: None,
             ime_anchor: None,
             scroll_handle: ScrollHandle::new(),
@@ -2852,6 +2855,85 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// OpenIDEA: a click on an existing extra caret removes it, anywhere else adds one.
+    fn toggle_cursor_at(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let hit = self
+            .selections
+            .iter()
+            .position(|sel| sel.is_collapsed() && sel.cursor_offset() == offset);
+        match hit {
+            Some(i) if !self.selections.is_single() => {
+                self.selections.remove_at(i);
+                cx.notify();
+            }
+            Some(_) => {}
+            None => self.add_cursor_at(offset, cx),
+        }
+    }
+
+    /// OpenIDEA: every selection as `(range, reversed)`, the active one first.
+    pub fn selections(&self) -> Vec<(Range<usize>, bool)> {
+        self.selections.iter().map(|s| (s.start..s.end, s.reversed && !s.is_empty())).collect()
+    }
+
+    /// OpenIDEA: replaces every selection; the first becomes the active one. Ranges are clipped to the text.
+    pub fn set_selections(&mut self, sels: &[(Range<usize>, bool)], cx: &mut Context<Self>) {
+        if sels.is_empty() {
+            return;
+        }
+        let len = self.text.len();
+        let list: Vec<CursorSelection> = sels
+            .iter()
+            .map(|(r, reversed)| {
+                let (a, b) = (self.text.clip_offset(r.start.min(len), Bias::Left), self.text.clip_offset(r.end.min(len), Bias::Left));
+                let mut s = CursorSelection::new(self.selections.generate_id(), a, b);
+                s.reversed = *reversed && a != b;
+                s.column_anchor = self.preferred_column_for(s.cursor_offset());
+                s
+            })
+            .collect();
+        self.undo_manager.break_transaction_coalescing();
+        self.selected_word_range = None;
+        self.selections.replace_all(list);
+        self.selections.merge_overlapping();
+        let at = self.cursor();
+        self.scroll_to(at, None, cx);
+        cx.notify();
+    }
+
+    /// OpenIDEA: one undo step for `edits` (byte ranges of the current text); `after` become the selections, also on redo.
+    pub fn edit_atomic(
+        &mut self,
+        edits: &[(Range<usize>, String)],
+        after: &[(Range<usize>, bool)],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_editable() || edits.is_empty() {
+            return;
+        }
+        self.undo_manager.set_pending_intent(EditIntent::Atomic);
+        self.replace_text_in_ranges(edits, window, cx);
+        self.set_selections(after, cx);
+        let now: Vec<CursorSelection> = self.selections.iter().copied().collect();
+        self.undo_manager.set_selections_after(now);
+    }
+
+    /// OpenIDEA: while paused, edits are not recorded in the undo history (rename in place).
+    pub fn set_history_paused(&mut self, paused: bool) {
+        self.undo_manager.set_ignoring(paused);
+    }
+
+    /// OpenIDEA: column mode, a plain drag makes a block.
+    pub fn set_column_mode(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.column_mode = on;
+        cx.notify();
+    }
+
+    pub fn is_column_mode(&self) -> bool {
+        self.column_mode
+    }
+
     /// Add an additional collapsed cursor at `offset`.
     ///
     /// Rejected when `offset` lands inside an existing selection or exactly on
@@ -3026,22 +3108,21 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        // Multi-cursor placement, multi-line only.
-        if self.is_multi_line() && event.button == MouseButton::Left {
-            if event.modifiers.alt
-                && (event.modifiers.shift || (cfg!(target_os = "linux") && event.modifiers.control))
+        // Multi-cursor placement, multi-line only. OpenIDEA: alt+shift adds or removes a caret,
+        // alt, the middle button and column mode start a block (the web editor's gestures).
+        if self.is_multi_line() && matches!(event.button, MouseButton::Left | MouseButton::Middle) {
+            let m = event.modifiers;
+            if event.button == MouseButton::Left && m.alt && m.shift {
+                self.toggle_cursor_at(offset, cx);
+                return;
+            }
+            if event.button == MouseButton::Middle
+                || m.alt
+                || (self.column_mode && !m.shift && !m.platform && !m.control)
             {
-                // Alt+Shift starts a block; Linux also accepts Ghostty's Ctrl+Alt.
-                // Mark selecting so the drag handler extends the block.
                 self.column_select_start = Some(ColumnarPoint::new(offset, columns_past_line_end));
                 self.selecting = true;
                 self.move_to_with_affinity(offset, None, line_end_affinity, cx);
-                return;
-            } else if event.modifiers.alt {
-                self.add_cursor_at(offset, cx);
-                // Keep click-to-add behavior, but use this press as the block
-                // anchor if the user continues dragging with the left button.
-                self.column_select_start = Some(ColumnarPoint::new(offset, columns_past_line_end));
                 return;
             }
         }
@@ -4422,7 +4503,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.pressed_button != Some(MouseButton::Left) {
+        if !matches!(event.pressed_button, Some(MouseButton::Left | MouseButton::Middle)) {
             self.cancel_mouse_gesture(cx);
             return;
         }
@@ -4702,7 +4783,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     ///
     /// `edits` are `(byte range in the current pre-edit document, replacement)`
     /// pairs.
-    pub(crate) fn replace_text_in_ranges(
+    pub fn replace_text_in_ranges(
         &mut self,
         edits: &[(Range<usize>, String)],
         window: &mut Window,
@@ -5792,6 +5873,14 @@ impl<M: InputModeKind> InputBaseState<M> {
             .on_mouse_down(
                 MouseButton::Right,
                 window.listener_for(&entity, InputBaseState::on_mouse_down),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                window.listener_for(&entity, InputBaseState::on_mouse_down),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                window.listener_for(&entity, InputBaseState::on_mouse_up),
             )
             .on_mouse_up(
                 MouseButton::Left,

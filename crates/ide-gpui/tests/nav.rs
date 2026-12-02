@@ -21,7 +21,7 @@ fn open(rig: &mut Rig, name: &str) {
 #[gpui_kit::test]
 fn cmd_brackets_go_back_and_forward_across_files(cx: &mut TestAppContext) {
     let (mut rig, _) = rig_fake(cx, &[("a.fk", b"    x\n"), ("b.fk", b"y\n")]);
-    rig.cx.update(|_, cx| ide_gpui::lsp::bind_keys(cx));
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
     open(&mut rig, "a.fk");
     open(&mut rig, "b.fk");
     let (a, b) = (rig.project().join("a.fk"), rig.project().join("b.fk"));

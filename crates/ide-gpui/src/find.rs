@@ -1,0 +1,573 @@
+//! The find and replace bar of the editor (`core/view/FindBar.tsx`, `cm/find.ts`): query with case, word and regex
+//! toggles, counter, previous / next, replace, replace all, exclude and preserve case. The matches come from
+//! `ide_search`, the matcher of Find in Files, over the whole text; they are painted and marked in the overview ruler.
+//! The last search outlives the bar: cmd-G works without it and a new bar starts from it.
+
+use crate::editor::DocView;
+use crate::lsp;
+use crate::theme;
+use crate::icons;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::Disableable as _;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::input::{
+    Input, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane,
+    RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt as _,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_search::{SearchContext, SearchQuery, SearchScope};
+use std::ops::Range;
+
+actions!(find, [FindInFile, ReplaceInFile]);
+
+pub const MAX_COUNT: usize = 9_999;
+const MAX_PAINTED: usize = 2_000;
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Options {
+    pub search: String,
+    pub replace: String,
+    pub case: bool,
+    pub word: bool,
+    pub regex: bool,
+    pub preserve: bool,
+}
+
+struct Last(Options);
+
+impl Global for Last {}
+
+pub struct Find {
+    pub open: bool,
+    pub replace_open: bool,
+    query: Entity<InputState>,
+    replace: Entity<InputState>,
+    pub opts: Options,
+    pub matches: Vec<Range<usize>>,
+    pub excluded: Vec<Range<usize>>,
+    pub bad: bool,
+    capped: bool,
+    seen: Option<(u64, Options, bool)>,
+    seen_sel: Option<Range<usize>>,
+    painted: RangeDecorationCollection,
+    ruler: OverviewRulerDecorationCollection,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Find {
+    pub fn new(
+        state: &Entity<gpui_kit::component::input::EditorState>,
+        window: &mut Window,
+        cx: &mut Context<DocView>,
+    ) -> Self {
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
+        let replace = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
+        let (painted, ruler) = state.update(cx, |s, cx| {
+            (s.create_range_decorations_collection(Vec::new(), cx), s.create_overview_ruler_decorations_collection(Vec::new(), cx))
+        });
+        let subscriptions = vec![
+            cx.subscribe_in(&query, window, |this: &mut DocView, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.find.opts.search = input.read(cx).value().to_string();
+                    remember(this, cx);
+                }
+            }),
+            cx.subscribe_in(&replace, window, |this: &mut DocView, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.find.opts.replace = input.read(cx).value().to_string();
+                    remember(this, cx);
+                }
+            }),
+        ];
+        Self {
+            open: false,
+            replace_open: false,
+            query,
+            replace,
+            opts: Options::default(),
+            matches: Vec::new(),
+            excluded: Vec::new(),
+            bad: false,
+            capped: false,
+            seen: None,
+            seen_sel: None,
+            painted,
+            ruler,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub fn query_input(&self) -> &Entity<InputState> {
+        &self.query
+    }
+
+    pub fn replace_input(&self) -> &Entity<InputState> {
+        &self.replace
+    }
+
+    pub fn painted_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        self.painted.get_ranges(cx)
+    }
+
+    pub fn ruler_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        self.ruler.get_ranges(cx)
+    }
+
+    pub fn counter(&self, current: Option<usize>) -> String {
+        if self.bad {
+            "Bad regex".into()
+        } else if self.opts.search.is_empty() {
+            String::new()
+        } else if self.matches.is_empty() {
+            "0 results".into()
+        } else {
+            let at = current.map_or("?".to_owned(), |i| (i + 1).to_string());
+            format!("{at}/{}{}", self.matches.len(), if self.capped { "+" } else { "" })
+        }
+    }
+}
+
+fn remember(view: &mut DocView, cx: &mut Context<DocView>) {
+    cx.set_global(Last(view.find.opts.clone()));
+    cx.notify();
+}
+
+fn search_query(o: &Options) -> SearchQuery {
+    SearchQuery {
+        pattern: o.search.clone(),
+        is_regex: o.regex,
+        case_sensitive: o.case,
+        whole_word: o.word,
+        include: Vec::new(),
+        exclude: Vec::new(),
+        scope: SearchScope::Project,
+        max_matches: 0,
+        context: SearchContext::Any,
+        include_excluded: false,
+        skip_large_files: false,
+    }
+}
+
+/// The non-empty matches of `o` in `text` (capped at [`MAX_COUNT`]) and whether the pattern is a bad regex.
+pub fn find_matches(text: &str, o: &Options) -> (Vec<Range<usize>>, bool, bool) {
+    if o.search.is_empty() {
+        return (Vec::new(), false, false);
+    }
+    match ide_search::match_ranges(text, &search_query(o)) {
+        Ok(found) => {
+            let capped = found.len() > MAX_COUNT;
+            (found.into_iter().filter(|(a, b)| b > a).take(MAX_COUNT).map(|(a, b)| a..b).collect(), false, capped)
+        }
+        Err(_) => (Vec::new(), true, false),
+    }
+}
+
+/// The index of the match to go to from the selection `sel`: the first one at or after its end (not the selected one), else the first.
+pub fn next_index(matches: &[Range<usize>], sel: &Range<usize>) -> Option<usize> {
+    matches
+        .iter()
+        .position(|m| m.start >= sel.end && m != sel)
+        .or_else(|| (!matches.is_empty()).then_some(0))
+}
+
+/// The last match ending at or before the start of `sel`, else the last.
+pub fn previous_index(matches: &[Range<usize>], sel: &Range<usize>) -> Option<usize> {
+    matches.iter().rposition(|m| m.end <= sel.start).or_else(|| matches.len().checked_sub(1))
+}
+
+fn current(view: &DocView, cx: &App) -> Option<usize> {
+    let sel = view.state.read(cx).selected_range();
+    view.find.matches.iter().position(|m| *m == sel)
+}
+
+fn load_last(view: &mut DocView, cx: &mut Context<DocView>) {
+    if let Some(Last(o)) = cx.try_global::<Last>() {
+        view.find.opts = o.clone();
+    }
+}
+
+fn recompute(view: &mut DocView, cx: &mut Context<DocView>) {
+    let text = view.state.read(cx).text().to_string();
+    let (matches, bad, capped) = find_matches(&text, &view.find.opts);
+    view.find.excluded.retain(|x| matches.contains(x));
+    (view.find.matches, view.find.bad, view.find.capped) = (matches, bad, capped);
+    view.find.seen = Some((view.decor.rev, view.find.opts.clone(), view.find.open));
+    paint(view, cx);
+}
+
+fn paint(view: &mut DocView, cx: &mut Context<DocView>) {
+    let p = *theme::palette(cx);
+    let sel = view.state.read(cx).selected_range();
+    let f = &view.find;
+    let (marks, ticks) = if f.open {
+        let at = f.matches.partition_point(|m| m.start < sel.start).saturating_sub(MAX_PAINTED / 2);
+        let marks: Vec<_> = f.matches[at..]
+            .iter()
+            .take(MAX_PAINTED)
+            .filter(|m| !f.excluded.contains(m))
+            .map(|m| {
+                let color = if *m == sel { p.search_match_current } else { p.search_match };
+                RangeDecoration::new(m.clone()).with_style(RangeDecorationStyle::Fill).with_color(color)
+            })
+            .collect();
+        let ticks: Vec<_> = f
+            .matches
+            .iter()
+            .map(|m| OverviewRulerDecoration::new(m.clone()).with_lane(OverviewRulerLane::Center).with_color(p.warning))
+            .collect();
+        (marks, ticks)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    view.find.painted.set(marks, cx);
+    view.find.ruler.set(ticks, cx);
+}
+
+/// Called each frame the editor renders: recomputes only when the text, the options or the bar changed.
+pub fn tick(view: &mut DocView, cx: &mut Context<DocView>) {
+    let sel = view.state.read(cx).selected_range();
+    let key = (view.decor.rev, view.find.opts.clone(), view.find.open);
+    if view.find.seen.as_ref() != Some(&key) {
+        if view.find.open {
+            recompute(view, cx);
+        } else {
+            view.find.seen = Some(key);
+            paint(view, cx);
+        }
+    } else if view.find.open && view.find.seen_sel != Some(sel.clone()) {
+        paint(view, cx);
+    }
+    view.find.seen_sel = Some(sel);
+}
+
+pub fn open(view: &mut DocView, replace: bool, window: &mut Window, cx: &mut Context<DocView>) {
+    load_last(view, cx);
+    let seed = {
+        let s = view.state.read(cx);
+        let r = s.selected_range();
+        (!r.is_empty() && r.len() <= 200).then(|| s.text().slice(r).to_string()).filter(|t| !t.contains('\n'))
+    };
+    if let Some(seed) = seed {
+        view.find.opts.search = seed;
+    }
+    view.find.open = true;
+    view.find.replace_open |= replace;
+    let (search, replacement) = (view.find.opts.search.clone(), view.find.opts.replace.clone());
+    view.find.query.update(cx, |q, cx| {
+        q.set_value(search, window, cx);
+        q.focus(window, cx);
+    });
+    view.find.replace.update(cx, |r, cx| r.set_value(replacement, window, cx));
+    remember(view, cx);
+    recompute(view, cx);
+}
+
+pub fn close(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) {
+    view.find.open = false;
+    view.find.seen = None;
+    paint(view, cx);
+    view.state.read(cx).focus_handle(cx).focus(window, cx);
+    cx.notify();
+}
+
+fn select(view: &mut DocView, range: Range<usize>, cx: &mut Context<DocView>) {
+    view.state.update(cx, |s, cx| s.set_selected_range(range, cx));
+    paint(view, cx);
+}
+
+/// Goes to the next or previous match (cmd-G, cmd-shift-G, Enter in the field); works without the bar.
+pub fn step(view: &mut DocView, forward: bool, cx: &mut Context<DocView>) {
+    if !view.find.open {
+        load_last(view, cx);
+        recompute(view, cx);
+    }
+    let sel = view.state.read(cx).selected_range();
+    let at = if forward { next_index(&view.find.matches, &sel) } else { previous_index(&view.find.matches, &sel) };
+    if let Some(m) = at.map(|i| view.find.matches[i].clone()) {
+        select(view, m, cx);
+    }
+}
+
+fn edit_for(view: &DocView, only: Option<&Range<usize>>, cx: &App) -> Vec<(Range<usize>, String)> {
+    let rope = view.state.read(cx).text().clone();
+    let text = rope.to_string();
+    let only: Option<Vec<ide_core::Pos>> = only.map(|r| vec![lsp::pos_at(&rope, r.start)]);
+    let o = &view.find.opts;
+    let edits = ide_search::replacement_edits(&text, &search_query(o), &o.replace, o.preserve, only.as_deref()).unwrap_or_default();
+    edits
+        .into_iter()
+        .map(|e| (lsp::offset_of(&rope, e.range.start)..lsp::offset_of(&rope, e.range.end), e.new_text))
+        .filter(|(r, _)| !view.find.excluded.contains(r) || only.is_some())
+        .collect()
+}
+
+pub fn replace_one(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) {
+    if view.read_only || view.find.matches.is_empty() {
+        return;
+    }
+    let Some(i) = current(view, cx) else {
+        step(view, true, cx);
+        return;
+    };
+    let m = view.find.matches[i].clone();
+    let edits = edit_for(view, Some(&m), cx);
+    let Some((range, new_text)) = edits.into_iter().next() else { return };
+    let after = range.start + new_text.len();
+    view.state.update(cx, |s, cx| s.edit_atomic(&[(range, new_text)], &[(after..after, false)], window, cx));
+    recompute(view, cx);
+    if let Some(next) = next_index(&view.find.matches, &(after..after)) {
+        let m = view.find.matches[next].clone();
+        select(view, m, cx);
+    }
+}
+
+pub fn replace_all(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) {
+    if view.read_only {
+        return;
+    }
+    let edits = edit_for(view, None, cx);
+    if edits.is_empty() {
+        return;
+    }
+    let at = view.state.read(cx).cursor();
+    view.state.update(cx, |s, cx| s.edit_atomic(&edits, &[(at..at, false)], window, cx));
+    recompute(view, cx);
+}
+
+pub fn exclude(view: &mut DocView, cx: &mut Context<DocView>) {
+    let Some(m) = current(view, cx).map(|i| view.find.matches[i].clone()) else { return };
+    match view.find.excluded.iter().position(|x| *x == m) {
+        Some(i) => {
+            view.find.excluded.remove(i);
+        }
+        None => view.find.excluded.push(m),
+    }
+    step(view, true, cx);
+}
+
+fn toggle(view: &mut DocView, flip: fn(&mut Options) -> &mut bool, cx: &mut Context<DocView>) {
+    let flag = flip(&mut view.find.opts);
+    *flag = !*flag;
+    remember(view, cx);
+}
+
+fn icon_button(id: &'static str, name: &'static str, tip: String, pressed: bool, cx: &App) -> Stateful<Div> {
+    let p = *theme::palette(cx);
+    div()
+        .id(id)
+        .size(px(22.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .cursor_pointer()
+        .when(pressed, |d| d.bg(p.selected))
+        .hover(|d| d.bg(p.toolbar_hover))
+        .tooltip(theme::tooltip(tip))
+        .child(icons::icon(name, px(16.), cx))
+}
+
+fn small_button(id: &'static str, label: &'static str, tip: String, off: bool) -> Button {
+    Button::new(id).small().label(label).disabled(off).tooltip(tip)
+}
+
+/// The bar, or nothing while it is closed.
+pub fn bar(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
+    if !view.find.open {
+        return None;
+    }
+    let p = *theme::palette(cx);
+    let at = current(view, cx);
+    let counter = view.find.counter(at);
+    let none = view.find.bad || (!view.find.opts.search.is_empty() && view.find.matches.is_empty());
+    let can = !view.find.opts.search.is_empty() && !view.find.bad;
+    let has = !view.find.matches.is_empty();
+    let o = view.find.opts.clone();
+    let excluded = at.is_some_and(|i| view.find.excluded.contains(&view.find.matches[i]));
+    let replace_open = view.find.replace_open;
+    let toggles = div()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .child(
+            icon_button("find-case", "case", "Match Case (\u{2325}C)".into(), o.case, cx)
+                .on_click(cx.listener(|this, _, _, cx| toggle(this, |o| &mut o.case, cx))),
+        )
+        .child(
+            icon_button("find-word", "word", "Words (\u{2325}W)".into(), o.word, cx)
+                .on_click(cx.listener(|this, _, _, cx| toggle(this, |o| &mut o.word, cx))),
+        )
+        .child(
+            icon_button("find-regex", "regex", "Regex (\u{2325}X)".into(), o.regex, cx)
+                .on_click(cx.listener(|this, _, _, cx| toggle(this, |o| &mut o.regex, cx))),
+        );
+    let first = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(4.))
+        .child(
+            icon_button(
+                "find-expand",
+                if replace_open { "chevron-down" } else { "chevron-right" },
+                if replace_open { "Hide Replace" } else { "Show Replace" }.into(),
+                false,
+                cx,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.find.replace_open = !this.find.replace_open;
+                cx.notify();
+            })),
+        )
+        .child(
+            div()
+                .w(px(300.))
+                .min_w(px(160.))
+                .when(none, |d| d.border_1().border_color(p.danger).rounded(px(4.)))
+                .child(Input::new(&view.find.query).small().suffix(toggles)),
+        )
+        .child(
+            div()
+                .min_w(px(48.))
+                .px(px(4.))
+                .text_size(theme::metrics::FS_SMALL)
+                .text_color(if none { p.danger } else { p.fg_subtle })
+                .child(counter),
+        )
+        .child(
+            icon_button("find-prev", "arrow-up", "Previous Occurrence (\u{21e7}\u{21a9})".into(), false, cx)
+                .on_click(cx.listener(|this, _, _, cx| step(this, false, cx))),
+        )
+        .child(
+            icon_button("find-next", "arrow-down", "Next Occurrence (\u{21a9})".into(), false, cx)
+                .on_click(cx.listener(|this, _, _, cx| step(this, true, cx))),
+        )
+        .child(
+            icon_button("find-close", "close", "Close (\u{238b})".into(), false, cx)
+                .on_click(cx.listener(|this, _, window, cx| close(this, window, cx))),
+        );
+    let second = replace_open.then(|| {
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .pl(px(26.))
+            .child(
+                div().w(px(300.)).min_w(px(160.)).child(
+                    Input::new(&view.find.replace).small().suffix(
+                        icon_button("find-preserve", "preserve-case", "Preserve Case".into(), o.preserve, cx)
+                            .on_click(cx.listener(|this, _, _, cx| toggle(this, |o| &mut o.preserve, cx))),
+                    ),
+                ),
+            )
+            .child(
+                small_button("replace-one", "Replace", "Replace (\u{2325}P)".into(), !can || !has)
+                    .on_click(cx.listener(|this, _, window, cx| replace_one(this, window, cx))),
+            )
+            .child(
+                small_button("replace-all", "Replace All", "Replace All (\u{2325}A)".into(), !can || !has)
+                    .on_click(cx.listener(|this, _, window, cx| replace_all(this, window, cx))),
+            )
+            .child(
+                small_button(
+                    "replace-exclude",
+                    if excluded { "Include" } else { "Exclude" },
+                    format!("{} (\u{2325}L)", if excluded { "Include" } else { "Exclude" }),
+                    !can || at.is_none(),
+                )
+                .on_click(cx.listener(|this, _, _, cx| exclude(this, cx))),
+            )
+    });
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(px(4.))
+            .px(px(8.))
+            .py(px(6.))
+            .bg(p.elev)
+            .border_b_1()
+            .border_color(p.border)
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let m = ev.keystroke.modifiers;
+                let handled = match ev.keystroke.key.as_str() {
+                    "escape" => {
+                        close(this, window, cx);
+                        true
+                    }
+                    "enter" if this.find.replace.read(cx).focus_handle(cx).is_focused(window) => {
+                        replace_one(this, window, cx);
+                        true
+                    }
+                    "enter" => {
+                        step(this, !m.shift, cx);
+                        true
+                    }
+                    "c" if m.alt => toggle_key(this, |o| &mut o.case, cx),
+                    "w" if m.alt => toggle_key(this, |o| &mut o.word, cx),
+                    "x" if m.alt => toggle_key(this, |o| &mut o.regex, cx),
+                    "p" if m.alt => {
+                        replace_one(this, window, cx);
+                        true
+                    }
+                    "a" if m.alt => {
+                        replace_all(this, window, cx);
+                        true
+                    }
+                    "l" if m.alt => {
+                        exclude(this, cx);
+                        true
+                    }
+                    _ => false,
+                };
+                if handled {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(first)
+            .children(second)
+            .into_any_element(),
+    )
+}
+
+fn toggle_key(view: &mut DocView, flip: fn(&mut Options) -> &mut bool, cx: &mut Context<DocView>) -> bool {
+    toggle(view, flip, cx);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn o(search: &str) -> Options {
+        Options { search: search.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn matches_follow_the_options() {
+        let t = "Foo foo food";
+        assert_eq!(find_matches(t, &o("foo")).0, vec![0..3, 4..7, 8..11]);
+        assert_eq!(find_matches(t, &Options { case: true, ..o("foo") }).0, vec![4..7, 8..11]);
+        assert_eq!(find_matches(t, &Options { word: true, ..o("foo") }).0, vec![0..3, 4..7]);
+        assert_eq!(find_matches(t, &Options { regex: true, ..o("fo+d") }).0, vec![8..12]);
+        assert!(find_matches(t, &Options { regex: true, ..o("(") }).1);
+        assert!(find_matches(t, &o("")).0.is_empty());
+    }
+
+    #[test]
+    fn stepping_wraps_and_skips_the_selected_match() {
+        let m = vec![0..3, 4..7, 8..11];
+        assert_eq!(next_index(&m, &(4..7)), Some(2));
+        assert_eq!(next_index(&m, &(8..11)), Some(0));
+        assert_eq!(next_index(&m, &(1..1)), Some(1));
+        assert_eq!(previous_index(&m, &(4..7)), Some(0));
+        assert_eq!(previous_index(&m, &(0..3)), Some(2));
+        assert_eq!(next_index(&[], &(0..0)), None);
+    }
+}

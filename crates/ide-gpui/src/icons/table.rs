@@ -3,6 +3,8 @@
 /// Icon name to base path under `ui-icons/`.
 pub static NAMES: &[(&str, &str)] = &[
     ("annotation", "expui/nodes/annotation"),
+    ("arrow-down", "expui/general/down"),
+    ("arrow-up", "expui/general/up"),
     ("bell", "expui/toolwindows/notifications"),
     ("branch", "expui/general/vcs"),
     ("branch-label", "expui/vcs/branchLabel"),
@@ -12,6 +14,7 @@ pub static NAMES: &[(&str, &str)] = &[
     ("breakpoint-field", "expui/breakpoints/breakpointField"),
     ("breakpoint-method", "expui/breakpoints/breakpointMethod"),
     ("breakpoint-muted", "expui/breakpoints/breakpointMuted"),
+    ("case", "expui/inline/matchCase"),
     ("changelist", "expui/vcs/changelist"),
     ("check", "expui/actions/checked"),
     ("cherry-pick", "expui/vcs/cherryPick"),
@@ -173,9 +176,11 @@ pub static NAMES: &[(&str, &str)] = &[
     ("pause", "expui/run/pause"),
     ("pin", "expui/general/pin"),
     ("plus", "expui/general/add"),
+    ("preserve-case", "expui/inline/preserveCase"),
     ("profile", "expui/run/profile"),
     ("record", "expui/nodes/record"),
     ("refresh", "expui/general/refresh"),
+    ("regex", "expui/inline/regex"),
     ("rerun", "expui/run/rerun"),
     ("reset-frame", "expui/run/restartFrame"),
     ("resume", "expui/run/resume"),
@@ -239,6 +244,7 @@ pub static NAMES: &[(&str, &str)] = &[
     ("window-maximize", "openidea/general/windowMaximize"),
     ("window-minimize", "openidea/general/windowMinimize"),
     ("window-restore", "openidea/general/windowRestore"),
+    ("word", "expui/inline/exactWords"),
 ];
 
 /// Lower-case file name to icon name.

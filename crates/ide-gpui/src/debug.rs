@@ -269,26 +269,6 @@ impl Debugger {
         }
     }
 
-    pub fn bind(cx: &mut App) {
-        struct Bound;
-        impl Global for Bound {}
-        if cx.try_global::<Bound>().is_some() {
-            return;
-        }
-        cx.set_global(Bound);
-        let ws = Some("Workspace");
-        cx.bind_keys([
-            KeyBinding::new("cmd-f8", ToggleBreakpoint, ws),
-            KeyBinding::new("shift-f9", StartDebug, ws),
-            KeyBinding::new("f8", StepOver, ws),
-            KeyBinding::new("f7", StepInto, ws),
-            KeyBinding::new("shift-f8", StepOut, ws),
-            KeyBinding::new("f9", Resume, ws),
-            KeyBinding::new("cmd-f2", StopDebug, ws),
-            KeyBinding::new("alt-f9", RunToCursor, ws),
-        ]);
-    }
-
     pub fn attach(&mut self, workspace: WeakEntity<Workspace>) {
         self.workspace = Some(workspace);
     }
@@ -1174,7 +1154,6 @@ impl DebugPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Debugger::bind(cx);
         debugger.update(cx, |d, _| d.attach(workspace.clone()));
         let expr = cx.new(|cx| InputState::new(window, cx).placeholder("Evaluate an expression, Enter to run"));
         let subscriptions = vec![

@@ -73,6 +73,22 @@ def lenses(uri):
     return out
 
 
+def word_at(uri, p):
+    line = lines_of(uri)[p["line"]]
+    for m in re.finditer(r"\w+", line):
+        if m.start() <= p["character"] <= m.end():
+            return m.group(0)
+    return None
+
+
+def occurrences(uri, word):
+    out = []
+    for n, line in enumerate(lines_of(uri)):
+        for m in re.finditer(r"\b" + re.escape(word) + r"\b", line):
+            out.append({"start": {"line": n, "character": m.start()}, "end": {"line": n, "character": m.end()}})
+    return out
+
+
 def handle(req):
     method, params = req.get("method"), req.get("params") or {}
     if log:
@@ -88,6 +104,8 @@ def handle(req):
             "definitionProvider": True,
             "referencesProvider": True,
             "documentSymbolProvider": True,
+            "documentHighlightProvider": True,
+            "renameProvider": {"prepareProvider": True},
         }})
     elif method == "textDocument/didOpen":
         d = params["textDocument"]
@@ -149,6 +167,18 @@ def handle(req):
         uri = params["textDocument"]["uri"]
         loc = {"uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
         reply(req, [loc] if method.endswith("definition") else [loc, loc])
+    elif method in ("textDocument/prepareRename", "textDocument/documentHighlight", "textDocument/rename"):
+        uri = params["textDocument"]["uri"]
+        word = word_at(uri, params["position"])
+        spans = occurrences(uri, word) if word else []
+        if method.endswith("prepareRename"):
+            hit = [r for r in spans if r["start"]["line"] == params["position"]["line"]
+                   and r["start"]["character"] <= params["position"]["character"] <= r["end"]["character"]]
+            reply(req, hit[0] if hit else None)
+        elif method.endswith("documentHighlight"):
+            reply(req, [{"range": r, "kind": 1} for r in spans])
+        else:
+            reply(req, {"changes": {uri: [{"range": r, "newText": params["newName"]} for r in spans]}})
     elif method == "shutdown":
         reply(req, None)
     elif method == "exit":

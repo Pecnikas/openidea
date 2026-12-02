@@ -19,16 +19,6 @@ actions!(search, [ResultUp, ResultDown, ResultOpen, FindInFiles]);
 /// Matches kept; the host stops there and the list says so.
 pub const MAX_MATCHES: u32 = 1000;
 
-pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-shift-f", FindInFiles, Some("Input")),
-        KeyBinding::new("cmd-shift-f", FindInFiles, Some("Workspace")),
-        KeyBinding::new("up", ResultUp, Some("SearchResults")),
-        KeyBinding::new("down", ResultDown, Some("SearchResults")),
-        KeyBinding::new("enter", ResultOpen, Some("SearchResults")),
-    ]);
-}
-
 pub struct Hit {
     pub line: u32,
     pub text: String,

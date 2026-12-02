@@ -1,0 +1,266 @@
+//! Editing commands through the real keys of the web keymap.
+
+mod common;
+
+use common::{Rig, rig_with};
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use ide_gpui::editor::DocView;
+
+fn files(list: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static [u8])> {
+    list.iter().map(|(n, t)| (*n, t.as_bytes())).collect()
+}
+
+fn open(rig: &mut Rig, name: &str) {
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = rig.project().join(name);
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+}
+
+fn view(rig: &Rig) -> Entity<DocView> {
+    rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).expect("an open tab")
+}
+
+fn text(rig: &Rig) -> String {
+    view(rig).read_with(&rig.cx, |v, cx| v.text(cx))
+}
+
+fn select(rig: &mut Rig, range: std::ops::Range<usize>) {
+    let state = view(rig).read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(range, cx)));
+}
+
+fn selected(rig: &Rig) -> std::ops::Range<usize> {
+    view(rig).read_with(&rig.cx, |v, cx| v.state.read(cx).selected_range())
+}
+
+fn press(rig: &mut Rig, keys: &str) {
+    rig.cx.simulate_keystrokes(keys);
+    rig.cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn cmd_d_duplicates_the_line_and_undo_is_one_step(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "ab\ncd\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 1..1);
+    press(&mut rig, "cmd-d");
+    assert_eq!(text(&rig), "ab\nab\ncd\n");
+    assert_eq!(selected(&rig), 4..4);
+    press(&mut rig, "cmd-z");
+    assert_eq!(text(&rig), "ab\ncd\n");
+}
+
+#[gpui_kit::test]
+fn cmd_backspace_deletes_the_line(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "ab\ncd\nef\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 4..4);
+    press(&mut rig, "cmd-backspace");
+    assert_eq!(text(&rig), "ab\nef\n");
+    assert_eq!(selected(&rig), 3..3);
+}
+
+#[gpui_kit::test]
+fn alt_shift_down_moves_the_line_with_the_caret(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "ab\ncd\nef\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 1..1);
+    press(&mut rig, "alt-shift-down");
+    assert_eq!(text(&rig), "cd\nab\nef\n");
+    assert_eq!(selected(&rig), 4..4);
+    press(&mut rig, "alt-shift-up");
+    assert_eq!(text(&rig), "ab\ncd\nef\n");
+}
+
+#[gpui_kit::test]
+fn cmd_slash_comments_with_the_token_of_the_language(cx: &mut TestAppContext) {
+    let mut rust = rig_with(cx, &files(&[("a.rs", "ab\ncd\n")]));
+    open(&mut rust, "a.rs");
+    select(&mut rust, 0..4);
+    press(&mut rust, "cmd-/");
+    assert_eq!(text(&rust), "//ab\n//cd\n");
+    press(&mut rust, "cmd-/");
+    assert_eq!(text(&rust), "ab\ncd\n");
+}
+
+#[gpui_kit::test]
+fn cmd_brackets_no_longer_indent(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "ab\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 0..0);
+    press(&mut rig, "cmd-] cmd-[");
+    assert_eq!(text(&rig), "ab\n");
+}
+
+#[gpui_kit::test]
+fn ctrl_g_adds_the_next_occurrence(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "foo bar foo\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 1..1);
+    press(&mut rig, "ctrl-g");
+    assert_eq!(selected(&rig), 0..3);
+    press(&mut rig, "ctrl-g");
+    rig.cx.simulate_input("X");
+    assert_eq!(text(&rig), "X bar X\n");
+}
+
+#[gpui_kit::test]
+fn shift_f6_renames_and_f2_does_not(cx: &mut TestAppContext) {
+    use ide_gpui::lsp::RenameSymbol;
+    let mut rig = rig_with(cx, &files(&[("a.rs", "foo\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 1..1);
+    let keys: Vec<String> = rig.cx.update(|_, cx| {
+        cx.key_bindings().borrow().bindings_for_action(&RenameSymbol).map(|b| format!("{:?}", b.keystrokes())).collect()
+    });
+    assert!(keys.iter().any(|k| k.contains("f6")), "{keys:?}");
+    assert!(!keys.iter().any(|k| k.contains("f2")), "{keys:?}");
+}
+
+#[gpui_kit::test]
+fn typing_a_bracket_over_a_selection_surrounds_it(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "let x = abc;\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 8..11);
+    rig.cx.simulate_input("(");
+    assert_eq!(text(&rig), "let x = (abc);\n");
+    assert_eq!(selected(&rig), 9..12);
+}
+
+#[gpui_kit::test]
+fn tab_steps_out_of_an_auto_closed_pair(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "f\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 1..1);
+    rig.cx.simulate_input("(");
+    assert_eq!(text(&rig), "f()\n");
+    press(&mut rig, "tab");
+    assert_eq!(text(&rig), "f()\n");
+    assert_eq!(selected(&rig), 3..3);
+}
+
+#[gpui_kit::test]
+fn the_import_block_opens_folded(cx: &mut TestAppContext) {
+    let src = "use std::{\n    fmt,\n    io,\n};\n\nfn main() {}\n";
+    let mut rig = rig_with(cx, &files(&[("a.rs", src)]));
+    open(&mut rig, "a.rs");
+    rig.cx.run_until_parked();
+    let folded = view(&rig).read_with(&rig.cx, |v, cx| v.state.read(cx).display_map().is_folded_at(0));
+    assert!(folded);
+}
+
+fn carets(rig: &Rig) -> Vec<std::ops::Range<usize>> {
+    view(rig).read_with(&rig.cx, |v, cx| v.state.read(cx).selections().into_iter().map(|(r, _)| r).collect())
+}
+
+fn set_carets(rig: &mut Rig, list: &[std::ops::Range<usize>]) {
+    let state = view(rig).read_with(&rig.cx, |v, _| v.state.clone());
+    let list: Vec<_> = list.iter().cloned().map(|r| (r, false)).collect();
+    rig.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selections(&list, cx)));
+}
+
+#[gpui_kit::test]
+fn commands_work_on_every_caret_and_undo_in_one_step(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "ab\ncd\nef\n")]));
+    open(&mut rig, "a.rs");
+    set_carets(&mut rig, &[1..1, 7..7]);
+    press(&mut rig, "cmd-d");
+    assert_eq!(text(&rig), "ab\nab\ncd\nef\nef\n");
+    assert_eq!(carets(&rig).len(), 2);
+    press(&mut rig, "cmd-z");
+    assert_eq!(text(&rig), "ab\ncd\nef\n");
+    assert_eq!(carets(&rig).len(), 2, "undo restores both carets");
+    press(&mut rig, "cmd-/");
+    assert_eq!(text(&rig), "//ab\ncd\n//ef\n");
+    press(&mut rig, "cmd-z");
+    assert_eq!(text(&rig), "ab\ncd\nef\n");
+    press(&mut rig, "cmd-backspace");
+    assert_eq!(text(&rig), "cd\n");
+}
+
+#[gpui_kit::test]
+fn alt_shift_down_moves_the_lines_of_every_caret(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "ab\ncd\nef\ngh\n")]));
+    open(&mut rig, "a.rs");
+    set_carets(&mut rig, &[1..1, 7..7]);
+    press(&mut rig, "alt-shift-down");
+    assert_eq!(text(&rig), "cd\nab\ngh\nef\n");
+    press(&mut rig, "cmd-z");
+    assert_eq!(text(&rig), "ab\ncd\nef\ngh\n");
+}
+
+#[gpui_kit::test]
+fn typing_an_opening_bracket_wraps_every_selection(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "ab cd\n")]));
+    open(&mut rig, "a.rs");
+    set_carets(&mut rig, &[0..2, 3..5]);
+    rig.cx.simulate_input("(");
+    assert_eq!(text(&rig), "(ab) (cd)\n");
+    press(&mut rig, "cmd-z");
+    assert_eq!(text(&rig), "ab cd\n");
+}
+
+#[gpui_kit::test]
+fn ctrl_shift_g_unselects_the_last_occurrence(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "foo foo foo\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 1..1);
+    press(&mut rig, "ctrl-g ctrl-g ctrl-g");
+    assert_eq!(carets(&rig).len(), 3);
+    press(&mut rig, "ctrl-shift-g");
+    assert_eq!(carets(&rig).len(), 2);
+    assert_eq!(selected(&rig), 4..7);
+    press(&mut rig, "ctrl-shift-g ctrl-shift-g");
+    assert_eq!(selected(&rig), 3..3);
+}
+
+#[gpui_kit::test]
+fn column_mode_shift_arrows_make_a_block(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "abcd\nabcd\nabcd\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 1..1);
+    press(&mut rig, "cmd-shift-8 shift-down shift-down shift-right");
+    let mut list = carets(&rig);
+    list.sort_by_key(|r| r.start);
+    assert_eq!(list, vec![1..2, 6..7, 11..12]);
+    rig.cx.simulate_input("X");
+    assert_eq!(text(&rig), "aXcd\naXcd\naXcd\n");
+}
+
+#[gpui_kit::test]
+fn double_alt_then_up_adds_a_caret_above(cx: &mut TestAppContext) {
+    use gpui_kit::Modifiers;
+    let mut rig = rig_with(cx, &files(&[("a.rs", "abcd\nabcd\nabcd\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 11..11);
+    let alt = Modifiers { alt: true, ..Default::default() };
+    rig.cx.simulate_modifiers_change(alt);
+    rig.cx.simulate_modifiers_change(Modifiers::none());
+    rig.cx.simulate_modifiers_change(alt);
+    press(&mut rig, "alt-up");
+    assert_eq!(carets(&rig).len(), 2);
+    assert!(carets(&rig).contains(&(6..6)));
+    rig.cx.simulate_modifiers_change(Modifiers::none());
+}
+
+#[gpui_kit::test]
+fn alt_shift_click_adds_and_removes_a_caret(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton, point, px};
+    let mut rig = rig_with(cx, &files(&[("a.rs", "abcdefghijkl\nabcdefghijkl\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 1..1);
+    rig.cx.run_until_parked();
+    let state = view(&rig).read_with(&rig.cx, |v, _| v.state.clone());
+    let bounds = state.read_with(&rig.cx, |s, _| s.row_bounds(1)).expect("laid out");
+    let at = point(bounds.origin.x + px(120.), bounds.origin.y + bounds.size.height / 2.);
+    let m = Modifiers { alt: true, shift: true, ..Default::default() };
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, m);
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, m);
+    assert_eq!(carets(&rig).len(), 2);
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, m);
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, m);
+    assert_eq!(carets(&rig).len(), 1, "a second click removes it");
+}

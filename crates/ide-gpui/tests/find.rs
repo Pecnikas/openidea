@@ -1,0 +1,121 @@
+//! The find and replace bar of the editor through real keys.
+
+mod common;
+
+use common::{Rig, rig_with};
+use gpui_kit::{Entity, TestAppContext};
+use ide_gpui::editor::DocView;
+
+fn open(rig: &mut Rig, name: &str) {
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = rig.project().join(name);
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+}
+
+fn view(rig: &Rig) -> Entity<DocView> {
+    rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).expect("an open tab")
+}
+
+fn text(rig: &Rig) -> String {
+    view(rig).read_with(&rig.cx, |v, cx| v.text(cx))
+}
+
+fn selected(rig: &Rig) -> std::ops::Range<usize> {
+    view(rig).read_with(&rig.cx, |v, cx| v.state.read(cx).selected_range())
+}
+
+fn press(rig: &mut Rig, keys: &str) {
+    rig.cx.simulate_keystrokes(keys);
+    rig.cx.run_until_parked();
+}
+
+fn matches(rig: &Rig) -> Vec<std::ops::Range<usize>> {
+    view(rig).read_with(&rig.cx, |v, _| v.find.matches.clone())
+}
+
+fn focus_replace(rig: &mut Rig) {
+    let replace = view(rig).read_with(&rig.cx, |v, _| v.find.replace_input().clone());
+    rig.cx.update(|window, cx| replace.update(cx, |r, cx| r.focus(window, cx)));
+}
+
+#[gpui_kit::test]
+fn cmd_f_opens_the_bar_and_typing_finds_matches(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"Foo bar foo\nfoo\n")]);
+    open(&mut rig, "a.txt");
+    press(&mut rig, "cmd-f");
+    assert!(view(&rig).read_with(&rig.cx, |v, _| v.find.open));
+    rig.cx.simulate_input("foo");
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    assert_eq!(matches(&rig), vec![0..3, 8..11, 12..15]);
+    let (painted, ticks) = view(&rig).read_with(&rig.cx, |v, cx| (v.find.painted_ranges(cx), v.find.ruler_ranges(cx)));
+    assert_eq!(painted.len(), 3);
+    assert_eq!(ticks.len(), 3, "one mark per match in the overview ruler");
+    press(&mut rig, "enter");
+    assert_eq!(selected(&rig), 0..3);
+    press(&mut rig, "enter");
+    assert_eq!(selected(&rig), 8..11);
+    press(&mut rig, "shift-enter");
+    assert_eq!(selected(&rig), 0..3);
+    press(&mut rig, "alt-c");
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    assert_eq!(matches(&rig), vec![8..11, 12..15]);
+    press(&mut rig, "escape");
+    assert!(!view(&rig).read_with(&rig.cx, |v, _| v.find.open));
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    assert!(view(&rig).read_with(&rig.cx, |v, cx| v.find.painted_ranges(cx).is_empty()));
+}
+
+#[gpui_kit::test]
+fn cmd_g_steps_without_the_bar(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"ab x ab x ab\n")]);
+    open(&mut rig, "a.txt");
+    press(&mut rig, "cmd-f");
+    rig.cx.simulate_input("ab");
+    press(&mut rig, "escape");
+    press(&mut rig, "cmd-g");
+    assert_eq!(selected(&rig), 0..2);
+    press(&mut rig, "cmd-g cmd-g");
+    assert_eq!(selected(&rig), 10..12);
+    press(&mut rig, "cmd-shift-g");
+    assert_eq!(selected(&rig), 5..7);
+}
+
+#[gpui_kit::test]
+fn replace_all_is_one_undo_step_and_exclude_skips_a_match(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"foo foo foo\n")]);
+    open(&mut rig, "a.txt");
+    press(&mut rig, "cmd-r");
+    rig.cx.simulate_input("foo");
+    rig.cx.run_until_parked();
+    press(&mut rig, "enter");
+    press(&mut rig, "alt-l");
+    assert_eq!(selected(&rig), 4..7);
+    focus_replace(&mut rig);
+    rig.cx.simulate_input("bar");
+    press(&mut rig, "alt-a");
+    assert_eq!(text(&rig), "foo bar bar\n");
+    press(&mut rig, "escape");
+    press(&mut rig, "cmd-z");
+    assert_eq!(text(&rig), "foo foo foo\n");
+}
+
+#[gpui_kit::test]
+fn replace_puts_the_next_match_under_the_selection(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"a-1 a-2 a-3\n")]);
+    open(&mut rig, "a.txt");
+    press(&mut rig, "cmd-r");
+    rig.cx.simulate_input("a-");
+    rig.cx.run_until_parked();
+    press(&mut rig, "enter");
+    focus_replace(&mut rig);
+    rig.cx.simulate_input("b+");
+    press(&mut rig, "alt-p");
+    assert_eq!(text(&rig), "b+1 a-2 a-3\n");
+    assert_eq!(selected(&rig), 4..6);
+}

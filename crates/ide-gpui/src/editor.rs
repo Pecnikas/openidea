@@ -66,6 +66,16 @@ pub struct DocView {
     mirrored: usize,
     hints: Hints,
     pub(crate) diags: Vec<Diag>,
+    pub(crate) grown: Vec<Vec<crate::actions::Sel>>,
+    pub(crate) chord: crate::carets::Chord,
+    pub(crate) block: Option<crate::carets::Block>,
+    pub tab_size: usize,
+    pub find: crate::find::Find,
+    pub(crate) rename: Option<crate::rename::Session>,
+    pub(crate) rename_old: Option<String>,
+    pub(crate) rename_marks: gpui_kit::component::input::RangeDecorationCollection,
+    /// The import block folds once, when the parser has found the folds.
+    fold_open: bool,
     pub decor: Decor,
     pub lens: Lens,
     jumped: bool,
@@ -109,12 +119,19 @@ impl DocView {
                 .line_number(true)
                 .gutter_order([GutterColumn::FoldIcons, GutterColumn::Decorations, GutterColumn::LineNumbers, GutterColumn::Icons])
                 .folding(!plain)
-                .searchable(true)
+                .searchable(false)
                 .default_value(info.text.clone());
             if !plain {
                 state = state.language(language.clone());
             }
             state
+        });
+        let chip = theme::palette(cx).fold_placeholder;
+        state.update(cx, |state, cx| {
+            state.set_fold_placeholder_renderer(
+                Some(Rc::new(move |_| div().mx(px(4.)).px(px(4.)).rounded(px(4.)).bg(chip).child("\u{2026}").into_any_element())),
+                cx,
+            );
         });
         if info.read_only || info.too_large {
             state.update(cx, |state, cx| state.set_readonly(true, cx));
@@ -128,6 +145,8 @@ impl DocView {
             });
         }
         let hints = Hints::new();
+        let find = crate::find::Find::new(&state, window, cx);
+        let rename_marks = crate::rename::new_marks(&state, cx);
         let path = info.path.to_path_buf();
         let decor = state.update(cx, |state, cx| Decor::new(state, cx));
         let lens = Lens::default();
@@ -163,9 +182,9 @@ impl DocView {
             line_ending: info.line_ending.name().to_owned(),
             read_only: info.read_only || info.too_large,
             note: if info.too_large {
-                Some("File too large to edit, shown read-only")
+                Some("The file is too large: editing and code insight are disabled.")
             } else if info.read_only {
-                Some(if info.text.is_empty() { "Binary file, not shown" } else { "Read-only file" })
+                Some(if info.text.is_empty() { "This file appears to be binary and is shown read-only." } else { "The file is read-only." })
             } else {
                 None
             },
@@ -176,6 +195,15 @@ impl DocView {
             mirrored: 0,
             hints,
             diags: Vec::new(),
+            grown: Vec::new(),
+            chord: Default::default(),
+            block: None,
+            tab_size: 4,
+            find,
+            rename: None,
+            rename_old: None,
+            rename_marks,
+            fold_open: !plain,
             decor,
             lens,
             jumped: false,
@@ -271,7 +299,7 @@ impl DocView {
     }
 
     /// Runs `call` on the host once it holds the editor's text, then hands the answer to `done`.
-    fn ask<T, F>(
+    pub(crate) fn ask<T, F>(
         &mut self,
         call: impl FnOnce(std::sync::Arc<ide_host::Host>, std::sync::Arc<str>, ide_core::RequestId, DocId, Pos) -> F
         + Send
@@ -298,7 +326,7 @@ impl DocView {
         .detach();
     }
 
-    fn say(&self, level: Level, text: String, cx: &mut Context<Self>) {
+    pub(crate) fn say(&self, level: Level, text: String, cx: &mut Context<Self>) {
         self.overlay.update(cx, |o, cx| o.notify(level, text, cx));
     }
 
@@ -355,12 +383,25 @@ impl DocView {
         );
     }
 
-    fn word(&self, cx: &App) -> String {
+    /// Enter and Tab finish a rename in place, Escape and undo cancel it; other keys are not touched.
+    fn rename_key(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rename.is_none() {
+            return;
+        }
+        if commit { crate::rename::commit(self, window, cx) } else { crate::rename::cancel(self, window, cx) }
+        cx.stop_propagation();
+    }
+
+    pub fn rename_active(&self) -> bool {
+        self.rename.is_some()
+    }
+
+    pub(crate) fn word(&self, cx: &App) -> String {
         let state = self.state.read(cx);
         state.text().word_at(state.cursor())
     }
 
-    fn rename_symbol(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn rename_dialog(&mut self, initial: String, window: &mut Window, cx: &mut Context<Self>) {
         let (view, old) = (cx.entity(), self.word(cx));
         if old.is_empty() || self.read_only {
             return;
@@ -368,7 +409,7 @@ impl DocView {
         let prompt = Prompt {
             title: format!("Rename {old}"),
             body: "Every reference is renamed.".into(),
-            input: Some(old.clone()),
+            input: Some(initial),
             choices: vec![
                 Choice::new("Rename", move |name, window, cx| {
                     let Some(name) = name.filter(|n| !n.is_empty() && *n != old) else { return };
@@ -381,7 +422,7 @@ impl DocView {
         self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
-    fn apply_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn apply_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         self.ask(
             move |host, w, id, doc, pos| async move {
                 let renamed = ide_host::ops::lsp::lsp_rename(&host, &w, id, doc, pos, name).await?;
@@ -402,13 +443,18 @@ impl DocView {
     }
 
     fn format_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let range = {
+            let s = self.state.read(cx);
+            let r = s.selected_range();
+            (!r.is_empty()).then(|| ide_core::Range { start: lsp::pos_at(s.text(), r.start), end: lsp::pos_at(s.text(), r.end) })
+        };
         let path = self.path.clone();
         self.ask(
             move |host, w, _, doc, _| async move {
                 let options =
                     ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None };
                 let version = ops::doc::doc_snapshot(&host, &w, doc).await?.version;
-                let edits = ide_host::ops::lsp::lsp_format(&host, &w, doc, None, options).await?;
+                let edits = ide_host::ops::lsp::lsp_format(&host, &w, doc, range, options).await?;
                 apply_format(&host, &w, path, edits, version).await
             },
             |_, (), _, _| {},
@@ -591,6 +637,7 @@ impl DocView {
                 new_end: (edit.new_end_position.row, edit.new_end_position.column),
             };
             let path = self.path.clone();
+            crate::rename::edited(self, edit.start_byte, edit.old_end_byte, edit.new_end_byte);
             decor::shifted(self, row_edit);
             breakpoints.update(cx, |b, cx| b.shift(&path, row_edit, cx));
             let insert = after.slice(edit.start_byte..edit.new_end_byte).to_string();
@@ -954,8 +1001,20 @@ impl Render for DocView {
                         .on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))),
                 )
         });
-        let note =
-            self.note.map(|text| div().px_3().py_1().bg(theme.muted).text_color(theme.muted_foreground).child(text));
+        let note = self.note.map(|text| {
+            let name = if text.contains("too large") { "info" } else { "lock" };
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .bg(theme.muted)
+                .text_color(theme.muted_foreground)
+                .child(icons::icon(name, px(16.), cx))
+                .child(text)
+        });
         if let Some(provider) = self.provider.clone() {
             let state = self.state.clone();
             self.hints.tick(&provider, &state, cx);
@@ -964,15 +1023,23 @@ impl Render for DocView {
         if std::mem::take(&mut self.focus_pending) {
             self.state.read(cx).focus_handle(cx).focus(window, cx);
         }
+        if self.fold_open && !self.state.read(cx).fold_candidates().is_empty() {
+            self.fold_open = false;
+            self.state.update(cx, |s, cx| crate::actions::fold_imports(s, cx));
+        }
+        crate::rename::tick(self, window, cx);
         decor::tick(self, cx);
         lens::tick(self, cx);
+        crate::find::tick(self, cx);
+        let find_bar = crate::find::bar(self, cx);
         let crumbs = deco_ui::breadcrumbs(self, cx);
+        let rename_hint = crate::rename::hint(self, cx);
         div()
             .size_full()
             .flex()
             .flex_col()
             .on_action(cx.listener(|this, _: &FindReferences, window, cx| this.find_references(window, cx)))
-            .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| this.rename_symbol(window, cx)))
+            .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| crate::rename::start(this, window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
             .on_action(cx.listener(|this, _: &GotoImplementation, window, cx| {
                 this.goto_kind(ide_lsp::types::GotoKind::Implementation, "Implementations", window, cx)
@@ -986,9 +1053,14 @@ impl Render for DocView {
                     this.hints.show_signature(&provider, &state, cx);
                 }
             }))
-            .capture_action(cx.listener(|this, _: &IndentInline, _, cx| {
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Enter, w, cx| this.rename_key(true, w, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Escape, w, cx| this.rename_key(false, w, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Undo, w, cx| this.rename_key(false, w, cx)))
+            .capture_action(cx.listener(|this, _: &IndentInline, w, cx| {
                 if this.snippet_step(true, cx) {
                     cx.stop_propagation();
+                } else {
+                    this.rename_key(true, w, cx);
                 }
             }))
             .capture_action(cx.listener(|this, _: &OutdentInline, _, cx| {
@@ -1006,6 +1078,8 @@ impl Render for DocView {
             }))
             .children(note)
             .children(bar)
+            .children(find_bar)
+            .map(|d| crate::actions::attach(d, cx))
             .child(
                 div()
                     .flex_1()
@@ -1017,6 +1091,7 @@ impl Render for DocView {
                     .children(signature)
                     .children(deco_ui::overlays(self, cx)),
             )
+            .children(rename_hint)
             .children(crumbs)
     }
 }
