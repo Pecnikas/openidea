@@ -421,7 +421,7 @@ fn build_messages_are_listed_and_a_click_opens_the_file_at_the_place(cx: &mut Te
     });
     rig.cx.run_until_parked();
     assert_eq!(panel.read_with(&rig.cx, |p, _| p.messages().len()), 1);
-    click(&mut rig, "build-row-0");
+    click(&mut rig, "build-row-1");
     let ws = rig.ws.clone();
     rig.until("the file", |cx| {
         ws.read_with(cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/lib.rs")))
@@ -522,4 +522,27 @@ fn up_and_down_the_stack_trace_open_the_printed_places_and_debug_is_in_the_toolb
     open(&mut rig, "src/a.rs");
     assert_eq!(run.read_with(&rig.cx, |r, _| r.trace_position()), Some(0));
     click(&mut rig, "run-stop");
+}
+
+#[gpui_kit::test]
+fn a_cargo_build_groups_its_error_by_file_and_a_click_jumps_to_it(cx: &mut TestAppContext) {
+    if std::process::Command::new("cargo").arg("--version").output().is_err() {
+        return;
+    }
+    let manifest = b"[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let mut rig = common::rig_with(cx, &[("Cargo.toml", manifest), ("src/main.rs", b"fn main() {\n    let x: u32 = \"a\";\n}\n")]);
+    rig.trust();
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ToolId::Build, cx)));
+    rig.cx.run_until_parked();
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.build().clone());
+    click(&mut rig, "build-run");
+    rig.until("the error", |cx| panel.read_with(cx, |p, _| p.files().iter().any(|f| f.0.ends_with("src/main.rs") && f.1 >= 1)));
+    rig.until("the build to end", |cx| panel.read_with(cx, |p, _| p.status().is_some_and(|s| s.contains("failed"))));
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("build-row-0").is_some(), "the file row");
+    click(&mut rig, "build-row-1");
+    let ws = rig.ws.clone();
+    rig.until("the file", |cx| {
+        ws.read_with(cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/main.rs")))
+    });
 }
