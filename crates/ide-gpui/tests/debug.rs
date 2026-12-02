@@ -175,7 +175,9 @@ fn a_real_session_stops_steps_evaluates_and_ends(cx: &mut TestAppContext) {
     });
     select(&mut rig, config(&["run", "--target-dir", "target"]));
     let dbg = debugger(&mut rig);
-    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+    rig.cx.run_until_parked();
+    let button = rig.cx.debug_bounds("run-debug").expect("the Debug button");
+    rig.cx.simulate_click(button.center(), Modifiers::default());
 
     let d = dbg.clone();
     rig.until("a stop or a start failure", |cx| d.read_with(cx, |d, _| d.is_stopped() || d.message().is_some()));

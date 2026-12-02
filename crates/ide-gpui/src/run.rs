@@ -561,11 +561,14 @@ impl Render for RunBar {
                     .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
             )
             .child(
-                Button::new("run-debug")
-                    .ghost()
-                    .small()
-                    .label("Debug")
-                    .on_click(cx.listener(|_, _, _, cx| Debugger::get(cx).update(cx, |d, cx| d.start(cx)))),
+                div().debug_selector(|| "run-debug".into()).child(
+                    // Not a listener: the debugger reads this bar, which must not be in an update then.
+                    Button::new("run-debug")
+                        .ghost()
+                        .small()
+                        .label("Debug")
+                        .on_click(|_, _, cx| Debugger::get(cx).update(cx, |d, cx| d.start(cx))),
+                ),
             )
             .child(
                 Button::new("run-stop-bar")
