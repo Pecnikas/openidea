@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""A small stdio language server for the editor tests: full-sync documents, a fixed set of answers.
+
+Every request is appended to $FAKE_LS_LOG as `method <json params>`, so tests can see what was asked.
+Rules: an inlay hint ": i32" after the name in each `let NAME`; code lenses on each `fn NAME` line
+(resolved to "N usages"); completion items `alpha` and `beta` (resolve adds documentation and an
+import edit); hover and definition answer fixed text and the first line.
+"""
+import json
+import os
+import re
+import sys
+
+docs = {}
+log = open(os.environ["FAKE_LS_LOG"], "a", buffering=1) if os.environ.get("FAKE_LS_LOG") else None
+
+
+def read():
+    length = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            break
+        if line.lower().startswith(b"content-length:"):
+            length = int(line.split(b":")[1])
+    return json.loads(sys.stdin.buffer.read(length))
+
+
+def send(msg):
+    body = json.dumps(msg).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+
+
+def reply(req, result):
+    send({"jsonrpc": "2.0", "id": req["id"], "result": result})
+
+
+def lines_of(uri):
+    return docs.get(uri, "").split("\n")
+
+
+def apply(text, change):
+    if "range" not in change:
+        return change["text"]
+    rows = text.split("\n")
+
+    def at(p):
+        return sum(len(r) + 1 for r in rows[: p["line"]]) + p["character"]
+
+    return text[: at(change["range"]["start"])] + change["text"] + text[at(change["range"]["end"]):]
+
+
+def inlay(uri):
+    out = []
+    for n, line in enumerate(lines_of(uri)):
+        for m in re.finditer(r"\blet (\w+)", line):
+            out.append({"position": {"line": n, "character": m.end()}, "label": ": i32", "kind": 1})
+    return out
+
+
+def lenses(uri):
+    out = []
+    for n, line in enumerate(lines_of(uri)):
+        m = re.match(r"\s*fn (\w+)", line)
+        if m:
+            out.append({"range": {"start": {"line": n, "character": m.start(1)},
+                                  "end": {"line": n, "character": m.end(1)}},
+                        "data": m.group(1)})
+    return out
+
+
+def handle(req):
+    method, params = req.get("method"), req.get("params") or {}
+    if log:
+        log.write(method + " " + json.dumps(params) + "\n")
+    if method == "initialize":
+        reply(req, {"capabilities": {
+            "textDocumentSync": 1,
+            "inlayHintProvider": True,
+            "codeLensProvider": {"resolveProvider": True},
+            "completionProvider": {"resolveProvider": True, "triggerCharacters": ["."]},
+            "semanticTokensProvider": {"legend": {"tokenTypes": ["keyword"], "tokenModifiers": []}, "full": True},
+            "hoverProvider": True,
+            "definitionProvider": True,
+            "referencesProvider": True,
+        }})
+    elif method == "textDocument/didOpen":
+        d = params["textDocument"]
+        docs[d["uri"]] = d["text"]
+    elif method == "textDocument/didChange":
+        uri = params["textDocument"]["uri"]
+        for change in params["contentChanges"]:
+            docs[uri] = apply(docs[uri], change)
+    elif method == "textDocument/inlayHint":
+        reply(req, inlay(params["textDocument"]["uri"]))
+    elif method == "textDocument/semanticTokens/full":
+        data, prev = [], 0
+        for n, line in enumerate(lines_of(params["textDocument"]["uri"])):
+            m = re.search(r"\blet\b", line)
+            if m:
+                data += [n - prev, m.start(), 3, 0, 0]
+                prev = n
+        reply(req, {"data": data})
+    elif method == "textDocument/codeLens":
+        reply(req, lenses(params["textDocument"]["uri"]))
+    elif method == "codeLens/resolve":
+        params["command"] = {"title": "2 usages", "command": "fake.usages"}
+        reply(req, params)
+    elif method == "textDocument/completion":
+        reply(req, {"isIncomplete": False, "items": [
+            {"label": "alpha", "kind": 5, "detail": "i32", "sortText": "1", "data": "alpha",
+             "commitCharacters": ["(", "."]},
+            {"label": "beta", "kind": 2, "detail": "fn()", "sortText": "2", "data": "beta"},
+        ]})
+    elif method == "completionItem/resolve":
+        params["documentation"] = {"kind": "markdown", "value": "docs of " + params["label"]}
+        params["additionalTextEdits"] = [{"range": {"start": {"line": 0, "character": 0},
+                                                    "end": {"line": 0, "character": 0}},
+                                          "newText": "use late::" + params["label"] + ";\n"}]
+        reply(req, params)
+    elif method == "textDocument/hover":
+        reply(req, {"contents": {"kind": "markdown", "value": "hover text"}})
+    elif method in ("textDocument/definition", "textDocument/references"):
+        uri = params["textDocument"]["uri"]
+        loc = {"uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
+        reply(req, [loc] if method.endswith("definition") else [loc, loc])
+    elif method == "shutdown":
+        reply(req, None)
+    elif method == "exit":
+        sys.exit(0)
+    elif "id" in req:
+        reply(req, None)
+
+
+while True:
+    message = read()
+    if message is None:
+        break
+    handle(message)

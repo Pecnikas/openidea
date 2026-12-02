@@ -38,9 +38,43 @@ pub fn rig(cx: &mut TestAppContext) -> Rig {
 }
 
 pub fn rig_with(cx: &mut TestAppContext, files: &[(&str, &[u8])]) -> Rig {
+    rig_in(cx, files, false)
+}
+
+/// A rig whose `.fk` files are served by `fake_ls.py` (a stdio language server); the project is trusted.
+/// Everything the server is asked goes to the returned log file.
+pub fn rig_fake(cx: &mut TestAppContext, files: &[(&str, &[u8])]) -> (Rig, PathBuf) {
+    let mut rig = rig_in(cx, files, true);
+    rig.trust();
+    let log = rig.dir.path().join("fake_ls.log");
+    (rig, log)
+}
+
+impl Rig {
+    pub fn asked(&self, method: &str) -> usize {
+        let log = std::fs::read_to_string(self.dir.path().join("fake_ls.log")).unwrap_or_default();
+        log.lines().filter(|l| l.split(' ').next() == Some(method)).count()
+    }
+}
+
+fn rig_in(cx: &mut TestAppContext, files: &[(&str, &[u8])], fake: bool) -> Rig {
     ide_gpui::signals::restore_defaults();
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
+    if fake {
+        let languages = dir.path().join("config/languages");
+        std::fs::create_dir_all(&languages).unwrap();
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/fake_ls.py");
+        let log = dir.path().join("fake_ls.log");
+        std::fs::write(
+            languages.join("fake.toml"),
+            format!(
+                "id = \"fake\"\nname = \"Fake\"\nextensions = [\"fk\"]\n\n[[language-servers]]\nname = \"fake-ls\"\ncommand = \"python3\"\nargs = [\"{script}\"]\nenv = {{ FAKE_LS_LOG = \"{}\" }}\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+    }
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
     for (name, bytes) in files {

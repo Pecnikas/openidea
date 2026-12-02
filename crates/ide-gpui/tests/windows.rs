@@ -495,6 +495,8 @@ fn closed_windows_free_their_entities(cx: &mut TestAppContext) {
     let Two { a: Win { ws, cx: vcx, .. }, .. } = t;
     let weak = ws.downgrade();
     drop((ws, vcx));
+    // The kit's semantic-token refresh holds its editor until its timers ran; the test clock only moves when told.
+    cx.executor().advance_clock(Duration::from_secs(2));
     for _ in 0..100 {
         cx.update(|_| ());
         cx.run_until_parked();

@@ -8,6 +8,7 @@ pub mod decor;
 pub mod docsync;
 pub mod editor;
 pub mod git;
+pub mod hints;
 pub mod icons;
 pub mod keymap;
 pub mod launch;

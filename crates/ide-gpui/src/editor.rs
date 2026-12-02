@@ -6,8 +6,12 @@ use crate::debug;
 use crate::deco_ui;
 use crate::decor::{self, Decor};
 use crate::docsync::{DocSync, Replace, Request};
+use crate::hints::{self, Hints};
 use crate::icons;
-use crate::lsp::{self, Diag, FindReferences, FormatDocument, Intel, IntelEvent, Provider, RenameSymbol};
+use crate::lsp::{
+    self, Diag, FindReferences, FormatDocument, GotoImplementation, GotoTypeDeclaration, Intel, IntelEvent,
+    ParameterInfo, Provider, RenameSymbol,
+};
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use crate::recovery::{self, BUSY, Found, QUIET, Recovery};
 use crate::serial::Serial;
@@ -52,6 +56,7 @@ pub struct DocView {
     pub conflict: Option<bool>,
     sync: DocSync,
     provider: Option<Rc<Provider>>,
+    hints: Hints,
     pub(crate) diags: Vec<Diag>,
     pub(crate) grown: Vec<std::ops::Range<usize>>,
     /// The import block folds once, when the parser has found the folds.
@@ -117,12 +122,16 @@ impl DocView {
         let provider = (!plain)
             .then(|| Provider::new(cx.weak_entity(), info.id, backend.clone(), intel.clone(), debugger.clone()));
         if let Some(provider) = &provider {
-            state.update(cx, |state, _| provider.install(state));
+            state.update(cx, |state, _| {
+                provider.install(state);
+                Hints::install(provider, state);
+            });
         }
+        let hints = Hints::new();
         let path = info.path.to_path_buf();
         let decor = state.update(cx, |state, cx| Decor::new(state, cx));
         state.update(cx, |state, cx| {
-            debug::install_gutter(state, path, breakpoints.clone(), debugger.clone(), decor.marks.clone(), cx)
+            debug::install_gutter(state, path, breakpoints.clone(), debugger.clone(), decor.marks.clone(), hints.bulb_row(), cx)
         });
         let events = backend.events.clone();
         let subscriptions = vec![
@@ -159,6 +168,7 @@ impl DocView {
             conflict: None,
             sync: DocSync::new(&info.text, info.version),
             provider,
+            hints,
             diags: Vec::new(),
             grown: Vec::new(),
             fold_open: !plain,
@@ -192,6 +202,16 @@ impl DocView {
     /// `None`: the text moved on, or edits cannot reach the host.
     pub fn sync_state(&self, len: usize) -> Option<bool> {
         (self.sync.len_bytes() == len && self.sync.failure().is_none()).then(|| self.sync.is_idle())
+    }
+
+    pub fn hints_mut(&mut self) -> &mut Hints {
+        &mut self.hints
+    }
+
+    /// The messages of the diagnostics that cover `offset`, for the hover popup.
+    pub fn diagnostics_at(&self, offset: usize) -> Vec<String> {
+        let covers = |d: &&Diag| d.range.start <= offset && offset < d.range.end.max(d.range.start + 1);
+        self.diags.iter().filter(covers).map(|d| d.message.clone()).collect()
     }
 
     pub fn note(&self) -> Option<&'static str> {
@@ -290,6 +310,29 @@ impl DocView {
                 }
                 let locations = found.locations.iter().map(|l| (l.path.to_path_buf(), l.range)).collect();
                 intel.update(cx, |i, cx| i.references(format!("References to {word}"), locations, cx));
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn goto_kind(
+        &mut self,
+        kind: ide_lsp::types::GotoKind,
+        title: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let intel = self.intel.clone();
+        self.ask(
+            move |host, w, _, doc, pos| async move { ide_host::ops::lsp::lsp_goto(&host, &w, doc, pos, kind).await },
+            move |this, found, _, cx| {
+                let found: Vec<_> = found.into_iter().filter(|l| l.uri.is_none()).collect();
+                match found.as_slice() {
+                    [] => this.say(Level::Info, format!("No {} found", title.to_lowercase()), cx),
+                    [one] => intel.update(cx, |i, cx| i.open(one.path.to_path_buf(), Some(one.range.start), cx)),
+                    _ => intel.update(cx, |i, cx| i.pick(title, hints::goto_items(&found), cx)),
+                }
             },
             window,
             cx,
@@ -843,6 +886,11 @@ impl Render for DocView {
                 .child(icons::icon(name, px(16.), cx))
                 .child(text)
         });
+        if let Some(provider) = self.provider.clone() {
+            let state = self.state.clone();
+            self.hints.tick(&provider, &state, cx);
+        }
+        let signature = self.hints.signature_popup(self.state.read(cx), cx);
         if std::mem::take(&mut self.focus_pending) {
             self.state.read(cx).focus_handle(cx).focus(window, cx);
         }
@@ -859,6 +907,23 @@ impl Render for DocView {
             .on_action(cx.listener(|this, _: &FindReferences, window, cx| this.find_references(window, cx)))
             .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| this.rename_symbol(window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
+            .on_action(cx.listener(|this, _: &GotoImplementation, window, cx| {
+                this.goto_kind(ide_lsp::types::GotoKind::Implementation, "Implementations", window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GotoTypeDeclaration, window, cx| {
+                this.goto_kind(ide_lsp::types::GotoKind::TypeDefinition, "Type declarations", window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ParameterInfo, _, cx| {
+                if let Some(provider) = this.provider.clone() {
+                    let state = this.state.clone();
+                    this.hints.show_signature(&provider, &state, cx);
+                }
+            }))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && this.hints.close_signature() {
+                    cx.notify();
+                }
+            }))
             .children(note)
             .children(bar)
             .map(|d| crate::actions::attach(d, cx))
@@ -869,6 +934,7 @@ impl Render for DocView {
                     .relative()
                     .capture_any_mouse_down(cx.listener(Self::gutter_click))
                     .child(Editor::new(&self.state).h(relative(1.)).bordered(false).line_height(metrics::LH_CODE))
+                    .children(signature)
                     .children(deco_ui::overlays(self, cx)),
             )
             .children(crumbs)

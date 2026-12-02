@@ -5,13 +5,13 @@
 
 use crate::actions::*;
 use crate::debug::{Resume, RunToCursor, StartDebug, StepInto, StepOut, StepOver, StopDebug, ToggleBreakpoint};
-use crate::lsp::{FindReferences, FormatDocument, RenameSymbol};
+use crate::lsp::{FindReferences, FormatDocument, GotoImplementation, GotoTypeDeclaration, ParameterInfo, RenameSymbol};
 use crate::menus::*;
 use crate::quick::{GoToLine, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
 use crate::tree;
 use crate::workspace::{CloseTab, NextTab, OpenFolder, PrevTab, Quit, Save};
-use gpui_kit::component::input::{GoToDefinition, Replace};
+use gpui_kit::component::input::{GoToDefinition, Replace, ShowHover, ToggleCodeActions};
 use gpui_kit::*;
 
 /// The editor text field, without the single-line fields of dialogs and search boxes.
@@ -30,6 +30,15 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-l", GoToLine, ws),
         // navigate.declaration
         KeyBinding::new("cmd-b", GoToDefinition, ws),
+        // navigate.implementation, navigate.typeDeclaration
+        KeyBinding::new("cmd-alt-b", GotoImplementation, ws),
+        KeyBinding::new("cmd-shift-b", GotoTypeDeclaration, ws),
+        KeyBinding::new("ctrl-shift-b", GotoTypeDeclaration, ws),
+        // code.parameterInfo, code.quickDocumentation, code.showIntentions
+        KeyBinding::new("cmd-p", ParameterInfo, ed),
+        KeyBinding::new("f1", ShowHover, ed),
+        KeyBinding::new("ctrl-j", ShowHover, ed),
+        KeyBinding::new("alt-enter", ToggleCodeActions, ed),
         // editor.nextTab / prevTab
         KeyBinding::new("cmd-shift-]", NextTab, ws),
         KeyBinding::new("cmd-shift-[", PrevTab, ws),

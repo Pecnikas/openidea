@@ -1,0 +1,73 @@
+//! Inlay hints drawn inside the text, served by the fake language server.
+
+mod common;
+
+use common::{Rig, rig_fake};
+use gpui_kit::component::input::EditorState;
+use gpui_kit::{Entity, TestAppContext};
+use std::time::Duration;
+
+fn open(rig: &mut Rig, name: &str) -> Entity<EditorState> {
+    let file = rig.project().join(name);
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", move |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    view.read_with(&rig.cx, |v, _| v.state.clone())
+}
+
+fn hints(rig: &Rig, state: &Entity<EditorState>) -> Vec<usize> {
+    state.read_with(&rig.cx, |s, _| s.inlay_hints().iter().map(|h| h.offset).collect())
+}
+
+#[gpui_kit::test]
+fn hints_sit_in_the_text_and_follow_edits(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"let x = 1;\nlet y = \t2;\n")]);
+    let state = open(&mut rig, "a.fk");
+    let s = state.clone();
+    rig.until("the hints", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        s.read_with(cx, |s, _| s.inlay_hints().len() == 2)
+    });
+    assert_eq!(hints(&rig, &state), vec![5, 16]);
+
+    // The caret after the hint is to the right of the caret before it; text moved by a hint is not in the buffer.
+    let x = |rig: &mut Rig, at: usize| {
+        rig.cx.run_until_parked();
+        state.read_with(&rig.cx, |s, _| s.range_to_bounds(&(at..at)).unwrap().origin.x)
+    };
+    let (before, after) = (x(&mut rig, 4), x(&mut rig, 5));
+    let plain = x(&mut rig, 6) - after;
+    let step = after - before;
+    assert!(step > plain * 2.0, "the hint widens the step over it: {step:?} vs {plain:?}");
+    assert_eq!(state.read_with(&rig.cx, |s, _| s.text().to_string()), "let x = 1;\nlet y = \t2;\n");
+
+    // A click on the hint resolves to the offset it sits at.
+    let y = state.read_with(&rig.cx, |s, _| s.range_to_bounds(&(5..5)).unwrap().center().y);
+    let inside = gpui_kit::point(before + step / 2.0 + gpui_kit::px(1.), y);
+    let hit = state.read_with(&rig.cx, |s, _| s.hit_test(inside));
+    assert!(matches!(hit.unwrap().area, gpui_kit::component::input::InputHitArea::Text { offset: 5, .. }));
+
+    // Selecting across the hint is a buffer range; its box includes the hint's width.
+    state.update_in(&mut rig.cx, |s, _, cx| s.set_selected_range(4..6, cx));
+    rig.cx.run_until_parked();
+    let (a, b) = (x(&mut rig, 4), x(&mut rig, 6));
+    assert!(b - a > step, "the selection covers the hint: {:?}", b - a);
+
+    // A tab after the hint still ends on a tab stop of the row (tab size 4 spaces).
+    let (start, tab, next) = (x(&mut rig, 11), x(&mut rig, 19), x(&mut rig, 20));
+    assert!(next > tab);
+    let columns = f32::from(next - start) / (4.0 * f32::from(plain));
+    assert!((columns - columns.round()).abs() < 0.05, "tab ends on a stop: {columns}");
+
+    // An edit in front moves the hint at once, without waiting for the server.
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.set_cursor_position(gpui_kit::component::input::Position::new(0, 0), window, cx);
+        s.focus(window, cx);
+    });
+    rig.cx.simulate_keystrokes("z z");
+    assert_eq!(hints(&rig, &state), vec![7, 18]);
+    rig.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(hints(&rig, &state), vec![5, 16]);
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}

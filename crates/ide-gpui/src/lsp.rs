@@ -9,7 +9,9 @@ use crate::editor::DocView;
 use crate::workspace::ToolId;
 use futures::future::Future;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::input::{CompletionProvider, DefinitionProvider, HoverProvider, Rope, RopeExt as _};
+use gpui_kit::component::input::{
+    CompletionProvider, DefinitionProvider, HoverProvider, Rope, RopeExt as _, ShowHover, ToggleCodeActions,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::event::ServerStatus;
@@ -24,7 +26,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-actions!(lsp, [FindReferences, RenameSymbol, FormatDocument]);
+actions!(lsp, [FindReferences, RenameSymbol, FormatDocument, GotoImplementation, GotoTypeDeclaration, ParameterInfo]);
 
 /// The host column (UTF-16 units) of byte `offset`.
 pub fn pos_at(text: &Rope, offset: usize) -> Pos {
@@ -198,6 +200,7 @@ pub fn diags_in(text: &Rope, items: &[ide_core::Diagnostic]) -> Vec<Diag> {
 }
 
 struct Extra {
+    label: String,
     start: usize,
     text: String,
     edits: Vec<ide_core::TextEdit>,
@@ -211,12 +214,19 @@ impl Extras {
     pub fn take(&self, start: usize, text: &str) -> Option<Vec<ide_core::TextEdit>> {
         let mut all = self.0.borrow_mut();
         let i = all.iter().position(|e| e.start == start && e.text == text)?;
-        Some(all.swap_remove(i).edits)
+        Some(all.swap_remove(i).edits).filter(|e| !e.is_empty())
+    }
+
+    /// The edits a resolve brought for the item `label` (a late import).
+    fn resolved(&self, label: &str, edits: Vec<ide_core::TextEdit>) {
+        if let Some(e) = self.0.borrow_mut().iter_mut().find(|e| e.label == label) {
+            e.edits = edits;
+        }
     }
 }
 
 /// The last request of one kind; a newer one cancels it on the host.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Slot(Rc<Cell<Option<RequestId>>>);
 
 struct Guard {
@@ -265,6 +275,16 @@ pub struct Provider {
     definition: Slot,
     pub action: Slot,
     definitions: Rc<RefCell<Vec<Location>>>,
+    listed: Rc<RefCell<Listed>>,
+    resolving: Slot,
+}
+
+/// The last completion answer: what a resolve needs to turn an item back into the host's.
+#[derive(Default)]
+struct Listed {
+    text: Option<Rope>,
+    offset: usize,
+    items: Vec<CompletionItem>,
 }
 
 impl Provider {
@@ -287,6 +307,8 @@ impl Provider {
             definition: Slot::default(),
             action: Slot::default(),
             definitions: Rc::default(),
+            listed: Rc::default(),
+            resolving: Slot::default(),
         })
     }
 
@@ -377,9 +399,60 @@ fn lsp_item(item: &CompletionItem, text: &Rope, offset: usize) -> lsp_types::Com
         detail: item.detail.clone(),
         filter_text: item.filter_text.clone(),
         sort_text: item.sort_text.clone(),
+        kind: item.kind.map(completion_kind),
+        documentation: documentation(item),
+        deprecated: item.deprecated.then_some(true),
+        commit_characters: Some(item.commit_characters.clone()).filter(|c| !c.is_empty()),
         preselect: Some(item.preselect),
         text_edit: Some(lsp_types::CompletionTextEdit::Edit(lsp_types::TextEdit { range, new_text })),
         ..Default::default()
+    }
+}
+
+fn documentation(item: &CompletionItem) -> Option<lsp_types::Documentation> {
+    let doc = item.documentation.as_ref().filter(|d| !d.value.is_empty());
+    let signature = item.detail.as_ref().filter(|d| !d.is_empty()).map(|d| format!("```\n{d}\n```"));
+    let body = match (signature, doc) {
+        (Some(s), Some(d)) => format!("{s}\n\n{}", d.value),
+        (Some(s), None) => s,
+        (None, Some(d)) => d.value.clone(),
+        (None, None) => return None,
+    };
+    Some(lsp_types::Documentation::MarkupContent(lsp_types::MarkupContent {
+        kind: lsp_types::MarkupKind::Markdown,
+        value: body,
+    }))
+}
+
+pub fn completion_kind(kind: ide_lsp::types::CompletionKind) -> lsp_types::CompletionItemKind {
+    use ide_lsp::types::CompletionKind as K;
+    use lsp_types::CompletionItemKind as L;
+    match kind {
+        K::Text => L::TEXT,
+        K::Method => L::METHOD,
+        K::Function => L::FUNCTION,
+        K::Constructor => L::CONSTRUCTOR,
+        K::Field => L::FIELD,
+        K::Variable => L::VARIABLE,
+        K::Class => L::CLASS,
+        K::Interface => L::INTERFACE,
+        K::Module => L::MODULE,
+        K::Property => L::PROPERTY,
+        K::Unit => L::UNIT,
+        K::Value => L::VALUE,
+        K::Enum => L::ENUM,
+        K::Keyword => L::KEYWORD,
+        K::Snippet => L::SNIPPET,
+        K::Color => L::COLOR,
+        K::File => L::FILE,
+        K::Reference => L::REFERENCE,
+        K::Folder => L::FOLDER,
+        K::EnumMember => L::ENUM_MEMBER,
+        K::Constant => L::CONSTANT,
+        K::Struct => L::STRUCT,
+        K::Event => L::EVENT,
+        K::Operator => L::OPERATOR,
+        K::TypeParameter => L::TYPE_PARAMETER,
     }
 }
 
@@ -401,6 +474,7 @@ impl CompletionProvider for Provider {
             ide_host::ops::lsp::lsp_completion(&host, &w, id, doc, pos, character).await
         });
         let extras_cell = self.extras.clone();
+        let listed_cell = self.listed.clone();
         cx.spawn(async move |_| {
             let mut list = ask.await?;
             list.items
@@ -408,18 +482,45 @@ impl CompletionProvider for Provider {
             let extras: Vec<Extra> = list
                 .items
                 .iter()
-                .filter(|i| !i.additional_edits.is_empty())
                 .map(|i| {
                     let range = i.replace_range.map_or(word_start(&text, offset)..offset, |r| {
                         offset_of(&text, r.start)..offset_of(&text, r.end)
                     });
                     let new_text = if i.is_snippet { snippet_text(&i.insert_text) } else { i.insert_text.clone() };
-                    Extra { start: range.start, text: new_text, edits: i.additional_edits.clone() }
+                    Extra { label: i.label.clone(), start: range.start, text: new_text, edits: i.additional_edits.clone() }
                 })
                 .collect();
             let items = list.items.iter().map(|i| lsp_item(i, &text, offset)).collect();
             *extras_cell.0.borrow_mut() = extras;
+            *listed_cell.borrow_mut() = Listed { text: Some(text), offset, items: list.items };
             Ok(lsp_types::CompletionResponse::Array(items))
+        })
+    }
+
+    fn resolve_item(&self, item: &lsp_types::CompletionItem, cx: &mut App) -> Task<Result<lsp_types::CompletionItem>> {
+        let found = {
+            let listed = self.listed.borrow();
+            listed
+                .items
+                .iter()
+                .find(|i| i.label == item.label && i.sort_text == item.sort_text && i.data.is_some())
+                .cloned()
+                .zip(listed.text.clone())
+                .map(|(i, t)| (i, t, listed.offset))
+        };
+        let Some((host_item, text, offset)) = found else { return Task::ready(Ok(item.clone())) };
+        let asked = host_item.clone();
+        let ask = self.ask(&self.resolving, text.len(), cx, move |host, w, _, doc| async move {
+            ide_host::ops::lsp::lsp_resolve_completion(&host, &w, doc, asked).await
+        });
+        let extras = self.extras.clone();
+        cx.spawn(async move |_| {
+            let mut resolved = ask.await?;
+            if resolved.documentation.is_none() {
+                resolved.documentation = host_item.documentation.clone();
+            }
+            extras.resolved(&host_item.label, resolved.additional_edits.clone());
+            Ok(lsp_item(&resolved, &text, offset))
         })
     }
 
@@ -443,6 +544,7 @@ impl HoverProvider for Provider {
         });
         // A stopped debug session answers first with the value of the word; any failure falls back to the server.
         let word = text.word_range(offset).filter(|r| !r.is_empty());
+        let diags = self.view.read_with(cx, |v, _| v.diagnostics_at(offset)).unwrap_or_default();
         let value = word.clone().and_then(|r| {
             let name = text.slice(r.clone()).to_string();
             self.debugger.update(cx, |d, cx| d.hover_value(name.clone(), cx)).map(|t| (name, r, t))
@@ -461,9 +563,36 @@ impl HoverProvider for Provider {
                     range: Some(range),
                 }));
             }
-            Ok(ask.await?.map(|h| lsp_hover(h, &text)))
+            let answer = match ask.await {
+                Ok(answer) => answer,
+                Err(e) if diags.is_empty() => return Err(e),
+                Err(_) => None,
+            };
+            Ok(with_diagnostics(answer.map(|h| lsp_hover(h, &text)), &diags))
         })
     }
+}
+
+/// The diagnostics under the pointer joined to the server's hover, as the web tooltip shows them.
+pub fn with_diagnostics(hover: Option<lsp_types::Hover>, diags: &[String]) -> Option<lsp_types::Hover> {
+    if diags.is_empty() {
+        return hover;
+    }
+    let list = diags.join("\n\n");
+    let Some(mut hover) = hover else {
+        return Some(lsp_types::Hover {
+            contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                kind: lsp_types::MarkupKind::PlainText,
+                value: list,
+            }),
+            range: None,
+        });
+    };
+    if let lsp_types::HoverContents::Markup(m) = &mut hover.contents {
+        let sep = if m.kind == lsp_types::MarkupKind::Markdown { "\n\n---\n\n" } else { "\n\n" };
+        m.value = format!("{list}{sep}{}", m.value);
+    }
+    Some(hover)
 }
 
 fn lsp_hover(hover: Hover, text: &Rope) -> lsp_types::Hover {
@@ -698,6 +827,55 @@ mod tests {
         assert_eq!(snippet_text("\\$x $TM_FILENAME end \\\\"), "$x  end \\");
         assert_eq!(snippet_text("price: $"), "price: $");
         assert_eq!(snippet_text("plain"), "plain");
+    }
+
+    #[test]
+    fn hover_carries_the_diagnostics() {
+        let md = lsp_types::Hover {
+            contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
+                kind: lsp_types::MarkupKind::Markdown,
+                value: "fn f()".into(),
+            }),
+            range: None,
+        };
+        let text = |h: Option<lsp_types::Hover>| match h.unwrap().contents {
+            lsp_types::HoverContents::Markup(m) => m.value,
+            _ => unreachable!(),
+        };
+        assert_eq!(text(super::with_diagnostics(Some(md.clone()), &["bad".into()])), "bad\n\n---\n\nfn f()");
+        assert_eq!(text(super::with_diagnostics(None, &["bad".into(), "worse".into()])), "bad\n\nworse");
+        assert!(super::with_diagnostics(None, &[]).is_none());
+    }
+
+    #[test]
+    fn completion_items_keep_kind_documentation_and_commit_characters() {
+        let item = ide_lsp::types::CompletionItem {
+            label: "len".into(),
+            label_detail: None,
+            label_description: None,
+            detail: Some("fn() -> usize".into()),
+            kind: Some(ide_lsp::types::CompletionKind::Method),
+            documentation: Some(ide_lsp::types::Markup { kind: "markdown".into(), value: "Length.".into() }),
+            sort_text: None,
+            filter_text: None,
+            preselect: false,
+            deprecated: true,
+            insert_text: "len".into(),
+            is_snippet: false,
+            replace_range: None,
+            replace_range_tab: None,
+            additional_edits: Vec::new(),
+            commit_characters: vec![".".into()],
+            command: None,
+            data: None,
+            server: ide_core::ServerId(0),
+        };
+        let got = super::lsp_item(&item, &Rope::from("x.le"), 4);
+        assert_eq!(got.kind, Some(lsp_types::CompletionItemKind::METHOD));
+        assert_eq!(got.deprecated, Some(true));
+        assert_eq!(got.commit_characters, Some(vec![".".to_owned()]));
+        let Some(lsp_types::Documentation::MarkupContent(doc)) = got.documentation else { panic!("no documentation") };
+        assert_eq!(doc.value, "```\nfn() -> usize\n```\n\nLength.");
     }
 
     #[test]
