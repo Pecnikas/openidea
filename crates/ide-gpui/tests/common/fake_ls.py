@@ -83,6 +83,7 @@ def handle(req):
             "inlayHintProvider": True,
             "codeLensProvider": {"resolveProvider": True},
             "completionProvider": {"resolveProvider": True, "triggerCharacters": ["."]},
+            "semanticTokensProvider": {"legend": {"tokenTypes": ["keyword"], "tokenModifiers": []}, "full": True},
             "hoverProvider": True,
             "definitionProvider": True,
             "referencesProvider": True,
@@ -96,6 +97,14 @@ def handle(req):
             docs[uri] = apply(docs[uri], change)
     elif method == "textDocument/inlayHint":
         reply(req, inlay(params["textDocument"]["uri"]))
+    elif method == "textDocument/semanticTokens/full":
+        data, prev = [], 0
+        for n, line in enumerate(lines_of(params["textDocument"]["uri"])):
+            m = re.search(r"\blet\b", line)
+            if m:
+                data += [n - prev, m.start(), 3, 0, 0]
+                prev = n
+        reply(req, {"data": data})
     elif method == "textDocument/codeLens":
         reply(req, lenses(params["textDocument"]["uri"]))
     elif method == "codeLens/resolve":

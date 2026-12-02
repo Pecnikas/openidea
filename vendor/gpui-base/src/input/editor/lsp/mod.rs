@@ -133,7 +133,6 @@ impl Lsp {
     /// Reset all LSP states.
     pub(crate) fn reset(&mut self) {
         self.document_colors.clear();
-        self.semantic_tokens.clear();
         self._hover_task = Task::ready(Ok(()));
         self._show_hover_task = Task::ready(Ok(()));
         self._definition_task = Task::ready(Ok(()));

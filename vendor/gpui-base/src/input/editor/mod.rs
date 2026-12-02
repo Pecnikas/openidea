@@ -3,6 +3,7 @@ use gpui::{
     SharedString, Stateful, TextRun, TextStyle, View, ViewElement, Window, px,
 };
 
+use ropey::Rope;
 use super::{EditorMode, InputBaseState, InputModeKind, element::LINE_NUMBER_RIGHT_MARGIN};
 
 /// Supplies computed line-number geometry and glyphs for a single rendered frame.
@@ -143,9 +144,14 @@ impl InputModeKind for EditorMode {
 
     fn adjust_annotations(
         state: &mut InputBaseState<Self>,
+        old_text: &Rope,
         range: &std::ops::Range<usize>,
         new_len: usize,
     ) {
+        state
+            .extras
+            .lsp
+            .shift_semantic_tokens(old_text, &state.text, range, new_len);
         state.extras.decorations.adjust_for_edit(range, new_len);
         state
             .extras

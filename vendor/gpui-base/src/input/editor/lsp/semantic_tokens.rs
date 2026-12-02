@@ -105,6 +105,53 @@ impl Lsp {
             .collect()
     }
 
+    /// OpenIDEA: the cached tokens, as position ranges and theme names.
+    pub fn semantic_tokens_cache(&self) -> &[(lsp_types::Range, SharedString)] {
+        &self.semantic_tokens
+    }
+
+    /// OpenIDEA: moves the cached tokens through an edit of `range` (in `old`) to `new_len`
+    /// bytes, so colours keep their place until the next answer arrives.
+    pub(crate) fn shift_semantic_tokens(
+        &mut self,
+        old: &Rope,
+        new: &Rope,
+        range: &Range<usize>,
+        new_len: usize,
+    ) {
+        if self.semantic_tokens.is_empty() {
+            return;
+        }
+        let start = new.offset_to_position(range.start);
+        let old_end = old.offset_to_position(range.end.min(old.len()));
+        let new_end = new.offset_to_position(range.start + new_len);
+        let moved = |p: Position| {
+            let line = p.line - old_end.line + new_end.line;
+            let character = if p.line == old_end.line {
+                p.character - old_end.character + new_end.character
+            } else {
+                p.character
+            };
+            Position::new(line, character)
+        };
+        for (r, _) in &mut self.semantic_tokens {
+            r.start = if r.start >= old_end {
+                moved(r.start)
+            } else if r.start > start {
+                start
+            } else {
+                r.start
+            };
+            r.end = if r.end <= start {
+                r.end
+            } else if r.end >= old_end {
+                moved(r.end)
+            } else {
+                start
+            };
+        }
+    }
+
     pub(crate) fn update_semantic_tokens(
         &mut self,
         text: &Rope,
@@ -249,6 +296,38 @@ mod tests {
         assert_eq!(decoded[1].0.start, Position::new(1, 2));
         assert_eq!(decoded[1].0.end, Position::new(1, 7));
         assert_eq!(decoded[1].1.as_ref(), "comment");
+    }
+
+    #[test]
+    fn test_shift_moves_tokens_through_an_edit() {
+        let old = Rope::from("let foo = 1;\nlet bar = 2;\n");
+        let token = |line, a, b| {
+            (
+                lsp_types::Range {
+                    start: Position::new(line, a),
+                    end: Position::new(line, b),
+                },
+                SharedString::from("variable"),
+            )
+        };
+        let mut lsp = Lsp::default();
+        lsp.semantic_tokens = vec![token(0, 4, 7), token(1, 4, 7)];
+        // "XY" typed at column 4 of line 0: the token that starts there moves right.
+        let new = Rope::from("let XYfoo = 1;\nlet bar = 2;\n");
+        lsp.shift_semantic_tokens(&old, &new, &(4..4), 2);
+        assert_eq!(lsp.semantic_tokens[0], token(0, 6, 9));
+        assert_eq!(lsp.semantic_tokens[1], token(1, 4, 7));
+        // A line break in front moves the second line's token down, column kept.
+        let old = new;
+        let new = Rope::from("\nlet XYfoo = 1;\nlet bar = 2;\n");
+        lsp.shift_semantic_tokens(&old, &new, &(0..0), 1);
+        assert_eq!(lsp.semantic_tokens[0], token(1, 6, 9));
+        assert_eq!(lsp.semantic_tokens[1], token(2, 4, 7));
+        // Deleting inside a token shortens it.
+        let old = new;
+        let new = Rope::from("\nlet XYfo = 1;\nlet bar = 2;\n");
+        lsp.shift_semantic_tokens(&old, &new, &(9..10), 0);
+        assert_eq!(lsp.semantic_tokens[0], token(1, 6, 8));
     }
 
     #[test]

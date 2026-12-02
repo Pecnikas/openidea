@@ -4789,7 +4789,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.mode.adjust_auto_closed_pair(range, new_text.len());
             self.text.replace(range.clone(), new_text);
 
-            M::adjust_annotations(self, range, new_text.len());
+            M::adjust_annotations(self, &old_text, range, new_text.len());
             self.adjust_inlay_hints(range, new_text.len());
             recorded |= self.push_history(
                 &old_text,
@@ -5271,7 +5271,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             // the old text no longer point at anything.
             M::reset_annotations(self);
         } else {
-            M::adjust_annotations(self, &range, new_text.len());
+            M::adjust_annotations(self, &old_text, &range, new_text.len());
             self.adjust_inlay_hints(&range, new_text.len());
         }
         if mask_changed {
@@ -5429,7 +5429,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         if self.ime_original_text.is_none() {
             self.ime_original_text = Some(old_text.clone());
         }
-        M::adjust_annotations(self, &range, new_text.len());
+        M::adjust_annotations(self, &old_text, &range, new_text.len());
         self.adjust_inlay_hints(&range, new_text.len());
         if let Some(diagnostics) = self.mode.diagnostics_mut() {
             diagnostics.reset(&self.text)

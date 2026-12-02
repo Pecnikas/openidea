@@ -270,6 +270,7 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
     /// Slides decoration ranges along with an edit.
     fn adjust_annotations(
         _state: &mut InputBaseState<Self>,
+        _old_text: &Rope,
         _range: &std::ops::Range<usize>,
         _new_len: usize,
     ) {
@@ -403,6 +404,7 @@ impl InputModeKind for InputMode {
 
     fn adjust_annotations(
         state: &mut InputBaseState<Self>,
+        _old_text: &Rope,
         range: &std::ops::Range<usize>,
         new_len: usize,
     ) {
@@ -421,6 +423,7 @@ impl InputModeKind for TextareaMode {
 
     fn adjust_annotations(
         state: &mut InputBaseState<Self>,
+        _old_text: &Rope,
         range: &std::ops::Range<usize>,
         new_len: usize,
     ) {
