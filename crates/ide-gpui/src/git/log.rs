@@ -682,70 +682,83 @@ impl LogPanel {
             let git = self.git.read(cx);
             (git.filter.branch.clone(), git.branches.clone())
         };
-        let rows: Vec<AnyElement> = branch_rows(&list, &self.collapsed)
-            .into_iter()
-            .enumerate()
-            .map(|(n, row)| {
-                let base =
-                    div().id(("git-bpane", n)).h(px(24.)).flex().flex_row().items_center().gap(px(4.)).cursor_pointer();
-                match row {
-                    BRow::Head => {
-                        let on = active.as_deref() == Some("HEAD");
-                        base.pl(px(8.))
-                            .when(on, |d| d.bg(p.selected))
-                            .hover(|d| d.bg(p.hover))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("HEAD (Current Branch)")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_filter(|f| f.branch = if on { None } else { Some("HEAD".into()) }, cx)
-                            }))
-                            .into_any_element()
-                    }
-                    BRow::Section { key, name } => self.group_row(base, key, name.to_owned(), 0, cx),
-                    BRow::Folder { key, name, depth } => self.group_row(base, key, name, depth, cx),
-                    BRow::Branch { index, name, depth } => {
-                        let b = &list[index];
-                        let full = b.name.clone();
-                        let on = active.as_deref() == Some(full.as_str());
-                        let current = b.current;
-                        let menu_branch = b.clone();
-                        base.pl(px(8. + 14. * depth as f32))
-                            .when(on, |d| d.bg(p.selected))
-                            .hover(|d| d.bg(p.hover))
-                            .when(current, |d| d.font_weight(FontWeight::SEMIBOLD))
-                            .child(crate::icons::icon(
-                                if current { "current-branch-label" } else { "branch-label" },
-                                px(14.),
-                                cx,
-                            ))
-                            .child(div().truncate().child(name))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let full = full.clone();
-                                this.set_filter(|f| f.branch = if on { None } else { Some(full) }, cx)
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                                    this.menu = Some(Menu::Branch(menu_branch.clone(), e.position));
-                                    cx.notify();
-                                }),
-                            )
-                            .into_any_element()
-                    }
-                }
-            })
-            .collect();
+        let rows = branch_rows(&list, &self.collapsed);
+        let count = rows.len();
+        let rows_list = uniform_list(
+            "git-bpane",
+            count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                range.map(|n| this.branch_row(n, &rows[n], &list, active.as_deref(), p, cx)).collect()
+            }),
+        )
+        .size_full();
         div()
             .id("git-branches")
             .w(relative(0.18))
             .min_w(px(120.))
             .flex_none()
             .h_full()
-            .overflow_y_scroll()
             .border_r_1()
             .border_color(p.border)
             .text_size(metrics::FS_UI)
-            .children(rows)
+            .child(rows_list)
+    }
+
+    fn branch_row(
+        &self,
+        n: usize,
+        row: &BRow,
+        list: &[Branch],
+        active: Option<&str>,
+        p: theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let base = div().id(("git-bpane", n)).h(px(24.)).flex().flex_row().items_center().gap(px(4.)).cursor_pointer();
+        match row.clone() {
+            BRow::Head => {
+                let on = active == Some("HEAD");
+                base.pl(px(8.))
+                    .when(on, |d| d.bg(p.selected))
+                    .hover(|d| d.bg(p.hover))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("HEAD (Current Branch)")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_filter(|f| f.branch = if on { None } else { Some("HEAD".into()) }, cx)
+                    }))
+                    .into_any_element()
+            }
+            BRow::Section { key, name } => self.group_row(base, key, name.to_owned(), 0, cx),
+            BRow::Folder { key, name, depth } => self.group_row(base, key, name, depth, cx),
+            BRow::Branch { index, name, depth } => {
+                let b = &list[index];
+                let full = b.name.clone();
+                let on = active == Some(full.as_str());
+                let current = b.current;
+                let menu_branch = b.clone();
+                base.pl(px(8. + 14. * depth as f32))
+                    .when(on, |d| d.bg(p.selected))
+                    .hover(|d| d.bg(p.hover))
+                    .when(current, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .child(crate::icons::icon(
+                        if current { "current-branch-label" } else { "branch-label" },
+                        px(14.),
+                        cx,
+                    ))
+                    .child(div().truncate().child(name))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let full = full.clone();
+                        this.set_filter(|f| f.branch = if on { None } else { Some(full) }, cx)
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            this.menu = Some(Menu::Branch(menu_branch.clone(), e.position));
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element()
+            }
+        }
     }
 
     fn group_row(
@@ -781,7 +794,6 @@ impl LogPanel {
             .min_w(px(160.))
             .flex_none()
             .h_full()
-            .overflow_y_scroll()
             .border_l_1()
             .border_color(p.border)
             .p_2();
@@ -792,34 +804,48 @@ impl LogPanel {
         let mut files = git.commit_files.clone();
         files.sort_by(|a, b| a.path.cmp(&b.path));
         let mut dir = String::new();
-        let mut file_rows: Vec<AnyElement> = Vec::new();
+        let mut file_rows: Vec<(String, Option<(String, ChangeKind)>)> = Vec::new();
         for f in &files {
             let (parent, name) = f.path.rsplit_once('/').unwrap_or(("", &f.path));
             if parent != dir || file_rows.is_empty() && !parent.is_empty() {
                 dir = parent.to_owned();
                 if !parent.is_empty() {
-                    file_rows
-                        .push(div().mt_1().text_color(p.fg_secondary).child(format!("{parent}/")).into_any_element());
+                    file_rows.push((format!("{parent}/"), None));
                 }
             }
-            let color = match f.kind {
-                ChangeKind::Added | ChangeKind::Untracked => p.vcs_added,
-                ChangeKind::Deleted => p.vcs_deleted,
-                ChangeKind::Conflicted => p.vcs_conflict,
-                _ => p.vcs_modified,
-            };
-            file_rows.push(
-                div()
-                    .pl(px(if parent.is_empty() { 0. } else { 14. }))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .child(crate::icons::file_icon(name, px(14.), cx))
-                    .child(div().truncate().text_color(color).child(name.to_owned()))
-                    .into_any_element(),
-            );
+            file_rows
+                .push((if parent.is_empty() { String::new() } else { "  ".into() }, Some((name.to_owned(), f.kind))));
         }
+        let count = file_rows.len();
+        let file_list = uniform_list(
+            "git-details-files",
+            count,
+            cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+                range
+                    .map(|n| {
+                        let (lead, file) = &file_rows[n];
+                        let row = div().h(px(20.)).flex().flex_row().items_center().gap(px(6.));
+                        match file {
+                            None => row.text_color(p.fg_secondary).child(lead.clone()).into_any_element(),
+                            Some((name, kind)) => {
+                                let color = match kind {
+                                    ChangeKind::Added | ChangeKind::Untracked => p.vcs_added,
+                                    ChangeKind::Deleted => p.vcs_deleted,
+                                    ChangeKind::Conflicted => p.vcs_conflict,
+                                    _ => p.vcs_modified,
+                                };
+                                row.pl(px(if lead.is_empty() { 0. } else { 14. }))
+                                    .child(crate::icons::file_icon(name, px(14.), cx))
+                                    .child(div().truncate().text_color(color).child(name.clone()))
+                                    .into_any_element()
+                            }
+                        }
+                    })
+                    .collect()
+            }),
+        )
+        .flex_1()
+        .min_h_0();
         let committed = (!c.committer.is_empty() && (c.committer != c.author || c.commit_time_ms != c.time_ms))
             .then(|| format!("Committed by {} {}", c.committer, date(c.commit_time_ms)));
         pane.flex()
@@ -842,8 +868,8 @@ impl LogPanel {
                     )))
                     .children(committed.map(|t| div().child(t))),
             )
-            .child(div().mt_2().text_color(p.fg_secondary).child(format!("{} files", files.len())))
-            .children(file_rows)
+            .child(div().mt_2().flex_none().text_color(p.fg_secondary).child(format!("{} files", files.len())))
+            .child(file_list)
     }
 
     fn open_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
