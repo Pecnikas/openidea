@@ -1,9 +1,18 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostMetrics, RemoteSession } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import { disableRemote, enableRemote, useRemote } from "@/platform/remote";
+
+const notify = vi.hoisted(() => vi.fn());
+const openFile = vi.hoisted(() => vi.fn(async (_path: string) => {}));
+vi.mock("@/workbench/contributions", async (orig) => ({
+  ...(await orig<typeof import("@/workbench/contributions")>()),
+  notifications: () => ({ notify, expire: vi.fn() }),
+  editorService: () => ({ openFile }),
+}));
+
 import { RemoteResources, RemoteResourcesDashboard } from "./RemoteResources";
 import { RemoteStatus } from "./RemoteStatus";
 import {
@@ -35,6 +44,9 @@ const sampleMetrics: HostMetrics = {
   diskWriteBytesPerSec: 12 * MB,
   diskAvailableBytes: 84 * GB,
   diskTotalBytes: 200 * GB,
+  cpuLimit: null,
+  memoryLimited: false,
+  oomKills: null,
   uptimeMs: 7_620_000,
   processes: [
     { category: "app", label: "Backend", detail: null, pid: 100, processes: 1, bytes: 52 * MB, cpuPercent: 1.8 },
@@ -71,6 +83,7 @@ const sshSession = (host = "me@devbox", commands = ["host_metrics", "host_end_pr
 });
 
 afterEach(() => {
+  notify.mockClear();
   disableRemote();
   useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false });
   syncRemoteResourcesSession(null);
@@ -248,5 +261,108 @@ describe("remote resources widget and dashboard", () => {
     rerender(<RemoteStatus />);
     const disconnected = screen.getByRole("button", { name: "SSH: deng@thinkpad (disconnected)" });
     expect(disconnected.querySelector('[class*="lost"]')).not.toBeNull();
+  });
+});
+
+describe("dev container limits", () => {
+  const containerSession = (): RemoteSession => ({
+    ...sshSession("app", ["host_metrics"]),
+    target: { kind: "devContainer", folder: "/Users/me/app", config: "" },
+  });
+  const limited = { ...sampleMetrics, cpuCores: 2, cpuLimit: 1.5, memoryLimited: true, memoryTotalBytes: 4 * GB };
+
+  it("says limit or no limit in a dev container only", () => {
+    expect(resourceTooltip(limited, null, true)).toContain("CPU 34% · limit 1.5 · Memory 6 GB / 4 GB limit");
+    expect(resourceTooltip(sampleMetrics, null, true)).toContain("CPU 34% · no limit · Memory 6 GB · no limit");
+    expect(resourceTooltip(sampleMetrics, null)).toContain("CPU 34% · Memory 6 GB / 16 GB");
+  });
+
+  it("shows the memory limit in the compact text, never the VM total", () => {
+    expect(compactResourceText(limited, true)).toBe("34% · 6G / 4G");
+    expect(compactResourceText(sampleMetrics, true)).toBe("34% · 6G");
+    expect(compactResourceText(limited)).toBe("34% · 6G");
+  });
+
+  it("labels the popup cards with the limit, or no limit", () => {
+    const card = (m: HostMetrics) => {
+      const { container } = render(
+        <RemoteResourcesDashboard hostLabel="app" metrics={m} rttMs={null} history={[]} devContainer />,
+      );
+      const text = container.textContent ?? "";
+      cleanup();
+      return text;
+    };
+    const limitedText = card({ ...limited, loadAverage: null });
+    expect(limitedText).toContain("limit 1.5");
+    expect(limitedText).toContain("6G / 4G");
+    const unlimitedText = card({ ...sampleMetrics, loadAverage: null });
+    expect(unlimitedText).toContain("no limit");
+    expect(unlimitedText).not.toContain("/ 16G");
+  });
+
+  const sample = async (m: HostMetrics) => {
+    mockIPC((cmd, payload) =>
+      cmd === "remote_invoke" && (payload as { cmd: string }).cmd === "host_metrics" ? JSON.stringify(m) : null,
+    );
+    await act(async () => refreshRemoteResources(false));
+  };
+
+  it("warns once when the kernel kills a process for lack of memory", async () => {
+    act(() => enableRemote(containerSession()));
+    await sample({ ...limited, oomKills: 0 });
+    await sample({ ...limited, oomKills: 0 });
+    expect(notify).not.toHaveBeenCalled();
+    await sample({ ...limited, oomKills: 1 });
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenCalledWith({
+      group: "remote",
+      level: "warning",
+      title: "A process in the dev container ran out of its 4 GB memory limit and was stopped",
+      actions: [{ label: "Open devcontainer.json", run: expect.any(Function) }],
+    });
+    await sample({ ...limited, oomKills: 1 });
+    expect(notify).toHaveBeenCalledOnce();
+    await sample({ ...limited, memoryLimited: false, oomKills: 2 });
+    expect(notify).toHaveBeenLastCalledWith(
+      expect.objectContaining({ title: "A process in the dev container ran out of memory and was stopped" }),
+    );
+  });
+
+  it("announces a kill once across a lost connection and a restarted container", async () => {
+    act(() => enableRemote(containerSession()));
+    await sample({ ...limited, oomKills: 0 });
+    await sample({ ...limited, oomKills: 1 });
+    expect(notify).toHaveBeenCalledOnce();
+    act(() => useRemote.setState({ lost: "app" }));
+    act(() => useRemote.setState({ lost: null }));
+    await sample({ ...limited, oomKills: 1 });
+    await sample({ ...limited, oomKills: 1 });
+    expect(notify).toHaveBeenCalledOnce();
+    await sample({ ...limited, oomKills: 2 });
+    expect(notify).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens devcontainer.json from the warning", async () => {
+    act(() =>
+      enableRemote({
+        ...containerSession(),
+        root: "/workspaces/app",
+        target: { kind: "devContainer", folder: "/Users/me/app", config: ".devcontainer/a/devcontainer.json" },
+      }),
+    );
+    await sample({ ...limited, oomKills: 0 });
+    await sample({ ...limited, oomKills: 1 });
+    const [{ actions }] = notify.mock.calls[0]!;
+    expect(actions.map((a: { label: string }) => a.label)).toEqual(["Open devcontainer.json"]);
+    actions[0].run();
+    await act(async () => {});
+    expect(openFile).toHaveBeenCalledWith("/workspaces/app/.devcontainer/a/devcontainer.json");
+  });
+
+  it("stays quiet outside a dev container", async () => {
+    act(() => enableRemote(sshSession("me@box", ["host_metrics"])));
+    await sample({ ...limited, oomKills: 0 });
+    await sample({ ...limited, oomKills: 3 });
+    expect(notify).not.toHaveBeenCalled();
   });
 });

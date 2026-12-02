@@ -145,6 +145,64 @@ pub struct DockerContainerStats {
     pub pids: String,
 }
 
+/// What the Docker daemon (its VM on macOS and Windows) has: the most any container can use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DockerInfo {
+    pub cpus: u32,
+    /// Bytes.
+    pub memory: u64,
+}
+
+/// A container's resource limits and how it ended, from `docker inspect`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerResources {
+    /// CPU limit; `None` when unlimited.
+    pub cpus: Option<f64>,
+    /// Memory limit in bytes; `None` when unlimited.
+    pub memory: Option<u64>,
+    /// The kernel killed it for lack of memory (`State.OOMKilled`; exit code 137 alone is any SIGKILL).
+    pub oom_killed: bool,
+    pub exit_code: Option<i64>,
+    pub running: bool,
+}
+
+impl ContainerResources {
+    /// `inspect` is one container's `docker inspect` object.
+    pub fn from_inspect(inspect: &serde_json::Value) -> Self {
+        let host = &inspect["HostConfig"];
+        let state = &inspect["State"];
+        let int = |v: &serde_json::Value| v.as_i64().filter(|n| *n > 0);
+        let quota = int(&host["CpuQuota"]).map(|q| q as f64 / int(&host["CpuPeriod"]).unwrap_or(100_000) as f64);
+        let nano = int(&host["NanoCpus"]).map(|n| n as f64 / 1e9);
+        let pinned = host["CpusetCpus"].as_str().map(cpuset_count).filter(|n| *n > 0).map(f64::from);
+        Self {
+            cpus: [nano, quota, pinned].into_iter().flatten().min_by(f64::total_cmp),
+            memory: int(&host["Memory"]).map(|m| m as u64),
+            oom_killed: state["OOMKilled"].as_bool().unwrap_or(false),
+            exit_code: state["ExitCode"].as_i64(),
+            running: state["Running"].as_bool().unwrap_or(false),
+        }
+    }
+}
+
+/// CPUs in a cpuset list such as `0-1,3`.
+fn cpuset_count(list: &str) -> u32 {
+    list.split(',')
+        .filter_map(|part| match part.trim().split_once('-') {
+            Some((a, b)) => Some(b.parse::<u32>().ok()?.checked_sub(a.parse().ok()?)? + 1),
+            None => part.trim().parse::<u32>().ok().map(|_| 1),
+        })
+        .sum()
+}
+
+/// `docker info --format '{{json .}}'`.
+pub fn parse_info(text: &str) -> Option<DockerInfo> {
+    let v: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
+    Some(DockerInfo { cpus: u32::try_from(v["NCPU"].as_u64()?).ok()?, memory: v["MemTotal"].as_u64()? })
+}
+
 /// Everything the Services tree shows, fetched in one go.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -446,9 +504,16 @@ pub fn parse_container_top(text: &str) -> DockerProcessList {
     DockerProcessList { titles, processes }
 }
 
+/// `docker stats --no-stream --no-trunc --format '{{json .}}'` of several containers, by full id.
+pub fn parse_stats_by_id(text: &str) -> BTreeMap<String, DockerContainerStats> {
+    lines::<RawStats>(text).map(|r| (r.id.clone(), r.into())).collect()
+}
+
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
 struct RawStats {
+    #[serde(rename = "ID")]
+    id: String,
     #[serde(rename = "CPUPerc")]
     cpu_perc: String,
     mem_usage: String,
@@ -463,14 +528,20 @@ struct RawStats {
 
 /// `docker stats --no-stream --no-trunc --format '{{json .}}'`.
 pub fn parse_container_stats(text: &str) -> Option<DockerContainerStats> {
-    lines::<RawStats>(text).next().map(|r| DockerContainerStats {
-        cpu_perc: r.cpu_perc,
-        mem_usage: r.mem_usage,
-        mem_perc: r.mem_perc,
-        net_io: r.net_io,
-        block_io: r.block_io,
-        pids: r.pids,
-    })
+    lines::<RawStats>(text).next().map(Into::into)
+}
+
+impl From<RawStats> for DockerContainerStats {
+    fn from(r: RawStats) -> Self {
+        Self {
+            cpu_perc: r.cpu_perc,
+            mem_usage: r.mem_usage,
+            mem_perc: r.mem_perc,
+            net_io: r.net_io,
+            block_io: r.block_io,
+            pids: r.pids,
+        }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -591,6 +662,68 @@ pub fn parse_event(line: &str) -> Option<DockerEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    fn inspect(host: serde_json::Value, state: serde_json::Value) -> ContainerResources {
+        ContainerResources::from_inspect(&json!({ "HostConfig": host, "State": state }))
+    }
+
+    #[test]
+    fn limits_from_inspect() {
+        let r = inspect(
+            json!({ "Memory": 67108864, "NanoCpus": 500000000, "CpuQuota": 0, "CpuPeriod": 0, "CpusetCpus": "" }),
+            json!({ "Running": true, "OOMKilled": false, "ExitCode": 0 }),
+        );
+        assert_eq!(
+            r,
+            ContainerResources {
+                cpus: Some(0.5),
+                memory: Some(64 << 20),
+                oom_killed: false,
+                exit_code: Some(0),
+                running: true
+            }
+        );
+        let none = inspect(json!({ "Memory": 0, "NanoCpus": 0, "CpuQuota": 0 }), json!({}));
+        assert_eq!(none, ContainerResources { cpus: None, memory: None, ..Default::default() });
+        assert_eq!(ContainerResources::from_inspect(&json!({})), none);
+    }
+
+    #[test]
+    fn cpu_quota_and_cpuset_the_smaller_wins() {
+        // CpuPeriod 0 means the default 100 ms.
+        assert_eq!(inspect(json!({ "CpuQuota": 150000, "CpuPeriod": 0 }), json!({})).cpus, Some(1.5));
+        assert_eq!(inspect(json!({ "CpuQuota": 50000, "CpuPeriod": 50000 }), json!({})).cpus, Some(1.0));
+        assert_eq!(inspect(json!({ "CpusetCpus": "0-1,3" }), json!({})).cpus, Some(3.0));
+        assert_eq!(inspect(json!({ "CpusetCpus": "0-3", "NanoCpus": 2000000000i64 }), json!({})).cpus, Some(2.0));
+        assert_eq!(inspect(json!({ "CpusetCpus": "0", "CpuQuota": 200000 }), json!({})).cpus, Some(1.0));
+    }
+
+    #[test]
+    fn oom_is_what_the_kernel_says_not_the_exit_code() {
+        let oom =
+            inspect(json!({ "Memory": 16777216 }), json!({ "Running": false, "OOMKilled": true, "ExitCode": 137 }));
+        assert!(oom.oom_killed && !oom.running && oom.exit_code == Some(137));
+        let killed = inspect(json!({}), json!({ "Running": false, "OOMKilled": false, "ExitCode": 137 }));
+        assert!(!killed.oom_killed && killed.exit_code == Some(137));
+    }
+
+    #[test]
+    fn docker_info_and_stats_of_several_containers() {
+        let info = parse_info(r#"{"ID":"x","NCPU":10,"MemTotal":25144811520,"Name":"orbstack"}"#);
+        assert_eq!(info, Some(DockerInfo { cpus: 10, memory: 25_144_811_520 }));
+        assert_eq!(parse_info("{}"), None);
+        assert_eq!(parse_info("nope"), None);
+        let text = concat!(
+            r#"{"ID":"aaa","Name":"a","CPUPerc":"1.5%","MemUsage":"10MiB / 64MiB","MemPerc":"15.6%","NetIO":"","BlockIO":"","PIDs":"2"}"#,
+            "\n",
+            r#"{"ID":"bbb","Name":"b","CPUPerc":"0.0%","MemUsage":"1MiB / 2GiB","MemPerc":"0.05%","NetIO":"","BlockIO":"","PIDs":"1"}"#,
+        );
+        let stats = parse_stats_by_id(text);
+        assert_eq!(stats["aaa"].mem_usage, "10MiB / 64MiB");
+        assert_eq!(stats["bbb"].cpu_perc, "0.0%");
+        assert_eq!(stats.len(), 2);
+    }
 
     #[test]
     fn labels_keep_commas_inside_values() {

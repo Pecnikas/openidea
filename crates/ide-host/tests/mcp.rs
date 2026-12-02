@@ -2690,6 +2690,9 @@ async fn dev_container_tools_work_on_the_containers_of_the_project_only() {
     assert_eq!(containers.len(), 1, "only the labelled container: {status}");
     assert_eq!((containers[0]["id"].as_str(), containers[0]["name"].as_str()), (Some(id_a.as_str()), Some(a.as_str())));
     assert_eq!((containers[0]["state"].as_str(), containers[0]["primary"].as_bool()), (Some("running"), Some(true)));
+    assert_eq!(containers[0]["limits"], json!({"cpus": null, "memoryBytes": null}));
+    assert!(containers[0]["usage"]["memory"].is_string(), "{status}");
+    assert_eq!((containers[0]["oomKilled"].as_bool(), status["hostRequirements"].is_null()), (Some(false), true));
 
     let logs = h.json("devcontainer_logs", json!({"tail": 5})).await;
     assert_eq!(logs["containerId"], id_a.as_str());

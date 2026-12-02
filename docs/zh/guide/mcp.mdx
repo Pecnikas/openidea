@@ -138,9 +138,9 @@ stdio 配置大致如下（路径以你机器上的为准）：
 
 五个工具在桌面端操作项目的[开发容器](/zh/guide/remote/containers)。`devcontainer_status` 和 `devcontainer_logs` 只读取 Docker 的状态，在所有项目中都可用。`devcontainer_up`、`devcontainer_exec` 和 `devcontainer_stop` 需要项目已被信任，并且会先询问，勇敢模式下除外。
 
-- `devcontainer_status` 列出项目的 `devcontainer.json` 文件和容器（含状态、镜像和端口），并说明 Docker 和 Dev Containers CLI 是否就绪。
+- `devcontainer_status` 列出项目的 `devcontainer.json` 文件和容器（含状态、镜像和端口），并说明 Docker 和 Dev Containers CLI 是否就绪。每个容器还有 `limits`（`cpus` 和 `memoryBytes`，无限制时各自为 null；无法向 Docker 查询时整体为 null）、运行时的 `usage`（`cpuPercent`、`memory` 和 `memoryPercent`，与 `docker stats` 的输出一致；`cpuPercent` 以单个 CPU 为 100%，没有上限时 `memoryPercent` 是相对 Docker 内存的比例）、`oomKilled`（内核因内存不足终止了它；仅凭退出码 137 不算）以及停止后的 `exitCode`。顶层的 `hostRequirements` 给出 `devcontainer.json` 要求的 `cpus`、`memoryBytes` 和 `storageBytes`，没有要求时为 null。
 - `devcontainer_logs` 返回容器日志的最后若干行（默认 200 行，最多 5000 行）。
-- `devcontainer_up` 启动容器，需要时先构建。`rebuild: true` 会删除容器并重新构建；`noCache`（仅与 `rebuild` 一起使用）跳过构建缓存。它最多等待 `timeout` 毫秒（默认 30 分钟，且必须大于 0），超时后会停止 Dev Containers CLI。
+- `devcontainer_up` 启动容器，需要时先构建。`rebuild: true` 会删除容器并重新构建；`noCache`（仅与 `rebuild` 一起使用）跳过构建缓存。它最多等待 `timeout` 毫秒（默认 30 分钟，且必须大于 0），超时后会停止 Dev Containers CLI。如果 `hostRequirements` 要求的 CPU 或内存比 Docker 拥有的多，确认对话框会显示警告，结果中会带上 `hostRequirements`（`required`、`docker` 和 `shortfalls`）。启动不会因此被拒绝。
 - `devcontainer_exec` 在容器中执行命令，使用与容器内终端相同的用户和环境。它和 `run_command` 一样在运行工具窗口的标签页中运行，接受相同的 `name`、`timeout`、`pattern`、`maxLinesCount` 和 `truncateMode` 参数，另有 `envs` 和 `config`，之后用 `wait_for_run`、`read_run_output` 和 `stop_run` 跟进。此工具需要窗口。
 - `devcontainer_stop` 停止容器，以及同一 Compose 项目中的其他容器。不会删除任何容器。
 

@@ -6,7 +6,9 @@ import { onIdeEvent } from "@/platform/ipc";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { reconnectRemote, useRemote } from "@/platform/remote";
+import { formatSize } from "@/features/perf/format";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
+import { openDevcontainerJsonActions } from "./devcontainerJson";
 import { confirm } from "@/workbench/messages";
 
 /** Waits before each automatic attempt, as VS Code Remote and Gateway retry with back-off. */
@@ -14,6 +16,7 @@ export const RETRY_DELAYS_MS = [2_000, 5_000, 15_000];
 /** Slow background reattach interval after initial fast retries fail (covers sleep / long Wi-Fi outages). */
 export const PASSIVE_RECONNECT_MS = 60_000;
 const KEY = "remote.connection";
+const OOM_KEY = "remote.outOfMemory";
 
 let generation = 0;
 
@@ -64,25 +67,26 @@ export async function reconnectNow(): Promise<void> {
   }
 }
 
-async function retry(host: string, run: number, wait: (ms: number) => Promise<void>) {
+async function retry(host: string, run: number, wait: (ms: number) => Promise<void>): Promise<boolean> {
   // Reopening the project would drop edits that can no longer be saved: leave that to the user.
-  if (unsaved() > 0) return notifyLost(host);
+  if (unsaved() > 0) return (notifyLost(host), false);
   let last: unknown;
   for (const ms of RETRY_DELAYS_MS) {
     // oxlint-disable-next-line no-await-in-loop -- each delay precedes its attempt; generation and unsaved state are rechecked only after the wait.
     await wait(ms);
-    if (run !== generation || useRemote.getState().lost !== host) return;
+    if (run !== generation || useRemote.getState().lost !== host) return false;
     // Edited while waiting: the same applies.
-    if (unsaved() > 0) return notifyLost(host, last);
+    if (unsaved() > 0) return (notifyLost(host, last), false);
     try {
       // oxlint-disable-next-line no-await-in-loop -- an attempt must finish and fail before the next delayed retry; success returns immediately.
       await reconnectRemote();
-      return;
+      return true;
     } catch (e) {
       last = e;
     }
   }
   if (run === generation) notifyLost(host, last);
+  return false;
 }
 
 export function installReconnect(
@@ -95,11 +99,20 @@ export function installReconnect(
       passiveTimer = undefined;
     }
   };
+  // A reconnect is a project switch that clears notifications, so the OOM warning is shown again after it.
+  let pendingOom: Parameters<ReturnType<typeof notifications>["notify"]>[0] | undefined;
+  const showPendingOom = () => {
+    if (pendingOom) notifications().notify(pendingOom);
+    pendingOom = undefined;
+  };
   const tryPassiveReconnect = () => {
     const { lost, reconnecting, takenOver } = useRemote.getState();
     if (!lost || reconnecting || takenOver || unsaved() > 0) return;
     void reconnectRemote().then(
-      () => notifications().expire?.(KEY),
+      () => {
+        notifications().expire?.(KEY);
+        showPendingOom();
+      },
       () => {},
     );
   };
@@ -107,10 +120,25 @@ export function installReconnect(
     const state = useRemote.getState();
     if (state.session?.host !== e.host || state.takenOver) return;
     const takenOver = e.takenOver === true;
+    if (e.outOfMemory) {
+      const memMax = formatSize(e.memoryLimit);
+      pendingOom = {
+        key: OOM_KEY,
+        group: "remote",
+        level: "warning",
+        title:
+          e.memoryLimit != null
+            ? tx`The dev container ran out of its ${memMax} memory limit`
+            : tx("The dev container ran out of memory"),
+        actions: openDevcontainerJsonActions(state.session),
+      };
+      notifications().notify(pendingOom);
+    }
     const run = ++generation;
     useRemote.setState({ lost: e.host, takenOver });
     if (!takenOver) {
-      void retry(e.host, run, wait).then(() => {
+      void retry(e.host, run, wait).then((ok) => {
+        if (ok) showPendingOom();
         if (run === generation && useRemote.getState().lost === e.host && !useRemote.getState().takenOver) {
           clearPassive();
           passiveTimer = setInterval(tryPassiveReconnect, PASSIVE_RECONNECT_MS);

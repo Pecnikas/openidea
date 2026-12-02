@@ -2,7 +2,7 @@
 mod background;
 mod check;
 mod debug;
-mod devcontainer;
+pub(crate) mod devcontainer;
 mod edit;
 mod editors;
 mod requests;

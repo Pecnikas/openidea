@@ -10,6 +10,7 @@ import { writeClipboardText } from "@/platform/clipboard";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import clsx from "clsx";
 import type {
+  ContainerResources,
   DockerContainer,
   DockerContainerStats,
   DockerImage,
@@ -22,6 +23,7 @@ import type {
 import { call, commands, isTauri } from "@/platform/ipc";
 import { useTx, useTxTemplate } from "@/platform/i18n";
 import { Button, EmptyState, Icon, IconButton, Spinner, T } from "@/ui";
+import { formatSize } from "@/features/perf/format";
 import { copySelectionOnKeyDown } from "@/ui/selectableText";
 import { notifications, useToolWindowShown } from "@/workbench/contributions";
 import {
@@ -140,6 +142,8 @@ export interface UsagePair {
   limitBytes: number;
   percent: number;
 }
+
+const formatCpus = (n: number) => String(Number(n.toFixed(1)));
 
 export function parseUsagePair(raw: string | undefined | null): UsagePair {
   const parts = (raw ?? "").split("/").map((s) => s.trim());
@@ -952,6 +956,24 @@ function useLiveContainerStats(
   };
 }
 
+/** Limits and OOM state of one container, read again when its state changes. */
+function useContainerResources(conn: string, id: string, state: string): ContainerResources | null {
+  const key = `${conn}\0${id}\0${state}`;
+  const [loaded, setLoaded] = useState<{ key: string; value: ContainerResources } | null>(null);
+  useEffect(() => {
+    if (!isTauri()) return;
+    let alive = true;
+    call(commands.dockerContainerResources(endpointOf(conn), id)).then(
+      (value) => alive && setLoaded({ key, value }),
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [conn, id, key]);
+  return loaded?.key === key ? loaded.value : null;
+}
+
 function useLiveVolumeSizes(
   conn: string,
   scopeKey: string,
@@ -1080,6 +1102,8 @@ export function ContainerDashboard({
 
   const { byId: statsById, loading: statsLoading } = useLiveContainerStats(conn, running ? container.id : "");
   const stats = running ? (statsById[container.id] ?? null) : null;
+  const tx = useTx();
+  const limits = useContainerResources(conn, container.id, container.state);
 
   const mountedVolumesKey = useMemo(() => {
     const names = inspect?.mounts.length
@@ -1095,6 +1119,40 @@ export function ContainerDashboard({
 
   const cpuPct = stats ? parsePercent(stats.cpuPerc) : 0;
   const memPair = stats ? parseUsagePair(stats.memUsage) : null;
+  const cpuLimit = limits?.cpus ?? null;
+  const memLimit = limits?.memory ?? null;
+  const cpuUsed = formatCpus(cpuPct / 100);
+  const cpuMax = cpuLimit === null ? "" : formatCpus(cpuLimit);
+  const memUsed = memPair ? formatSize(memPair.usedBytes) : "";
+  const memMax = memLimit === null ? "" : formatSize(memLimit);
+  const noLimit = (used: string) => tx`${used} (no limit)`;
+  const cpuText =
+    cpuLimit === null
+      ? limits
+        ? cpuUsed === "1"
+          ? tx`1 CPU (no limit)`
+          : tx`${cpuUsed} CPUs (no limit)`
+        : (stats?.cpuPerc ?? "")
+      : cpuLimit === 1
+        ? tx`${cpuUsed} of 1 CPU`
+        : tx`${cpuUsed} of ${cpuMax} CPUs`;
+  // Docker's CPU percent is per core, so a limit of 2 CPUs is reached at 200%.
+  const cpuBar = Math.min(100, cpuLimit === null ? cpuPct : cpuPct / cpuLimit);
+  const memText =
+    memLimit !== null
+      ? tx`${memUsed} of ${memMax} limit`
+      : limits
+        ? noLimit(memUsed)
+        : `${stats?.memUsage} (${stats?.memPerc})`;
+  const memBar =
+    memLimit !== null
+      ? Math.min(100, ((memPair?.usedBytes ?? 0) / memLimit) * 100)
+      : (memPair?.percent ?? parsePercent(stats?.memPerc));
+  const oomText = !limits?.oomKilled
+    ? null
+    : memLimit !== null
+      ? tx`Ran out of its ${memMax} memory limit`
+      : tx("Ran out of memory");
   const labels = inspect?.labels.length ? inspect.labels : Object.entries(container.labels ?? {});
   const command = useMemo(
     () => formatDockerCommand(inspect?.entrypoint ?? [], inspect?.cmd ?? [], container.command),
@@ -1166,6 +1224,7 @@ export function ContainerDashboard({
             {inspect?.exitCode !== null && inspect?.exitCode !== undefined && !running && (
               <span className={styles.mutedMeta}>Exit code {inspect.exitCode}</span>
             )}
+            {!running && oomText && <span className={styles.warning}>{oomText}</span>}
             {inspect?.pid && <span className={styles.mutedMeta}>PID {inspect.pid}</span>}
           </span>
         </PropRow>
@@ -1254,16 +1313,14 @@ export function ContainerDashboard({
             <div className={styles.propList}>
               <PropRow label={<T>CPU</T>}>
                 <div className={styles.metricBlock}>
-                  <span className={styles.mono}>{stats.cpuPerc}</span>
-                  <LineProgress percent={cpuPct} />
+                  <span className={styles.mono}>{cpuText}</span>
+                  <LineProgress percent={cpuBar} />
                 </div>
               </PropRow>
               <PropRow label={<T>Memory</T>}>
                 <div className={styles.metricBlock}>
-                  <span className={styles.mono}>
-                    {stats.memUsage} ({stats.memPerc})
-                  </span>
-                  <LineProgress percent={memPair?.percent ?? parsePercent(stats.memPerc)} />
+                  <span className={styles.mono}>{memText}</span>
+                  <LineProgress percent={memBar} />
                 </div>
               </PropRow>
               <PropRow label={<T>Network I/O</T>} hidden={!stats.netIo}>

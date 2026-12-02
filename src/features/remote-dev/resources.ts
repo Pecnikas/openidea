@@ -8,7 +8,10 @@
  */
 import { create } from "zustand";
 import { call, commands, isTauri, type HostMetrics, type RemoteSession } from "@/platform/ipc";
+import { tx } from "@/platform/i18n";
 import { useRemote } from "@/platform/remote";
+import { notifications } from "@/workbench/contributions";
+import { openDevcontainerJsonActions } from "./devcontainerJson";
 import { formatBytes, formatMs, formatPercent, formatSize } from "@/features/perf/format";
 
 export const REMOTE_METRICS_POLL_MS = 3000;
@@ -85,6 +88,8 @@ let sessionEpoch = 0;
 let activeIdentity: string | null = sessionIdentity(useRemote.getState().session);
 let inFlightLight = false;
 let inFlightDetailed = false;
+/** The `oomKills` of the previous sample; null until one arrives after a connect, so a kill is announced once. */
+let oomBaseline: number | null = null;
 
 /** Resets state and invalidates in-flight RPCs whenever the window switches or leaves a remote host. */
 export function syncRemoteResourcesSession(session: RemoteSession | null = useRemote.getState().session): void {
@@ -94,10 +99,17 @@ export function syncRemoteResourcesSession(session: RemoteSession | null = useRe
   sessionEpoch += 1;
   inFlightLight = false;
   inFlightDetailed = false;
+  oomBaseline = null;
   useRemoteResources.setState({ ...INITIAL_STATE });
 }
 
-useRemote.subscribe((state) => syncRemoteResourcesSession(state.session));
+useRemote.subscribe((state) => {
+  // The lost-connection warning covers a kill up to here; a restarted container counts from 0 again.
+  if (state.lost !== null) oomBaseline = null;
+  syncRemoteResourcesSession(state.session);
+});
+
+export const formatCpus = (n: number) => String(Number(n.toFixed(1)));
 
 export function memoryPercent(
   m: Pick<HostMetrics, "memoryUsedBytes" | "memoryTotalBytes"> | null | undefined,
@@ -179,21 +191,29 @@ export function summarizePressure(m: HostMetrics | null, rttMs: number | null): 
 }
 
 /** Compact status bar text beside the 2-bar micro-meter: `24% · 6.2G`. */
-export function compactResourceText(m: HostMetrics | null): string {
+export function compactResourceText(m: HostMetrics | null, devContainer = false): string {
   const cpu = m?.cpuPercent == null ? "–" : formatPercent(m.cpuPercent);
   const mem = m?.memoryUsedBytes == null ? "–" : formatBytes(m.memoryUsedBytes);
-  return `${cpu} · ${mem}`;
+  const limited = devContainer && m?.memoryLimited && m.memoryUsedBytes != null && m.memoryTotalBytes != null;
+  return limited ? `${cpu} · ${mem} / ${formatBytes(m.memoryTotalBytes)}` : `${cpu} · ${mem}`;
 }
 
 /** Status bar tooltip summarizing all four subsystems and RTT. */
-export function resourceTooltip(m: HostMetrics | null, rttMs: number | null): string {
+export function resourceTooltip(m: HostMetrics | null, rttMs: number | null, devContainer = false): string {
   if (!m) return "Remote host resources";
-  const parts = [
-    `CPU ${formatPercent(m.cpuPercent)}`,
-    m.memoryTotalBytes != null
-      ? `Memory ${formatSize(m.memoryUsedBytes)} / ${formatSize(m.memoryTotalBytes)}`
-      : `Memory ${formatSize(m.memoryUsedBytes)}`,
-  ];
+  const cpu = formatPercent(m.cpuPercent);
+  const memUsed = formatSize(m.memoryUsedBytes);
+  const memMax = formatSize(m.memoryTotalBytes);
+  const cpuMax = m.cpuLimit == null ? "" : formatCpus(m.cpuLimit);
+  // In a dev container the totals are its own limits, or Docker's whole VM when it has none.
+  const parts = !devContainer
+    ? [`CPU ${cpu}`, m.memoryTotalBytes != null ? `Memory ${memUsed} / ${memMax}` : `Memory ${memUsed}`]
+    : [
+        m.cpuLimit != null ? tx`CPU ${cpu} · limit ${cpuMax}` : tx`CPU ${cpu} · no limit`,
+        m.memoryLimited && m.memoryTotalBytes != null
+          ? tx`Memory ${memUsed} / ${memMax} limit`
+          : tx`Memory ${memUsed} · no limit`,
+      ];
   const netTotal = sumRates(m.netRxBytesPerSec, m.netTxBytesPerSec);
   if (netTotal != null) {
     parts.push(`Net ↓ ${formatRate(m.netRxBytesPerSec)} ↑ ${formatRate(m.netTxBytesPerSec)}`);
@@ -275,6 +295,21 @@ export async function refreshRemoteResources(includeProcesses: boolean): Promise
     const fresh = await call(commands.hostMetrics(includeProcesses));
     const rttMs = performance.now() - t0;
     if (epoch !== sessionEpoch || useRemote.getState().lost !== null) return;
+
+    const kills = oomBaseline;
+    oomBaseline = fresh.oomKills;
+    if (session.target.kind === "devContainer" && kills != null && fresh.oomKills != null && fresh.oomKills > kills) {
+      const memMax = formatSize(fresh.memoryTotalBytes);
+      notifications().notify({
+        group: "remote",
+        level: "warning",
+        title:
+          fresh.memoryLimited && fresh.memoryTotalBytes != null
+            ? tx`A process in the dev container ran out of its ${memMax} memory limit and was stopped`
+            : tx("A process in the dev container ran out of memory and was stopped"),
+        actions: openDevcontainerJsonActions(session),
+      });
+    }
 
     useRemoteResources.setState((prev) => {
       // Preserve previously fetched process breakdown across light background ticks so

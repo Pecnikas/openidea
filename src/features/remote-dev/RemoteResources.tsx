@@ -16,6 +16,7 @@ import {
   diskUsedBytes,
   diskUsedPercent,
   endRemoteProcess,
+  formatCpus,
   formatRate,
   memoryPercent,
   refreshRemoteResources,
@@ -108,8 +109,9 @@ export function RemoteResources() {
 
   const pressure = summarizePressure(metrics, rttMs);
   const memPct = memoryPercent(metrics);
-  const tooltip = resourceTooltip(metrics, rttMs);
-  const compact = compactResourceText(metrics);
+  const devContainer = session.target.kind === "devContainer";
+  const tooltip = resourceTooltip(metrics, rttMs, devContainer);
+  const compact = compactResourceText(metrics, devContainer);
 
   return (
     <>
@@ -171,7 +173,13 @@ export function RemoteResources() {
         onClose={() => useRemoteResources.setState({ popupOpen: false })}
         aria-label="Remote Host Resources"
       >
-        <RemoteResourcesDashboard hostLabel={remoteBadge(session)} metrics={metrics} rttMs={rttMs} history={history} />
+        <RemoteResourcesDashboard
+          hostLabel={remoteBadge(session)}
+          metrics={metrics}
+          rttMs={rttMs}
+          history={history}
+          devContainer={devContainer}
+        />
       </Popup>
     </>
   );
@@ -226,11 +234,13 @@ export function RemoteResourcesDashboard({
   metrics: m,
   rttMs,
   history,
+  devContainer = false,
 }: {
   hostLabel: string;
   metrics: HostMetrics | null;
   rttMs: number | null;
   history: ReadonlyArray<ResourceSample>;
+  devContainer?: boolean;
 }) {
   const error = useRemoteResources((s) => s.error);
   const trusted = useProject((s) => s.project?.trusted !== false);
@@ -246,26 +256,42 @@ export function RemoteResourcesDashboard({
       ? m.loadAverage.map((v) => v!.toFixed(2)).join(" · ")
       : null;
   const cpuCores = m?.cpuCores ?? 0;
+  const cpuLimit = m?.cpuLimit == null ? "" : formatCpus(m.cpuLimit);
   const cpuSub =
     cpuCores <= 0
       ? tx("Sampling…")
-      : loadText
-        ? cpuCores === 1
-          ? tx`1 core · load ${loadText}`
-          : tx`${cpuCores} cores · load ${loadText}`
-        : cpuCores === 1
-          ? tx("1 core")
-          : tx`${cpuCores} cores`;
+      : devContainer
+        ? loadText
+          ? m?.cpuLimit != null
+            ? tx`limit ${cpuLimit} · load ${loadText}`
+            : tx`no limit · load ${loadText}`
+          : m?.cpuLimit != null
+            ? tx`limit ${cpuLimit}`
+            : tx("no limit")
+        : loadText
+          ? cpuCores === 1
+            ? tx`1 core · load ${loadText}`
+            : tx`${cpuCores} cores · load ${loadText}`
+          : cpuCores === 1
+            ? tx("1 core")
+            : tx`${cpuCores} cores`;
 
+  const unlimitedMemory = devContainer && !m?.memoryLimited;
   const memValue =
-    m?.memoryTotalBytes != null
+    m?.memoryTotalBytes != null && !unlimitedMemory
       ? `${formatBytes(m.memoryUsedBytes)} / ${formatBytes(m.memoryTotalBytes)}`
       : formatSize(m?.memoryUsedBytes);
   const memAvail =
     m?.memoryTotalBytes != null && m.memoryUsedBytes != null
       ? Math.max(0, m.memoryTotalBytes - m.memoryUsedBytes)
       : null;
-  const memSub = memPct != null && memAvail != null ? tx`${formatPercent(memPct)} · ${formatSize(memAvail)} free` : "–";
+  const memSub = unlimitedMemory
+    ? tx("no limit")
+    : memPct != null && memAvail != null
+      ? devContainer
+        ? tx`${formatPercent(memPct)} · ${formatSize(memAvail)} free · limit`
+        : tx`${formatPercent(memPct)} · ${formatSize(memAvail)} free`
+      : "–";
 
   const hasNetRates = m?.netRxBytesPerSec != null || m?.netTxBytesPerSec != null;
   const netTotal = hasNetRates ? (m?.netRxBytesPerSec ?? 0) + (m?.netTxBytesPerSec ?? 0) : null;

@@ -22,6 +22,15 @@ pub struct DevContainer {
     /// `forwardPorts` of another host the container reaches, such as a Compose service
     /// (`<host>:<port>`), in order, without duplicates.
     pub forward_host_ports: Vec<(String, u16)>,
+    pub host_requirements: HostRequirements,
+}
+
+/// `hostRequirements`: what the machine running the container should have. Sizes in bytes.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct HostRequirements {
+    pub cpus: Option<u32>,
+    pub memory: Option<u64>,
+    pub storage: Option<u64>,
 }
 
 /// A lifecycle command in its three forms.
@@ -135,7 +144,31 @@ pub fn parse(text: &str) -> Result<DevContainer, String> {
             }
         }
     }
+    if let Some(Value::Object(req)) = top.get("hostRequirements") {
+        let size = |key| req.get(key).and_then(Value::as_str).and_then(size_bytes);
+        config.host_requirements = HostRequirements {
+            cpus: req.get("cpus").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0),
+            memory: size("memory"),
+            storage: size("storage"),
+        };
+    }
     Ok(config)
+}
+
+/// A size as the Dev Containers CLI reads it, `^(\d+)([tgmk]b)?$` (lowercase units, 1024-based),
+/// else `None`: `8gb`, `512mb`, `1024`.
+pub fn size_bytes(s: &str) -> Option<u64> {
+    let digits = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let n: u64 = s[..digits].parse().ok()?;
+    let unit: u32 = match &s[digits..] {
+        "" => 0,
+        "kb" => 1,
+        "mb" => 2,
+        "gb" => 3,
+        "tb" => 4,
+        _ => return None,
+    };
+    n.checked_mul(1024u64.pow(unit))
 }
 
 /// A `forwardPorts` entry: a port of the container itself (`None`), or of another host it
@@ -246,6 +279,45 @@ mod tests {
         assert_eq!(c.remote_env.get("EMPTY"), Some(&None));
         assert_eq!(c.remote_env.get("PORT").unwrap().as_deref(), Some("8080"));
         assert_eq!(c.post_start, Some(LifecycleCommand::Shell("make dev".into())));
+    }
+
+    #[test]
+    fn host_requirements_are_read_leniently() {
+        let c = parse(r#"{ "hostRequirements": { "cpus": 4, "memory": "8gb", "storage": "32gb" } }"#).unwrap();
+        assert_eq!(
+            c.host_requirements,
+            HostRequirements { cpus: Some(4), memory: Some(8 << 30), storage: Some(32 << 30) }
+        );
+        let bad = parse(r#"{ "hostRequirements": { "cpus": "four", "memory": 8, "storage": "lots" } }"#).unwrap();
+        assert_eq!(bad.host_requirements, HostRequirements::default());
+        assert_eq!(parse(r#"{ "hostRequirements": 3 }"#).unwrap().host_requirements, HostRequirements::default());
+        assert_eq!(parse(r#"{ "hostRequirements": { "cpus": 0 } }"#).unwrap().host_requirements.cpus, None);
+    }
+
+    #[test]
+    fn sizes_follow_the_cli() {
+        assert_eq!(size_bytes("4gb"), Some(4 << 30));
+        assert_eq!(size_bytes("512mb"), Some(512 << 20));
+        assert_eq!(size_bytes("2tb"), Some(2 << 40));
+        assert_eq!(size_bytes("3kb"), Some(3072));
+        assert_eq!(size_bytes("32"), Some(32));
+        for bad in [
+            "1.5gb",
+            "gb",
+            "",
+            "4g",
+            "4 gb",
+            "-1gb",
+            "4gib",
+            "8GB",
+            "8Gb",
+            " 8gb",
+            "8gb ",
+            "8gb\n",
+            "99999999999999999999tb",
+        ] {
+            assert_eq!(size_bytes(bad), None, "{bad}");
+        }
     }
 
     #[test]

@@ -685,6 +685,12 @@ export const commands = {
 	deployTestConnection: (connection: FsConnection, path: string, password: string | null) => typedError<null, IdeError>(__TAURI_INVOKE("deploy_test_connection", { connection, path, password })),
 	deployUpload: (paths: IpcPath[], server: string | null, request: RequestId) => typedError<TransferReport, IdeError>(__TAURI_INVOKE("deploy_upload", { paths, server, request })),
 	/**
+	 *  Whether Docker has what the project's `hostRequirements` ask for, before a dev container is
+	 *  built. Nothing is reported when there is nothing to build (the project's container already
+	 *  runs) and when Docker or the configuration can't be read: the open flow reports those itself.
+	 */
+	devcontainerRequirements: (root: string, config: string) => typedError<RequirementsCheck, IdeError>(__TAURI_INVOKE("devcontainer_requirements", { root, config })),
+	/**
 	 *  Show Diff in External Tool: starts the tool set in the global settings (never a
 	 *  project's, which a cloned repository could carry) on the two sides, on this machine
 	 *  (a remote window passes the sides as text).
@@ -779,6 +785,8 @@ export const commands = {
 	/**  `docker compose` start / stop / restart / down of a project found through labels. */
 	dockerComposeOp: (request: RequestId, endpoint: DockerEndpoint, project: string, files: string[], workingDir: string | null, op: ComposeOp, onOutput: Channel<string>) => typedError<null, IdeError>(__TAURI_INVOKE("docker_compose_op", { request, endpoint, project, files, workingDir, op, onOutput })),
 	dockerContainerOp: (endpoint: DockerEndpoint, ids: string[], op: ContainerOp) => typedError<null, IdeError>(__TAURI_INVOKE("docker_container_op", { endpoint, ids, op })),
+	/**  A container's CPU and memory limits and whether the kernel killed it for lack of memory. */
+	dockerContainerResources: (endpoint: DockerEndpoint, id: string) => typedError<ContainerResources, IdeError>(__TAURI_INVOKE("docker_container_resources", { endpoint, id })),
 	/**  One-shot resource usage snapshot of a running container (`docker stats --no-stream`). */
 	dockerContainerStats: (endpoint: DockerEndpoint, id: string) => typedError<DockerContainerStats, IdeError>(__TAURI_INVOKE("docker_container_stats", { endpoint, id })),
 	/**  Processes running inside a container (`docker top`). */
@@ -6761,6 +6769,18 @@ export type ContainerPython = {
 	updating: boolean,
 };
 
+/**  A container's resource limits and how it ended, from `docker inspect`. */
+export type ContainerResources = {
+	/**  CPU limit; `None` when unlimited. */
+	cpus: number | null,
+	/**  Memory limit in bytes; `None` when unlimited. */
+	memory: number | null,
+	/**  The kernel killed it for lack of memory (`State.OOMKilled`; exit code 137 alone is any SIGKILL). */
+	oomKilled: boolean,
+	exitCode: number | null,
+	running: boolean,
+};
+
 /**  ContentAction data exchanged with the IDE. */
 export type ContentAction = {
 	id: string,
@@ -10328,6 +10348,12 @@ export type HostMetrics = {
 	diskAvailableBytes: number | null,
 	/**  Total capacity in bytes of the project volume (or `$HOME` fallback). */
 	diskTotalBytes: number | null,
+	/**  The container's CPU quota in cores (Linux cgroup), e.g. 1.5; `null` without one. */
+	cpuLimit: number | null,
+	/**  The container has a memory limit (Linux cgroup); `memoryTotalBytes` is the smaller of it and the machine's RAM. */
+	memoryLimited: boolean,
+	/**  Processes the kernel killed in this container for lack of memory since it started; `null` outside a cgroup v2. */
+	oomKills: number | null,
 	/**  Uptime of the backend process in milliseconds. */
 	uptimeMs: number | null,
 	/**  OpenIDEA backend, language servers, runs, terminals, debug adapters and agents (`includeProcesses = true`). */
@@ -10470,7 +10496,11 @@ export type IdeEvent =
 /**  A window entered or left full screen, itself or as a member of a full-screen window group. */
 { type: "windowFullscreenChanged" } | 
 /**  This remote window's connection ended or another window took over the session. */
-{ type: "remoteConnectionLost"; host: string; takenOver?: boolean } | { type: "projectTrustChanged"; root: IpcPath; trusted: boolean } | 
+{ type: "remoteConnectionLost"; host: string; takenOver?: boolean; 
+/**  A dev container the kernel killed for lack of memory (its `OOMKilled` state). */
+outOfMemory?: boolean; 
+/**  The dev container's memory limit in bytes; `null` when it has none. */
+memoryLimit: number | null } | { type: "projectTrustChanged"; root: IpcPath; trusted: boolean } | 
 /**
  *  The project's direnv environment (`.envrc`) could not be loaded, or a file it is read
  *  from changed and it can be reloaded.
@@ -15145,6 +15175,10 @@ export type Requirement = {
 	hint: string,
 };
 
+export type RequirementsCheck = {
+	shortfalls: Shortfall[],
+};
+
 /**  `git reset` modes offered by Reset Current Branch to Here. */
 export type ResetMode = "soft" | "mixed" | "hard" | "keep";
 
@@ -16159,6 +16193,15 @@ export type ShelvedChangeList = {
 	/**  Paths relative to the patch base. */
 	files: ChangedFile[],
 };
+
+/**  A `hostRequirements` entry Docker's CPUs or memory fall short of (memory in bytes). */
+export type Shortfall = {
+	resource: ShortfallResource,
+	required: number,
+	available: number,
+};
+
+export type ShortfallResource = "cpus" | "memory";
 
 export type Signature = {
 	label: string,

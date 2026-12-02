@@ -43,6 +43,11 @@ tool window.
 The project then opens at the container's `remoteWorkspaceFolder`, as its `remoteUser`. The status bar shows
 **Dev Container: `<folder name>`**, and the project appears in the recent projects list on the Welcome screen.
 
+Before it builds, OpenIDEA compares the `hostRequirements` of the `devcontainer.json` with what Docker has. If Docker has
+less, a dialog **This machine may be too small for the dev container** says which: for example "The project asks for at
+least 8 CPUs; Docker has 4." Choose **Reopen Anyway** to continue, or cancel. The check is skipped when the project's
+container already runs. If it can't be made, the container opens as usual.
+
 If something fails (no `devcontainer.json`, Docker not installed, the build failed), a notification
 **Could not reopen the project in a container** shows the reason, including the end of the CLI's log.
 
@@ -55,8 +60,33 @@ If something fails (no `devcontainer.json`, Docker not installed, the build fail
 - `forwardPorts`: forwarded to your machine automatically. Forward more in the **Ports** tool window, as in an
   [SSH window](/en/guide/remote/ssh#forward-ports).
 
+- `hostRequirements`: `cpus` and `memory` are compared with the CPUs and memory of the Docker daemon (on macOS and
+  Windows, its virtual machine). Memory counts as enough from 90% of the size asked for, because Docker reports a little
+  less than the nominal size. Sizes are written as the Dev Containers CLI reads them: digits with an optional lowercase
+  `kb`, `mb`, `gb` or `tb` (`8gb`); anything else, such as `8GB`, counts as no requirement. `storage` is not compared, because Docker does not report the free space of its disk.
+  Requirements that Features add are not merged in; only those in the `devcontainer.json` count.
+
 Language servers and debuggers that OpenIDEA installs go into the container, under the container user's
 `~/.openidea/data`.
+
+### Resource limits and usage
+
+OpenIDEA only reads limits; it never sets them. Set a limit in `runArgs`, for example `"--memory=4g", "--cpus=2"`.
+
+- In the status bar of a dev container window, a memory limit shows next to the use ("34% · 6G / 8G"), and the
+  tooltip and the resources popup say **limit** (for the CPUs, with the quota such as "limit 1.5") or **no limit**. They never
+  show Docker's whole memory as a limit.
+- In **Services › Docker**, the **Resource Usage** of any container shows its CPU and memory against its limits, such as
+  "1.5 of 2 CPUs" and "512 MB of 4 GB limit". Without a limit it reads "3.5 CPUs (no limit)" and "512 MB (no limit)".
+- When the kernel stops a process in the container for lack of memory, a notification says **A process in the dev
+  container ran out of its 4 GB memory limit and was stopped**. Without a limit it says the process ran out of memory. The notification has an **Open devcontainer.json** action.
+- When the whole container is stopped that way, the window shows **The dev container ran out of its 4 GB memory limit**
+  (or **ran out of memory**), and **Services** shows **Ran out of its 4 GB memory limit** on the stopped container.
+  That notification has the same **Open devcontainer.json** action, which opens the file where `runArgs` sets the limit.
+  Only Docker's out-of-memory flag counts: a container killed by other means, with the same exit code 137, is not
+  reported as out of memory.
+
+The MCP tools report the same; see [MCP server](/en/guide/mcp).
 
 ### Limits
 

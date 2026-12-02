@@ -307,6 +307,13 @@ pub fn inspect(ep: &DockerEndpoint, object: DockerObject, id: &str) -> IdeResult
     }
 }
 
+/// Limits and end state of one container (`docker inspect`).
+pub fn container_resources(ep: &DockerEndpoint, id: &str) -> IdeResult<ContainerResources> {
+    let text = inspect(ep, DockerObject::Container, check_id(id)?)?;
+    let value = serde_json::from_str(&text).map_err(|e| IdeError::internal(format!("docker inspect: {e}")))?;
+    Ok(ContainerResources::from_inspect(&value))
+}
+
 fn check_id(id: &str) -> IdeResult<&str> {
     let id = id.trim();
     if id.is_empty() || id.starts_with('-') { Err(IdeError::invalid("invalid Docker identifier")) } else { Ok(id) }
@@ -341,6 +348,25 @@ pub fn container_stats(ep: &DockerEndpoint, id: &str) -> IdeResult<DockerContain
     let id = check_id(id)?;
     let out = run(ep, &["stats", "--no-stream", "--no-trunc", "--format", "{{json .}}", id], QUICK)?;
     parse_container_stats(&out).ok_or_else(|| IdeError::not_found("no container stats returned"))
+}
+
+/// `docker stats --no-stream` of several running containers in one call, by full id.
+pub fn container_stats_many(
+    ep: &DockerEndpoint,
+    ids: &[String],
+) -> IdeResult<std::collections::BTreeMap<String, DockerContainerStats>> {
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let mut args = vec!["stats", "--no-stream", "--no-trunc", "--format", "{{json .}}"];
+    args.extend(ids.iter().map(|id| check_id(id)).collect::<IdeResult<Vec<_>>>()?);
+    Ok(parse_stats_by_id(&run(ep, &args, QUICK)?))
+}
+
+/// CPUs and memory of the daemon (`docker info`), for a quick check that must not hang.
+pub fn info(ep: &DockerEndpoint) -> IdeResult<DockerInfo> {
+    let out = run(ep, &["info", "--format", "{{json .}}"], Duration::from_secs(5))?;
+    parse_info(&out).ok_or_else(|| IdeError::internal("docker info did not report CPUs and memory"))
 }
 
 /// Per-volume disk usage (`docker system df -v --format '{{json .Volumes}}'`).

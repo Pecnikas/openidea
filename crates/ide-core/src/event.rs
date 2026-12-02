@@ -108,6 +108,11 @@ pub enum IdeEvent {
         host: String,
         #[serde(default)]
         taken_over: bool,
+        /// A dev container the kernel killed for lack of memory (its `OOMKilled` state).
+        #[serde(default)]
+        out_of_memory: bool,
+        /// The dev container's memory limit in bytes; `null` when it has none.
+        memory_limit: Option<u64>,
     },
     ProjectTrustChanged {
         root: crate::IpcPath,

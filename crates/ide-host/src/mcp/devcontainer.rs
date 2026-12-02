@@ -10,11 +10,16 @@ use super::run::agent_tools::{
 use super::run::timeout;
 use super::tool::{Call, Output, Param, ParamType, Tool};
 use crate::Host;
+use crate::devcontainer::{Shortfall, ShortfallResource, shortfalls};
 use crate::ops::docker as ops;
 use ide_core::{IdeError, IdeResult};
-use ide_docker::{DockerAvailability, DockerContainer, DockerEndpoint};
+use ide_docker::{
+    ContainerResources, DockerAvailability, DockerContainer, DockerContainerStats, DockerEndpoint, DockerInfo,
+};
 use ide_remote::devcontainer::{CONFIG_LABEL, FOLDER_LABEL, Target, UP_TIMEOUT, label_value};
+use ide_workspace::devcontainer::HostRequirements;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 const EXEC_TIMEOUT_MS: usize = 120_000;
@@ -126,6 +131,12 @@ fn siblings_of(
     let dir = primary.compose_working_dir.as_deref();
     let same = |c: &DockerContainer| dir.is_some() && c.compose_working_dir.as_deref() == dir;
     members.into_iter().filter(|c| same(c) && c.id != primary.id && !stale.iter().any(|s| s.id == c.id)).collect()
+}
+
+/// Whether the project's dev container exists and runs (nothing then has to be built).
+pub(crate) async fn project_running(host: &Host, target: &Target) -> IdeResult<bool> {
+    docker_ready(host).await?;
+    Ok(find(host, target).await?.primary.is_some_and(|p| p.running()))
 }
 
 /// The container `containerId` names, among the project's containers: the primary without one.
@@ -294,6 +305,57 @@ fn not_attached(call: &Call, containers: &[&DockerContainer], what: &str) -> Ide
     }
 }
 
+/// Limits and end state of `containers`, and the usage of the running ones (one `docker stats`
+/// call); what Docker does not answer is left out.
+async fn resources(
+    host: &Host,
+    containers: &[&DockerContainer],
+) -> IdeResult<(BTreeMap<String, ContainerResources>, BTreeMap<String, DockerContainerStats>)> {
+    let ids: Vec<String> = containers.iter().map(|c| c.id.clone()).collect();
+    let running: Vec<String> = containers.iter().filter(|c| c.running()).map(|c| c.id.clone()).collect();
+    host.blocking(move || {
+        let ep = DockerEndpoint::Default;
+        let limits = ids
+            .into_iter()
+            .filter_map(|id| Some((id.clone(), ide_docker::container_resources(&ep, &id).ok()?)))
+            .collect();
+        Ok((limits, ide_docker::container_stats_many(&ep, &running).unwrap_or_default()))
+    })
+    .await
+}
+
+fn requirements_json(req: &HostRequirements) -> Value {
+    json!({ "cpus": req.cpus, "memoryBytes": req.memory, "storageBytes": req.storage })
+}
+
+fn gib(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
+}
+
+fn shortfall_text(s: &Shortfall) -> String {
+    match s.resource {
+        ShortfallResource::Cpus => format!("{} CPUs asked for, Docker has {}", s.required, s.available),
+        ShortfallResource::Memory => {
+            format!("{} of memory asked for, Docker has {}", gib(s.required), gib(s.available))
+        }
+    }
+}
+
+/// What the configuration's `hostRequirements` ask for and Docker lacks. Not checked when nothing
+/// is built (the container runs and is not rebuilt) or when Docker does not answer.
+async fn requirement_check(
+    call: &Call,
+    config: &Path,
+    building: bool,
+) -> Option<(HostRequirements, DockerInfo, Vec<Shortfall>)> {
+    let req = ide_workspace::devcontainer::load_file(config).ok()?.host_requirements;
+    if !building || req == HostRequirements::default() {
+        return None;
+    }
+    let info = call.host.blocking(|| ide_docker::info(&DockerEndpoint::Default)).await.ok()?;
+    Some((req, info, shortfalls(&req, &info)))
+}
+
 // ---- the tools ----
 
 fn status() -> Tool {
@@ -303,8 +365,12 @@ fn status() -> Tool {
             "Reports the project's dev container: `configFile` (the configuration in use, relative to the project, \
 or null), `configFiles` (every configuration the project has, including `.devcontainer/<name>/devcontainer.json`), \
 `forwardPorts` of the configuration, the project's `containers` (`id`, `name`, `state`, `status`, `image`, `ports`, \
-`service` for Docker Compose, `primary`: the one the other tools act on; none when it was never started), `docker` \
-(`ready`, or why Docker cannot be used), `dockerLocal` (the Docker daemon is on this machine) and `cliInstalled` \
+`service` for Docker Compose, `primary`: the one the other tools act on; none when it was never started; `limits`: \
+`cpus` and `memoryBytes` the container may use, each null when unlimited, the whole null when Docker could not be asked; `usage` of a running one as Docker prints it: \
+`cpuPercent` (of one CPU, so up to 100 times the CPUs), `memory`, `memoryPercent` (of the limit, or of Docker's \
+memory when unlimited); `oomKilled`: the kernel stopped it for lack of memory; `exitCode` of a stopped one), \
+`hostRequirements` (`cpus`, `memoryBytes`, `storageBytes` the configuration asks the machine for, null when none), \
+`docker` (`ready`, or why Docker cannot be used), `dockerLocal` (the Docker daemon is on this machine) and `cliInstalled` \
 (the Dev Containers CLI that starts it). Starts nothing. {WHICH}"
         ),
         |call| async move {
@@ -328,12 +394,20 @@ or null), `configFiles` (every configuration the project has, including `.devcon
             };
             let root = call.root();
             let primary = found.primary.as_ref().map(|p| p.id.clone());
+            let (limits, usage) = resources(&call.host, &found.all().collect::<Vec<_>>()).await?;
             let containers: Vec<Value> = found
                 .all()
                 .map(|c| {
+                    let r = limits.get(&c.id);
                     let mut v = json!({
                         "id": c.id, "name": c.name, "state": c.state, "status": c.status,
                         "image": c.image, "ports": c.ports, "primary": Some(&c.id) == primary.as_ref(),
+                        "limits": r.map(|r| json!({ "cpus": r.cpus, "memoryBytes": r.memory })),
+                        "usage": usage.get(&c.id).map(|u| json!({
+                            "cpuPercent": u.cpu_perc, "memory": u.mem_usage, "memoryPercent": u.mem_perc,
+                        })),
+                        "oomKilled": r.is_some_and(|r| r.oom_killed),
+                        "exitCode": r.filter(|r| !r.running).and_then(|r| r.exit_code),
                     });
                     if let Some(service) = &c.compose_service {
                         v["service"] = service.clone().into();
@@ -346,9 +420,13 @@ or null), `configFiles` (every configuration the project has, including `.devcon
             let files: Vec<String> = config_files(root).iter().map(|f| call.display(f)).collect();
             out.insert("configFiles".into(), files.into());
             let mut ports: Vec<Value> = Vec::new();
+            let mut required = Value::Null;
             if let Some(config) = target.config() {
                 match ide_workspace::devcontainer::load_file(config) {
                     Ok(c) => {
+                        if c.host_requirements != HostRequirements::default() {
+                            required = requirements_json(&c.host_requirements);
+                        }
                         ports.extend(c.forward_ports.iter().map(|p| Value::from(*p)));
                         ports.extend(c.forward_host_ports.iter().map(|(h, p)| Value::from(format!("{h}:{p}"))));
                     }
@@ -358,6 +436,7 @@ or null), `configFiles` (every configuration the project has, including `.devcon
                 }
             }
             out.insert("forwardPorts".into(), ports.into());
+            out.insert("hostRequirements".into(), required);
             out.insert("containers".into(), containers.into());
             out.insert("docker".into(), docker.into());
             out.insert("dockerLocal".into(), local.into());
@@ -441,7 +520,13 @@ async fn start(call: Call) -> IdeResult<Output> {
     command.extend(target.args().iter().map(|a| a.to_string_lossy().into_owned()));
     command.extend(extra.iter().map(|a| (*a).to_owned()));
     let existing = found.primary.as_ref().map(describe);
-    let detail = format!(
+    let running = found.primary.as_ref().is_some_and(DockerContainer::running);
+    let check = match target.config() {
+        Some(config) => requirement_check(&call, config, rebuild || !running).await,
+        None => None,
+    };
+    let short = check.as_ref().map(|(_, _, s)| s.as_slice()).filter(|s| !s.is_empty());
+    let mut detail = format!(
         "{}\n\nContainer: {}",
         shown(&command),
         match (&existing, rebuild) {
@@ -450,6 +535,9 @@ async fn start(call: Call) -> IdeResult<Output> {
             (None, _) => "none yet".to_owned(),
         }
     );
+    for s in short.into_iter().flatten() {
+        detail.push_str(&format!("\nWarning: {} (hostRequirements)", shortfall_text(s)));
+    }
     call.confirm(if rebuild { "Rebuild dev container" } else { "Start dev container" }, Some(detail)).await?;
     let (cancel, extra) = (call.cancel.clone(), extra.into_iter().map(str::to_owned).collect::<Vec<_>>());
     let up = call
@@ -473,6 +561,13 @@ async fn start(call: Call) -> IdeResult<Output> {
     if rebuild {
         out["removed"] = found.primary.map(|p| p.id).into();
     }
+    if let Some((req, info, shortfalls)) = check.filter(|(_, _, s)| !s.is_empty()) {
+        out["hostRequirements"] = json!({
+            "required": requirements_json(&req),
+            "docker": { "cpus": info.cpus, "memoryBytes": info.memory },
+            "shortfalls": shortfalls,
+        });
+    }
     Output::json(out)
 }
 
@@ -488,7 +583,10 @@ and starts it again, to pick up a changed `devcontainer.json`, Dockerfile or fea
 are not in the project folder or a volume are lost, and a container a window is open in is refused (use Rebuild \
 Container in that window). Waits for it to finish, up to `timeout` milliseconds (default 30 minutes; the CLI is \
 stopped when it passes), and returns `containerId`, `remoteUser`, `remoteWorkspaceFolder` and `outcome`, and with \
-`rebuild` `removed`, the id of the container it replaced (null when there was none). An error carries the end of \
+`rebuild` `removed`, the id of the container it replaced (null when there was none). When the configuration's \
+`hostRequirements` ask for more CPUs or memory than Docker has, the confirmation says so and the result has \
+`hostRequirements` (`required`, `docker`, `shortfalls`: `resource` `cpus` or `memory`, `required`, `available`); \
+the start is not refused for it. An error carries the end of \
 the CLI's log. One start per project folder runs at a time. {WHICH}"
         ),
         start,

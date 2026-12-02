@@ -34,6 +34,18 @@ pub struct RawSystemCounters {
     pub memory_total_bytes: Option<u64>,
     pub net: Option<TransferCounters>,
     pub disk_io: Option<TransferCounters>,
+    pub limits: CgroupLimits,
+}
+
+/// What a Linux container's cgroup says about the limits the totals above come from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CgroupLimits {
+    /// The cgroup's CPU quota in cores (1.5 = a CPU and a half), when below the machine's cores.
+    pub cpu_limit: Option<f64>,
+    /// The cgroup has a memory limit (`memory.max`); the memory total is the smaller of it and the machine's RAM.
+    pub memory_limited: bool,
+    /// Processes of the cgroup the kernel killed for lack of memory so far (`memory.events`).
+    pub oom_kills: Option<u64>,
 }
 
 /// Sampled host metrics with computed rates (`None` on the first sample).
@@ -49,6 +61,7 @@ pub struct SystemRates {
     pub net_tx_bytes_per_sec: Option<f64>,
     pub disk_read_bytes_per_sec: Option<f64>,
     pub disk_write_bytes_per_sec: Option<f64>,
+    pub limits: CgroupLimits,
 }
 
 /// Shorter gaps (multiple windows polling at once) reuse the previous rates
@@ -82,6 +95,7 @@ impl SystemSampler {
                 load_average: raw.load_average,
                 memory_used_bytes: raw.memory_used_bytes,
                 memory_total_bytes: raw.memory_total_bytes,
+                limits: raw.limits,
                 ..prev.rates
             };
         }
@@ -120,6 +134,7 @@ impl SystemSampler {
             net_tx_bytes_per_sec,
             disk_read_bytes_per_sec,
             disk_write_bytes_per_sec,
+            limits: raw.limits,
         };
         self.prev = Some(PrevSample { at, raw, rates });
         rates
@@ -172,6 +187,14 @@ mod linux_parse {
         let quota: u64 = quota_str.parse().ok()?;
         let period: u64 = parts.next()?.parse().ok()?;
         (quota > 0 && period > 0).then(|| quota as f64 / period as f64)
+    }
+
+    pub fn cgroup_memory_limited(max_text: &str) -> bool {
+        max_text.trim().parse::<u64>().is_ok_and(|b| b > 0)
+    }
+
+    pub fn cgroup_oom_kills(memory_events: &str) -> Option<u64> {
+        memory_events.lines().find_map(|l| l.strip_prefix("oom_kill ")?.trim().parse().ok())
     }
 
     pub fn cgroup_cpu_usage_usec(cpu_stat: &str) -> Option<u64> {
@@ -311,7 +334,7 @@ mod linux_parse {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::{CpuCounters, RawSystemCounters, host_cpu_cores, linux_parse};
+    use super::{CgroupLimits, CpuCounters, RawSystemCounters, host_cpu_cores, linux_parse};
     use std::fs;
 
     pub fn snapshot() -> RawSystemCounters {
@@ -353,7 +376,17 @@ mod imp {
             .or_else(|| fs::read_to_string("/sys/fs/cgroup/io.stat").ok().and_then(|s| linux_parse::cgroup_io_stat(&s)))
             .or_else(|| fs::read_to_string("/proc/diskstats").ok().and_then(|s| linux_parse::diskstats(&s)));
 
-        RawSystemCounters { cpu, cpu_cores, load_average, memory_used_bytes, memory_total_bytes, net, disk_io }
+        // shortcut: a cpuset-only limit (`--cpuset-cpus`) shows as no limit although `cpu_cores` follows the
+        // affinity mask; count `cpuset.cpus.effective` against the machine's CPUs if users ask for it.
+        let limits = CgroupLimits {
+            cpu_limit: cgroup_cores,
+            memory_limited: fs::read_to_string("/sys/fs/cgroup/memory.max")
+                .is_ok_and(|s| linux_parse::cgroup_memory_limited(&s)),
+            oom_kills: fs::read_to_string("/sys/fs/cgroup/memory.events")
+                .ok()
+                .and_then(|s| linux_parse::cgroup_oom_kills(&s)),
+        };
+        RawSystemCounters { cpu, cpu_cores, load_average, memory_used_bytes, memory_total_bytes, net, disk_io, limits }
     }
 }
 
@@ -547,6 +580,7 @@ mod imp {
             memory_total_bytes,
             net: net_counters(),
             disk_io: None,
+            limits: Default::default(),
         }
     }
 }
@@ -607,6 +641,7 @@ mod imp {
             memory_total_bytes,
             net: None,
             disk_io: None,
+            limits: Default::default(),
         }
     }
 }
@@ -624,6 +659,7 @@ mod imp {
             memory_total_bytes: None,
             net: None,
             disk_io: None,
+            limits: Default::default(),
         }
     }
 }
@@ -657,6 +693,15 @@ mod tests {
         );
         assert_eq!(cg, Some((1_610_612_736, 4_294_967_296)));
         assert_eq!(linux_parse::cgroup_memory("max\n", "100\n", None, Some(1000)), None);
+
+        assert_eq!(
+            linux_parse::cgroup_oom_kills("low 0\nhigh 0\nmax 12\noom 3\noom_kill 2\noom_group_kill 0\n"),
+            Some(2)
+        );
+        assert!(linux_parse::cgroup_memory_limited("8589934592\n"));
+        assert!(!linux_parse::cgroup_memory_limited("max\n"));
+        assert!(!linux_parse::cgroup_memory_limited("0\n"));
+        assert_eq!(linux_parse::cgroup_oom_kills("low 0\noom 0\n"), None);
 
         assert_eq!(linux_parse::loadavg("0.42 1.25 2.50 2/812 9912\n"), Some([0.42, 1.25, 2.5]));
 
@@ -704,6 +749,7 @@ Inter-|   Receive                                                |  Transmit
                 memory_total_bytes: Some(16 << 30),
                 net: Some(TransferCounters { read_or_rx_bytes: 1_000, write_or_tx_bytes: 2_000 }),
                 disk_io: Some(TransferCounters { read_or_rx_bytes: 4_000, write_or_tx_bytes: 8_000 }),
+                limits: Default::default(),
             },
             t0,
         );
@@ -719,6 +765,7 @@ Inter-|   Receive                                                |  Transmit
                 memory_total_bytes: Some(16 << 30),
                 net: Some(TransferCounters { read_or_rx_bytes: 21_000, write_or_tx_bytes: 12_000 }),
                 disk_io: Some(TransferCounters { read_or_rx_bytes: 104_000, write_or_tx_bytes: 48_000 }),
+                limits: Default::default(),
             },
             t0 + Duration::from_secs(2),
         );
@@ -738,6 +785,7 @@ Inter-|   Receive                                                |  Transmit
                 memory_total_bytes: Some(16 << 30),
                 net: Some(TransferCounters { read_or_rx_bytes: 21_500, write_or_tx_bytes: 12_100 }),
                 disk_io: Some(TransferCounters { read_or_rx_bytes: 104_000, write_or_tx_bytes: 48_000 }),
+                limits: Default::default(),
             },
             t0 + Duration::from_millis(2100),
         );

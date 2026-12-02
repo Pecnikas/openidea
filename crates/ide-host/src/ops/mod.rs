@@ -96,6 +96,7 @@ ide_command::domains!(
     debug: crate::ops::debug,
     dependencies: crate::ops::dependencies,
     deploy: crate::ops::deploy,
+    devcontainer: crate::devcontainer,
     doc: crate::ops::doc,
     doc_commands: crate::ops::doc::commands,
     docker: crate::ops::docker,

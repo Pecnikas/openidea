@@ -887,8 +887,40 @@ pub async fn remote_connect(
             if !connection.stopping.load(Ordering::Acquire) || taken_over.load(Ordering::Acquire) {
                 let taken_over = taken_over.load(Ordering::Acquire);
                 tracing::info!(host = connection.host, taken_over, "remote backend disconnected");
-                TauriSink { app, window: Some(auth_window) }
-                    .emit(ide_core::IdeEvent::RemoteConnectionLost { host: connection.host.clone(), taken_over });
+                // Another window taking over is not a dead container.
+                let container = connection.exec.as_ref().filter(|_| !taken_over).map(|e| e.container().to_owned());
+                let limits = match container {
+                    // The lost event must not wait for a stuck Docker.
+                    Some(id) => tokio::time::timeout(
+                        std::time::Duration::from_secs(3),
+                        tokio::task::spawn_blocking(move || {
+                            // The server dies with an OOM-killed PID 1 a moment before Docker marks the
+                            // container exited: look again briefly while it still reads as running.
+                            let mut last = None;
+                            for _ in 0..6 {
+                                last = ide_docker::container_resources(&ide_docker::DockerEndpoint::Default, &id).ok();
+                                if !last.as_ref().is_some_and(|r| r.running) {
+                                    break;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(250));
+                            }
+                            last
+                        }),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .flatten(),
+                    None => None,
+                };
+                tracing::info!(state = ?limits, "dev container state after the disconnect");
+                TauriSink { app, window: Some(auth_window) }.emit(ide_core::IdeEvent::RemoteConnectionLost {
+                    host: connection.host.clone(),
+                    taken_over,
+                    // A running container keeps OOMKilled after a child process was killed: only a stop is ours.
+                    out_of_memory: limits.as_ref().is_some_and(|r| r.oom_killed && !r.running),
+                    memory_limit: limits.and_then(|r| r.memory),
+                });
             }
         }
     });

@@ -1,15 +1,25 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RemoteSession } from "@/platform/ipc";
 
-const listeners = vi.hoisted(() => new Map<string, (event: { host: string; takenOver: boolean }) => void>());
+const listeners = vi.hoisted(
+  () =>
+    new Map<
+      string,
+      (event: { host: string; takenOver: boolean; outOfMemory?: boolean; memoryLimit?: number | null }) => void
+    >(),
+);
 const reconnectRemote = vi.hoisted(() => vi.fn<() => Promise<void>>());
 const notify = vi.hoisted(() => vi.fn());
 const dirty = vi.hoisted(() => ({ ids: [] as number[] }));
 const confirm = vi.hoisted(() => vi.fn(async () => true));
+const openFile = vi.hoisted(() => vi.fn(async (_path: string) => {}));
 
 vi.mock("@/platform/ipc", async (orig) => ({
   ...(await orig<typeof import("@/platform/ipc")>()),
-  onIdeEvent: (type: string, handler: (event: { host: string; takenOver: boolean }) => void) => {
+  onIdeEvent: (
+    type: string,
+    handler: (event: { host: string; takenOver: boolean; outOfMemory?: boolean; memoryLimit?: number | null }) => void,
+  ) => {
     listeners.set(type, handler);
     return () => listeners.delete(type);
   },
@@ -22,6 +32,7 @@ vi.mock("@/workbench/contributions", async (orig) => ({
   ...(await orig<typeof import("@/workbench/contributions")>()),
   notifications: () => ({ notify, expire: vi.fn() }),
   maybeEditorService: () => ({ dirtyDocumentIds: () => dirty.ids }),
+  editorService: () => ({ openFile }),
 }));
 vi.mock("@/workbench/messages", () => ({ confirm }));
 
@@ -185,4 +196,61 @@ it("auto-reconnects after a long Wi-Fi outage on browser online or passive poll 
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("tells right away when the dev container ran out of memory", () => {
+  const event = listeners.get("remoteConnectionLost")!;
+  event({ host: "box", takenOver: false, outOfMemory: true, memoryLimit: 4 * 1024 ** 3 });
+  expect(notify).toHaveBeenCalledWith({
+    key: "remote.outOfMemory",
+    group: "remote",
+    level: "warning",
+    title: "The dev container ran out of its 4 GB memory limit",
+    actions: [],
+  });
+  notify.mockClear();
+  event({ host: "box", takenOver: false, outOfMemory: true, memoryLimit: null });
+  expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: "The dev container ran out of memory" }));
+  notify.mockClear();
+  event({ host: "box", takenOver: false, outOfMemory: false, memoryLimit: null });
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("offers devcontainer.json in the OOM warning of a dev container window", async () => {
+  const container = (config: string): RemoteSession => ({
+    ...session,
+    root: "/workspaces/app",
+    target: { kind: "devContainer", folder: "/Users/me/app", config },
+  });
+  const event = listeners.get("remoteConnectionLost")!;
+  const open = async () => {
+    const [{ actions }] = notify.mock.calls.at(-1)!;
+    expect(actions).toEqual([{ label: "Open devcontainer.json", run: expect.any(Function) }]);
+    actions[0].run();
+    await settle();
+  };
+
+  useRemote.setState({ session: container(".devcontainer\\node\\devcontainer.json") });
+  event({ host: "box", takenOver: false, outOfMemory: true, memoryLimit: null });
+  await open();
+  expect(openFile).toHaveBeenLastCalledWith("/workspaces/app/.devcontainer/node/devcontainer.json");
+
+  useRemote.setState({ session: container("") });
+  event({ host: "box", takenOver: false, outOfMemory: true, memoryLimit: null });
+  await open();
+  expect(openFile).toHaveBeenLastCalledWith("/workspaces/app/.devcontainer.json");
+});
+
+it("shows the OOM warning again once after a reconnect that cleared notifications", async () => {
+  reconnectRemote.mockResolvedValueOnce();
+  listeners.get("remoteConnectionLost")!({ host: "box", takenOver: false, outOfMemory: true, memoryLimit: null });
+  await settle();
+  const oom = notify.mock.calls.filter(([n]) => n.key === "remote.outOfMemory");
+  expect(oom).toHaveLength(2);
+
+  notify.mockClear();
+  reconnectRemote.mockResolvedValueOnce();
+  lose();
+  await settle();
+  expect(notify).not.toHaveBeenCalled();
 });

@@ -55,6 +55,12 @@ pub struct HostMetrics {
     pub disk_available_bytes: Option<u64>,
     /// Total capacity in bytes of the project volume (or `$HOME` fallback).
     pub disk_total_bytes: Option<u64>,
+    /// The container's CPU quota in cores (Linux cgroup), e.g. 1.5; `null` without one.
+    pub cpu_limit: Option<f64>,
+    /// The container has a memory limit (Linux cgroup); `memoryTotalBytes` is the smaller of it and the machine's RAM.
+    pub memory_limited: bool,
+    /// Processes the kernel killed in this container for lack of memory since it started; `null` outside a cgroup v2.
+    pub oom_kills: Option<u64>,
     /// Uptime of the backend process in milliseconds.
     pub uptime_ms: f64,
     /// OpenIDEA backend, language servers, runs, terminals, debug adapters and agents (`includeProcesses = true`).
@@ -215,6 +221,9 @@ pub async fn host_metrics(host: &Arc<Host>, window: &str, include_processes: boo
             disk_write_bytes_per_sec: rates.disk_write_bytes_per_sec,
             disk_available_bytes,
             disk_total_bytes,
+            cpu_limit: rates.limits.cpu_limit,
+            memory_limited: rates.limits.memory_limited,
+            oom_kills: rates.limits.oom_kills,
             uptime_ms,
             processes,
             external_processes,

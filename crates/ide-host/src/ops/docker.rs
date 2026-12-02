@@ -6,9 +6,9 @@ use crate::Host;
 use ide_command::command;
 use ide_core::{CancellationToken, IdeError, IdeResult, RequestId};
 use ide_docker::{
-    ComposeOp, ContainerOp, DockerContainer, DockerContainerStats, DockerEndpoint, DockerEvent, DockerImageLayer,
-    DockerLogLine, DockerObject, DockerProcessList, DockerRegistry, DockerSettings, DockerSnapshot, PruneTarget,
-    RegistryAuth,
+    ComposeOp, ContainerOp, ContainerResources, DockerContainer, DockerContainerStats, DockerEndpoint, DockerEvent,
+    DockerImageLayer, DockerLogLine, DockerObject, DockerProcessList, DockerRegistry, DockerSettings, DockerSnapshot,
+    PruneTarget, RegistryAuth,
 };
 use ide_ssh::Tunnel;
 use std::collections::{BTreeMap, HashMap};
@@ -186,6 +186,17 @@ pub async fn docker_container_stats(
     host.blocking(move || ide_docker::container_stats(&endpoint, &id)).await
 }
 
+/// A container's CPU and memory limits and whether the kernel killed it for lack of memory.
+#[command(trust = trusted)]
+pub async fn docker_container_resources(
+    host: &Host,
+    endpoint: DockerEndpoint,
+    id: String,
+) -> IdeResult<ContainerResources> {
+    let endpoint = resolve(host, endpoint).await?;
+    host.blocking(move || ide_docker::container_resources(&endpoint, &id)).await
+}
+
 /// Disk usage per volume name (`docker system df -v`).
 #[command(trust = trusted)]
 pub async fn docker_volume_sizes(host: &Host, endpoint: DockerEndpoint) -> IdeResult<BTreeMap<String, String>> {
@@ -345,6 +356,7 @@ ide_command::domain!(
     docker:
     docker_compose_op,
     docker_container_op,
+    docker_container_resources,
     docker_container_stats,
     docker_container_top,
     docker_disconnect,
