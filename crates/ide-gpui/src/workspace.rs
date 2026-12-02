@@ -18,6 +18,7 @@ use crate::tree::{Tree, TreeEvent};
 use crate::welcome::{Welcome, WelcomeEvent};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::{Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -76,6 +77,9 @@ pub struct Workspace {
     editors: Entity<EditorArea>,
     overlay: Entity<Overlay>,
     run_bar: Entity<RunBar>,
+    /// Widths and heights the user dragged; kept for the session even while a tool window is hidden.
+    side_split: Entity<ResizableState>,
+    bottom_split: Entity<ResizableState>,
     quick: Entity<QuickOpen>,
     git_bar: Entity<GitBar>,
     panels: Vec<(ToolId, AnyView)>,
@@ -143,6 +147,8 @@ impl Workspace {
             editors,
             overlay,
             run_bar,
+            side_split: cx.new(|_| ResizableState::default()),
+            bottom_split: cx.new(|_| ResizableState::default()),
             quick,
             git_bar,
             panels,
@@ -201,6 +207,11 @@ impl Workspace {
 
     pub fn git(&self, cx: &App) -> Entity<Git> {
         self.git_bar.read(cx).git().clone()
+    }
+
+    /// The side tool window and the bottom one: the split state holds the panel sizes.
+    pub fn splits(&self) -> (&Entity<ResizableState>, &Entity<ResizableState>) {
+        (&self.side_split, &self.bottom_split)
     }
 
     pub fn run_bar(&self) -> &Entity<RunBar> {
@@ -564,30 +575,38 @@ impl Render for Workspace {
             div().flex().flex_col().gap_1().p_1().border_r_1().border_color(theme.border).children(left_tools);
         let bottom_strip =
             div().flex().flex_row().gap_1().p_1().border_t_1().border_color(theme.border).children(bottom_tools);
-        let center = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .child(div().flex_1().min_h_0().child(self.editors.clone()))
-            .children(
-                self.bottom.map(|t| div().h(px(220.)).border_t_1().border_color(theme.border).child(self.panel(t))),
+        let editors = div().size_full().child(self.editors.clone());
+        let bottom =
+            self.bottom.map(|t| div().size_full().border_t_1().border_color(theme.border).child(self.panel(t)));
+        let center =
+            v_resizable("bottom-split").with_state(&self.bottom_split).child(resizable_panel().child(editors)).child(
+                resizable_panel()
+                    .visible(bottom.is_some())
+                    .size(px(220.))
+                    .size_range(px(80.)..px(900.))
+                    .fixed()
+                    .children(bottom),
             );
+        let side = self.left.map(|t| div().size_full().border_r_1().border_color(theme.border).child(self.panel(t)));
         let _ = window;
         root.child(title)
             .children(banner)
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .flex_row()
-                    .child(left_strip)
-                    .children(
-                        self.left
-                            .map(|t| div().w(px(260.)).border_r_1().border_color(theme.border).child(self.panel(t))),
-                    )
-                    .child(center),
+                div().flex_1().min_h_0().flex().flex_row().child(left_strip).child(
+                    div().flex_1().min_w_0().child(
+                        h_resizable("side-split")
+                            .with_state(&self.side_split)
+                            .child(
+                                resizable_panel()
+                                    .visible(side.is_some())
+                                    .size(px(260.))
+                                    .size_range(px(120.)..px(700.))
+                                    .fixed()
+                                    .children(side),
+                            )
+                            .child(resizable_panel().child(center)),
+                    ),
+                ),
             )
             .child(bottom_strip)
             .child(self.status_bar(cx))
