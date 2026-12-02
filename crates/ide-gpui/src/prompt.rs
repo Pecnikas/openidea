@@ -2,9 +2,12 @@
 //! through its entity, so a view never has to update the workspace while the workspace updates it.
 
 use crate::theme::{self, metrics};
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::rc::Rc;
 
 pub type Answer = Box<dyn FnOnce(Option<String>, &mut Window, &mut App)>;
 
@@ -50,7 +53,29 @@ pub enum Level {
     Error,
 }
 
+const TICK: std::time::Duration = std::time::Duration::from_millis(250);
+const BALLOON_MS: u64 = 10_000;
+const STICKY_MS: u64 = 5 * 60 * 1000;
+const MAX_BALLOONS: usize = 3;
+const MAX_LOG: usize = 200;
+
+/// A notification as the log keeps it; the balloon on screen is the same entry until its time runs out.
+pub struct Entry {
+    pub id: u64,
+    pub level: Level,
+    pub text: String,
+    pub read: bool,
+    pub actions: Vec<(&'static str, Rc<dyn Fn(&mut Window, &mut App)>)>,
+    /// Milliseconds the balloon still shows; `None` once it is gone.
+    pub left: Option<u64>,
+    pub hover: bool,
+}
+
 pub struct Overlay {
+    log: Vec<Entry>,
+    log_open: bool,
+    next_id: u64,
+    ticker: Option<Task<()>>,
     prompt: Option<Prompt>,
     input: Option<Entity<InputState>>,
     notice: Option<(Level, String)>,
@@ -60,7 +85,17 @@ pub struct Overlay {
 
 impl Overlay {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Self { prompt: None, input: None, notice: None, focus: cx.focus_handle(), restore: None }
+        Self {
+            log: Vec::new(),
+            log_open: false,
+            next_id: 0,
+            ticker: None,
+            prompt: None,
+            input: None,
+            notice: None,
+            focus: cx.focus_handle(),
+            restore: None,
+        }
     }
 
     pub fn ask(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
@@ -84,8 +119,99 @@ impl Overlay {
     }
 
     pub fn notify(&mut self, level: Level, text: impl Into<String>, cx: &mut Context<Self>) {
-        self.notice = Some((level, text.into()));
+        self.notify_with(level, text, Vec::new(), cx);
+    }
+
+    /// A balloon (errors stay for five minutes of attention, the rest fade after ten seconds) that is also kept in the log.
+    pub fn notify_with(
+        &mut self,
+        level: Level,
+        text: impl Into<String>,
+        actions: Vec<(&'static str, Rc<dyn Fn(&mut Window, &mut App)>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text.into();
+        self.notice = Some((level, text.clone()));
+        let left = if level == Level::Error { STICKY_MS } else { BALLOON_MS };
+        self.next_id += 1;
+        self.log.push(Entry { id: self.next_id, level, text, read: self.log_open, actions, left: Some(left), hover: false });
+        if self.log.len() > MAX_LOG {
+            self.log.remove(0);
+        }
+        self.run_ticker(cx);
         cx.notify();
+    }
+
+    /// Balloons on screen, oldest first; at most three.
+    pub fn balloons(&self) -> Vec<&Entry> {
+        let shown: Vec<_> = self.log.iter().filter(|e| e.left.is_some()).collect();
+        shown[shown.len().saturating_sub(MAX_BALLOONS)..].to_vec()
+    }
+
+    pub fn log(&self) -> &[Entry] {
+        &self.log
+    }
+
+    pub fn unread(&self) -> usize {
+        self.log.iter().filter(|e| !e.read).count()
+    }
+
+    pub fn log_open(&self) -> bool {
+        self.log_open
+    }
+
+    pub fn toggle_log(&mut self, cx: &mut Context<Self>) {
+        self.log_open = !self.log_open;
+        if self.log_open {
+            self.log.iter_mut().for_each(|e| e.read = true);
+        }
+        cx.notify();
+    }
+
+    pub fn dismiss_balloon(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(e) = self.log.iter_mut().find(|e| e.id == id) {
+            e.left = None;
+            cx.notify();
+        }
+    }
+
+    pub fn hover_balloon(&mut self, id: u64, hover: bool, cx: &mut Context<Self>) {
+        if let Some(e) = self.log.iter_mut().find(|e| e.id == id).filter(|e| e.hover != hover) {
+            e.hover = hover;
+            cx.notify();
+        }
+    }
+
+    fn run_ticker(&mut self, cx: &mut Context<Self>) {
+        if self.ticker.is_some() {
+            return;
+        }
+        self.ticker = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(TICK).await;
+                let more = this.update(cx, |this, cx| {
+                    let step = TICK.as_millis() as u64;
+                    let mut changed = false;
+                    for e in this.log.iter_mut().filter(|e| !e.hover) {
+                        if let Some(left) = e.left {
+                            e.left = left.checked_sub(step).filter(|l| *l > 0);
+                            changed |= e.left.is_none();
+                        }
+                    }
+                    let more = this.log.iter().any(|e| e.left.is_some());
+                    if !more {
+                        this.ticker = None;
+                    }
+                    if changed {
+                        cx.notify();
+                    }
+                    more
+                });
+                if !more.unwrap_or(false) {
+                    return;
+                }
+            }
+        }));
     }
 
     pub fn notice(&self) -> Option<&(Level, String)> {
@@ -146,8 +272,84 @@ impl Overlay {
 
 impl Render for Overlay {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(prompt) = &self.prompt else { return div().into_any_element() };
         let p = *theme::palette(cx);
+        let card = |e: &Entry, cx: &mut Context<Self>| {
+            let (bg, border) = match e.level {
+                Level::Error => (p.feedback_error, p.feedback_error_border),
+                Level::Warning => (p.feedback_warning, p.feedback_warning_border),
+                Level::Info => (p.feedback_info, p.feedback_info_border),
+            };
+            let id = e.id;
+            let actions = e.actions.iter().enumerate().map(|(i, (label, run))| {
+                let run = run.clone();
+                Button::new(("balloon-action", i)).small().label(*label).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.dismiss_balloon(id, cx);
+                        run(window, cx);
+                    },
+                ))
+            });
+            div()
+                .id(("balloon", id as usize))
+                .debug_selector(move || format!("balloon-{id}"))
+                .w(px(360.))
+                .p_2()
+                .gap_1()
+                .flex()
+                .flex_col()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(border)
+                .bg(bg)
+                .text_color(p.fg)
+                .on_hover(cx.listener(move |this, hover: &bool, _, cx| this.hover_balloon(id, *hover, cx)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(e.text.clone()))
+                        .child(
+                            div()
+                                .id(("balloon-close", id as usize))
+                                .cursor_pointer()
+                                .child("\u{00d7}")
+                                .on_click(cx.listener(move |this, _, _, cx| this.dismiss_balloon(id, cx))),
+                        ),
+                )
+                .when(!e.actions.is_empty(), |d| d.child(div().flex().flex_row().gap_1().children(actions)))
+        };
+        let stack = {
+            let cards: Vec<_> = self.balloons().into_iter().map(|e| card(e, cx)).collect();
+            div().absolute().right(px(78.)).bottom(px(46.)).flex().flex_col().items_end().gap_2().children(cards)
+        };
+        let log = self.log_open.then(|| {
+            let rows = self.log.iter().rev().map(|e| {
+                div().px_2().py_1().text_color(match e.level {
+                    Level::Error => p.danger,
+                    Level::Warning => p.warning,
+                    Level::Info => p.fg,
+                }).child(e.text.clone())
+            });
+            div()
+                .id("notification-log")
+                .absolute()
+                .right(px(8.))
+                .bottom(px(30.))
+                .w(px(420.))
+                .max_h(px(360.))
+                .overflow_y_scroll()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(p.border_popup)
+                .bg(p.popup)
+                .child(div().px_2().py_1().font_weight(FontWeight::SEMIBOLD).child("Notifications"))
+                .children(rows)
+                .when(self.log.is_empty(), |d| d.child(div().px_2().py_1().text_color(p.fg_muted).child("No notifications")))
+        });
+        let Some(prompt) = &self.prompt else {
+            return div().child(stack).children(log).into_any_element();
+        };
         let buttons = prompt.choices.iter().enumerate().map(|(i, c)| {
             let label = c.label;
             let mut b = Button::new(("choice", i)).label(label);
@@ -159,7 +361,7 @@ impl Render for Overlay {
             }
             b.on_click(cx.listener(move |this, _, window, cx| this.choose(label, window, cx)))
         });
-        div()
+        div().child(stack).children(log).child(div()
             .id("prompt-scrim")
             .absolute()
             .size_full()
@@ -191,7 +393,7 @@ impl Render for Overlay {
                     .child(div().text_color(p.fg_secondary).child(prompt.body.clone()))
                     .children(self.input.as_ref().map(Input::new))
                     .child(div().flex().flex_row().justify_end().gap_2().children(buttons)),
-            )
+            ))
             .into_any_element()
     }
 }
