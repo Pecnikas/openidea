@@ -417,12 +417,22 @@ pub struct GitBar {
     git: Entity<Git>,
     open: bool,
     focus_pending: bool,
+    /// The popup opens above the button (the status bar copy).
+    up: bool,
     name: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl GitBar {
     pub fn new(git: Entity<Git>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(git, false, window, cx)
+    }
+
+    pub fn new_up(git: Entity<Git>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(git, true, window, cx)
+    }
+
+    fn build(git: Entity<Git>, up: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("New branch name"));
         let subscriptions = vec![
             cx.observe(&git, |_, _, cx| cx.notify()),
@@ -432,7 +442,7 @@ impl GitBar {
                 }
             }),
         ];
-        Self { git, open: false, focus_pending: false, name, _subscriptions: subscriptions }
+        Self { git, open: false, focus_pending: false, up, name, _subscriptions: subscriptions }
     }
 
     pub fn git(&self) -> &Entity<Git> {
@@ -531,8 +541,8 @@ impl Render for GitBar {
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
                         .on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.close(cx)))
                         .absolute()
-                        .top(px(28.))
-                        .left_0()
+                        .when(self.up, |d| d.bottom(px(30.)).right_0())
+                        .when(!self.up, |d| d.top(px(28.)).left_0())
                         .w(px(260.))
                         .max_h(px(360.))
                         .overflow_y_scroll()

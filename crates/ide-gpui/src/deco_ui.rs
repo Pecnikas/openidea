@@ -1,0 +1,398 @@
+//! The pieces the editor draws over its text: right margin, sticky lines, the inspection widget, the change popup,
+//! and the breadcrumb strip under it.
+
+use crate::decor;
+use crate::editor::DocView;
+use crate::icons;
+use crate::theme::{self, metrics};
+use crate::workspace::ToolId;
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{Disableable as _, Sizable as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::RopeExt as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_core::{Pos, Severity, SymbolKind};
+use std::path::Path;
+
+/// Where the right margin is drawn, in columns (the web default `hardWrapAt`).
+pub const MARGIN_COLUMN: f32 = 120.;
+/// Room kept free on the right for the scrollbar and its marks.
+const RAIL: Pixels = px(14.);
+const STICKY_MAX: usize = 5;
+
+pub fn symbol_icon(kind: SymbolKind) -> &'static str {
+    use SymbolKind::*;
+    match kind {
+        Class => "symbol-class",
+        Interface => "symbol-interface",
+        Trait => "symbol-trait",
+        Struct => "symbol-struct",
+        Enum => "symbol-enum",
+        EnumMember | Field => "symbol-field",
+        Function | Macro => "symbol-function",
+        Method | Operator => "symbol-method",
+        Constructor => "symbol-constructor",
+        Property | Key => "symbol-property",
+        Variable => "symbol-variable",
+        Constant => "symbol-constant",
+        Module | File => "symbol-module",
+        Namespace => "symbol-namespace",
+        Package => "symbol-package",
+        TypeParameter | TypeAlias => "symbol-type",
+        _ => "symbol-variable",
+    }
+}
+
+/// Where the margin line goes, `None` when it lies right of the text area.
+pub fn margin_x(column_zero: Pixels, advance: Pixels, right: Pixels) -> Option<Pixels> {
+    let x = column_zero + advance * MARGIN_COLUMN;
+    (x < right).then_some(x)
+}
+
+fn margin(view: &DocView, cx: &App) -> impl IntoElement {
+    let state = view.state.clone();
+    let color = theme::palette(cx).border;
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, cx| {
+            let s = state.read(cx);
+            let (Some(rows), Some(text)) = (s.visible_row_range(), s.text_bounds()) else { return };
+            let at = s.text().line_start_offset(rows.start);
+            let Some(origin) = s.range_to_bounds(&(at..at)) else { return };
+            let theme = cx.theme();
+            let system = window.text_system();
+            let id = system.resolve_font(&font(theme.mono_font_family.clone()));
+            let Ok(advance) = system.advance(id, theme.mono_font_size, 'm') else { return };
+            if let Some(x) = margin_x(origin.left(), advance.width, text.right()) {
+                window.paint_quad(fill(Bounds::new(point(x, text.top()), size(px(1.), text.size.height)), color));
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
+fn sticky(view: &mut DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
+    let (first, pad, text) = {
+        let s = view.state.read(cx);
+        let (rows, tb) = (s.visible_row_range()?, s.text_bounds()?);
+        (rows.start as u32, tb.origin.x - s.input_bounds().origin.x, s.text().clone())
+    };
+    let nodes = view.decor.outline.sticky(first, STICKY_MAX);
+    view.decor.sticky_rows = nodes.len();
+    if nodes.is_empty() {
+        return None;
+    }
+    let (p, theme) = (*theme::palette(cx), cx.theme().clone());
+    let rows: Vec<AnyElement> = nodes
+        .into_iter()
+        .map(|i| {
+            let row = view.decor.outline.node(i).start;
+            let start = text.line_start_offset(row as usize);
+            let line = text.slice(start..text.line_end_offset(row as usize)).to_string();
+            div()
+                .id(("sticky", i))
+                .occlude()
+                .flex()
+                .flex_row()
+                .flex_none()
+                .h(metrics::LH_CODE)
+                .w_full()
+                .cursor_pointer()
+                .bg(p.island)
+                .hover(|d| d.bg(p.current_line))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.goto(Pos::new(row, 0), window, cx)
+                    }),
+                )
+                .child(div().w(pad).flex_none().pr(px(8.)).text_right().text_color(p.line_number).child((row + 1).to_string()))
+                .child(div().flex_1().overflow_hidden().whitespace_nowrap().child(line))
+                .into_any_element()
+        })
+        .collect();
+    Some(
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right(RAIL)
+            .flex()
+            .flex_col()
+            .font_family(theme.mono_font_family.clone())
+            .text_size(metrics::FS_CODE)
+            .line_height(metrics::LH_CODE)
+            .text_color(p.editor_fg)
+            .border_b_1()
+            .border_color(p.border_gutter)
+            .shadow_sm()
+            .children(rows)
+            .into_any_element(),
+    )
+}
+
+/// Whether a click at `position` lands on a pinned line rather than on the text below it.
+pub fn over_sticky(view: &DocView, position: Point<Pixels>, cx: &App) -> bool {
+    let n = view.decor.sticky_rows;
+    let ib = view.state.read(cx).input_bounds();
+    n > 0
+        && position.x >= ib.left()
+        && position.x < ib.right() - RAIL
+        && position.y >= ib.top()
+        && position.y < ib.top() + metrics::LH_CODE * n as f32
+}
+
+fn inspection(view: &DocView, cx: &mut Context<DocView>) -> AnyElement {
+    let p = *theme::palette(cx);
+    let count = |f: fn(Severity) -> bool| view.diags.iter().filter(|d| f(d.severity)).count();
+    let counts = [
+        (count(|s| s == Severity::Error), p.danger),
+        (count(|s| s == Severity::Warning), p.warning),
+        (count(|s| !matches!(s, Severity::Error | Severity::Warning)), p.fg_subtle),
+    ];
+    let arrow = |id: &'static str, name: &'static str, forward: bool, cx: &mut Context<DocView>| {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(18.))
+            .rounded(metrics::CONTROL_RADIUS)
+            .cursor_pointer()
+            .hover(|d| d.bg(p.hover))
+            .child(icons::icon(name, px(14.), cx))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    decor::goto_problem(this, forward, window, cx)
+                }),
+            )
+    };
+    let clean = counts.iter().all(|(n, _)| *n == 0);
+    div()
+        .id("inspection")
+        .occlude()
+        .absolute()
+        .top(px(4.))
+        .right(RAIL + px(4.))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.))
+        .px(px(6.))
+        .h(px(22.))
+        .rounded(metrics::CONTROL_RADIUS)
+        .bg(p.island.opacity(0.85))
+        .text_size(metrics::FS_SMALL)
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.intel.update(cx, |i, cx| i.show(ToolId::Problems, cx))),
+        )
+        .when(clean, |d| d.child(icons::icon_tinted("check", px(14.), Some(p.success), cx)))
+        .children(counts.into_iter().filter(|(n, _)| *n > 0).map(|(n, color)| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(3.))
+                .text_color(color)
+                .child(div().size(px(8.)).rounded_full().bg(color))
+                .child(n.to_string())
+        }))
+        .child(arrow("problem-up", "chevron-up", false, cx))
+        .child(arrow("problem-down", "chevron-down", true, cx))
+        .into_any_element()
+}
+
+fn popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
+    let index = view.decor.popup?;
+    let hunk = view.decor.hunks.get(index)?;
+    let range = view.decor.gutter_ranges(cx).get(index)?.clone();
+    let (rb, ib, pad) = {
+        let s = view.state.read(cx);
+        let row = s.text().offset_to_point(range.start).row;
+        (s.row_bounds(row)?, s.input_bounds(), s.text_bounds()?.origin.x - s.input_bounds().origin.x)
+    };
+    let (p, theme) = (*theme::palette(cx), cx.theme().clone());
+    let title = match hunk.kind {
+        ide_vcs::HunkKind::Added => "Added lines",
+        ide_vcs::HunkKind::Modified => "Modified lines",
+        ide_vcs::HunkKind::Deleted => "Deleted lines",
+    };
+    let old: String = hunk.old_text.lines().take(10).collect::<Vec<_>>().join("\n");
+    let last = view.decor.hunks.len() - 1;
+    Some(
+        div()
+            .id("hunk-popup")
+            .occlude()
+            .absolute()
+            .top(rb.top() - ib.top() + metrics::LH_CODE)
+            .left(pad)
+            .w(px(380.))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .rounded(metrics::POPUP_RADIUS)
+            .border_1()
+            .border_color(p.border_popup)
+            .bg(p.popup)
+            .text_color(p.fg)
+            .text_size(metrics::FS_UI)
+            .shadow_md()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.decor.popup = None;
+                cx.notify();
+            }))
+            .child(div().text_color(p.fg_secondary).child(title))
+            .when(!old.is_empty(), |d| {
+                d.child(
+                    div()
+                        .max_h(px(180.))
+                        .overflow_hidden()
+                        .px_2()
+                        .py_1()
+                        .rounded(metrics::CONTROL_RADIUS)
+                        .bg(p.elev)
+                        .font_family(theme.mono_font_family.clone())
+                        .text_size(metrics::FS_CODE)
+                        .whitespace_nowrap()
+                        .child(old),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_1()
+                    .child(
+                        Button::new("hunk-rollback")
+                            .small()
+                            .ghost()
+                            .label("Rollback")
+                            .disabled(view.read_only)
+                            .on_click(cx.listener(move |this, _, window, cx| decor::rollback(this, index, window, cx))),
+                    )
+                    .child(
+                        Button::new("hunk-previous")
+                            .small()
+                            .ghost()
+                            .label("Previous")
+                            .disabled(index == 0)
+                            .on_click(cx.listener(move |this, _, window, cx| decor::goto_hunk(this, index - 1, window, cx))),
+                    )
+                    .child(
+                        Button::new("hunk-next")
+                            .small()
+                            .ghost()
+                            .label("Next")
+                            .disabled(index >= last)
+                            .on_click(cx.listener(move |this, _, window, cx| decor::goto_hunk(this, index + 1, window, cx))),
+                    ),
+            )
+            .into_any_element(),
+    )
+}
+
+/// Everything drawn over the text, in paint order.
+pub fn overlays(view: &mut DocView, cx: &mut Context<DocView>) -> Vec<AnyElement> {
+    let mut out = vec![margin(view, cx).into_any_element()];
+    out.extend(sticky(view, cx));
+    out.push(inspection(view, cx));
+    out.extend(popup(view, cx));
+    out
+}
+
+/// The scope path at the caret, under the editor.
+pub fn breadcrumbs(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
+    let row = view.cursor(cx).line;
+    let chain = view.decor.outline.chain(row);
+    if chain.is_empty() {
+        return None;
+    }
+    let p = *theme::palette(cx);
+    let mut strip = div()
+        .flex()
+        .flex_row()
+        .flex_none()
+        .items_center()
+        .h(px(24.))
+        .px(px(10.))
+        .gap(px(2.))
+        .overflow_hidden()
+        .text_size(metrics::FS_SMALL)
+        .text_color(p.fg_secondary)
+        .border_t_1()
+        .border_color(p.border_gutter);
+    for (n, i) in chain.into_iter().enumerate() {
+        let node = view.decor.outline.node(i);
+        let at = Pos::new(node.at.0, node.at.1);
+        if n > 0 {
+            strip = strip.child(icons::icon("chevron-right", px(12.), cx));
+        }
+        strip = strip.child(
+            div()
+                .id(("crumb", i))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .px(px(4.))
+                .rounded(metrics::CONTROL_RADIUS)
+                .cursor_pointer()
+                .hover(|d| d.bg(p.hover))
+                .on_click(cx.listener(move |this, _, window, cx| this.goto(at, window, cx)))
+                .child(icons::icon(symbol_icon(node.kind), px(14.), cx))
+                .child(node.name.clone()),
+        );
+    }
+    Some(strip.into_any_element())
+}
+
+pub struct Crumb {
+    pub label: String,
+    pub icon: &'static str,
+    pub at: Option<Pos>,
+}
+
+/// The navigation path of the status bar: project, folders, file, then the symbols around the caret.
+pub fn crumbs(view: &DocView, root: Option<&Path>, cx: &App) -> Vec<Crumb> {
+    let mut out = Vec::new();
+    let relative = root.and_then(|r| view.path.strip_prefix(r).ok());
+    if let (Some(root), Some(_)) = (root, relative) {
+        out.push(Crumb { label: root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()), icon: "folder", at: None });
+    }
+    let parts: Vec<String> = relative
+        .unwrap_or(&view.path)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let last = parts.len().saturating_sub(1);
+    for (i, label) in parts.into_iter().enumerate() {
+        let icon = if i == last { icons::file_icon_name(&label) } else { "folder" };
+        out.push(Crumb { label, icon, at: None });
+    }
+    let row = view.cursor(cx).line;
+    for i in view.decor.outline.chain(row) {
+        let node = view.decor.outline.node(i);
+        out.push(Crumb { label: node.name.clone(), icon: symbol_icon(node.kind), at: Some(Pos::new(node.at.0, node.at.1)) });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_margin_sits_120_columns_in_and_hides_when_the_text_area_is_narrower() {
+        assert_eq!(margin_x(px(40.), px(8.), px(1200.)), Some(px(1000.)));
+        assert_eq!(margin_x(px(40.), px(8.), px(900.)), None);
+    }
+}

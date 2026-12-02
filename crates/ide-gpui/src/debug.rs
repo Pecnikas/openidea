@@ -10,6 +10,7 @@ use crate::breakpoints::{self, Breakpoints, Verified};
 use crate::launch;
 use crate::lsp::Intel;
 use crate::prompt::Level;
+use crate::theme;
 use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -1013,6 +1014,7 @@ struct Gutter {
     debugger: Entity<Debugger>,
     /// The row of the quick-fix lightbulb, when the caret line has actions.
     bulb: Rc<std::cell::Cell<Option<usize>>>,
+    marks: Rc<crate::decor::Marks>,
 }
 
 impl LineDecorationProvider for Gutter {
@@ -1021,6 +1023,13 @@ impl LineDecorationProvider for Gutter {
         let breakpoints = self.breakpoints.read(cx);
         let live = breakpoints.is_live();
         let mut by_row: BTreeMap<usize, LineDecoration> = BTreeMap::new();
+        self.marks.for_rows(rows.clone(), |m| {
+            let (icon, color) = match m.kind {
+                crate::decor::MarkKind::Run(_) => ("icons/play.svg", theme::palette(cx).success),
+                crate::decor::MarkKind::Implemented(_) => ("icons/arrow-down.svg", theme::palette(cx).fg_icon),
+            };
+            by_row.entry(m.row as usize).or_insert_with(|| LineDecoration::new(m.row as usize).with_gutter_icon(icon, color));
+        });
         for bp in breakpoints.in_file(&self.path).iter().filter(|b| rows.contains(&(b.line as usize))) {
             let (icon, color) = match &bp.state {
                 _ if !bp.enabled => ("icons/circle.svg", theme.muted_foreground),
@@ -1057,10 +1066,11 @@ pub fn install_gutter(
     path: PathBuf,
     breakpoints: Entity<Breakpoints>,
     debugger: Entity<Debugger>,
+    marks: Rc<crate::decor::Marks>,
     bulb: Rc<std::cell::Cell<Option<usize>>>,
     cx: &mut Context<EditorState>,
 ) {
-    let provider = Rc::new(Gutter { path, breakpoints, debugger, bulb });
+    let provider = Rc::new(Gutter { path, breakpoints, debugger, marks, bulb });
     state.create_line_decorations_collection(provider, cx);
 }
 

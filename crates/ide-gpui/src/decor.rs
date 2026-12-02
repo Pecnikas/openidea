@@ -1,0 +1,661 @@
+//! What the editor paints around the text besides the text itself: change bars, the error stripe, occurrences,
+//! matching brackets and the gutter icons. Data that follows an edit is shifted with it at once (the kit does it for
+//! ranges, `Marks` and the outline for rows) and recomputed after a debounce, off the UI thread, once the host holds
+//! the same text; an answer for text that has moved on is dropped.
+
+use crate::breakpoints::RowEdit;
+use crate::editor::{DocEvent, DocView};
+use crate::lsp;
+use crate::outline::{self, Outline};
+use crate::targets::{self, Target};
+use crate::theme;
+use gpui_kit::component::input::{
+    EditorState, GutterDecorationCollection, GutterDecoration, OverviewRulerDecoration, OverviewRulerDecorationCollection,
+    OverviewRulerLane, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt as _,
+};
+use gpui_kit::*;
+use ide_core::{DocId, IdeResult, Pos, Severity};
+use ide_host::Host;
+use ide_vcs::{HunkKind, LineHunk};
+use std::cell::RefCell;
+use std::future::Future;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+pub const CHANGES_AFTER_EDIT: Duration = Duration::from_millis(300);
+const CHANGES_FIRST: Duration = Duration::from_millis(30);
+const CHANGES_AFTER_VCS: Duration = Duration::from_millis(60);
+const OUTLINE_AFTER_EDIT: Duration = Duration::from_millis(450);
+const OCCURRENCES_AFTER: Duration = Duration::from_millis(100);
+const RUN_AFTER_EDIT: Duration = Duration::from_millis(350);
+const IMPLEMENTED_AFTER: Duration = Duration::from_millis(500);
+const BRACKET_SCAN: usize = 20_000;
+const SELECTION_MATCHES: usize = 500;
+
+#[derive(Clone, Debug)]
+pub enum MarkKind {
+    Run(Target),
+    Implemented(Vec<(PathBuf, Pos)>),
+}
+
+#[derive(Clone, Debug)]
+pub struct Mark {
+    pub row: u32,
+    pub kind: MarkKind,
+}
+
+/// The gutter icons of one file, sorted by row; the debug gutter provider reads them every frame.
+#[derive(Default)]
+pub struct Marks {
+    run: RefCell<Vec<Mark>>,
+    implemented: RefCell<Vec<Mark>>,
+}
+
+impl Marks {
+    fn in_rows(list: &RefCell<Vec<Mark>>, rows: &Range<usize>, f: &mut impl FnMut(&Mark)) {
+        let list = list.borrow();
+        let from = list.partition_point(|m| (m.row as usize) < rows.start);
+        list[from..].iter().take_while(|m| (m.row as usize) < rows.end).for_each(f);
+    }
+
+    /// Calls `f` for every mark in `rows`, play icons before inheritance icons; nothing is allocated.
+    pub fn for_rows(&self, rows: Range<usize>, mut f: impl FnMut(&Mark)) {
+        Self::in_rows(&self.run, &rows, &mut f);
+        Self::in_rows(&self.implemented, &rows, &mut f);
+    }
+
+    pub fn at(&self, row: u32) -> Option<Mark> {
+        let mut found = None;
+        self.for_rows(row as usize..row as usize + 1, |m| {
+            found.get_or_insert_with(|| m.clone());
+        });
+        found
+    }
+
+    fn shift(&self, e: RowEdit) {
+        for list in [&self.run, &self.implemented] {
+            list.borrow_mut().retain_mut(|m| {
+                let (row, kept) = outline::map_row(m.row, e);
+                m.row = row;
+                kept
+            });
+        }
+    }
+}
+
+pub struct Decor {
+    /// Counts the edits of the text; an answer for an older count is dropped.
+    pub rev: u64,
+    dark: bool,
+    gutter: GutterDecorationCollection,
+    ruler: OverviewRulerDecorationCollection,
+    stripe: OverviewRulerDecorationCollection,
+    pub hunks: Vec<LineHunk>,
+    pub popup: Option<usize>,
+    occurrences: RangeDecorationCollection,
+    brackets: RangeDecorationCollection,
+    seen: Option<(Range<usize>, u64, bool)>,
+    pub marks: Rc<Marks>,
+    pub outline: Outline,
+    pub indent: (u8, bool),
+    pub sticky_rows: usize,
+    tasks: [Option<Task<()>>; 5],
+}
+
+#[derive(Clone, Copy)]
+enum Slot {
+    Changes,
+    Outline,
+    Occurrences,
+    Run,
+    Implemented,
+}
+
+impl Decor {
+    pub fn new(state: &mut EditorState, cx: &mut Context<EditorState>) -> Self {
+        let gutter = state.create_gutter_decorations_collection(Vec::new(), cx);
+        state.set_gutter_decorations_width(px(4.), cx);
+        Self {
+            rev: 0,
+            dark: false,
+            gutter,
+            ruler: state.create_overview_ruler_decorations_collection(Vec::new(), cx),
+            stripe: state.create_overview_ruler_decorations_collection(Vec::new(), cx),
+            hunks: Vec::new(),
+            popup: None,
+            occurrences: state.create_range_decorations_collection(Vec::new(), cx),
+            brackets: state.create_range_decorations_collection(Vec::new(), cx),
+            seen: None,
+            marks: Rc::default(),
+            outline: Outline::default(),
+            indent: (4, true),
+            sticky_rows: 0,
+            tasks: Default::default(),
+        }
+    }
+
+    fn put(&mut self, slot: Slot, task: Task<()>) {
+        self.tasks[slot as usize] = Some(task);
+    }
+
+    pub fn bracket_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        self.brackets.get_ranges(cx)
+    }
+
+    pub fn occurrence_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        self.occurrences.get_ranges(cx)
+    }
+
+    pub fn stripe_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        self.stripe.get_ranges(cx)
+    }
+
+    pub fn gutter_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        let ranges = self.gutter.get_ranges(cx);
+        if ranges.len() == self.hunks.len() { ranges } else { Vec::new() }
+    }
+}
+
+/// Waits `delay`, then until the host holds the editor's text, runs `call` there and hands the answer to `done`
+/// (`None` when the call failed). Dropping the returned task cancels it; an answer for older text is dropped.
+fn fetch<P, T, F>(
+    cx: &mut Context<DocView>,
+    delay: Duration,
+    trusted: bool,
+    prepare: impl FnOnce(&DocView, &App) -> P + 'static,
+    call: impl FnOnce(Arc<Host>, Arc<str>, DocId, P) -> F + Send + 'static,
+    done: impl FnOnce(&mut DocView, Option<T>, &mut Context<DocView>) + 'static,
+) -> Task<()>
+where
+    P: Send + 'static,
+    T: Send + 'static,
+    F: Future<Output = IdeResult<T>> + Send + 'static,
+{
+    cx.spawn(async move |this, cx| {
+        cx.background_executor().timer(delay).await;
+        let Ok((len, rev, input)) =
+            this.read_with(cx, |v, cx| (v.state.read(cx).text().len(), v.decor.rev, prepare(v, cx)))
+        else {
+            return;
+        };
+        let mut synced = false;
+        for _ in 0..200 {
+            match this.read_with(cx, |v, _| v.sync_state(len)) {
+                Ok(Some(true)) => {
+                    synced = true;
+                    break;
+                }
+                Ok(Some(false)) => cx.background_executor().timer(Duration::from_millis(10)).await,
+                _ => return,
+            }
+        }
+        let Ok((backend, doc)) = this.read_with(cx, |v, _| (v.backend.clone(), v.doc)) else { return };
+        if !synced {
+            return;
+        }
+        let task = cx.update(|cx| {
+            if trusted {
+                backend.call_trusted(cx, move |host, w| call(host, w, doc, input))
+            } else {
+                backend.call(cx, move |host, w| call(host, w, doc, input))
+            }
+        });
+        let answer = task.await.ok();
+        this.update(cx, |v, cx| {
+            if v.decor.rev == rev {
+                done(v, answer, cx);
+            }
+        })
+        .ok();
+    })
+}
+
+pub fn open(view: &mut DocView, cx: &mut Context<DocView>) {
+    changes(view, CHANGES_FIRST, cx);
+    outline_later(view, Duration::ZERO, cx);
+    run_targets(view, Duration::ZERO, cx);
+}
+
+pub fn backend_event(view: &mut DocView, event: &crate::backend::BackendEvent, cx: &mut Context<DocView>) {
+    use crate::backend::BackendEvent;
+    use ide_core::IdeEvent;
+    match event {
+        BackendEvent::Ide(IdeEvent::VcsChanged { .. }) => changes(view, CHANGES_AFTER_VCS, cx),
+        BackendEvent::Saved { doc, result: Ok(()) } if *doc == view.doc => changes(view, CHANGES_AFTER_VCS, cx),
+        _ => {}
+    }
+}
+
+/// One edit of the text, in rows: the row based data moves with it.
+pub fn shifted(view: &mut DocView, edit: RowEdit) {
+    view.decor.marks.shift(edit);
+    view.decor.outline.shift(edit);
+}
+
+/// The edits of one event are applied; recomputations start their debounce again.
+pub fn edited(view: &mut DocView, cx: &mut Context<DocView>) {
+    view.decor.rev += 1;
+    view.decor.popup = None;
+    changes(view, CHANGES_AFTER_EDIT, cx);
+    outline_later(view, OUTLINE_AFTER_EDIT, cx);
+    run_targets(view, RUN_AFTER_EDIT, cx);
+}
+
+fn rel_of(view: &DocView, cx: &App) -> String {
+    let _ = cx;
+    view.path.to_string_lossy().into_owned()
+}
+
+fn run_targets(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>) {
+    if !matches!(view.path.extension().and_then(|e| e.to_str()), Some("rs" | "go" | "py")) {
+        return;
+    }
+    let task = fetch(
+        cx,
+        delay,
+        false,
+        |v, cx| (v.state.read(cx).text().clone(), rel_of(v, cx)),
+        |_, _, _, (text, rel)| async move { Ok(targets::find(&rel, &text.to_string())) },
+        |v, found: Option<Vec<Target>>, cx| {
+            let Some(found) = found else { return };
+            *v.decor.marks.run.borrow_mut() =
+                found.into_iter().map(|t| Mark { row: t.row, kind: MarkKind::Run(t) }).collect();
+            v.state.update(cx, |_, cx| cx.notify());
+        },
+    );
+    view.decor.put(Slot::Run, task);
+}
+
+fn outline_later(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>) {
+    let task = fetch(
+        cx,
+        delay,
+        false,
+        |_, _| (),
+        |host, w, doc, ()| async move { ide_host::ops::doc::commands::doc_outline(&host, &w, doc).await },
+        |v, items, cx| {
+            let Some(items) = items else { return };
+            v.decor.outline = Outline::new(&items);
+            let head = {
+                let text = v.state.read(cx).text();
+                text.slice(0..text.len().min(16_384)).to_string()
+            };
+            v.decor.indent = outline::detect_indent(&head);
+            implemented_later(v, cx);
+            cx.notify();
+        },
+    );
+    view.decor.put(Slot::Outline, task);
+}
+
+fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
+    use ide_core::SymbolKind::{Interface, Method, Trait};
+    let outline = &view.decor.outline;
+    let positions: Vec<Pos> = (0..outline.len())
+        .filter(|&i| {
+            let kind = outline.node(i).kind;
+            matches!(kind, Trait | Interface)
+                || (kind == Method && outline.parent_kind(i).is_some_and(|k| matches!(k, Trait | Interface)))
+        })
+        .map(|i| Pos::new(outline.node(i).at.0, outline.node(i).at.1))
+        .take(100)
+        .collect();
+    if positions.is_empty() {
+        view.decor.implemented_clear();
+        return;
+    }
+    let task = fetch(
+        cx,
+        IMPLEMENTED_AFTER,
+        true,
+        move |_, _| positions,
+        |host, w, doc, positions| async move {
+            let found = ide_host::ops::lsp::lsp_implementations(&host, &w, ide_core::RequestId::next(), doc, positions.clone()).await?;
+            Ok(positions.into_iter().zip(found).collect::<Vec<_>>())
+        },
+        |v, found, cx| {
+            let found: Vec<(Pos, Vec<ide_core::Location>)> = found.unwrap_or_default();
+            let mut marks: Vec<Mark> = found
+                .into_iter()
+                .filter(|(_, l)| !l.is_empty())
+                .map(|(p, l)| Mark {
+                    row: p.line,
+                    kind: MarkKind::Implemented(l.iter().map(|l| (l.path.to_path_buf(), l.range.start)).collect()),
+                })
+                .collect();
+            marks.sort_by_key(|m| m.row);
+            *v.decor.marks.implemented.borrow_mut() = marks;
+            v.state.update(cx, |_, cx| cx.notify());
+        },
+    );
+    view.decor.put(Slot::Implemented, task);
+}
+
+impl Decor {
+    fn implemented_clear(&mut self) {
+        self.marks.implemented.borrow_mut().clear();
+        self.tasks[Slot::Implemented as usize] = None;
+    }
+}
+
+// --- change bars and their marks on the error stripe ---
+
+fn changes(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>) {
+    let path = view.path.clone();
+    let task = fetch(
+        cx,
+        delay,
+        false,
+        |_, _| (),
+        move |host, w, _, ()| async move { ide_host::ops::vcs::commands::vcs_line_hunks(&host, &w, path).await },
+        |v, hunks, cx| apply_hunks(v, hunks.unwrap_or_default(), cx),
+    );
+    view.decor.put(Slot::Changes, task);
+}
+
+/// The span of a hunk in the text: every line it covers with its line break, or the boundary a deletion leaves.
+pub fn hunk_span(text: &gpui_kit::component::input::Rope, h: &LineHunk) -> Range<usize> {
+    let rows = text.lines_len();
+    let start = h.start as usize;
+    if h.lines == 0 || h.kind == HunkKind::Deleted {
+        let at = if start < rows { text.line_start_offset(start) } else { text.len() };
+        return at..at;
+    }
+    let first = start.min(rows - 1);
+    let last = (start + h.lines as usize - 1).min(rows - 1);
+    text.line_start_offset(first)..(text.line_end_offset(last) + 1).min(text.len())
+}
+
+fn apply_hunks(view: &mut DocView, hunks: Vec<LineHunk>, cx: &mut Context<DocView>) {
+    let p = *theme::palette(cx);
+    let text = view.state.read(cx).text().clone();
+    let color = |k: HunkKind| match k {
+        HunkKind::Added => p.gutter_added,
+        HunkKind::Modified => p.gutter_modified,
+        HunkKind::Deleted => p.gutter_deleted,
+    };
+    let spans: Vec<Range<usize>> = hunks.iter().map(|h| hunk_span(&text, h)).collect();
+    view.decor.gutter.set(
+        hunks.iter().zip(&spans).map(|(h, s)| GutterDecoration::new(s.clone()).with_color(color(h.kind))).collect(),
+        cx,
+    );
+    view.decor.ruler.set(
+        hunks
+            .iter()
+            .zip(&spans)
+            .map(|(h, s)| {
+                OverviewRulerDecoration::new(s.clone()).with_lane(OverviewRulerLane::Left).with_color(color(h.kind))
+            })
+            .collect(),
+        cx,
+    );
+    view.decor.hunks = hunks;
+    view.decor.popup = view.decor.popup.filter(|i| *i < view.decor.hunks.len());
+    cx.notify();
+}
+
+/// The marks of the diagnostics on the error stripe.
+pub fn stripe(view: &mut DocView, cx: &mut Context<DocView>) {
+    let p = *theme::palette(cx);
+    let marks = view
+        .diags
+        .iter()
+        .map(|d| {
+            let color = match d.severity {
+                Severity::Error => p.danger,
+                Severity::Warning => p.warning,
+                _ => p.fg_subtle,
+            };
+            OverviewRulerDecoration::new(d.range.clone()).with_lane(OverviewRulerLane::Right).with_color(color)
+        })
+        .collect();
+    view.decor.stripe.set(marks, cx);
+}
+
+// --- matching brackets ---
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Brace {
+    Pair(usize, usize),
+    Lone(usize),
+}
+
+fn partner(c: char) -> Option<(char, bool)> {
+    Some(match c {
+        '(' => (')', true),
+        '[' => (']', true),
+        '{' => ('}', true),
+        ')' => ('(', false),
+        ']' => ('[', false),
+        '}' => ('{', false),
+        _ => return None,
+    })
+}
+
+/// Walks `chars` until the bracket that closes the one before the walk; returns the bytes passed before it and its length.
+/// shortcut: brackets in strings and comments count, a quote does not hide them; upgrade with the syntax tree.
+fn scan(chars: impl Iterator<Item = char>, same: char, other: char) -> Option<(usize, usize)> {
+    let (mut depth, mut passed) = (0usize, 0usize);
+    for c in chars.take(BRACKET_SCAN) {
+        if c == same {
+            depth += 1;
+        } else if c == other {
+            if depth == 0 {
+                return Some((passed, c.len_utf8()));
+            }
+            depth -= 1;
+        }
+        passed += c.len_utf8();
+    }
+    None
+}
+
+/// The bracket before or after `caret` and its partner (the one before wins, as in the web editor).
+pub fn brace_at(text: &gpui_kit::component::input::Rope, caret: usize) -> Option<Brace> {
+    let before = text.chars_at(caret).reversed().next().map(|c| (caret - c.len_utf8(), c));
+    let after = text.chars_at(caret).next().map(|c| (caret, c));
+    [before, after].into_iter().flatten().find_map(|(at, c)| {
+        let (other, open) = partner(c)?;
+        let found = if open {
+            scan(text.chars_at(at + c.len_utf8()), c, other).map(|(passed, _)| at + c.len_utf8() + passed)
+        } else {
+            scan(text.chars_at(at).reversed(), c, other).map(|(passed, len)| at - passed - len)
+        };
+        Some(found.map_or(Brace::Lone(at), |m| Brace::Pair(at.min(m), at.max(m))))
+    })
+}
+
+fn brackets(view: &mut DocView, cx: &mut Context<DocView>) {
+    let p = *theme::palette(cx);
+    let (text, caret, empty) = {
+        let s = view.state.read(cx);
+        (s.text().clone(), s.cursor(), s.selected_range().is_empty())
+    };
+    let fill = |r: Range<usize>, c: Hsla| RangeDecoration::new(r).with_style(RangeDecorationStyle::Fill).with_color(c);
+    let marks = match empty.then(|| brace_at(&text, caret)).flatten() {
+        Some(Brace::Pair(a, b)) => vec![fill(a..a + 1, p.matched_brace), fill(b..b + 1, p.matched_brace)],
+        Some(Brace::Lone(a)) => vec![fill(a..a + 1, p.danger.opacity(0.14))],
+        None => Vec::new(),
+    };
+    view.decor.brackets.set(marks, cx);
+}
+
+// --- occurrences of the symbol under the caret, or of the selected text ---
+
+/// Every occurrence of `needle` in `text`, at most `cap`.
+pub fn find_all(text: &str, needle: &str, cap: usize) -> Vec<Range<usize>> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    text.match_indices(needle).take(cap).map(|(i, m)| i..i + m.len()).collect()
+}
+
+fn occurrences(view: &mut DocView, cx: &mut Context<DocView>) {
+    let (selection, text) = {
+        let s = view.state.read(cx);
+        (s.selected_range(), s.text().clone())
+    };
+    let p = *theme::palette(cx);
+    let task = if selection.is_empty() {
+        fetch(
+            cx,
+            OCCURRENCES_AFTER,
+            true,
+            |v, cx| {
+                let s = v.state.read(cx);
+                lsp::pos_at(s.text(), s.cursor())
+            },
+            |host, w, doc, pos| async move { ide_host::ops::lsp::lsp_document_highlights(&host, &w, doc, pos).await },
+            move |v, found, cx| {
+                let text = v.state.read(cx).text().clone();
+                let marks = found
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|h| {
+                        let range = lsp::offset_of(&text, h.range.start)..lsp::offset_of(&text, h.range.end);
+                        let color = if h.kind == ide_lsp::types::HighlightKind::Write { p.identifier_write } else { p.identifier_read };
+                        RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color)
+                    })
+                    .collect();
+                v.decor.occurrences.set(marks, cx);
+            },
+        )
+    } else {
+        let needle = (selection.len() >= 2 && selection.len() <= 200).then(|| text.slice(selection).to_string());
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(OCCURRENCES_AFTER).await;
+            let found = match needle.filter(|n| !n.contains('\n') && !n.trim().is_empty()) {
+                Some(needle) => {
+                    cx.background_executor()
+                        .spawn(async move { find_all(&text.to_string(), &needle, SELECTION_MATCHES) })
+                        .await
+                }
+                None => Vec::new(),
+            };
+            this.update(cx, |v, cx| {
+                let marks = found
+                    .into_iter()
+                    .map(|r| RangeDecoration::new(r).with_style(RangeDecorationStyle::Fill).with_color(p.identifier_read))
+                    .collect();
+                v.decor.occurrences.set(marks, cx);
+            })
+            .ok();
+        })
+    };
+    view.decor.put(Slot::Occurrences, task);
+}
+
+/// Called each frame the editor renders: acts only when the selection, the text or the theme changed.
+pub fn tick(view: &mut DocView, cx: &mut Context<DocView>) {
+    let dark = theme::is_dark(cx);
+    let key = (view.state.read(cx).selected_range(), view.decor.rev, dark);
+    if view.decor.seen.as_ref() == Some(&key) {
+        return;
+    }
+    let themed = view.decor.dark != dark;
+    view.decor.seen = Some(key);
+    view.decor.dark = dark;
+    brackets(view, cx);
+    occurrences(view, cx);
+    if themed {
+        let hunks = std::mem::take(&mut view.decor.hunks);
+        apply_hunks(view, hunks, cx);
+        stripe(view, cx);
+    }
+}
+
+// --- gutter clicks ---
+
+/// A click on the icon column: a play icon runs its target, an inheritance icon goes to its implementations.
+pub fn icon_click(view: &mut DocView, row: usize, cx: &mut Context<DocView>) -> bool {
+    let Some(mark) = view.decor.marks.at(row as u32) else { return false };
+    match mark.kind {
+        MarkKind::Run(target) => {
+            let rel = view.path.to_string_lossy().into_owned();
+            if let Some(config) = targets::config(&target, &view.path, &rel) {
+                cx.emit(DocEvent::Run(Box::new(config)));
+            }
+        }
+        MarkKind::Implemented(places) => {
+            let items: Vec<(String, PathBuf, Pos)> = places
+                .iter()
+                .map(|(p, pos)| (format!("{}:{}", p.display(), pos.line + 1), p.clone(), *pos))
+                .collect();
+            let intel = view.intel.clone();
+            match items.as_slice() {
+                [(_, path, pos)] => intel.update(cx, |i, cx| i.open(path.clone(), Some(*pos), cx)),
+                _ => intel.update(cx, |i, cx| i.pick("Implementations", items, cx)),
+            }
+        }
+    }
+    true
+}
+
+/// The index of the change whose bar covers `row`.
+pub fn hunk_at_row(view: &DocView, row: usize, cx: &App) -> Option<usize> {
+    let text = view.state.read(cx).text();
+    view.decor.gutter_ranges(cx).iter().position(|r| {
+        let first = text.offset_to_point(r.start).row;
+        let last = if r.is_empty() { first } else { text.offset_to_point(r.end - 1).row };
+        (first..=last).contains(&row)
+    })
+}
+
+pub fn goto_hunk(view: &mut DocView, index: usize, window: &mut Window, cx: &mut Context<DocView>) {
+    let Some(range) = view.decor.gutter_ranges(cx).get(index).cloned() else { return };
+    let at = view.state.read(cx).text().offset_to_position(range.start);
+    view.state.update(cx, |s, cx| s.set_cursor_position(at, window, cx));
+    view.decor.popup = Some(index);
+    cx.notify();
+}
+
+pub fn rollback(view: &mut DocView, index: usize, window: &mut Window, cx: &mut Context<DocView>) {
+    let Some(range) = view.decor.gutter_ranges(cx).get(index).cloned() else { return };
+    let Some(hunk) = view.decor.hunks.get(index) else { return };
+    if view.read_only {
+        return;
+    }
+    let old = hunk.old_text.clone();
+    view.decor.popup = None;
+    view.state.update(cx, |s, cx| {
+        s.set_selected_range(range, cx);
+        s.replace(old, window, cx);
+    });
+}
+
+/// The problem before or after the caret, wrapping round.
+pub fn goto_problem(view: &mut DocView, forward: bool, window: &mut Window, cx: &mut Context<DocView>) {
+    let caret = view.state.read(cx).cursor();
+    let mut starts: Vec<usize> = view.diags.iter().map(|d| d.range.start).collect();
+    starts.sort_unstable();
+    let target = if forward {
+        starts.iter().find(|s| **s > caret).or(starts.first())
+    } else {
+        starts.iter().rev().find(|s| **s < caret).or(starts.last())
+    };
+    let Some(&at) = target else { return };
+    let at = view.state.read(cx).text().offset_to_position(at);
+    view.state.update(cx, |s, cx| s.set_cursor_position(at, window, cx));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn scan_pairs_nested_brackets_in_both_directions() {
+        assert_eq!(scan("a(b)c) x".chars(), '(', ')'), Some((5, 1)));
+        assert_eq!(scan("a(b)c) x".chars(), '[', ']'), None);
+        assert_eq!(scan("x(a(b)".chars().rev(), ')', '('), Some((4, 1)));
+    }
+
+    #[test]
+    fn occurrences_of_a_selection_are_capped() {
+        assert_eq!(find_all("ab ab ab", "ab", 2), [0..2, 3..5]);
+        assert!(find_all("abc", "", 5).is_empty());
+    }
+}
