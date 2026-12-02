@@ -464,6 +464,17 @@ fn run_to_cursor_stops_at_the_cursor_line(cx: &mut TestAppContext) {
     });
     let vars = dbg.read_with(&rig.cx, |d, _| d.variable_rows());
     assert_eq!(vars.iter().find(|v| v.1 == "total").map(|v| v.2.as_str()), Some("20"), "{vars:?}");
+    use gpui_kit::component::WindowExt as _;
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.simulate_keystrokes("alt-f8");
+    rig.cx.run_until_parked();
+    assert!(rig.cx.update(|window, cx| window.has_active_dialog(cx)), "alt-F8 opens the Evaluate dialog");
+    rig.cx.simulate_input("total");
+    rig.cx.simulate_keystrokes("enter");
+    let d = dbg.clone();
+    rig.until("the result tree", |cx| d.read_with(cx, |d, _| !d.eval_rows().is_empty()));
+    let rows = dbg.read_with(&rig.cx, |d, _| d.eval_rows());
+    assert!(rows[0].3.ends_with("20"), "{rows:?}");
     rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
     let d = dbg.clone();
     rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live()));

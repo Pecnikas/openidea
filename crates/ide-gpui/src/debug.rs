@@ -67,7 +67,8 @@ actions!(
         RunToCursor,
         RerunDebug,
         ViewBreakpoints,
-        ShowExecutionPoint
+        ShowExecutionPoint,
+        EvaluateDialog
     ]
 );
 
@@ -266,6 +267,8 @@ pub struct Debugger {
     starting: bool,
     /// A tab of the Debug window somebody asked for; the panel takes it on its next frame.
     tab_request: Option<DebugTab>,
+    /// The result tree of the Evaluate dialog.
+    eval: Option<Node>,
     _events: Subscription,
 }
 
@@ -297,6 +300,7 @@ impl Debugger {
             key: None,
             starting: false,
             tab_request: None,
+            eval: None,
             _events: events,
         }
     }
@@ -668,6 +672,68 @@ impl Debugger {
             .ok();
         })
         .detach();
+        cx.notify();
+    }
+
+    /// Evaluates for the Evaluate dialog: the result is a tree that opens like the variables.
+    pub fn evaluate_tree(&mut self, expr: String, cx: &mut Context<Self>) {
+        let (Some(id), expr) = (self.active, expr.trim().to_owned()) else { return };
+        let frame = self.frame_id();
+        self.remember(false, &expr);
+        let asked = expr.clone();
+        let task = self
+            .backend
+            .call_trusted(cx, move |host, _| async move { ops::debug::debug_evaluate(&host, id, frame, asked).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.eval = Some(match result {
+                    Ok(v) => Node { name: expr, ..Node::from(v) },
+                    Err(e) => Node::text(&expr, e.message),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn eval_rows(&self) -> Vec<(Vec<usize>, usize, String, String, bool, bool)> {
+        self.eval.as_ref().map_or_else(Vec::new, |n| {
+            flatten(std::slice::from_ref(n))
+                .into_iter()
+                .map(|(p, d, n)| (p, d, n.name.clone(), n.value.clone(), n.reference > 0, n.open))
+                .collect()
+        })
+    }
+
+    pub fn toggle_eval(&mut self, path: Vec<usize>, cx: &mut Context<Self>) {
+        let Some(id) = self.active else { return };
+        let Some(root) = self.eval.as_mut() else { return };
+        let Some(node) = node_at(std::slice::from_mut(root), &path) else { return };
+        node.open = !node.open;
+        if node.open && node.children.is_none() && node.reference > 0 {
+            let reference = node.reference;
+            let task = self.backend.call_trusted(cx, move |host, _| async move {
+                ops::debug::debug_variables(&host, id, reference).await
+            });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                this.update(cx, |this, cx| {
+                    if let Some(root) = this.eval.as_mut()
+                        && let Some(node) = node_at(std::slice::from_mut(root), &path)
+                    {
+                        node.children = Some(match result {
+                            Ok(vars) => vars.into_iter().map(Node::from).collect(),
+                            Err(e) => vec![Node::text("error", e.message)],
+                        });
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -1167,8 +1233,56 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     on!(stopped && editor, RunToCursor, |d, cx| d.run_to_cursor(cx));
     on!(live, RerunDebug, |d, cx| d.rerun(cx));
     on!(true, ViewBreakpoints, |d, cx| d.show_tab(DebugTab::Breakpoints, cx));
+    if stopped {
+        let debugger = debugger.clone();
+        root = root.on_action(cx.listener(move |_, _: &EvaluateDialog, window, cx| {
+            let debugger = debugger.clone();
+            window.defer(cx, move |window, cx| open_evaluate(debugger, window, cx));
+        }));
+    }
     on!(stopped, ShowExecutionPoint, |d, cx| d.show_execution_point(cx));
     root
+}
+
+/// Alt-F8: an expression field with history and completion, and the result as a tree.
+pub fn open_evaluate(debugger: Entity<Debugger>, window: &mut Window, cx: &mut App) {
+    debugger.update(cx, |d, _| d.eval = None);
+    let field = cx.new(|cx| ExprField::new("Expression", false, false, debugger.clone(), window, cx));
+    let target = debugger.clone();
+    cx.subscribe(&field, move |_, event: &ExprEvent, cx| {
+        if let ExprEvent::Submit(text) = event {
+            target.update(cx, |d, cx| d.evaluate_tree(text.clone(), cx));
+        }
+    })
+    .detach();
+    let focus = field.clone();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let theme = cx.theme().clone();
+        let rows = debugger.read(cx).eval_rows().into_iter().enumerate().map(|(i, (path, depth, name, value, expandable, open))| {
+            let debugger = debugger.clone();
+            div()
+                .id(("eval-row", i))
+                .pl(px(8. + 12. * depth as f32))
+                .flex()
+                .flex_row()
+                .gap_2()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.list_hover))
+                .child(div().w(px(10.)).child(if !expandable { "" } else if open { "\u{25be}" } else { "\u{25b8}" }))
+                .child(div().child(name))
+                .child(div().flex_1().text_color(theme.muted_foreground).child(value))
+                .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.toggle_eval(path.clone(), cx)))
+        });
+        dialog.title("Evaluate").w(px(560.)).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(field.clone())
+                .child(div().id("eval-tree").min_h(px(120.)).max_h(px(320.)).overflow_y_scroll().children(rows)),
+        )
+    });
+    window.defer(cx, move |window, cx| focus.update(cx, |f, cx| f.input().update(cx, |s, cx| s.focus(window, cx))));
 }
 
 /// Breakpoint dots and the band of the line the session stands at, for one file.
