@@ -7,7 +7,11 @@
 
 use crate::backend::{Backend, BackendEvent};
 use crate::breakpoints::{self, Breakpoints, Verified};
+use crate::dbgdata::{self, Frame, Saved};
+use crate::exprfield::{ExprEvent, ExprField};
+use crate::icons;
 use crate::launch;
+use crate::links::{self, Link};
 use crate::lsp::Intel;
 use crate::prompt::Level;
 use crate::theme;
@@ -52,8 +56,29 @@ const STOP_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
 
 actions!(
     debug,
-    [ToggleBreakpoint, StartDebug, StepOver, StepInto, StepOut, Resume, PauseDebug, StopDebug, RunToCursor]
+    [
+        ToggleBreakpoint,
+        StartDebug,
+        StepOver,
+        StepInto,
+        StepOut,
+        Resume,
+        PauseDebug,
+        StopDebug,
+        RunToCursor,
+        RerunDebug,
+        ViewBreakpoints,
+        ShowExecutionPoint,
+        EvaluateDialog
+    ]
 );
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThreadState {
+    Running,
+    Suspended,
+    AtBreakpoint,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -132,6 +157,8 @@ struct Session {
     running: bool,
     reason: String,
     thread: Option<i64>,
+    /// The thread the last stop event named, why, and whether it stopped all the others.
+    stopped: Option<(i64, String, bool)>,
     threads: Vec<ThreadInfo>,
     frames: Vec<StackFrame>,
     frame: usize,
@@ -154,6 +181,7 @@ impl Session {
             running: true,
             reason: String::new(),
             thread: None,
+            stopped: None,
             threads: Vec::new(),
             frames: Vec::new(),
             frame: 0,
@@ -233,10 +261,15 @@ pub struct Debugger {
     message: Option<String>,
     missing: Option<Missing>,
     finished: Option<Finished>,
-    watch_exprs: Vec<String>,
+    saved: Saved,
+    store: PathBuf,
     key: Option<(PathBuf, bool)>,
     /// A start is on its way: another press does nothing.
     starting: bool,
+    /// A tab of the Debug window somebody asked for; the panel takes it on its next frame.
+    tab_request: Option<DebugTab>,
+    /// The result tree of the Evaluate dialog.
+    eval: Option<Node>,
     _events: Subscription,
 }
 
@@ -252,6 +285,7 @@ impl Debugger {
                 this.on_event(*session, event, cx);
             }
         });
+        let store = backend.dirs.config.join("debugger.json");
         Debugger {
             backend,
             workspace: None,
@@ -262,9 +296,12 @@ impl Debugger {
             message: None,
             missing: None,
             finished: None,
-            watch_exprs: Vec::new(),
+            saved: Saved::default(),
+            store,
             key: None,
             starting: false,
+            tab_request: None,
+            eval: None,
             _events: events,
         }
     }
@@ -280,7 +317,11 @@ impl Debugger {
         if key == self.key {
             return;
         }
+        let root_changed = key.as_ref().map(|k| &k.0) != self.key.as_ref().map(|k| &k.0);
         self.key = key.clone();
+        if root_changed {
+            self.saved = self.key.as_ref().map(|k| dbgdata::load(&self.store, &k.0)).unwrap_or_default();
+        }
         let (root, trusted) = key.map_or((None, false), |(r, t)| (Some(r), t));
         self.breakpoints.update(cx, |b, cx| b.set_project(root, trusted, cx));
     }
@@ -357,7 +398,9 @@ impl Debugger {
     }
 
     pub fn watch_rows(&self) -> Vec<(String, String)> {
-        self.current().map_or_else(Vec::new, |s| s.watches.iter().map(|n| (n.name.clone(), n.value.clone())).collect())
+        let nodes = self.current().map_or(&[][..], |s| s.watches.as_slice());
+        let value = |e: &String| nodes.iter().find(|n| &n.name == e).map(|n| n.value.clone()).unwrap_or_default();
+        self.saved.watches.iter().map(|e| (e.clone(), value(e))).collect()
     }
 
     pub fn console(&self) -> Vec<Line> {
@@ -406,11 +449,12 @@ impl Debugger {
                 self.breakpoints.update(cx, |b, cx| b.set_live(true, cx));
                 self.show(cx);
             }
-            E::Stopped { thread_id, reason, description, .. } => {
+            E::Stopped { thread_id, reason, description, all_threads_stopped, .. } => {
                 let s = self.session_mut(id);
                 s.clear_stop();
                 s.running = false;
                 s.thread = Some(*thread_id);
+                s.stopped = Some((*thread_id, reason.clone(), *all_threads_stopped));
                 s.reason = description.clone().unwrap_or_else(|| reason.clone());
                 self.active = Some(id);
                 self.show(cx);
@@ -438,6 +482,7 @@ impl Debugger {
             E::Terminated => self.end(id, cx),
             _ => return,
         }
+        self.sync_values(cx);
         cx.notify();
     }
 
@@ -506,7 +551,7 @@ impl Debugger {
         let scopes = self
             .backend
             .call_trusted(cx, move |host, _| async move { ops::debug::debug_scopes(&host, id, frame.id).await });
-        let exprs = self.watch_exprs.clone();
+        let exprs = self.saved.watches.clone();
         let frame_id = frame.id;
         let watches = self.backend.call_trusted(cx, move |host, _| async move {
             let mut out = Vec::new();
@@ -587,6 +632,7 @@ impl Debugger {
                             Err(e) => vec![Node::text("error", e.message)],
                         });
                     }
+                    this.sync_values(cx);
                     cx.notify();
                 })
                 .ok();
@@ -630,20 +676,191 @@ impl Debugger {
         cx.notify();
     }
 
+    /// Evaluates for the Evaluate dialog: the result is a tree that opens like the variables.
+    pub fn evaluate_tree(&mut self, expr: String, cx: &mut Context<Self>) {
+        let (Some(id), expr) = (self.active, expr.trim().to_owned()) else { return };
+        let frame = self.frame_id();
+        self.remember(false, &expr);
+        let asked = expr.clone();
+        let task = self
+            .backend
+            .call_trusted(cx, move |host, _| async move { ops::debug::debug_evaluate(&host, id, frame, asked).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.eval = Some(match result {
+                    Ok(v) => Node { name: expr, ..Node::from(v) },
+                    Err(e) => Node::text(&expr, e.message),
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn eval_rows(&self) -> Vec<(Vec<usize>, usize, String, String, bool, bool)> {
+        self.eval.as_ref().map_or_else(Vec::new, |n| {
+            flatten(std::slice::from_ref(n))
+                .into_iter()
+                .map(|(p, d, n)| (p, d, n.name.clone(), n.value.clone(), n.reference > 0, n.open))
+                .collect()
+        })
+    }
+
+    pub fn toggle_eval(&mut self, path: Vec<usize>, cx: &mut Context<Self>) {
+        let Some(id) = self.active else { return };
+        let Some(root) = self.eval.as_mut() else { return };
+        let Some(node) = node_at(std::slice::from_mut(root), &path) else { return };
+        node.open = !node.open;
+        if node.open && node.children.is_none() && node.reference > 0 {
+            let reference = node.reference;
+            let task = self.backend.call_trusted(cx, move |host, _| async move {
+                ops::debug::debug_variables(&host, id, reference).await
+            });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                this.update(cx, |this, cx| {
+                    if let Some(root) = this.eval.as_mut()
+                        && let Some(node) = node_at(std::slice::from_mut(root), &path)
+                    {
+                        node.children = Some(match result {
+                            Ok(vars) => vars.into_iter().map(Node::from).collect(),
+                            Err(e) => vec![Node::text("error", e.message)],
+                        });
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     pub fn add_watch(&mut self, expr: String, cx: &mut Context<Self>) {
         let expr = expr.trim().to_owned();
-        if expr.is_empty() || self.watch_exprs.contains(&expr) {
+        if expr.is_empty() || self.saved.watches.contains(&expr) {
             return;
         }
-        self.watch_exprs.push(expr);
+        self.saved.watches.push(expr);
+        self.persist();
         self.refresh_frame(cx);
     }
 
     pub fn remove_watch(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.watch_exprs.len() {
-            self.watch_exprs.remove(index);
+        if index < self.saved.watches.len() {
+            self.saved.watches.remove(index);
+            self.persist();
             self.refresh_frame(cx);
         }
+    }
+
+    /// Replaces the expression of a watch; an empty text removes it.
+    pub fn edit_watch(&mut self, index: usize, text: String, cx: &mut Context<Self>) {
+        let text = text.trim().to_owned();
+        if text.is_empty() {
+            return self.remove_watch(index, cx);
+        }
+        if let Some(w) = self.saved.watches.get_mut(index) {
+            *w = text;
+            self.persist();
+            self.refresh_frame(cx);
+        }
+    }
+
+    fn persist(&self) {
+        if let Some((root, _)) = &self.key {
+            dbgdata::save(&self.store, root, &self.saved);
+        }
+    }
+
+    /// Past expressions of the field `kind` (`evaluate` or `console`), newest first.
+    pub fn history(&self, console: bool) -> &[String] {
+        if console { &self.saved.console } else { &self.saved.evaluate }
+    }
+
+    pub fn remember(&mut self, console: bool, expr: &str) {
+        let list = if console { &mut self.saved.console } else { &mut self.saved.evaluate };
+        Saved::remember(list, expr);
+        self.persist();
+    }
+
+    /// The adapter's completions for `text` with the caret at byte `caret`, in the selected frame.
+    pub fn complete(&self, text: String, caret: usize, cx: &mut Context<Self>) -> Option<Task<Vec<ide_dap::DebugCompletion>>> {
+        let id = self.active.filter(|_| self.is_stopped())?;
+        let frame = self.frame_id();
+        let column = text[..caret].encode_utf16().count() as u32;
+        let task = self.backend.call_trusted(cx, move |host, _| async move {
+            ops::debug::debug_completions(&host, id, frame, text, 0, column).await
+        });
+        Some(cx.spawn(async move |_, _| task.await.unwrap_or_default()))
+    }
+
+    /// Puts the values of the selected frame's locals after the line ends of the file the session stands in,
+    /// and takes them out of every other tab (and of all of them while the program runs).
+    fn sync_values(&self, cx: &mut Context<Self>) {
+        let Some(workspace) = &self.workspace else { return };
+        let stopped_at = self.location();
+        let locals: Vec<(String, String)> = self
+            .current()
+            .and_then(|s| s.scopes.first())
+            .and_then(|scope| scope.children.as_ref())
+            .map(|c| c.iter().map(|n| (n.name.clone(), n.value.clone())).collect())
+            .unwrap_or_default();
+        let Ok(tabs) = workspace.read_with(cx, |w, cx| w.editors().read(cx).tabs().to_vec()) else { return };
+        for view in tabs {
+            let values = match &stopped_at {
+                Some((path, line)) if view.read(cx).path == *path => {
+                    dbgdata::inline_lines(&view.read(cx).text(cx), *line as usize, &locals)
+                }
+                _ => Vec::new(),
+            };
+            view.update(cx, |v, cx| v.set_debug_values(values, cx));
+        }
+    }
+
+    pub fn thread_states(&self) -> Vec<(i64, String, ThreadState)> {
+        let Some(s) = self.current() else { return Vec::new() };
+        s.threads
+            .iter()
+            .map(|t| {
+                let state = match &s.stopped {
+                    _ if s.running => ThreadState::Running,
+                    Some((id, reason, _)) if *id == t.id => {
+                        if reason.contains("breakpoint") { ThreadState::AtBreakpoint } else { ThreadState::Suspended }
+                    }
+                    Some((_, _, true)) => ThreadState::Suspended,
+                    _ => ThreadState::Running,
+                };
+                (t.id, t.name.clone(), state)
+            })
+            .collect()
+    }
+
+    pub fn selected_thread(&self) -> Option<i64> {
+        self.current().and_then(|s| s.thread)
+    }
+
+    /// The frames with whether they are library code; `root` is the project folder.
+    pub fn frame_list(&self) -> Vec<Frame> {
+        let root = self.key.as_ref().map(|k| k.0.as_path());
+        self.current().map_or_else(Vec::new, |s| {
+            s.frames
+                .iter()
+                .enumerate()
+                .map(|(index, f)| {
+                    let path = f.path.as_ref().map(|p| p.to_path_buf());
+                    let library = dbgdata::is_library(f.presentation_hint.as_deref(), path.as_deref(), root);
+                    Frame { index, name: f.name.clone(), path, line: f.line, library }
+                })
+                .collect()
+        })
+    }
+
+    pub fn copy_stack(&self, cx: &mut Context<Self>) {
+        let text = self.frame_list().iter().map(dbgdata::label).collect::<Vec<_>>().join("\n");
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 
     fn refresh_frame(&mut self, cx: &mut Context<Self>) {
@@ -750,6 +967,32 @@ impl Debugger {
         let view = self.workspace.as_ref()?.read_with(cx, |w, cx| w.active_editor(cx)).ok().flatten()?;
         let view = view.read(cx);
         Some((view.path.clone(), view.cursor(cx).line))
+    }
+
+    /// Starts the session's own configuration again; the old session of it stops first.
+    pub fn rerun(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.current().and_then(|s| s.config.clone()) else { return };
+        let config = self.workspace.as_ref().and_then(|w| {
+            w.read_with(cx, |w, cx| w.run_bar().read(cx).run().read(cx).configs().iter().find(|c| c.id == id).cloned())
+                .ok()
+                .flatten()
+        });
+        if config.is_some() {
+            self.start_with(config, cx);
+        }
+    }
+
+    /// Opens the Debug window on `tab`.
+    pub fn show_tab(&mut self, tab: DebugTab, cx: &mut Context<Self>) {
+        self.tab_request = Some(tab);
+        self.show(cx);
+        cx.notify();
+    }
+
+    pub fn show_execution_point(&mut self, cx: &mut Context<Self>) {
+        if let Some((path, line)) = self.location() {
+            self.intel.update(cx, |i, cx| i.open(path, Some(Pos::new(line, 0)), cx));
+        }
     }
 
     pub fn toggle_at_cursor(&mut self, cx: &mut Context<Self>) {
@@ -989,7 +1232,58 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     on!(live && !stopped, PauseDebug, |d, cx| d.pause(cx));
     on!(live, StopDebug, |d, cx| d.stop(cx));
     on!(stopped && editor, RunToCursor, |d, cx| d.run_to_cursor(cx));
+    on!(live, RerunDebug, |d, cx| d.rerun(cx));
+    on!(true, ViewBreakpoints, |d, cx| d.show_tab(DebugTab::Breakpoints, cx));
+    if stopped {
+        let debugger = debugger.clone();
+        root = root.on_action(cx.listener(move |_, _: &EvaluateDialog, window, cx| {
+            let debugger = debugger.clone();
+            window.defer(cx, move |window, cx| open_evaluate(debugger, window, cx));
+        }));
+    }
+    on!(stopped, ShowExecutionPoint, |d, cx| d.show_execution_point(cx));
     root
+}
+
+/// Alt-F8: an expression field with history and completion, and the result as a tree.
+pub fn open_evaluate(debugger: Entity<Debugger>, window: &mut Window, cx: &mut App) {
+    debugger.update(cx, |d, _| d.eval = None);
+    let field = cx.new(|cx| ExprField::new("Expression", false, false, debugger.clone(), window, cx));
+    let target = debugger.clone();
+    cx.subscribe(&field, move |_, event: &ExprEvent, cx| {
+        if let ExprEvent::Submit(text) = event {
+            target.update(cx, |d, cx| d.evaluate_tree(text.clone(), cx));
+        }
+    })
+    .detach();
+    let focus = field.clone();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let theme = cx.theme().clone();
+        let rows = debugger.read(cx).eval_rows().into_iter().enumerate().map(|(i, (path, depth, name, value, expandable, open))| {
+            let debugger = debugger.clone();
+            div()
+                .id(("eval-row", i))
+                .pl(px(8. + 12. * depth as f32))
+                .flex()
+                .flex_row()
+                .gap_2()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.list_hover))
+                .child(div().w(px(10.)).child(if !expandable { "" } else if open { "\u{25be}" } else { "\u{25b8}" }))
+                .child(div().child(name))
+                .child(div().flex_1().text_color(theme.muted_foreground).child(value))
+                .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.toggle_eval(path.clone(), cx)))
+        });
+        dialog.title("Evaluate").w(px(560.)).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(field.clone())
+                .child(div().id("eval-tree").min_h(px(120.)).max_h(px(320.)).overflow_y_scroll().children(rows)),
+        )
+    });
+    window.defer(cx, move |window, cx| focus.update(cx, |f, cx| f.input().update(cx, |s, cx| s.focus(window, cx))));
 }
 
 /// Breakpoint dots and the band of the line the session stands at, for one file.
@@ -1035,7 +1329,7 @@ impl LineDecorationProvider for Gutter {
         }
         for bp in breakpoints.in_file(&self.path).iter().filter(|b| rows.contains(&(b.line as usize))) {
             let (icon, color) = match &bp.state {
-                _ if !bp.enabled => ("icons/circle.svg", theme.muted_foreground),
+                _ if !bp.enabled || breakpoints.is_muted() => ("icons/circle.svg", theme.muted_foreground),
                 Some(Verified { ok: false, .. }) if live => ("icons/circle-dashed.svg", theme.warning),
                 _ => (breakpoints::DOT, theme.danger),
             };
@@ -1149,7 +1443,8 @@ pub fn edit_breakpoint(breakpoints: Entity<Breakpoints>, path: PathBuf, line: u3
 // --- the tool window -------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab {
+pub enum DebugTab {
+    Threads,
     Console,
     Breakpoints,
 }
@@ -1158,8 +1453,12 @@ pub struct DebugPanel {
     workspace: WeakEntity<Workspace>,
     debugger: Entity<Debugger>,
     breakpoints: Entity<Breakpoints>,
-    expr: Entity<InputState>,
-    tab: Tab,
+    eval: Entity<ExprField>,
+    console_eval: Entity<ExprField>,
+    show_all: bool,
+    threads_open: bool,
+    editing: Option<(usize, Entity<InputState>)>,
+    tab: DebugTab,
     console_scroll: ScrollHandle,
     console_len: usize,
     _subscriptions: Vec<Subscription>,
@@ -1174,7 +1473,9 @@ impl DebugPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         debugger.update(cx, |d, _| d.attach(workspace.clone()));
-        let expr = cx.new(|cx| InputState::new(window, cx).placeholder("Evaluate an expression, Enter to run"));
+        let eval = cx.new(|cx| ExprField::new("Evaluate expression", false, true, debugger.clone(), window, cx));
+        let console_eval =
+            cx.new(|cx| ExprField::new("Evaluate an expression, Enter to run", true, false, debugger.clone(), window, cx));
         let subscriptions = vec![
             // The workspace decides which debug actions exist from the debugger's state.
             cx.observe(&debugger, |this, _, cx| {
@@ -1186,11 +1487,13 @@ impl DebugPanel {
                 cx.notify()
             }),
             cx.observe(&breakpoints, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&expr, window, |this, expr, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    let text = expr.read(cx).value().to_string();
-                    expr.update(cx, |s, cx| s.set_value("", window, cx));
-                    this.debugger.update(cx, |d, cx| d.evaluate(text, cx));
+            cx.subscribe(&eval, |this, _, event: &ExprEvent, cx| match event {
+                ExprEvent::Submit(text) => this.debugger.update(cx, |d, cx| d.evaluate(text.clone(), cx)),
+                ExprEvent::Watch(text) => this.debugger.update(cx, |d, cx| d.add_watch(text.clone(), cx)),
+            }),
+            cx.subscribe(&console_eval, |this, _, event: &ExprEvent, cx| {
+                if let ExprEvent::Submit(text) = event {
+                    this.debugger.update(cx, |d, cx| d.evaluate(text.clone(), cx));
                 }
             }),
         ];
@@ -1198,29 +1501,53 @@ impl DebugPanel {
             workspace,
             debugger,
             breakpoints,
-            expr,
-            tab: Tab::Console,
+            eval,
+            console_eval,
+            show_all: false,
+            threads_open: false,
+            editing: None,
+            tab: DebugTab::Threads,
             console_scroll: ScrollHandle::new(),
             console_len: 0,
             _subscriptions: subscriptions,
         }
     }
 
-    fn control(
+    #[allow(clippy::too_many_arguments)]
+    fn tool(
         &self,
         id: &'static str,
-        label: &'static str,
-        enabled: bool,
+        icon: &'static str,
+        tip: &'static str,
+        on: bool,
+        pressed: bool,
+        tint: Option<Hsla>,
         cx: &mut Context<Self>,
         f: impl Fn(&mut Debugger, &mut Context<Debugger>) + 'static,
-    ) -> Button {
+    ) -> impl IntoElement {
+        let p = *theme::palette(cx);
         let debugger = self.debugger.clone();
-        Button::new(id)
-            .ghost()
-            .small()
-            .label(label)
-            .disabled(!enabled)
-            .on_click(cx.listener(move |_, _, _, cx| debugger.update(cx, |d, cx| f(d, cx))))
+        div()
+            .debug_selector(move || id.into())
+            .child(
+                div()
+                    .id(id)
+                    .size(px(22.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .when(pressed, |d| d.bg(p.selected))
+                    .when(on, |d| {
+                        d.cursor_pointer()
+                            .hover(|d| d.bg(p.toolbar_hover))
+                            .on_click(cx.listener(move |_, _, _, cx| debugger.update(cx, |d, cx| f(d, cx))))
+                    })
+                    .when(!on, |d| d.opacity(0.4))
+                    .tooltip(theme::tooltip(tip.to_owned()))
+                    .child(icons::icon_tinted(icon, px(16.), tint, cx)),
+            )
     }
 
     fn pane(&self, title: &'static str, cx: &Context<Self>) -> Div {
@@ -1255,10 +1582,10 @@ impl Render for DebugPanel {
             )
         };
         let running = live && !stopped;
-        let (frames, frame_index, threads, variables, watches, console, finished_name) = {
+        let (frames, frame_index, threads, selected_thread, variables, watches, console, finished_name) = {
             let d = self.debugger.read(cx);
             let finished = d.finished().map(|f| format!("{} finished", f.name));
-            (d.frames(), d.frame_index(), d.threads(), d.current_rows(), d.watch_rows(), d.console(), finished)
+            (d.frame_list(), d.frame_index(), d.thread_states(), d.selected_thread(), d.current_rows(), d.watch_rows(), d.console(), finished)
         };
         if console.len() != self.console_len {
             self.console_len = console.len();
@@ -1271,21 +1598,94 @@ impl Render for DebugPanel {
             (true, true) => self.debugger.read(cx).reason().unwrap_or_default(),
             (true, false) => "Running".into(),
         };
+        if let Some(tab) = self.debugger.update(cx, |d, _| d.tab_request.take()) {
+            self.tab = tab;
+        }
+        let p = *theme::palette(cx);
+        let muted = self.breakpoints.read(cx).is_muted();
+        let sep = || div().w(px(1.)).h(px(16.)).mx_1().bg(p.border_popup);
+        let breakpoints = self.breakpoints.clone();
+        let tab = |id: &'static str, label: &'static str, which: DebugTab| {
+            div().debug_selector(move || id.into()).child(
+                div()
+                    .id(id)
+                    .px_2()
+                    .py_0p5()
+                    .cursor_pointer()
+                    .rounded(px(4.))
+                    .when(self.tab == which, |d| d.bg(p.tab_selected))
+                    .when(self.tab != which, |d| d.hover(|d| d.bg(p.tab_hover)))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tab = which;
+                        cx.notify();
+                    })),
+            )
+        };
+        let tabs = [
+            Some(tab("dbg-tab-threads", "Threads & Variables", DebugTab::Threads)),
+            Some(tab("dbg-tab-console", "Console", DebugTab::Console)),
+            (self.tab == DebugTab::Breakpoints).then(|| tab("dbg-tab-bps", "Breakpoints", DebugTab::Breakpoints)),
+        ];
         let toolbar = div()
             .flex()
             .flex_row()
             .items_center()
-            .gap_1()
+            .gap_0p5()
             .px_2()
+            .py_0p5()
             .border_b_1()
             .border_color(theme.border)
-            .child(self.control("dbg-resume", "Resume", stopped, cx, |d, cx| d.resume(cx)))
-            .child(self.control("dbg-pause", "Pause", running, cx, |d, cx| d.pause(cx)))
-            .child(self.control("dbg-over", "Over", stopped, cx, |d, cx| d.step(StepKind::Over, cx)))
-            .child(self.control("dbg-into", "Into", stopped, cx, |d, cx| d.step(StepKind::Into, cx)))
-            .child(self.control("dbg-out", "Out", stopped, cx, |d, cx| d.step(StepKind::Out, cx)))
-            .child(self.control("dbg-to", "To cursor", stopped, cx, |d, cx| d.run_to_cursor(cx)))
-            .child(self.control("dbg-stop", "Stop", live, cx, |d, cx| d.stop(cx)))
+            .child(self.tool("dbg-rerun", "rerun", "Rerun (\u{2318}R)", live, false, None, cx, |d, cx| d.rerun(cx)))
+            .child(self.tool("dbg-stop", "stop", "Stop (\u{2318}F2)", live, false, Some(p.danger), cx, |d, cx| d.stop(cx)))
+            .child(sep())
+            .child(self.tool("dbg-resume", "resume", "Resume (F9)", stopped, false, None, cx, |d, cx| d.resume(cx)))
+            .child(self.tool("dbg-pause", "pause", "Pause", running, false, None, cx, |d, cx| d.pause(cx)))
+            .child(self.tool("dbg-over", "step-over", "Step Over (F8)", stopped, false, None, cx, |d, cx| {
+                d.step(StepKind::Over, cx)
+            }))
+            .child(self.tool("dbg-into", "step-into", "Step Into (F7)", stopped, false, None, cx, |d, cx| {
+                d.step(StepKind::Into, cx)
+            }))
+            .child(self.tool("dbg-out", "step-out", "Step Out (\u{21e7}F8)", stopped, false, None, cx, |d, cx| {
+                d.step(StepKind::Out, cx)
+            }))
+            .child(sep())
+            .child(self.tool(
+                "dbg-view-bps",
+                "view-breakpoints",
+                "View Breakpoints (\u{21e7}\u{2318}F8)",
+                true,
+                self.tab == DebugTab::Breakpoints,
+                None,
+                cx,
+                |d, cx| d.show_tab(DebugTab::Breakpoints, cx),
+            ))
+            .child(self.tool(
+                "dbg-mute",
+                "mute-breakpoint",
+                if muted { "Unmute Breakpoints" } else { "Mute Breakpoints" },
+                true,
+                muted,
+                None,
+                cx,
+                move |_, cx| breakpoints.update(cx, |b, cx| b.set_muted(!b.is_muted(), cx)),
+            ))
+            .child(self.tool("dbg-to", "run-to-cursor", "Run to Cursor (\u{2325}F9)", stopped, false, None, cx, |d, cx| {
+                d.run_to_cursor(cx)
+            }))
+            .child(self.tool(
+                "dbg-point",
+                "show-execution-point",
+                "Show Execution Point (\u{2325}F10)",
+                stopped,
+                false,
+                None,
+                cx,
+                |d, cx| d.show_execution_point(cx),
+            ))
+            .child(sep())
+            .children(tabs.into_iter().flatten())
             .children(sessions.iter().filter(|_| sessions.len() > 1).map(|(id, name)| {
                 let (debugger, id) = (self.debugger.clone(), *id);
                 Button::new(("dbg-session", id.0 as usize))
@@ -1295,7 +1695,7 @@ impl Render for DebugPanel {
                     .label(name.clone())
                     .on_click(cx.listener(move |_, _, _, cx| debugger.update(cx, |d, cx| d.select_session(id, cx))))
             }))
-            .child(div().flex_1().truncate().text_sm().text_color(theme.muted_foreground).child(status));
+            .child(div().flex_1().truncate().pl_2().text_sm().text_color(theme.muted_foreground).child(status));
         let notice = message.map(|m| {
             div().id("dbg-message").px_2().max_h(px(64.)).overflow_y_scroll().text_color(theme.danger).child(m)
         });
@@ -1324,33 +1724,104 @@ impl Render for DebugPanel {
                 .children(m.error.map(|e| div().text_color(theme.danger).child(e)))
         });
 
-        let thread_buttons = threads.iter().filter(|_| threads.len() > 1).map(|(id, name)| {
-            let (debugger, id) = (self.debugger.clone(), *id);
-            Button::new(("dbg-thread", id as usize))
-                .ghost()
-                .small()
-                .label(name.clone())
-                .on_click(cx.listener(move |_, _, _, cx| debugger.update(cx, |d, cx| d.select_thread(id, cx))))
+        let thread_name = threads.iter().find(|t| Some(t.0) == selected_thread).map(|t| t.1.clone());
+        let thread_icon = |state: ThreadState| match state {
+            ThreadState::Running => "thread-running",
+            ThreadState::Suspended => "thread-suspended",
+            ThreadState::AtBreakpoint => "thread-breakpoint",
+        };
+        let thread_rows = self.threads_open.then(|| {
+            threads.iter().map(|(id, name, state)| {
+                let (debugger, id) = (self.debugger.clone(), *id);
+                div()
+                    .id(("dbg-thread", id as usize))
+                    .px_2()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .cursor_pointer()
+                    .when(Some(id) == selected_thread, |d| d.bg(theme.list_active))
+                    .hover(|s| s.bg(theme.list_hover))
+                    .child(icons::icon(thread_icon(*state), px(16.), cx))
+                    .child(div().truncate().child(name.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.threads_open = false;
+                        debugger.update(cx, |d, cx| d.select_thread(id, cx));
+                    }))
+            })
         });
-        let frame_rows = frames.iter().enumerate().map(|(i, (name, path, line))| {
-            let debugger = self.debugger.clone();
-            let place = path.as_deref().map(|p| format!("{}:{}", short(p), line + 1)).unwrap_or_default();
+        let thread_header = (!threads.is_empty()).then(|| {
+            let state = threads.iter().find(|t| Some(t.0) == selected_thread).map(|t| t.2);
             div()
-                .id(("dbg-frame", i))
+                .id("dbg-thread-select")
                 .px_2()
                 .flex()
                 .flex_row()
-                .gap_2()
+                .items_center()
+                .gap_1()
                 .cursor_pointer()
-                .when(i == frame_index, |d| d.bg(theme.list_active))
                 .hover(|s| s.bg(theme.list_hover))
-                .child(div().flex_1().truncate().child(name.clone()))
-                .child(div().text_color(theme.muted_foreground).child(place))
-                .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.select_frame(i, cx)))
+                .children(state.map(|s| icons::icon(thread_icon(s), px(16.), cx)))
+                .child(div().flex_1().truncate().child(thread_name.unwrap_or_default()))
+                .child(icons::icon("chevron-down", px(16.), cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.threads_open = !this.threads_open;
+                    cx.notify();
+                }))
         });
+        let items = dbgdata::group(&frames, frame_index, self.show_all);
+        let frame_rows = items.into_iter().enumerate().map(|(n, item)| match item {
+            dbgdata::Item::Hidden(count) => div()
+                .id(("dbg-hidden", n))
+                .px_2()
+                .cursor_pointer()
+                .text_color(theme.muted_foreground)
+                .child(format!("{count} library frames hidden"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_all = true;
+                    cx.notify();
+                })),
+            dbgdata::Item::Frame(i) => {
+                let debugger = self.debugger.clone();
+                let f = &frames[i];
+                let place = f.path.as_deref().map(|p| format!(", {}", short(p))).unwrap_or_default();
+                let line = f.path.is_some().then(|| format!(":{}", f.line + 1)).unwrap_or_default();
+                div()
+                    .id(("dbg-frame", i))
+                    .px_2()
+                    .flex()
+                    .flex_row()
+                    .gap_1()
+                    .cursor_pointer()
+                    .when(f.library, |d| d.opacity(0.55))
+                    .when(i == frame_index, |d| d.bg(theme.list_active))
+                    .hover(|s| s.bg(theme.list_hover))
+                    .child(div().flex_none().child(format!("{}{line}", f.name)))
+                    .child(div().truncate().text_color(theme.muted_foreground).child(place))
+                    .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.select_frame(i, cx)))
+            }
+        });
+        let copy_debugger = self.debugger.clone();
         let frames_pane = self
             .pane("Frames", cx)
-            .child(div().flex().flex_row().flex_wrap().children(thread_buttons))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(div().flex_1().children(thread_header))
+                    .child(
+                        div()
+                            .debug_selector(|| "dbg-copy-stack".into())
+                            .child(
+                                Button::new("dbg-copy-stack").ghost().small().label("Copy Stack").on_click(
+                                    move |_, _, cx| copy_debugger.update(cx, |d, cx| d.copy_stack(cx)),
+                                ),
+                            ),
+                    ),
+            )
+            .children(thread_rows.into_iter().flatten())
             .child(div().id("dbg-frames").flex_1().overflow_y_scroll().children(frame_rows));
 
         let var_rows = variables.into_iter().enumerate().map(|(i, row)| {
@@ -1375,15 +1846,44 @@ impl Render for DebugPanel {
                 .child(div().flex_1().truncate().text_color(theme.muted_foreground).child(value))
                 .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.toggle_node(path.clone(), cx)))
         });
+        let editing = self.editing.clone();
         let watch_rows = watches.into_iter().enumerate().map(|(i, (name, value))| {
-            let debugger = self.debugger.clone();
+            let (debugger, edit_debugger) = (self.debugger.clone(), self.debugger.clone());
+            let field = editing.as_ref().filter(|(at, _)| *at == i).map(|(_, input)| input.clone());
+            let label = match field {
+                Some(input) => div().flex_1().child(Input::new(&input)).into_any_element(),
+                None => div()
+                    .id(("dbg-watch-name", i))
+                    .child(name.clone())
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if event.click_count() < 2 {
+                            return;
+                        }
+                        let text = name.clone();
+                        let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
+                        let edit_debugger = edit_debugger.clone();
+                        cx.subscribe_in(&input, window, move |this, input, event: &InputEvent, _, cx| {
+                            if let InputEvent::PressEnter { .. } = event {
+                                let text = input.read(cx).value().to_string();
+                                edit_debugger.update(cx, |d, cx| d.edit_watch(i, text, cx));
+                                this.editing = None;
+                                cx.notify();
+                            }
+                        })
+                        .detach();
+                        input.update(cx, |s, cx| s.focus(window, cx));
+                        this.editing = Some((i, input));
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            };
             div()
                 .id(("dbg-watch", i))
                 .px_2()
                 .flex()
                 .flex_row()
                 .gap_2()
-                .child(div().child(name))
+                .child(label)
                 .child(div().flex_1().truncate().text_color(theme.muted_foreground).child(value))
                 .child(
                     div()
@@ -1393,7 +1893,7 @@ impl Render for DebugPanel {
                         .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.remove_watch(i, cx))),
                 )
         });
-        let vars_pane = self.pane("Variables and watches", cx).child(
+        let vars_pane = self.pane("Variables and watches", cx).child(self.eval.clone()).child(
             div()
                 .id("dbg-vars")
                 .flex_1()
@@ -1403,18 +1903,9 @@ impl Render for DebugPanel {
                 .children(watch_rows),
         );
 
-        let tab = |id: &'static str, label: &'static str, which: Tab| {
-            div().debug_selector(move || id.into()).child(
-                Button::new(id).ghost().small().selected(self.tab == which).label(label).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.tab = which;
-                        cx.notify();
-                    },
-                )),
-            )
-        };
         let body = match self.tab {
-            Tab::Console => {
+            DebugTab::Threads => div().flex_1().min_w_0().flex().flex_row().child(frames_pane).child(vars_pane).into_any_element(),
+            DebugTab::Console => {
                 let lines = console.iter().rev().take(MAX_ROWS).rev().enumerate().map(|(i, l)| {
                     let color = match l.kind {
                         Kind::Err => theme.danger,
@@ -1422,10 +1913,42 @@ impl Render for DebugPanel {
                         Kind::Echo => theme.primary,
                         Kind::Out => theme.foreground,
                     };
-                    div().id(("dbg-line", i)).px_2().text_color(color).child(l.text.clone())
+                    let intel = self.debugger.read(cx).intel.clone();
+                    let root = self.debugger.read(cx).key.as_ref().map(|k| k.0.clone());
+                    let mut parts = div().id(("dbg-line", i)).px_2().flex().flex_row().flex_wrap().text_color(color);
+                    let mut at = 0;
+                    let bytes: Vec<usize> = l.text.char_indices().map(|(i, _)| i).chain([l.text.len()]).collect();
+                    for (n, link) in links::find_links(&l.text).into_iter().enumerate() {
+                        let (start, end) = link.range();
+                        let (start, end) = (bytes[start], bytes[end]);
+                        parts = parts.child(div().whitespace_nowrap().child(l.text[at..start].to_owned()));
+                        at = end;
+                        let (intel, root) = (intel.clone(), root.clone());
+                        parts = parts.child(
+                            div()
+                                .id(("dbg-link", i * 1000 + n))
+                                .whitespace_nowrap()
+                                .cursor_pointer()
+                                .text_color(theme.primary)
+                                .underline()
+                                .child(l.text[start..end].to_owned())
+                                .on_click(move |_, _, cx| match &link {
+                                    Link::Url { url, .. } => cx.open_url(url),
+                                    Link::File { target, .. } => {
+                                        let pos = target.line.map(|l| Pos::new(l.saturating_sub(1), target.col.map_or(0, |c| c.saturating_sub(1))));
+                                        let path = PathBuf::from(&target.path);
+                                        let path = match &root {
+                                            Some(root) if path.is_relative() => root.join(&path),
+                                            _ => path,
+                                        };
+                                        intel.update(cx, |i, cx| i.open(path, pos, cx));
+                                    }
+                                }),
+                        );
+                    }
+                    parts.child(div().whitespace_nowrap().child(l.text[at..].to_owned()))
                 });
-                let (debugger, expr) = (self.debugger.clone(), self.expr.clone());
-                div()
+                                div()
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -1438,18 +1961,10 @@ impl Render for DebugPanel {
                             .track_scroll(&self.console_scroll)
                             .children(lines),
                     )
-                    .child(div().flex().flex_row().gap_1().child(div().flex_1().child(Input::new(&self.expr))).child(
-                        Button::new("dbg-watch-add").ghost().small().label("Watch").on_click(cx.listener(
-                            move |_, _, window, cx| {
-                                let text = expr.read(cx).value().to_string();
-                                expr.update(cx, |s, cx| s.set_value("", window, cx));
-                                debugger.update(cx, |d, cx| d.add_watch(text, cx));
-                            },
-                        )),
-                    ))
+                    .child(self.console_eval.clone())
                     .into_any_element()
             }
-            Tab::Breakpoints => {
+            DebugTab::Breakpoints => {
                 let rows: Vec<_> = self.breakpoints.read(cx).all().map(|(p, b)| (p.to_path_buf(), b.clone())).collect();
                 let live = self.breakpoints.read(cx).is_live();
                 let intel = self.debugger.read(cx).intel.clone();
@@ -1521,14 +2036,6 @@ impl Render for DebugPanel {
                     .into_any_element()
             }
         };
-        let right = self
-            .pane("", cx)
-            .child(div().flex().flex_row().child(tab("dbg-tab-console", "Console", Tab::Console)).child(tab(
-                "dbg-tab-bps",
-                "Breakpoints",
-                Tab::Breakpoints,
-            )))
-            .child(body);
         div()
             .size_full()
             .flex()
@@ -1537,7 +2044,7 @@ impl Render for DebugPanel {
             .child(toolbar)
             .children(notice)
             .children(missing_banner)
-            .child(div().flex_1().min_h_0().flex().flex_row().child(frames_pane).child(vars_pane).child(right))
+            .child(div().flex_1().min_h_0().flex().flex_row().child(body))
     }
 }
 

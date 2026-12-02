@@ -552,7 +552,29 @@ impl Render for StatusBar {
                     .child(div().when(i == last, |d| d.text_color(p.fg)).child(c.label))
             }),
         );
-        let notice = self.overlay.read(cx).notice().cloned();
+        let unread = self.overlay.read(cx).unread();
+        let bell = div()
+            .id("notifications-bell")
+            .debug_selector(|| "notifications-bell".into())
+            .relative()
+            .flex_none()
+            .cursor_pointer()
+            .child(icons::icon("bell", px(14.), cx))
+            .when(unread > 0, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(-4.))
+                        .right(px(-6.))
+                        .px(px(3.))
+                        .rounded(px(6.))
+                        .bg(p.accent)
+                        .text_color(p.on_accent)
+                        .text_size(px(9.))
+                        .child(unread.to_string()),
+                )
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.overlay.update(cx, |o, cx| o.toggle_log(cx))));
         let labelled: Vec<(Item, String)> = Item::ALL.into_iter().filter_map(|i| Some((i, self.label(i, cx)?))).collect();
         let widths: Vec<(Item, f32)> = labelled.iter().map(|(i, l)| (*i, self.width(*i, l))).collect();
         let available = f32::from(window.viewport_size().width) - crumb_width - 140.;
@@ -619,20 +641,12 @@ impl Render for StatusBar {
             .text_size(metrics::FS_UI)
             .text_color(p.fg_muted)
             .child(crumb_row)
-            .child(div().id("notice").flex_1().min_w_0().px(px(4.)).truncate().when_some(notice, |d, (level, text)| {
-                d.text_color(match level {
-                    Level::Error => p.danger,
-                    Level::Warning => p.warning,
-                    Level::Info => p.fg,
-                })
-                .child(text)
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| this.overlay.update(cx, |o, cx| o.clear_notice(cx))))
-            }))
+            .child(div().flex_1().min_w_0())
             .children(restricted.then(|| div().px(px(4.)).flex_none().text_color(p.warning).child("Restricted mode")))
             .child(div().min_w_0().overflow_hidden().px(px(4.)).child(lsp::status_item(&self.intel, cx)))
             .children(more)
             .children(shown)
+            .child(bell)
     }
 }
 

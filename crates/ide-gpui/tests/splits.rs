@@ -173,8 +173,8 @@ fn a_broken_session_file_is_ignored(first: &mut TestAppContext, second: &mut Tes
     let saved = a.session_file().expect("a session file");
     std::fs::write(&saved, b"{ not json").unwrap();
     let mut b = rig(second, dir.path(), &[("a.txt", "one\n")]);
+    b.until("the project", |r| r.ws.read_with(&r.cx, |w, _| w.project().is_some()));
     b.cx.executor().advance_clock(Duration::from_secs(1));
     b.cx.run_until_parked();
     assert_eq!(b.tabs(), 0);
-    assert!(b.ws.read_with(&b.cx, |w, _| w.project().is_some()));
 }
