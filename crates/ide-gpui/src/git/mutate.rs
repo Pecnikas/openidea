@@ -6,7 +6,8 @@ use gpui_kit::*;
 use ide_core::RequestId;
 use ide_host::ops::Channel;
 use ide_host::ops::vcs::commands::{self as vcs, GitOperation};
-use ide_vcs::{MergeOutcome, ResetMode};
+use ide_vcs::{ConflictSide, MergeOutcome, ResetMode};
+use std::path::PathBuf;
 
 impl Git {
     pub fn ask(&self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
@@ -196,5 +197,31 @@ impl Git {
         let task =
             self.backend.call_trusted(cx, move |host, w| async move { vcs::vcs_delete_branch(&host, &w, None, branch).await });
         self.exec("Deleting the branch\u{2026}", task, cx, |this, _, cx| this.done("Branch deleted".into(), cx));
+    }
+
+    pub fn accept_side(&mut self, paths: Vec<PathBuf>, side: ConflictSide, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let task = self
+            .backend
+            .call_trusted(cx, move |host, w| async move { vcs::vcs_accept_conflict_side(&host, &w, paths, side).await });
+        self.exec("Resolving\u{2026}", task, cx, |_, (), _| {});
+    }
+
+    /// Writes the merged text of `path` and marks it resolved.
+    pub fn apply_merge(&mut self, path: PathBuf, text: String, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            let file = path.clone();
+            tokio::task::spawn_blocking(move || std::fs::write(file, text))
+                .await
+                .map_err(|e| ide_core::IdeError::internal(e.to_string()))?
+                .map_err(|e| ide_core::IdeError::internal(e.to_string()))?;
+            vcs::vcs_mark_resolved(&host, &w, vec![path]).await
+        });
+        self.exec("Applying the merge\u{2026}", task, cx, |_, (), _| {});
     }
 }

@@ -879,6 +879,17 @@ impl Render for LogPanel {
             })
         };
         let has_diff = self.git.read(cx).diff.is_some();
+        let conflicts = super::ConflictsDialog::conflicted(self.git.read(cx)).len();
+        let resolve = (conflicts > 0).then(|| {
+            let workspace = self.workspace.clone();
+            Button::new("git-resolve-conflicts")
+                .primary()
+                .small()
+                .label(format!("Resolve Conflicts ({conflicts})"))
+                .on_click(move |_, window, cx| {
+                    workspace.update(cx, |w, cx| w.conflicts().update(cx, |d, cx| d.show(window, cx))).ok();
+                })
+        });
         let menu = self.open_menu(cx);
         root.child(
             div()
@@ -890,6 +901,7 @@ impl Render for LogPanel {
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(div().flex_1())
+                .children(resolve)
                 .child(fetch)
                 .child(dialog("git-pull", "Update", false))
                 .child(dialog("git-push", "Push", true)),

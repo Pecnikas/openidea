@@ -400,3 +400,62 @@ fn the_branch_popup_searches_and_its_menu_merges_renames_and_asks_before_delete(
     rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Delete", window, cx)));
     wait(&mut rig, &git, "the delete", |_| git_cli(&dir, &["branch", "--list", "feature/x"]).trim().is_empty());
 }
+
+fn conflicted_repo(rig: &mut Rig) -> (Entity<Git>, std::path::PathBuf) {
+    let (git, dir) = repo(rig);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    git_cli(&dir, &["checkout", "-q", "-b", "side"]);
+    let edit = |line: &str| {
+        let text: String = (1..=40).map(|i| if i == 5 { format!("{line}\n") } else { format!("line {i}\n") }).collect();
+        std::fs::write(dir.join("a.txt"), text).unwrap();
+    };
+    edit("from side");
+    git_cli(&dir, &["commit", "-qam", "side edit"]);
+    git_cli(&dir, &["checkout", "-q", &base]);
+    edit("from main");
+    git_cli(&dir, &["commit", "-qam", "main edit"]);
+    let merged = Command::new("git")
+        .args(["merge", "side"])
+        .current_dir(&dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(!merged.status.success());
+    refresh(rig, &git);
+    wait(rig, &git, "the conflict", |g| !ide_gpui::git::ConflictsDialog::conflicted(g).is_empty());
+    (git, dir)
+}
+
+#[gpui_kit::test]
+fn the_resolver_lists_conflicts_resolves_a_block_and_apply_marks_it_resolved(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = conflicted_repo(&mut rig);
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.conflicts().clone());
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.show(window, cx)));
+    rig.until("the three panes", |cx| dialog.read_with(cx, |d, _| d.result().is_some()));
+    let result = dialog.read_with(&rig.cx, |d, cx| d.result().unwrap().read(cx).value().to_string());
+    assert!(result.contains("<<<<<<<") && result.contains("from side") && result.contains("from main"), "{result}");
+
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.apply(cx)));
+    rig.cx.run_until_parked();
+    assert!(dialog.read_with(&rig.cx, |d, _| d.error().is_some()), "applying with markers left is refused");
+
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.resolve(Some(0), ide_gpui::git::How::Theirs, window, cx)));
+    rig.cx.update(|_, cx| dialog.update(cx, |d, cx| d.apply(cx)));
+    wait(&mut rig, &git, "the file resolved", |g| ide_gpui::git::ConflictsDialog::conflicted(g).is_empty());
+    let text = std::fs::read_to_string(dir.join("a.txt")).unwrap();
+    assert!(text.contains("from side") && !text.contains("<<<<<<<") && !text.contains("from main"), "{text}");
+    assert!(git_cli(&dir, &["diff", "--name-only", "--diff-filter=U"]).trim().is_empty());
+}
+
+#[gpui_kit::test]
+fn accept_theirs_resolves_the_whole_file(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = conflicted_repo(&mut rig);
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.conflicts().clone());
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.show(window, cx)));
+    rig.cx.update(|_, cx| dialog.update(cx, |d, cx| d.accept(ide_vcs::ConflictSide::Theirs, cx)));
+    wait(&mut rig, &git, "the file resolved", |g| ide_gpui::git::ConflictsDialog::conflicted(g).is_empty());
+    assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().contains("from side"));
+}

@@ -1,0 +1,511 @@
+//! The merge conflict resolver: the conflicted files, accepting a whole side, and the three pane view
+//! (your version, the editable result, their version) as `MergeEditor.tsx`. Applying writes the result and
+//! marks the file resolved.
+
+use super::{Git, RepoState};
+use crate::theme::{self, metrics};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Editor, EditorState, GutterColumn, InputEditsEvent};
+use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_host::ops::vcs::commands as vcs;
+use ide_vcs::{ChangeKind, ConflictSide, MergeVersions};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub from: usize,
+    pub to: usize,
+    pub ours: String,
+    pub base: Option<String>,
+    pub theirs: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    Ours,
+    Theirs,
+    Both,
+    Base,
+}
+
+fn marker(line: &str, m: &str) -> bool {
+    line.starts_with(m) && matches!(line.as_bytes().get(7), None | Some(b' ' | b'\r' | b'\n'))
+}
+
+/// The well-formed conflict blocks of `text` (`conflicts.ts` `parseConflicts`).
+pub fn parse(text: &str) -> Vec<Block> {
+    let mut lines: Vec<(usize, &str)> = Vec::new();
+    let mut at = 0;
+    for l in text.split_inclusive('\n') {
+        lines.push((at, l));
+        at += l.len();
+    }
+    let slice = |a: usize, b: usize| -> String { if a >= b { String::new() } else { lines[a..b].iter().map(|l| l.1).collect() } };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if !marker(lines[i].1, "<<<<<<<") {
+            i += 1;
+            continue;
+        }
+        let (mut base, mut sep, mut end) = (None, None, None);
+        for j in i + 1..lines.len() {
+            let t = lines[j].1;
+            if marker(t, "<<<<<<<") {
+                break;
+            }
+            if sep.is_none() && base.is_none() && marker(t, "|||||||") {
+                base = Some(j);
+            } else if sep.is_none() && marker(t, "=======") {
+                sep = Some(j);
+            } else if sep.is_some() && marker(t, ">>>>>>>") {
+                end = Some(j);
+                break;
+            }
+        }
+        let (Some(sep), Some(end)) = (sep, end) else {
+            i += 1;
+            continue;
+        };
+        out.push(Block {
+            from: lines[i].0,
+            to: lines[end].0 + lines[end].1.len(),
+            ours: slice(i + 1, base.unwrap_or(sep)),
+            base: base.map(|b| slice(b + 1, sep)),
+            theirs: slice(sep + 1, end),
+        });
+        i = end + 1;
+    }
+    out
+}
+
+/// What replaces `block`; with `reversed` (a rebase) git wrote the sides the other way round.
+pub fn resolution(block: &Block, how: How, reversed: bool) -> String {
+    let (yours, theirs) = if reversed { (&block.theirs, &block.ours) } else { (&block.ours, &block.theirs) };
+    match how {
+        How::Ours => yours.clone(),
+        How::Theirs => theirs.clone(),
+        How::Base => block.base.clone().unwrap_or_default(),
+        How::Both if !yours.is_empty() && !yours.ends_with('\n') => format!("{yours}\n{theirs}"),
+        How::Both => format!("{yours}{theirs}"),
+    }
+}
+
+pub fn resolve_block(text: &str, block: &Block, how: How, reversed: bool) -> String {
+    format!("{}{}{}", &text[..block.from], resolution(block, how, reversed), &text[block.to..])
+}
+
+pub fn resolve_all(text: &str, how: How, reversed: bool) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for b in parse(text) {
+        out.push_str(&text[at..b.from]);
+        out.push_str(&resolution(&b, how, reversed));
+        at = b.to;
+    }
+    out + &text[at..]
+}
+
+struct Loaded {
+    path: PathBuf,
+    versions: MergeVersions,
+    yours: Entity<EditorState>,
+    result: Entity<EditorState>,
+    theirs: Entity<EditorState>,
+    _edits: Subscription,
+}
+
+pub struct ConflictsDialog {
+    git: Entity<Git>,
+    open: bool,
+    selected: Option<PathBuf>,
+    loaded: Option<Loaded>,
+    error: Option<String>,
+    generation: u64,
+    focus: FocusHandle,
+    task: Option<Task<()>>,
+}
+
+fn editor(text: &str, readonly: bool, window: &mut Window, cx: &mut Context<ConflictsDialog>) -> Entity<EditorState> {
+    cx.new(|cx| {
+        let mut state = EditorState::new(window, cx)
+            .line_number(true)
+            .gutter_order([GutterColumn::LineNumbers])
+            .searchable(false)
+            .default_value(text.to_owned());
+        if readonly {
+            state.set_readonly(true, cx);
+        }
+        state
+    })
+}
+
+impl ConflictsDialog {
+    pub fn new(git: Entity<Git>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&git, |_, _, cx| cx.notify()).detach();
+        Self { git, open: false, selected: None, loaded: None, error: None, generation: 0, focus: cx.focus_handle(), task: None }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn selected(&self) -> Option<&PathBuf> {
+        self.selected.as_ref()
+    }
+
+    pub fn result(&self) -> Option<&Entity<EditorState>> {
+        self.loaded.as_ref().map(|l| &l.result)
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn conflicted(git: &Git) -> Vec<(PathBuf, String)> {
+        git.changes
+            .iter()
+            .filter(|c| c.staged == Some(ChangeKind::Conflicted) || c.unstaged == Some(ChangeKind::Conflicted))
+            .map(|c| (c.path.0.clone(), c.rel_path.clone()))
+            .collect()
+    }
+
+    pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = true;
+        self.error = None;
+        window.focus(&self.focus, cx);
+        let first = Self::conflicted(self.git.read(cx)).into_iter().next().map(|f| f.0);
+        match first {
+            Some(path) => self.select(path, window, cx),
+            None => cx.notify(),
+        }
+    }
+
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        self.loaded = None;
+        self.selected = None;
+        self.generation += 1;
+        cx.notify();
+    }
+
+    pub fn select(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = Some(path.clone());
+        self.loaded = None;
+        self.error = None;
+        self.generation += 1;
+        let generation = self.generation;
+        let task = self.git.read(cx).call(cx, {
+            let path = path.clone();
+            move |host, w| async move { vcs::vcs_conflict_versions(&host, &w, path).await }
+        });
+        self.task = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(versions) => {
+                        let start = match &versions.merged {
+                            Some(m) => m.clone(),
+                            None => versions.ours.clone().or_else(|| versions.theirs.clone()).unwrap_or_default(),
+                        };
+                        let yours = editor(versions.ours.as_deref().unwrap_or(""), true, window, cx);
+                        let theirs = editor(versions.theirs.as_deref().unwrap_or(""), true, window, cx);
+                        let result = editor(&start, false, window, cx);
+                        let edits = cx.subscribe(&result, |_, _, _: &InputEditsEvent, cx| cx.notify());
+                        this.loaded = Some(Loaded { path, versions, yours, result, theirs, _edits: edits });
+                    }
+                    Err(e) => this.error = Some(e.message),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn text(&self, cx: &App) -> String {
+        self.loaded.as_ref().map_or_else(String::new, |l| l.result.read(cx).value().to_string())
+    }
+
+    /// Resolves one block (`Some`) or every block of the result the way `how` says.
+    pub fn resolve(&mut self, block: Option<usize>, how: How, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(loaded) = &self.loaded else { return };
+        let reversed = loaded.versions.sides.reversed;
+        let text = self.text(cx);
+        let next = match block {
+            Some(i) => match parse(&text).get(i) {
+                Some(b) => resolve_block(&text, b, how, reversed),
+                None => return,
+            },
+            None => resolve_all(&text, how, reversed),
+        };
+        loaded.result.update(cx, |r, cx| r.set_value(next, window, cx));
+        cx.notify();
+    }
+
+    /// Writes the result, then marks the file resolved.
+    pub fn apply(&mut self, cx: &mut Context<Self>) {
+        let Some(loaded) = &self.loaded else { return };
+        let text = self.text(cx);
+        if !parse(&text).is_empty() {
+            self.error = Some("Unresolved conflicts are left in the result.".into());
+            return cx.notify();
+        }
+        let path = loaded.path.clone();
+        self.git.update(cx, |g, cx| g.apply_merge(path, text, cx));
+    }
+
+    pub fn accept(&mut self, side: ConflictSide, cx: &mut Context<Self>) {
+        let Some(path) = self.selected.clone() else { return };
+        self.git.update(cx, |g, cx| g.accept_side(vec![path], side, cx));
+    }
+
+    /// Follows the model: when the shown file is no longer conflicted the next one loads.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let files = Self::conflicted(self.git.read(cx));
+        let still = self.selected.as_ref().is_some_and(|s| files.iter().any(|f| &f.0 == s));
+        if still || self.git.read(cx).busy.is_some() {
+            return;
+        }
+        match files.first() {
+            Some((path, _)) => self.select(path.clone(), window, cx),
+            None => {
+                self.selected = None;
+                self.loaded = None;
+            }
+        }
+    }
+
+    fn pane(&self, id: &'static str, title: String, state: &Entity<EditorState>, cx: &App) -> Div {
+        let p = *theme::palette(cx);
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(p.border)
+            .child(div().h(px(24.)).px_2().flex().items_center().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(title))
+            .child(
+                div().id(id).flex_1().min_h_0().child(
+                    Editor::new(state).h(relative(1.)).bordered(false).line_height(metrics::LH_CODE),
+                ),
+            )
+    }
+}
+
+impl Render for ConflictsDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.open || self.git.read(cx).repo != RepoState::Repo {
+            return div().into_any_element();
+        }
+        self.follow(window, cx);
+        let p = *theme::palette(cx);
+        let files = Self::conflicted(self.git.read(cx));
+        let busy = self.git.read(cx).busy.is_some();
+        let rows: Vec<AnyElement> = files
+            .iter()
+            .enumerate()
+            .map(|(i, (path, rel))| {
+                let on = self.selected.as_ref() == Some(path);
+                let path = path.clone();
+                div()
+                    .id(("conflict-file", i))
+                    .h(px(26.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .truncate()
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(p.selected))
+                    .when(!on, |d| d.hover(|d| d.bg(p.hover)))
+                    .text_color(p.vcs_conflict)
+                    .child(rel.clone())
+                    .on_click(cx.listener(move |this, _, window, cx| this.select(path.clone(), window, cx)))
+                    .into_any_element()
+            })
+            .collect();
+        let summary = match files.len() {
+            0 => "All conflicts resolved".to_owned(),
+            1 => "1 file with conflicts".to_owned(),
+            n => format!("{n} files with conflicts"),
+        };
+        let text = self.text(cx);
+        let blocks = parse(&text);
+        let right = match &self.loaded {
+            Some(l) if l.versions.binary => div().p_3().child("Binary file: accept one side as a whole."),
+            Some(l) => {
+                let sides = &l.versions.sides;
+                let yours = format!("Your version{}", sides.branch.as_ref().map(|b| format!(" ({b})")).unwrap_or_default());
+                let theirs = format!("Their version{}", sides.other_branch.as_ref().map(|b| format!(" ({b})")).unwrap_or_default());
+                let strip: Vec<AnyElement> = blocks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, _)| {
+                        let button = |id: &'static str, label: &'static str, how: How, cx: &mut Context<Self>| {
+                            Button::new((id, i)).ghost().small().label(label).on_click(cx.listener(move |this, _, window, cx| {
+                                this.resolve(Some(i), how, window, cx)
+                            }))
+                        };
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .child(div().text_color(p.fg_muted).child(format!("Conflict {}", i + 1)))
+                            .child(button("conflict-yours", "Yours", How::Ours, cx))
+                            .child(button("conflict-theirs", "Theirs", How::Theirs, cx))
+                            .child(button("conflict-both", "Both", How::Both, cx))
+                            .children(blocks[i].base.is_some().then(|| button("conflict-base", "Base", How::Base, cx)))
+                            .into_any_element()
+                    })
+                    .collect();
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap_3()
+                            .px_2()
+                            .py_1()
+                            .border_b_1()
+                            .border_color(p.border)
+                            .children(strip)
+                            .when(blocks.is_empty(), |d| d.child(div().text_color(p.success).child("All changes have been processed."))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_row()
+                            .child(self.pane("conflict-yours-pane", yours, &l.yours, cx))
+                            .child(self.pane("conflict-result-pane", "Result".into(), &l.result, cx))
+                            .child(self.pane("conflict-theirs-pane", theirs, &l.theirs, cx)),
+                    )
+            }
+            None => div().p_3().text_color(p.fg_muted).child(
+                self.error.clone().unwrap_or_else(|| if files.is_empty() { "No conflicts".into() } else { "Loading\u{2026}".into() }),
+            ),
+        };
+        let can_apply = self.loaded.as_ref().is_some_and(|l| !l.versions.binary) && blocks.is_empty() && !busy;
+        let whole = |id: &'static str, label: &'static str, side: ConflictSide, cx: &mut Context<Self>| {
+            Button::new(id)
+                .label(label)
+                .disabled(busy || self.selected.is_none())
+                .on_click(cx.listener(move |this, _, _, cx| this.accept(side, cx)))
+        };
+        div()
+            .id("conflicts-scrim")
+            .absolute()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(p.scrim)
+            .track_focus(&self.focus)
+            .occlude()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    this.close(cx);
+                }
+            }))
+            .child(
+                div()
+                    .debug_selector(|| "conflicts-dialog".to_owned())
+                    .w(relative(0.9))
+                    .h(relative(0.85))
+                    .flex()
+                    .flex_col()
+                    .rounded(metrics::DIALOG_RADIUS)
+                    .border_1()
+                    .border_color(p.border_popup)
+                    .bg(p.dialog)
+                    .text_color(p.fg)
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .px_3()
+                            .h(px(40.))
+                            .border_b_1()
+                            .border_color(p.border)
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.fg_strong).child("Conflicts"))
+                            .child(div().flex_1().text_color(p.fg_muted).child(summary))
+                            .children(self.error.clone().filter(|_| self.loaded.is_some()).map(|e| div().text_color(p.danger).child(e)))
+                            .child(whole("conflict-accept-yours", "Accept Yours", ConflictSide::Ours, cx))
+                            .child(whole("conflict-accept-theirs", "Accept Theirs", ConflictSide::Theirs, cx))
+                            .child(
+                                Button::new("conflict-apply")
+                                    .primary()
+                                    .label("Apply")
+                                    .disabled(!can_apply)
+                                    .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
+                            )
+                            .child(Button::new("conflict-close").label("Close").on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .flex()
+                            .flex_row()
+                            .child(
+                                div()
+                                    .id("conflict-files")
+                                    .w(px(240.))
+                                    .flex_none()
+                                    .h_full()
+                                    .overflow_y_scroll()
+                                    .border_r_1()
+                                    .border_color(p.border)
+                                    .children(rows),
+                            )
+                            .child(right),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{How, parse, resolve_all, resolve_block};
+
+    const TEXT: &str = "top\n<<<<<<< ours\nmine\n||||||| base\norig\n=======\ntheirs\n>>>>>>> other\nmiddle\n<<<<<<< ours\na\n=======\nb\n>>>>>>> other\nend\n";
+
+    #[test]
+    fn blocks_are_found_with_their_base() {
+        let blocks = parse(TEXT);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!((blocks[0].ours.as_str(), blocks[0].base.as_deref(), blocks[0].theirs.as_str()), ("mine\n", Some("orig\n"), "theirs\n"));
+        assert_eq!(blocks[1].base, None);
+    }
+
+    #[test]
+    fn a_block_or_all_resolve_to_a_side_and_a_rebase_swaps_them() {
+        let blocks = parse(TEXT);
+        assert_eq!(resolve_block(TEXT, &blocks[0], How::Theirs, false), TEXT.replacen(&TEXT[blocks[0].from..blocks[0].to], "theirs\n", 1));
+        assert_eq!(resolve_all(TEXT, How::Ours, false), "top\nmine\nmiddle\na\nend\n");
+        assert_eq!(resolve_all(TEXT, How::Ours, true), "top\ntheirs\nmiddle\nb\nend\n");
+        assert_eq!(resolve_all(TEXT, How::Both, false), "top\nmine\ntheirs\nmiddle\na\nb\nend\n");
+        assert_eq!(resolve_all(TEXT, How::Base, false), "top\norig\nmiddle\nend\n");
+    }
+}
