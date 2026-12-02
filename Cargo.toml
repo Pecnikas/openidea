@@ -164,5 +164,8 @@ strip = "debuginfo"
 
 # tauri-plugin-mcp-bridge 0.13.2 (debug-only E2E bridge) pins `tauri ~2.12`; this copy only widens
 # that requirement to 2.13. Drop it once a release supporting tauri 2.13 is published.
+# gpui-base / gpui-component 0.12.0 (native front end) are vendored so the editor can be patched; see vendor/README.md.
 [patch.crates-io]
 tauri-plugin-mcp-bridge = { path = "vendor/tauri-plugin-mcp-bridge" }
+gpui-base = { path = "vendor/gpui-base" }
+gpui-component = { path = "vendor/gpui-component" }
