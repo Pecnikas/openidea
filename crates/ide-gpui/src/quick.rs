@@ -1,12 +1,12 @@
 //! Quick open: files, symbols, go to line and short pick lists in one popup.
 
-use crate::backend::{Backend, WINDOW};
+use crate::backend::{Backend, BackendEvent, WINDOW};
 use crate::lsp::Intel;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_core::Pos;
+use ide_core::{IdeEvent, Pos};
 use ide_host::ops;
 use ide_index::SymbolFilter;
 use std::path::PathBuf;
@@ -68,7 +68,7 @@ pub struct QuickOpen {
     focus_pending: bool,
     intel: Entity<Intel>,
     backend: Backend,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl QuickOpen {
@@ -78,6 +78,16 @@ impl QuickOpen {
             InputEvent::Change => this.refresh(window, cx),
             InputEvent::PressEnter { .. } => this.choose(this.selected, window, cx),
             _ => {}
+        });
+        let backend = Backend::get(cx);
+        // A query asked while the index was still filling came back empty: ask again when it is done.
+        let indexed = cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, window, cx| {
+            if let BackendEvent::Ide(IdeEvent::IndexState { indexing: false, .. }) = event
+                && this.open
+                && matches!(this.mode, Mode::Files | Mode::Symbols)
+            {
+                this.refresh(window, cx);
+            }
         });
         Self {
             input,
@@ -92,8 +102,8 @@ impl QuickOpen {
             restore: None,
             focus_pending: false,
             intel: Intel::get(cx),
-            backend: Backend::get(cx),
-            _subscription: subscription,
+            backend,
+            _subscriptions: vec![subscription, indexed],
         }
     }
 
@@ -103,6 +113,10 @@ impl QuickOpen {
 
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn input(&self) -> &Entity<InputState> {

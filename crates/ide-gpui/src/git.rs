@@ -72,6 +72,7 @@ pub struct Git {
     pub log: Vec<Commit>,
     pub log_more: bool,
     log_wanted: bool,
+    log_gate: LogGate,
     pub busy: Option<String>,
     /// The last line git printed during a remote operation.
     pub progress: String,
@@ -105,6 +106,7 @@ impl Git {
             log: Vec::new(),
             log_more: false,
             log_wanted: false,
+            log_gate: LogGate::default(),
             busy: None,
             progress: String::new(),
             output: String::new(),
@@ -458,24 +460,31 @@ impl Git {
         self.exec("Staging the hunk\u{2026}", task, cx, |_, (), _| {});
     }
 
-    /// Loads the first page of the log, or the next one.
+    /// Loads the first page of the log, or the next one. A page from before the latest reset is
+    /// dropped, and a "load more" asked during a reset runs after it.
     pub fn load_log(&mut self, reset: bool, cx: &mut Context<Self>) {
         self.log_wanted = true;
-        let skip = if reset { 0 } else { self.log.len() as u32 };
+        let Some((generation, skip)) = self.log_gate.begin(reset, self.log.len() as u32) else { return };
         let query = LogQuery { skip, limit: PAGE, ..Default::default() };
         let task = self.backend.call(cx, move |host| async move { vcs::vcs_log(&host, WINDOW, None, query).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                match result {
-                    Ok(page) => {
+                let (landed, more_now) = this.log_gate.finish(generation, reset);
+                match (result, landed) {
+                    (Ok(page), Landed::Replace) => {
                         this.log_more = page.len() as u32 == PAGE;
-                        if reset {
-                            this.log.clear();
-                        }
+                        this.log = page;
+                    }
+                    (Ok(page), Landed::Append) => {
+                        this.log_more = page.len() as u32 == PAGE;
                         this.log.extend(page);
                     }
-                    Err(e) => this.output = e.message,
+                    (Err(e), Landed::Replace | Landed::Append) => this.output = e.message,
+                    (_, Landed::Drop) => {}
+                }
+                if more_now {
+                    this.load_log(false, cx);
                 }
                 cx.notify();
             })
@@ -585,6 +594,7 @@ pub fn date(ms: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::{Landed, LogGate};
     use core::prelude::v1::test;
 
     fn line(start: u32) -> LineHunk {
@@ -625,5 +635,98 @@ mod tests {
     fn mail_headers_are_cut_off() {
         assert_eq!(strip_mail_header("From abc\nSubject: x\n\ndiff --git a/f b/f\n"), "diff --git a/f b/f\n");
         assert_eq!(strip_mail_header("diff --git a/f b/f\n"), "diff --git a/f b/f\n");
+    }
+
+    #[test]
+    fn a_page_asked_before_a_reset_never_lands_after_it() {
+        let mut gate = LogGate::default();
+        let (g1, _) = gate.begin(true, 0).unwrap();
+        assert_eq!(gate.finish(g1, true), (Landed::Replace, false));
+        let (gm, skip) = gate.begin(false, 50).unwrap();
+        assert_eq!(skip, 50);
+        let (g2, _) = gate.begin(true, 50).unwrap();
+        // the old page overtakes the reset: dropped, and asked again after the reset
+        assert_eq!(gate.finish(gm, false), (Landed::Drop, false));
+        assert_eq!(gate.finish(g2, true), (Landed::Replace, true));
+        let (_, skip) = gate.begin(false, 50).unwrap();
+        assert_eq!(skip, 50);
+    }
+
+    #[test]
+    fn a_reset_that_finishes_first_still_gets_its_page() {
+        let mut gate = LogGate::default();
+        let (g1, _) = gate.begin(true, 0).unwrap();
+        gate.finish(g1, true);
+        let (gm, _) = gate.begin(false, 50).unwrap();
+        let (g2, _) = gate.begin(true, 50).unwrap();
+        assert_eq!(gate.finish(g2, true), (Landed::Replace, false));
+        assert_eq!(gate.finish(gm, false), (Landed::Drop, true));
+    }
+
+    #[test]
+    fn more_asked_during_a_reset_waits_and_a_stale_reset_is_dropped() {
+        let mut gate = LogGate::default();
+        let (g1, _) = gate.begin(true, 0).unwrap();
+        let (g2, _) = gate.begin(true, 0).unwrap();
+        assert_eq!(gate.begin(false, 0), None);
+        assert_eq!(gate.finish(g2, true), (Landed::Replace, true));
+        assert_eq!(gate.finish(g1, true), (Landed::Drop, false));
+        assert!(gate.begin(false, 50).is_some());
+        assert_eq!(gate.begin(false, 50), None);
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Landed {
+    Replace,
+    Append,
+    Drop,
+}
+
+/// Orders the pages of the log: replies arrive in any order, only the latest reset and a page
+/// that was asked after it may change the list.
+#[derive(Default)]
+pub struct LogGate {
+    generation: u64,
+    resetting: bool,
+    loading_more: bool,
+    queued_more: bool,
+}
+
+impl LogGate {
+    /// `(generation, skip)` to request, or `None` when the request waits or is a duplicate.
+    pub fn begin(&mut self, reset: bool, len: u32) -> Option<(u64, u32)> {
+        if reset {
+            self.generation += 1;
+            self.resetting = true;
+            return Some((self.generation, 0));
+        }
+        if self.resetting {
+            self.queued_more = true;
+            return None;
+        }
+        if self.loading_more {
+            return None;
+        }
+        self.loading_more = true;
+        Some((self.generation, len))
+    }
+
+    /// What to do with the reply, and whether a waiting "load more" can start now.
+    pub fn finish(&mut self, generation: u64, reset: bool) -> (Landed, bool) {
+        if reset {
+            if generation != self.generation {
+                return (Landed::Drop, false);
+            }
+            self.resetting = false;
+            return (Landed::Replace, std::mem::take(&mut self.queued_more));
+        }
+        self.loading_more = false;
+        if generation != self.generation {
+            // The list was reset while this page was on its way: ask again once it is current.
+            self.queued_more |= self.resetting;
+            return (Landed::Drop, !self.resetting);
+        }
+        (Landed::Append, false)
     }
 }
