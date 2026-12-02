@@ -643,3 +643,24 @@ fn debug_pressed_again_replaces_the_session_of_the_same_configuration(cx: &mut T
     rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
     rig.until("the program to be killed", |_| !alive(&second));
 }
+
+#[gpui_kit::test]
+fn the_breakpoints_list_has_an_edit_button_that_opens_the_editor(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    open(&mut rig, &file);
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&file, LOOP_LINE, cx)));
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Debug, cx)));
+    rig.cx.run_until_parked();
+    let tab = rig.cx.debug_bounds("dbg-tab-bps").expect("the Breakpoints tab");
+    rig.cx.simulate_click(tab.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    assert!(!rig.cx.update(|window, cx| window.has_active_dialog(cx)));
+    let edit = rig.cx.debug_bounds("dbg-bp-edit-0").expect("an Edit button in the row");
+    rig.cx.simulate_click(edit.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.update(|window, cx| window.has_active_dialog(cx)));
+}

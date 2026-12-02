@@ -1387,12 +1387,14 @@ impl Render for DebugPanel {
         );
 
         let tab = |id: &'static str, label: &'static str, which: Tab| {
-            Button::new(id).ghost().small().selected(self.tab == which).label(label).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.tab = which;
-                    cx.notify();
-                },
-            ))
+            div().debug_selector(move || id.into()).child(
+                Button::new(id).ghost().small().selected(self.tab == which).label(label).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.tab = which;
+                        cx.notify();
+                    },
+                )),
+            )
         };
         let body = match self.tab {
             Tab::Console => {
@@ -1438,6 +1440,7 @@ impl Render for DebugPanel {
                     let intel = intel.clone();
                     let (goto_path, remove_path, toggle_path) = (path.clone(), path.clone(), path.clone());
                     let (breakpoints, toggle_bps, line) = (self.breakpoints.clone(), self.breakpoints.clone(), bp.line);
+                    let (edit_bps, edit_path) = (self.breakpoints.clone(), path.clone());
                     let note = match &bp.state {
                         Some(Verified { ok: false, message }) if live => {
                             Some(message.clone().unwrap_or_else(|| "not verified".into()))
@@ -1476,6 +1479,13 @@ impl Render for DebugPanel {
                                 }),
                         )
                         .children(note.map(|n| div().text_color(theme.warning).truncate().child(n)))
+                        .child(div().debug_selector(move || format!("dbg-bp-edit-{i}")).child(
+                            Button::new(("dbg-bp-edit", i)).ghost().small().label("Edit").on_click(
+                                move |_, window, cx| {
+                                    edit_breakpoint(edit_bps.clone(), edit_path.clone(), line, window, cx)
+                                },
+                            ),
+                        ))
                         .child(
                             div().id(("dbg-bp-rm", i)).cursor_pointer().child("\u{00d7}").on_click(move |_, _, cx| {
                                 breakpoints.update(cx, |b, cx| b.remove(&remove_path, line, cx))
