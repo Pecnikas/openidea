@@ -38,9 +38,18 @@ pub enum DocEvent {
     Run(Box<ide_run::RunConfig>),
     Saved,
     SaveFailed(String),
+    Refactoring { id: u32, redo: bool },
 }
 
 impl EventEmitter<DocEvent> for DocView {}
+
+/// The last refactoring that changed this file, while the text is still what it left.
+#[derive(Clone, Copy)]
+struct Refactor {
+    id: u32,
+    hash: u64,
+    undone: bool,
+}
 
 pub struct DocView {
     pub path: PathBuf,
@@ -63,6 +72,7 @@ pub struct DocView {
     pub(crate) block: Option<crate::carets::Block>,
     pub tab_size: usize,
     pub find: crate::find::Find,
+    refactor: Option<Refactor>,
     pub(crate) rename: Option<crate::rename::Session>,
     pub(crate) rename_old: Option<String>,
     pub(crate) rename_marks: gpui_kit::component::input::RangeDecorationCollection,
@@ -184,6 +194,7 @@ impl DocView {
             block: None,
             tab_size: 4,
             find,
+            refactor: None,
             rename: None,
             rename_old: None,
             rename_marks,
@@ -671,6 +682,7 @@ impl DocView {
 
     fn on_backend(&mut self, event: &BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
         decor::backend_event(self, event, cx);
+        self.refactoring_event(event, cx);
         let ours = match event {
             BackendEvent::Ide(IdeEvent::DocPatched { doc, .. })
             | BackendEvent::Edited { doc, .. }
@@ -682,6 +694,45 @@ impl DocView {
             return self.watch_composition(window, cx);
         }
         self.apply_backend(event, window, cx);
+    }
+
+    /// Remembers the refactoring that just changed this file, and follows the host when it undoes or redoes it.
+    fn refactoring_event(&mut self, event: &BackendEvent, cx: &mut Context<Self>) {
+        match event {
+            BackendEvent::Ide(IdeEvent::WorkspaceEditApplied { id, paths, .. }) if paths.iter().any(|p| p.0 == self.path) => {
+                self.refactor = Some(Refactor { id: *id, hash: recovery::hash(&self.text(cx)), undone: false });
+            }
+            BackendEvent::Refactored { id, redo, result } if self.refactor.is_some_and(|r| r.id == *id) => {
+                self.state.update(cx, |s, _| s.set_history_paused(false));
+                if result.is_ok() {
+                    self.state.update(cx, |s, _| s.skip_history_step(*redo));
+                    self.refactor = self.refactor.map(|r| Refactor { hash: recovery::hash(&self.text(cx)), undone: !*redo, ..r });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// cmd-Z and cmd-shift-Z right after a refactoring go to the host, which reverts or reapplies every file at once.
+    fn history_key(&mut self, redo: bool, cx: &mut Context<Self>) {
+        let Some(r) = self.refactor else { return };
+        if r.undone != redo || r.hash != recovery::hash(&self.text(cx)) {
+            return;
+        }
+        cx.stop_propagation();
+        cx.emit(DocEvent::Refactoring { id: r.id, redo });
+    }
+
+    /// The text is still what a refactoring left, so the next undo goes to the host.
+    pub fn refactoring(&self) -> bool {
+        self.refactor.is_some_and(|r| !r.undone)
+    }
+
+    /// Edits that come from the host while a refactoring is undone stay out of the history.
+    fn pause_for(&mut self, id: u32, cx: &mut Context<Self>) {
+        if self.refactor.is_some_and(|r| r.id == id) {
+            self.state.update(cx, |s, _| s.set_history_paused(true));
+        }
     }
 
     /// Marked text is not in the mirror yet, so a patch now would land at the wrong offsets: it waits
@@ -821,12 +872,12 @@ impl DocView {
                 p if p > r.start => r.start + r.text.len(),
                 p => p,
             };
+            let mut edits = Vec::with_capacity(replaces.len());
             for r in &replaces {
-                state.set_selected_range(r.start..r.end, cx);
-                state.replace(r.text.clone(), window, cx);
+                edits.push((r.start..r.end, r.text.clone()));
                 (start, end) = (shift(start, r), shift(end, r));
             }
-            state.set_selected_range(start..end, cx);
+            state.edit_atomic(&edits, &[(start..end, false)], window, cx);
         });
         self.settle_echoes(window, cx);
     }
@@ -879,7 +930,7 @@ impl Render for DocView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let read_only = self.read_only;
-        let state = self.state.clone();
+        let state = self.state.downgrade();
         let bar = self.conflict.map(|deleted| {
             let text = if deleted { "This file was deleted on disk." } else { "This file changed on disk." };
             div()
@@ -958,7 +1009,11 @@ impl Render for DocView {
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Enter, w, cx| this.rename_key(true, w, cx)))
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::IndentInline, w, cx| this.rename_key(true, w, cx)))
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Escape, w, cx| this.rename_key(false, w, cx)))
-            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Undo, w, cx| this.rename_key(false, w, cx)))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Undo, w, cx| {
+                this.rename_key(false, w, cx);
+                this.history_key(false, cx)
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Redo, _, cx| this.history_key(true, cx)))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 let key = event.keystroke.key.as_str();
                 if key == "escape" && this.hints.close_signature() {
@@ -981,6 +1036,7 @@ impl Render for DocView {
                             .bordered(false)
                             .line_height(metrics::LH_CODE)
                             .context_menu(move |menu, _, cx| {
+                                let Some(state) = state.upgrade() else { return menu };
                                 let state = state.read(cx);
                                 if matches!(state.context_menu_hit().map(|h| h.area), Some(InputHitArea::Gutter { .. })) {
                                     return menu;
@@ -1215,6 +1271,20 @@ impl EditorArea {
     fn on_doc_event(&mut self, view: &Entity<DocView>, event: &DocEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             DocEvent::Run(config) => cx.emit(AreaEvent::Run(config.clone())),
+            DocEvent::Refactoring { id, redo } => {
+                let (id, redo) = (*id, *redo);
+                for tab in self.tabs.clone() {
+                    tab.update(cx, |v, cx| v.pause_for(id, cx));
+                }
+                view.read(cx).backend.call_ordered(move |host, w| async move {
+                    let result = if redo {
+                        ops::lsp::redo_workspace_edit(&host, &w, id).await
+                    } else {
+                        ops::lsp::undo_workspace_edit(&host, &w, id).await
+                    };
+                    BackendEvent::Refactored { id, redo, result }
+                });
+            }
             DocEvent::Saved => {
                 // Typed again while saving: what was asked for is not true any more.
                 if view.read(cx).is_dirty() {
