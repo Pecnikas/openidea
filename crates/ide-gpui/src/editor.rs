@@ -1252,6 +1252,7 @@ impl Render for DocView {
                 if !this.focused(w, cx) {
                     return;
                 }
+                this.snippet = None;
                 this.rename_key(false, w, cx);
                 this.history_key(false, cx)
             }))
@@ -1259,6 +1260,7 @@ impl Render for DocView {
                 if !this.focused(w, cx) {
                     return;
                 }
+                this.snippet = None;
                 this.history_key(true, cx)
             }))
             .capture_action(cx.listener(|this, _: &IndentInline, w, cx| {
