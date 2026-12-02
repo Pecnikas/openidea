@@ -34,10 +34,18 @@ impl Rig {
 }
 
 pub fn rig(cx: &mut TestAppContext) -> Rig {
+    rig_with(cx, &[])
+}
+
+pub fn rig_with(cx: &mut TestAppContext, files: &[(&str, &[u8])]) -> Rig {
+    ide_gpui::signals::restore_defaults();
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
+    for (name, bytes) in files {
+        std::fs::write(project.join(name), bytes).unwrap();
+    }
     let base = dir.path().to_path_buf();
     let start = project.clone();
     let (handle, ws) = cx.update(|cx| {

@@ -587,6 +587,8 @@ impl EventEmitter<AreaEvent> for EditorArea {}
 pub struct EditorArea {
     tabs: Vec<Entity<DocView>>,
     active: usize,
+    /// The file the user asked for last: a slower earlier open must not take the focus from it.
+    wanted: Option<PathBuf>,
     overlay: Entity<Overlay>,
     backend: Backend,
     close_when_clean: Vec<Entity<DocView>>,
@@ -598,6 +600,7 @@ impl EditorArea {
         Self {
             tabs: Vec::new(),
             active: 0,
+            wanted: None,
             overlay,
             backend: Backend::get(cx),
             close_when_clean: Vec::new(),
@@ -642,6 +645,7 @@ impl EditorArea {
     }
 
     pub fn open(&mut self, path: PathBuf, pos: Option<Pos>, window: &mut Window, cx: &mut Context<Self>) {
+        self.wanted = Some(path.clone());
         if let Some(i) = self.tabs.iter().position(|t| t.read(cx).path == path) {
             self.activate(i, cx);
             if let Some(pos) = pos {
@@ -666,7 +670,9 @@ impl EditorArea {
                         cx.subscribe_in(&view, window, Self::on_doc_event).detach();
                         cx.observe(&view, |_, _, cx| cx.notify()).detach();
                         this.tabs.push(view.clone());
-                        this.active = this.tabs.len() - 1;
+                        if this.wanted.as_ref() == Some(&path) {
+                            this.active = this.tabs.len() - 1;
+                        }
                         if let Some(pos) = pos {
                             view.update(cx, |view, cx| view.goto(pos, window, cx));
                         }

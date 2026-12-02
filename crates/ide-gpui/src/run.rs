@@ -6,7 +6,8 @@
 
 use crate::backend::{Backend, BackendEvent, WINDOW};
 use crate::debug::Debugger;
-use crate::term::{Feed, Sink, TermView, pipe};
+use crate::prompt::{Choice, Prompt};
+use crate::term::{Feed, TermView, pipe};
 use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -18,6 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::{IdeEvent, RunId};
 use ide_host::ops::{self, Channel};
+use ide_run::import::split_args;
 use ide_run::{OutputChunk, RunConfig};
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -29,7 +31,6 @@ const RESTRICTED: &str = "Running is off in restricted mode. Trust the project t
 struct RunTab {
     view: Entity<TermView>,
     id: Rc<Cell<Option<RunId>>>,
-    sink: Sink,
     config: RunConfig,
     serial: usize,
     exit: Option<Option<i32>>,
@@ -198,6 +199,25 @@ impl Run {
         .detach();
     }
 
+    /// Removes a saved configuration, or hides a detected one.
+    pub fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(config) = self.configs.iter().find(|c| c.id == id) else { return };
+        let hidden = config.detected.then(|| vec![id.to_owned()]);
+        let user: Vec<RunConfig> = self.configs.iter().filter(|c| !c.detected && c.id != id).cloned().collect();
+        let task = self
+            .backend
+            .call_trusted(cx, move |host| async move { ops::run::run_save_configs(&host, WINDOW, user, hidden).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(()) => this.reload(cx),
+                Err(e) => this.tell(format!("Cannot delete the configuration: {}", e.message), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub fn run_selected(&mut self, cx: &mut Context<Self>) {
         match self.selected_config().cloned() {
             Some(config) => self.start(config, cx),
@@ -219,14 +239,7 @@ impl Run {
         let view = self.output_view(id.clone(), feed, pty, cx);
         self.serial += 1;
         let serial = self.serial;
-        let tab = RunTab {
-            view: view.clone(),
-            id: id.clone(),
-            sink: sink.clone(),
-            config: config.clone(),
-            serial,
-            exit: None,
-        };
+        let tab = RunTab { view: view.clone(), id: id.clone(), config: config.clone(), serial, exit: None };
         // A finished run of the same configuration is replaced; a running one is left alone.
         let reuse = self.tabs.iter().position(|t| t.config.id == config.id && t.exit.is_some());
         match reuse {
@@ -319,11 +332,6 @@ impl Run {
             return;
         };
         tab.exit = Some(code);
-        let text = match code {
-            Some(code) => format!("\r\n\x1b[2mProcess finished with exit code {code}\x1b[0m\r\n"),
-            None => "\r\n\x1b[2mProcess finished\x1b[0m\r\n".into(),
-        };
-        tab.sink.try_send(text);
         cx.emit(());
         cx.notify();
     }
@@ -351,6 +359,29 @@ impl Run {
         cx.emit(());
         cx.notify();
     }
+}
+
+/// One word of a command line, quoted when splitting it again would not give it back.
+fn quote(word: &str) -> String {
+    let plain = !word.is_empty() && !word.chars().any(|c| c.is_whitespace() || "'\"\\$`".contains(c));
+    if plain {
+        return word.to_owned();
+    }
+    let escaped: String =
+        word.chars().flat_map(|c| if "\"\\$`".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
+    format!("\"{escaped}\"")
+}
+
+pub fn join_args(args: &[String]) -> String {
+    args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ")
+}
+
+pub fn format_env(env: &BTreeMap<String, String>) -> String {
+    env.iter().map(|(k, v)| quote(&format!("{k}={v}"))).collect::<Vec<_>>().join(" ")
+}
+
+pub fn parse_env(text: &str) -> BTreeMap<String, String> {
+    split_args(text).iter().filter_map(|pair| pair.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned()))).collect()
 }
 
 /// Plain output has no line discipline, so its newlines become CR LF; stderr and system lines are colored.
@@ -511,9 +542,34 @@ impl RunBar {
         self.workspace.update(cx, |w, cx| w.show_tool(ToolId::Run, cx)).ok();
     }
 
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.run.update(cx, |run, cx| run.stop_selected(cx));
+    }
+
     pub fn start(&mut self, cx: &mut Context<Self>) {
         self.show_output(cx);
         self.run.update(cx, |run, cx| run.run_selected(cx));
+    }
+
+    /// Asks before removing the selected configuration.
+    pub fn ask_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(config) = self.run.read(cx).selected_config().cloned() else { return };
+        let Some(overlay) = self.workspace.read_with(cx, |w, _| w.overlay().clone()).ok() else { return };
+        let run = self.run.clone();
+        let prompt = Prompt {
+            title: format!("Delete \"{}\"?", config.name),
+            body: if config.detected {
+                "It is detected from the project and will be hidden.".into()
+            } else {
+                "The saved configuration is removed from the project.".into()
+            },
+            input: None,
+            choices: vec![
+                Choice::new("Delete", move |_, _, cx| run.update(cx, |run, cx| run.delete(&config.id, cx))).danger(),
+                Choice::cancel(),
+            ],
+        };
+        overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
     /// Opens the editor dialog on the selected configuration, or on a blank one.
@@ -587,6 +643,14 @@ impl Render for RunBar {
                     .on_click(cx.listener(|this, _, window, cx| this.edit(false, window, cx))),
             )
             .child(
+                Button::new("run-delete")
+                    .ghost()
+                    .small()
+                    .label("Delete")
+                    .disabled(!has_any)
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_delete(window, cx))),
+            )
+            .child(
                 Button::new("run-new")
                     .ghost()
                     .small()
@@ -613,7 +677,7 @@ impl ConfigForm {
         let b = base.as_ref();
         let name = text(b.map(|c| c.name.clone()).unwrap_or_default(), "Name", window, cx);
         let command = text(b.map(|c| c.command.clone()).unwrap_or_default(), "Command", window, cx);
-        let args = text(b.map(|c| c.args.join(" ")).unwrap_or_default(), "Arguments, separated by spaces", window, cx);
+        let args = text(b.map(|c| join_args(&c.args)).unwrap_or_default(), "Arguments, quotes allowed", window, cx);
         let cwd = text(
             b.and_then(|c| c.cwd.clone()).map(|p| p.0.display().to_string()).unwrap_or_default(),
             "Working directory (project root when empty)",
@@ -621,8 +685,8 @@ impl ConfigForm {
             cx,
         );
         let env = text(
-            b.map(|c| c.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" ")).unwrap_or_default(),
-            "Environment: KEY=VALUE, separated by spaces",
+            b.map(|c| format_env(&c.env)).unwrap_or_default(),
+            "Environment: KEY=VALUE, quotes allowed",
             window,
             cx,
         );
@@ -633,12 +697,9 @@ impl ConfigForm {
     /// The configuration the fields describe; everything the form does not show stays as it was.
     pub fn config(&self, cx: &App) -> RunConfig {
         let value = |s: &Entity<InputState>| s.read(cx).value().to_string();
-        let env: BTreeMap<String, String> = value(&self.env)
-            .split_whitespace()
-            .filter_map(|pair| pair.split_once('=').map(|(k, v)| (k.to_owned(), v.to_owned())))
-            .collect();
+        let env = parse_env(&value(&self.env));
         let cwd = Some(value(&self.cwd).trim().to_owned()).filter(|c| !c.is_empty()).map(Into::into);
-        let args = value(&self.args).split_whitespace().map(str::to_owned).collect();
+        let args = split_args(&value(&self.args));
         let (name, command) = (value(&self.name).trim().to_owned(), value(&self.command).trim().to_owned());
         match &self.base {
             Some(base) => RunConfig { name, command, args, cwd, env, ..base.clone() },
@@ -683,5 +744,23 @@ impl Render for ConfigForm {
             .child(row("Arguments", &self.args))
             .child(row("Working dir", &self.cwd))
             .child(row("Environment", &self.env))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn arguments_and_environment_survive_the_form() {
+        let args: Vec<String> =
+            ["-c", "echo hi", "a\"b", "back\\slash", "it's", "", "$HOME", "plain"].map(Into::into).into();
+        assert_eq!(split_args(&join_args(&args)), args);
+        assert_eq!(join_args(&["-c".into(), "echo hi".into()]), "-c \"echo hi\"");
+        let env: BTreeMap<String, String> =
+            [("A", "1"), ("B", "two words"), ("C", "q\"uote\\"), ("D", "")].map(|(k, v)| (k.into(), v.into())).into();
+        assert_eq!(parse_env(&format_env(&env)), env);
+        assert_eq!(split_args("-c \"echo hi\" 'x y'"), ["-c", "echo hi", "x y"]);
     }
 }

@@ -59,6 +59,7 @@ fn stdout_stderr_and_exit_code_are_shown(cx: &mut TestAppContext) {
     assert_eq!(wait_exit(&mut rig, &run, 0), Some(3));
     wait_text(&mut rig, &run, 0, "Process finished with exit code 3");
     let shown = text(&rig, &run, 0);
+    assert_eq!(shown.matches("exit code 3").count(), 1, "the host already says it: {shown}");
     assert!(shown.contains("to-out") && shown.contains("to-err"), "{shown}");
     run.read_with(&rig.cx, |r, cx| {
         let view = r.view(0).unwrap().read(cx);
@@ -179,4 +180,45 @@ fn the_editor_form_saves_a_configuration(cx: &mut TestAppContext) {
     let saved = std::fs::read_to_string(rig.project().join(".openidea/run.toml")).unwrap();
     assert!(saved.contains("Say hi"), "{saved}");
     assert!(run.read_with(&rig.cx, |r, _| r.configs().iter().any(|c| c.name == "Say hi" && !c.detected)));
+}
+
+#[gpui_kit::test]
+fn deleting_asks_first_and_removes_the_saved_configuration(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.save(sh("Doomed", "true"), cx)));
+    let r = run.clone();
+    rig.until("the saved configuration", |cx| {
+        r.read_with(cx, |r, _| r.selected_config().is_some_and(|c| c.name == "Doomed"))
+    });
+
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.ask_delete(window, cx)));
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    assert_eq!(overlay.read_with(&rig.cx, |o, _| o.title().map(str::to_owned)).as_deref(), Some("Delete \"Doomed\"?"));
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Cancel", window, cx)));
+    rig.cx.run_until_parked();
+    assert!(run.read_with(&rig.cx, |r, _| r.configs().iter().any(|c| c.name == "Doomed")));
+
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.ask_delete(window, cx)));
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Delete", window, cx)));
+    let r = run.clone();
+    rig.until("it to be gone", |cx| r.read_with(cx, |r, _| !r.configs().iter().any(|c| c.name == "Doomed")));
+    let saved = std::fs::read_to_string(rig.project().join(".openidea/run.toml")).unwrap_or_default();
+    assert!(!saved.contains("Doomed"), "{saved}");
+}
+
+#[gpui_kit::test]
+fn a_first_stop_ends_a_run_even_when_the_parent_ignored_sigint(cx: &mut TestAppContext) {
+    // what `app &` in a shell leaves behind; the rig restores the defaults, as main does
+    unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    start(&mut rig, sh("sleeper", "exec sleep 300"));
+    let r = run.clone();
+    rig.until("the run", |cx| r.read_with(cx, |r, _| r.run_id(0).is_some()));
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.stop(0, cx)));
+    wait_exit(&mut rig, &run, 0);
 }

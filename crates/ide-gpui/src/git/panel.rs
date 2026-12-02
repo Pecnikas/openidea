@@ -416,6 +416,7 @@ impl Render for GitPanel {
 pub struct GitBar {
     git: Entity<Git>,
     open: bool,
+    focus_pending: bool,
     name: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
@@ -431,7 +432,7 @@ impl GitBar {
                 }
             }),
         ];
-        Self { git, open: false, name, _subscriptions: subscriptions }
+        Self { git, open: false, focus_pending: false, name, _subscriptions: subscriptions }
     }
 
     pub fn git(&self) -> &Entity<Git> {
@@ -444,6 +445,7 @@ impl GitBar {
 
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
         self.open = !self.open;
+        self.focus_pending = self.open;
         cx.notify();
     }
 
@@ -466,8 +468,20 @@ impl GitBar {
     }
 }
 
+impl GitBar {
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if self.open {
+            self.open = false;
+            cx.notify();
+        }
+    }
+}
+
 impl Render for GitBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_pending) {
+            self.name.update(cx, |n, cx| n.focus(window, cx));
+        }
         self.git.update(cx, |g, cx| g.sync(cx));
         let git = self.git.read(cx);
         if git.repo != RepoState::Repo {
@@ -513,6 +527,9 @@ impl Render for GitBar {
                 d.child(deferred(
                     div()
                         .id("git-branch-popup")
+                        .key_context("BranchPopup")
+                        .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
+                        .on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.close(cx)))
                         .absolute()
                         .top(px(28.))
                         .left_0()
