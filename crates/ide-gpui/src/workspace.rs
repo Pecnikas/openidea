@@ -133,7 +133,9 @@ impl Workspace {
             let (root, file) = if start.is_dir() {
                 (start, None)
             } else {
-                (start.parent().map(|p| p.to_path_buf()).unwrap_or_default(), Some(start))
+                let parent = start.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+                let repo = parent.ancestors().find(|dir| dir.join(".git").exists());
+                (repo.map_or(parent.clone(), |dir| dir.to_path_buf()), Some(start))
             };
             let workspace = cx.entity();
             window.defer(cx, move |window, cx| {
