@@ -3,7 +3,8 @@
 
 use crate::actions::*;
 use crate::lsp::{FindReferences, FormatDocument, RenameSymbol};
-use crate::quick::{GoToLine, OpenFile, OpenSymbol};
+use crate::everywhere::SearchEverywhere;
+use crate::quick::{GoToLine, OpenClass, OpenFile, OpenSymbol};
 use crate::search::FindInFiles;
 use crate::workspace::{
     CloseTab, NewWindow, NextTab, OpenFolder, OpenInNewWindow, PrevTab, Quit, Save, SaveAll, ToolId, Workspace,
@@ -156,6 +157,8 @@ pub fn menus() -> Vec<Menu> {
         menu(
             "Navigate",
             vec![
+                MenuItem::action("Search Everywhere", SearchEverywhere),
+                MenuItem::action("Go to Class\u{2026}", OpenClass),
                 MenuItem::action("Go to File\u{2026}", OpenFile),
                 MenuItem::action("Go to Symbol\u{2026}", OpenSymbol),
                 MenuItem::action("Go to Line\u{2026}", GoToLine),

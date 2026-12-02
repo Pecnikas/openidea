@@ -7,7 +7,7 @@ use crate::actions::*;
 use crate::debug::{Resume, RunToCursor, StartDebug, StepInto, StepOut, StepOver, StopDebug, ToggleBreakpoint};
 use crate::lsp::{FindReferences, FormatDocument, GotoImplementation, GotoTypeDeclaration, NavBack, NavForward, GotoSuperMethod, NextProblem, ParameterInfo, PrevProblem, ShowUsages, RenameSymbol};
 use crate::menus::*;
-use crate::quick::{GoToLine, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
+use crate::quick::{OpenClass, GoToLine, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
 use crate::tree;
 use crate::workspace::{CloseTab, NextTab, OpenFolder, PrevTab, Quit, Save};
@@ -31,6 +31,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-alt-left", NavBack, ws),
         KeyBinding::new("cmd-alt-right", NavForward, ws),
         // navigate.gotoFile, gotoSymbol, gotoLine
+        KeyBinding::new("cmd-o", OpenClass, ws),
         KeyBinding::new("cmd-shift-o", OpenFile, ws),
         KeyBinding::new("cmd-alt-o", OpenSymbol, ws),
         KeyBinding::new("cmd-l", GoToLine, ws),

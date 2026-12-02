@@ -9,6 +9,7 @@ pub mod debug;
 pub mod decor;
 pub mod docsync;
 pub mod editor;
+pub mod everywhere;
 pub mod find;
 pub mod git;
 pub mod hints;

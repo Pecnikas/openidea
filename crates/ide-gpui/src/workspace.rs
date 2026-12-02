@@ -168,6 +168,8 @@ pub struct Workspace {
     side_split: Entity<ResizableState>,
     bottom_split: Entity<ResizableState>,
     quick: Entity<QuickOpen>,
+    everywhere: Entity<crate::everywhere::Everywhere>,
+    double_shift: crate::everywhere::DoubleShift,
     git_bar: Entity<GitBar>,
     project_widget: Entity<crate::titlebar::ProjectWidget>,
     status_bar: Entity<crate::statusbar::StatusBar>,
@@ -201,6 +203,7 @@ impl Workspace {
         let run = cx.new(|cx| Run::new(weak.clone(), backend.clone(), cx));
         let run_bar = cx.new(|cx| RunBar::new(run.clone(), weak.clone(), debugger.clone(), window, cx));
         let quick = cx.new(|cx| QuickOpen::new(backend.clone(), intel.clone(), window, cx));
+        let everywhere = cx.new(|cx| crate::everywhere::Everywhere::new(backend.clone(), intel.clone(), window, cx));
         let git = cx.new(|cx| Git::new(weak.clone(), backend.clone(), cx));
         let git_bar = cx.new(|cx| GitBar::new(git.clone(), window, cx));
         let project_widget = cx.new(|_| crate::titlebar::ProjectWidget::new(weak.clone(), backend.clone()));
@@ -252,6 +255,7 @@ impl Workspace {
             }),
             cx.observe(&overlay, |_, _, cx| cx.notify()),
             cx.observe(&quick, |_, _, cx| cx.notify()),
+            cx.observe(&everywhere, |_, _, cx| cx.notify()),
             cx.observe(&run, |_, _, cx| cx.notify()),
             cx.observe(&git, |this, git, cx| {
                 let changes = git.read(cx).changes.clone();
@@ -313,6 +317,8 @@ impl Workspace {
             side_split: cx.new(|_| ResizableState::default()),
             bottom_split: cx.new(|_| ResizableState::default()),
             quick,
+            everywhere,
+            double_shift: Default::default(),
             git_bar,
             project_widget,
             status_bar,
@@ -453,6 +459,15 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    pub fn everywhere(&self) -> &Entity<crate::everywhere::Everywhere> {
+        &self.everywhere
+    }
+
+    pub fn search_everywhere(&mut self, tab: crate::everywhere::Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active_editor(cx).map(|v| v.read(cx).path.clone());
+        self.everywhere.update(cx, |e, cx| e.show(tab, active, window, cx));
     }
 
     pub fn quick_open(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -1064,6 +1079,18 @@ impl Render for Workspace {
                 .on_action(cx.listener(|this, _: &lsp::NavForward, window, cx| {
                     this.editors.update(cx, |a, cx| a.navigate(true, window, cx))
                 }))
+                .on_action(cx.listener(|this, _: &crate::everywhere::SearchEverywhere, window, cx| {
+                    this.search_everywhere(crate::everywhere::Tab::All, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &crate::quick::OpenClass, window, cx| this.quick_open(Mode::Classes, window, cx)))
+                .capture_key_down(cx.listener(|this, _, _, _| this.double_shift.key()))
+                .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, cx| {
+                    let m = ev.modifiers;
+                    let others = m.control || m.alt || m.platform || m.function;
+                    if this.double_shift.modifiers(m.shift, others, std::time::Instant::now()) {
+                        this.search_everywhere(crate::everywhere::Tab::All, window, cx);
+                    }
+                }))
                 .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.quick_open(Mode::Files, window, cx)))
                 .on_action(cx.listener(|this, _: &OpenSymbol, window, cx| this.quick_open(Mode::Symbols, window, cx)))
                 .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.quick_open(Mode::Line, window, cx)))
@@ -1191,6 +1218,7 @@ impl Render for Workspace {
             )
             .child(self.status_bar.clone())
             .child(self.quick.clone())
+            .child(self.everywhere.clone())
             .child(self.overlay.clone())
     }
 }
