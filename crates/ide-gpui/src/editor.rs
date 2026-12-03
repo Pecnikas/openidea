@@ -241,9 +241,12 @@ impl DocView {
         let subscriptions = vec![
             cx.observe(&breakpoints, |this, _, cx| this.state.update(cx, |_, cx| cx.notify())),
             cx.observe(&debugger, |this, _, cx| this.state.update(cx, |_, cx| cx.notify())),
-            cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, _, cx| {
+            cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| {
                 if matches!(event, IntelEvent::Diagnostics(path) if *path == this.path) {
                     this.refresh_diags(cx);
+                }
+                if matches!(event, IntelEvent::Ready) {
+                    this.ask_again(window, cx);
                 }
             }),
             cx.subscribe_in(&state, window, |this, _, event: &InputEditsEvent, window, cx| {
@@ -379,6 +382,15 @@ impl DocView {
     /// `None`: the text moved on, or edits cannot reach the host.
     pub fn sync_state(&self, len: usize) -> Option<bool> {
         (self.sync.len_bytes() == len && self.sync.failure().is_none()).then(|| self.sync.is_idle())
+    }
+
+    /// The server became ready: lookups that ran while it started are repeated.
+    fn ask_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(provider) = self.provider.clone() else { return };
+        let state = self.state.clone();
+        self.hints.lookup_inlay(&provider, &state, hints::INLAY_DELAY, hints::INLAY_RETRIES, cx);
+        lens::later(self, lens::AFTER, cx);
+        state.update(cx, |s, cx| s.refresh_semantic_tokens(window, cx));
     }
 
     pub fn hints_mut(&mut self) -> &mut Hints {

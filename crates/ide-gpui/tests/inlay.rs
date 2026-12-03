@@ -5,6 +5,9 @@ mod common;
 use common::{Rig, rig_fake};
 use gpui_kit::component::input::EditorState;
 use gpui_kit::{Entity, TestAppContext};
+use ide_core::event::ServerStatus;
+use ide_core::{IdeEvent, ServerId};
+use ide_gpui::backend::BackendEvent;
 use std::time::Duration;
 
 fn open(rig: &mut Rig, name: &str) -> Entity<EditorState> {
@@ -70,4 +73,37 @@ fn hints_sit_in_the_text_and_follow_edits(cx: &mut TestAppContext) {
     rig.cx.simulate_keystrokes("cmd-z");
     assert_eq!(hints(&rig, &state), vec![5, 16]);
     rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn hints_are_asked_again_when_the_server_becomes_ready(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"let x = 1;\nlet y = 2;\n")]);
+    let state = open(&mut rig, "a.fk");
+    let s = state.clone();
+    rig.until("the hints", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        s.read_with(cx, |s, _| s.inlay_hints().len() == 2)
+    });
+    // The answer the server gave while it started was empty.
+    state.update(&mut rig.cx, |s, cx| s.set_inlay_hints(vec![], cx));
+    rig.cx.executor().advance_clock(Duration::from_secs(5));
+    rig.cx.run_until_parked();
+    assert!(hints(&rig, &state).is_empty());
+
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    for status in [ServerStatus::Busy, ServerStatus::Ready] {
+        let event = IdeEvent::LanguageServer {
+            server: ServerId(1),
+            name: "fake".into(),
+            label: None,
+            status,
+            message: None,
+        };
+        rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
+    }
+    let s = state.clone();
+    rig.until("the hints again", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(500));
+        s.read_with(cx, |s, _| s.inlay_hints().len() == 2)
+    });
 }

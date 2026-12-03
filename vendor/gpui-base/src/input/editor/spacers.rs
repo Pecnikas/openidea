@@ -1,6 +1,6 @@
 use std::{ops::Range, rc::Rc};
 
-use gpui::{App, Context, Hsla};
+use gpui::{App, Context, Hsla, Window};
 
 use super::{EditorMode, InputBaseState};
 
@@ -100,6 +100,12 @@ impl InputBaseState<EditorMode> {
     /// The editor asks by itself after its own rows change; call this when
     /// something the answer depends on changes elsewhere, such as the rows of
     /// another editor this one is padded against.
+    /// OpenIDEA: asks the semantic token provider again, for answers that were empty while the server started.
+    pub fn refresh_semantic_tokens(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text().clone();
+        self.extras.lsp.update_semantic_tokens(&text, window, cx);
+    }
+
     pub fn refresh_spacers(&mut self, cx: &mut Context<Self>) {
         self.spacers_asked = None;
         cx.notify();
