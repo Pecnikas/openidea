@@ -36,9 +36,9 @@ pub const BULB_ICON: &str = "icons/lightbulb.svg";
 
 /// Debounce of the semantic overlay on top of the kit's own 100 ms (web: 600 ms).
 const SEMANTIC_DELAY: Duration = Duration::from_millis(500);
-const INLAY_DELAY: Duration = Duration::from_millis(400);
+pub const INLAY_DELAY: Duration = Duration::from_millis(400);
 const INLAY_RETRY: Duration = Duration::from_secs(2);
-const INLAY_RETRIES: u32 = 5;
+pub const INLAY_RETRIES: u32 = 5;
 const INLAY_LINES: u32 = 3000;
 /// The longest hint shown in full; longer ones end in an ellipsis (web: 50).
 const INLAY_MAX: usize = 50;
@@ -237,6 +237,16 @@ pub struct Hints {
     shown: Option<Shown>,
 }
 
+/// The lines around `row`; the end never passes the document, rust-analyzer rejects such a range.
+fn inlay_range(text: &Rope, row: u32) -> ide_core::Range {
+    let end = if row.saturating_add(INLAY_LINES) >= text.lines_len().saturating_sub(1) as u32 {
+        crate::lsp::pos_at(text, text.len())
+    } else {
+        Pos::new(row + INLAY_LINES, 0)
+    };
+    ide_core::Range::new(Pos::new(row.saturating_sub(INLAY_LINES), 0), end)
+}
+
 fn shorten(label: &str) -> String {
     if label.chars().count() <= INLAY_MAX {
         return label.to_owned();
@@ -277,6 +287,8 @@ impl Hints {
         lsp.completion_menu.max_width = px(720.);
         // web: max(--h-list-row 24 px, 1.7 x the 13 px editor font)
         lsp.completion_menu.row_height = px(24.);
+        lsp.set_completion_highlighter(Rc::new(crate::lsp::highlight));
+        lsp.completion_menu.kind_icon = Some(crate::lsp::kind_icon);
     }
 
     /// Called from the render of the tab: starts the debounced lookups when the text or the caret moved.
@@ -322,10 +334,7 @@ impl Hints {
         self.inlay_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let row = text.offset_to_point(cursor).row as u32;
-            let range = ide_core::Range::new(
-                Pos::new(row.saturating_sub(INLAY_LINES), 0),
-                Pos::new(row.saturating_add(INLAY_LINES), 0),
-            );
+            let range = inlay_range(&text, row);
             let ask = cx.update(|cx| {
                 provider.ask(&slot, text.len(), cx, move |host, w, _, doc| async move {
                     ide_host::ops::lsp::lsp_inlay_hints(&host, &w, doc, range).await
@@ -553,6 +562,13 @@ mod tests {
         let got = delta_tokens(&data, &types, lines("fn a\n\u{1F600}x foo bar"));
         let flat: Vec<_> = got.iter().map(|t| (t.delta_line, t.delta_start, t.length, t.token_type)).collect();
         assert_eq!(flat, [(0, 0, 2, 0), (1, 3, 3, 6), (0, 4, 3, 0)]);
+    }
+
+    #[test]
+    fn inlay_range_ends_inside_the_document() {
+        let text = Rope::from("fn a() {}\nfn b() {}\n");
+        assert_eq!(inlay_range(&text, 0).end, Pos::new(2, 0));
+        assert_eq!(inlay_range(&Rope::from("x"), 0).end, Pos::new(0, 1));
     }
 
     #[test]

@@ -22,7 +22,7 @@ fn selected_item_is_resolved_and_a_commit_character_accepts_it(cx: &mut TestAppC
     state.update_in(&mut rig.cx, |s, window, cx| s.focus(window, cx));
     assert_eq!(state.read_with(&rig.cx, |s, _| s.lsp().completion_menu.row_height), gpui_kit::px(24.));
 
-    rig.cx.simulate_keystrokes("a");
+    rig.cx.simulate_keystrokes(".");
     let s = state.clone();
     rig.until("the menu", move |cx| {
         cx.executor().advance_clock(Duration::from_millis(30));
@@ -45,5 +45,5 @@ fn selected_item_is_resolved_and_a_commit_character_accepts_it(cx: &mut TestAppC
     // The user moved the selection, so `.` (an item commit character) accepts alpha and is typed after it.
     rig.cx.simulate_keystrokes(".");
     rig.cx.run_until_parked();
-    assert_eq!(state.read_with(&rig.cx, |s, _| s.text().to_string()), "use late::alpha;\nalpha.");
+    assert_eq!(state.read_with(&rig.cx, |s, _| s.text().to_string()), "use late::alpha;\n.alpha.");
 }

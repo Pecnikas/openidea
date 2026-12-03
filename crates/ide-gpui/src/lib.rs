@@ -17,6 +17,7 @@ pub mod editor;
 pub mod everywhere;
 pub mod exprfield;
 pub mod find;
+pub mod fuzzy;
 pub mod find_popup;
 pub mod git;
 pub mod groups;

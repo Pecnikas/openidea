@@ -122,7 +122,8 @@ impl Element for CaretAnchoredPopup {
             window,
             cx,
         );
-        let origin = fit_popup_origin(anchor, size.height, geometry, viewport.height);
+        let mut origin = fit_popup_origin(anchor, size.height, geometry, viewport.height);
+        origin.x = origin.x.min(viewport.width - size.width - CARET_GAP).max(px(0.));
         content.prepaint_at(origin, window, cx);
         self.content = Some(content);
     }

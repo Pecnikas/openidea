@@ -10,32 +10,6 @@ use gpui_base::TestSupportExt as _;
 use gpui_base::input::CompletionHighlighter;
 use lsp_types::{CompletionItem, CompletionItemKind};
 
-/// OpenIDEA: the icon of a completion kind (16 px, left of the label).
-fn kind_icon(kind: CompletionItemKind) -> &'static str {
-    match kind {
-        CompletionItemKind::METHOD | CompletionItemKind::FUNCTION | CompletionItemKind::CONSTRUCTOR => {
-            "icons/square-function.svg"
-        }
-        CompletionItemKind::FIELD | CompletionItemKind::PROPERTY => "icons/braces.svg",
-        CompletionItemKind::VARIABLE => "icons/variable.svg",
-        CompletionItemKind::CLASS | CompletionItemKind::STRUCT => "icons/box.svg",
-        CompletionItemKind::INTERFACE => "icons/component.svg",
-        CompletionItemKind::MODULE => "icons/blocks.svg",
-        CompletionItemKind::ENUM | CompletionItemKind::ENUM_MEMBER => "icons/shapes.svg",
-        CompletionItemKind::CONSTANT | CompletionItemKind::VALUE | CompletionItemKind::UNIT => "icons/hash.svg",
-        CompletionItemKind::KEYWORD => "icons/key.svg",
-        CompletionItemKind::SNIPPET => "icons/file-code.svg",
-        CompletionItemKind::COLOR => "icons/palette.svg",
-        CompletionItemKind::FILE => "icons/file-text.svg",
-        CompletionItemKind::FOLDER => "icons/folder.svg",
-        CompletionItemKind::TYPE_PARAMETER => "icons/type.svg",
-        CompletionItemKind::OPERATOR => "icons/sigma.svg",
-        CompletionItemKind::EVENT => "icons/zap.svg",
-        CompletionItemKind::REFERENCE => "icons/tag.svg",
-        _ => "icons/text-cursor.svg",
-    }
-}
-
 /// OpenIDEA: rows the menu shows before it scrolls (web: 11 rows and 8 px of padding).
 const VISIBLE_ROWS: f32 = 11.;
 const ROW_GAP: Pixels = px(2.);
@@ -94,6 +68,7 @@ struct ContextMenuDelegate {
     selected_ix: usize,
     highlight: Rc<CompletionHighlighter>,
     row_height: Pixels,
+    kind_icon: Option<fn(CompletionItemKind, &App) -> AnyElement>,
 }
 
 impl ContextMenuDelegate {
@@ -116,6 +91,7 @@ struct CompletionMenuItem {
     selected: bool,
     query: SharedString,
     highlight: Rc<CompletionHighlighter>,
+    kind_icon: Option<fn(CompletionItemKind, &App) -> AnyElement>,
 }
 
 impl CompletionMenuItem {
@@ -125,6 +101,7 @@ impl CompletionMenuItem {
         query: SharedString,
         highlight: Rc<CompletionHighlighter>,
         row_height: Pixels,
+        kind_icon: Option<fn(CompletionItemKind, &App) -> AnyElement>,
     ) -> Self {
         Self {
             ix,
@@ -134,6 +111,7 @@ impl CompletionMenuItem {
             selected: false,
             query,
             highlight,
+            kind_icon,
         }
     }
 }
@@ -197,13 +175,10 @@ impl RenderOnce for CompletionMenuItem {
                             .flex_1()
                             .gap(px(6.))
                             .when_some(item.kind, |this, kind| {
-                                this.child(
-                                    gpui::svg()
-                                        .path(kind_icon(kind))
-                                        .flex_none()
-                                        .size(px(16.))
-                                        .text_color(cx.theme().muted_foreground),
-                                )
+                                this.child(match self.kind_icon {
+                                    Some(icon) => icon(kind, cx),
+                                    None => div().size(px(16.)).flex_none().into_any_element(),
+                                })
                             })
                             .child(StyledText::new(item.label.clone()).with_highlights(highlights)),
                     )
@@ -242,6 +217,7 @@ impl ListDelegate for ContextMenuDelegate {
             self.query.clone(),
             self.highlight.clone(),
             self.row_height,
+            self.kind_icon,
         ))
     }
 
@@ -305,6 +281,7 @@ impl CompletionMenu {
                 selected_ix: 0,
                 highlight: Rc::new(gpui_base::input::highlight_prefix),
                 row_height: px(26.),
+                kind_icon: None,
             };
 
             let list = cx.new(|cx| ListState::new(menu, window, cx));
@@ -529,7 +506,11 @@ impl Render for CompletionMenu {
         let options = editor.read(cx).lsp().completion_menu;
         let configured_max = options.max_width;
         let row_height = options.row_height;
-        self.list.update(cx, |list, _| list.delegate_mut().row_height = row_height);
+        self.list.update(cx, |list, _| {
+            let d = list.delegate_mut();
+            d.row_height = row_height;
+            d.kind_icon = options.kind_icon;
+        });
         let max_height = (row_height + ROW_GAP) * VISIBLE_ROWS + px(8.);
         let list = self.list.clone();
         let menu = cx.weak_entity();
@@ -538,7 +519,7 @@ impl Render for CompletionMenu {
             self.editor.clone(),
             move |anchor, window, cx| {
                 // `anchor` is in window coordinates, from the current frame.
-                let max_width = configured_max.min(window.bounds().size.width - anchor.x);
+                let max_width = configured_max.min(window.bounds().size.width - px(8.));
                 let vertical_layout =
                     anchor.x + configured_max + POPOVER_GAP + configured_max + POPOVER_GAP
                         > window.bounds().size.width;
@@ -547,7 +528,11 @@ impl Render for CompletionMenu {
                     .read(cx)
                     .delegate()
                     .selected_item()
-                    .and_then(|item| item.documentation.clone());
+                    .and_then(|item| item.documentation.clone())
+                    .filter(|d| match d {
+                        lsp_types::Documentation::String(s) => !s.trim().is_empty(),
+                        lsp_types::Documentation::MarkupContent(mc) => !mc.value.trim().is_empty(),
+                    });
 
                 div()
                     .flex()

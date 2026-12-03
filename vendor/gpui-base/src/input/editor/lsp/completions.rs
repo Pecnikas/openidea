@@ -121,6 +121,7 @@ fn chars_eq_ignore_case(left: char, right: char) -> bool {
 /// let options = CompletionMenuOptions {
 ///     max_width: gpui::px(480.),
 ///     row_height: gpui::px(24.),
+///     kind_icon: None,
 /// };
 /// let _copied = options;
 /// let _again = options;
@@ -135,6 +136,8 @@ pub struct CompletionMenuOptions {
     pub max_width: Pixels,
     /// OpenIDEA: height of a row; the menu shows 11 of them (web: `lookupRowHeight`).
     pub row_height: Pixels,
+    /// OpenIDEA: the 16 px icon before a label; none draws an empty column.
+    pub kind_icon: Option<fn(lsp_types::CompletionItemKind, &App) -> gpui::AnyElement>,
 }
 
 impl Default for CompletionMenuOptions {
@@ -142,6 +145,7 @@ impl Default for CompletionMenuOptions {
         Self {
             max_width: px(320.),
             row_height: px(26.),
+            kind_icon: None,
         }
     }
 }

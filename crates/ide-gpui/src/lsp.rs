@@ -366,6 +366,63 @@ fn word_start(text: &Rope, offset: usize) -> usize {
     offset - len
 }
 
+/// What the web filters on: a `filterText` that is not the label plus an insertion tail (`String(${0})`).
+fn filter_label<'a>(label: &'a str, filter: Option<&'a str>) -> &'a str {
+    match filter {
+        Some(f) if f != label && !(f.starts_with(label) && f[label.len()..].starts_with(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')) => f,
+        _ => label,
+    }
+}
+
+/// The items `typed` matches, best first: match score plus boost (preselect 99, deprecated -20), then sort text.
+fn rank(items: Vec<CompletionItem>, typed: &str) -> Vec<CompletionItem> {
+    let mut hits: Vec<(i32, CompletionItem)> = items
+        .into_iter()
+        .filter_map(|i| {
+            let m = crate::fuzzy::fuzzy(typed, filter_label(&i.label, i.filter_text.as_deref()))?;
+            let boost = if i.preselect { 99 } else if i.deprecated { -20 } else { 0 };
+            Some((m.score + boost, i))
+        })
+        .collect();
+    let key = |i: &CompletionItem| i.sort_text.clone().unwrap_or_else(|| i.label.clone()).to_lowercase();
+    hits.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| key(x).cmp(&key(y))));
+    hits.into_iter().map(|(_, i)| i).collect()
+}
+
+/// Bold letters of the label the typed text matched, as the web marks them.
+pub fn highlight(typed: &str, item: &lsp_types::CompletionItem) -> Vec<Range<usize>> {
+    let name = filter_label(&item.label, item.filter_text.as_deref());
+    if name != item.label {
+        return Vec::new();
+    }
+    let Some(m) = crate::fuzzy::fuzzy(typed, name) else { return Vec::new() };
+    let at: Vec<usize> = name.char_indices().map(|(i, _)| i).chain([name.len()]).collect();
+    m.ranges.into_iter().map(|r| at[r.start]..at[r.end]).collect()
+}
+
+/// The expui symbol icon of a completion kind (web `SYMBOL_ICONS`); keywords have none.
+pub fn kind_icon(kind: lsp_types::CompletionItemKind, cx: &App) -> AnyElement {
+    use lsp_types::CompletionItemKind as K;
+    let name = match kind {
+        K::METHOD => "symbol-method",
+        K::FUNCTION => "symbol-function",
+        K::CONSTRUCTOR => "symbol-constructor",
+        K::FIELD => "symbol-field",
+        K::PROPERTY => "symbol-property",
+        K::VARIABLE => "symbol-variable",
+        K::CLASS => "symbol-class",
+        K::STRUCT => "symbol-struct",
+        K::INTERFACE => "symbol-interface",
+        K::MODULE => "symbol-module",
+        K::ENUM | K::ENUM_MEMBER => "symbol-enum",
+        K::CONSTANT | K::VALUE | K::UNIT => "symbol-constant",
+        K::SNIPPET => "symbol-snippet",
+        K::TYPE_PARAMETER => "symbol-type",
+        _ => "",
+    };
+    crate::icons::icon(name, px(16.), cx)
+}
+
 const CALLABLE: [ide_lsp::types::CompletionKind; 3] = [
     ide_lsp::types::CompletionKind::Function,
     ide_lsp::types::CompletionKind::Method,
@@ -523,8 +580,8 @@ impl CompletionProvider for Provider {
         let listed_cell = self.listed.clone();
         cx.spawn(async move |_| {
             let mut list = ask.await?;
-            list.items
-                .sort_by(|a, b| a.sort_text.as_ref().unwrap_or(&a.label).cmp(b.sort_text.as_ref().unwrap_or(&b.label)));
+            let typed = text.slice(word_start(&text, offset)..offset).to_string();
+            list.items = rank(std::mem::take(&mut list.items), &typed);
             let extras: Vec<Extra> = list
                 .items
                 .iter()
@@ -701,6 +758,8 @@ pub enum IntelEvent {
     /// Where a symbol is used: shown in the Search window.
     References(String, Vec<(PathBuf, ide_core::Range)>),
     Changed,
+    /// A language server became ready: answers asked while it started may have been empty.
+    Ready,
 }
 
 impl EventEmitter<IntelEvent> for Intel {}
@@ -744,8 +803,11 @@ impl Intel {
             }
             IdeEvent::LanguageServer { server, name, label, status, message } => {
                 let name = label.clone().unwrap_or_else(|| name.clone());
-                self.servers.insert(server.0, Server { name, status: *status, message: message.clone() });
+                let was = self.servers.insert(server.0, Server { name, status: *status, message: message.clone() });
                 cx.emit(IntelEvent::Changed);
+                if *status == ServerStatus::Ready && was.is_none_or(|s| s.status != ServerStatus::Ready) {
+                    cx.emit(IntelEvent::Ready);
+                }
             }
             IdeEvent::LanguageServerRemoved { server } => {
                 self.servers.remove(&server.0);

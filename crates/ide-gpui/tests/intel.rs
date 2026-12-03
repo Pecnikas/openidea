@@ -373,3 +373,66 @@ fn rust_analyzer_drives_diagnostics_completion_and_definition(cx: &mut TestAppCo
         o.borrow().iter().any(|(p, _)| *p == want)
     });
 }
+
+#[gpui_kit::test]
+fn rust_analyzer_hints_and_ranked_completion_for_a_file_opened_before_the_server_is_ready(cx: &mut TestAppContext) {
+    if !rust_analyzer_present() {
+        println!("skipped: rust-analyzer is not on PATH");
+        return;
+    }
+    let main = "mod shapes;\nuse shapes::Point;\n\nfn main() {\n    let mut total = 0;\n    for i in 0..5 {\n        let p = Point { alpha: i, beta: i * 2 };\n        total += p.sum();\n    }\n}\n\nfn helper() -> i32 {\n    42\n}\n";
+    let shapes = "#[derive(Debug)]\npub struct Point {\n    pub alpha: i32,\n    pub beta: i32,\n}\n\nimpl Point {\n    pub fn sum(&self) -> i32 {\n        self.alpha + self.beta\n    }\n}\n";
+    let manifest = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n";
+    let mut rig = rig(cx, &[("Cargo.toml", manifest), ("src/main.rs", main), ("src/shapes.rs", shapes)]);
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.trust_project(cx)));
+    let ws = rig.ws.clone();
+    rig.until("trust", move |cx| ws.read_with(cx, |w, _| w.project().unwrap().trusted));
+    let file = rig.project().join("src/main.rs");
+    rig.open(&file, 1);
+    let state = rig.view().read_with(&rig.cx, |v, _| v.state.clone());
+    let s = state.clone();
+    let mut last = 0;
+    rig.until_for(240, "the inlay hints", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        let n = s.read_with(cx, |s, _| s.inlay_hints().len());
+        if n != last {
+            println!("inlay hints: {n}");
+            last = n;
+        }
+        n >= 3
+    });
+
+    let end = state.read_with(&rig.cx, |s, _| s.text().len());
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.set_selected_range(end..end, cx);
+        s.focus(window, cx);
+    });
+    rig.cx.simulate_input("fn extra() { let q = hel");
+    let ok = |l: &[String]| l.first().is_some_and(|f| f.starts_with("helper")) && !l.iter().any(|i| i == "None");
+    let mut asked = Instant::now();
+    let s = state.clone();
+    let mut now = Vec::new();
+    rig.until_for(120, "helper first", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        now = s.read_with(cx, |s, _| s.completion_menu_state().items.iter().map(|i| i.label.clone()).collect());
+        if ok(&now) {
+            return true;
+        }
+        if asked.elapsed() > Duration::from_secs(8) {
+            s.update_in(cx, |s, window, cx| {
+                s.dismiss_lsp_overlays(cx);
+                s.show_completions(window, cx)
+            });
+            asked = Instant::now();
+        }
+        false
+    });
+    assert!(ok(&now), "{now:?}");
+    rig.cx.simulate_input("p");
+    let s = state.clone();
+    rig.until_for(60, "helper first after p", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        let l: Vec<String> = s.read_with(cx, |s, _| s.completion_menu_state().items.iter().map(|i| i.label.clone()).collect());
+        ok(&l) && s.read_with(cx, |s, _| s.completion_menu_state().query.ends_with("help"))
+    });
+}
