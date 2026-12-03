@@ -447,14 +447,9 @@ fn git_saves_unsaved_tabs_first_and_stops_when_that_fails(cx: &mut TestAppContex
     insert(&mut rig, "Z");
     let (v, ws) = (view(&rig), rig.ws.clone());
     rig.until("the failure", |cx| v.read_with(cx, |v, _| v.sync_failure().is_some()));
-    let seen = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
     let overlay = ws.read_with(&rig.cx, |w, _| w.overlay().clone());
-    let log = seen.clone();
-    let _watch = rig.cx.update(|_, cx| {
-        cx.observe(&overlay, move |o, cx| log.borrow_mut().extend(o.read(cx).notice().map(|n| n.1.clone()))).detach()
-    });
     rig.cx.update(|_, cx| git.update(cx, |g, cx| g.commit("second".into(), false, cx)));
-    rig.until("the notice", |_| seen.borrow().iter().any(|n| n.starts_with("Not saved")));
+    rig.until("the notice", |cx| overlay.read_with(cx, |o, _| o.log().iter().any(|e| e.text.starts_with("Not saved"))));
     wait_a_while(&mut rig, 300);
     assert_eq!(git_cli(&dir, &["rev-list", "--count", "HEAD"]).trim(), "1");
 }
