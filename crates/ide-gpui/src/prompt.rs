@@ -251,6 +251,15 @@ impl Overlay {
         self.prompt.is_some()
     }
 
+    /// With a prompt open the focus is not taken; this handle gets it when the prompt closes.
+    pub fn keep_focus_for(&mut self, handle: FocusHandle) -> bool {
+        let open = self.prompt.is_some();
+        if open {
+            self.restore = Some(handle);
+        }
+        open
+    }
+
     fn choose_default(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let first = self.prompt.as_ref().and_then(|p| p.choices.iter().find(|c| c.primary)).map(|c| c.label);
         if let Some(label) = first {

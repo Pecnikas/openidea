@@ -268,3 +268,30 @@ fn the_edit_menu_opens_this_bar_and_not_the_one_of_the_editor_kit(cx: &mut TestA
     rig.cx.simulate_input("x");
     assert_eq!(text(&rig), "xfoo\n", "the focus is back in the text");
 }
+
+#[gpui_kit::test]
+fn a_tab_opened_under_a_prompt_does_not_take_its_keys(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"foo\n"), ("b.txt", b"bar\n")]);
+    open(&mut rig, "a.txt");
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    rig.cx.update(|window, cx| {
+        let prompt = ide_gpui::prompt::Prompt {
+            title: "Recovered".into(),
+            body: String::new(),
+            input: None,
+            choices: vec![ide_gpui::prompt::Choice::cancel()],
+        };
+        overlay.update(cx, |o, cx| o.ask(prompt, window, cx))
+    });
+    let file = rig.project().join("b.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 2));
+    rig.cx.run_until_parked();
+    press(&mut rig, "tab");
+    press(&mut rig, "escape");
+    assert!(!overlay.read_with(&rig.cx, |o, _| o.is_open()));
+    assert_eq!(text(&rig), "bar\n");
+    rig.cx.simulate_input("x");
+    assert_eq!(text(&rig), "xbar\n", "after the prompt the editor has the focus");
+}
