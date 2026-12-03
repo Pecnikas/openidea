@@ -86,3 +86,17 @@ fn the_problems_button_carries_the_error_count(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     assert_eq!(badge(&rig).as_deref(), Some("1"));
 }
+
+#[gpui_kit::test]
+fn the_sort_button_orders_the_rows_alphabetically(cx: &mut TestAppContext) {
+    let (mut rig, _) = setup(cx);
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.structure());
+    let before = panel.read_with(&rig.cx, |p, cx| p.rows(cx));
+    assert_eq!(before.first().map(String::as_str), Some("Shop"));
+    rig.cx.update(|window, _| window.refresh());
+    let button = rig.cx.debug_bounds("structure-sort").expect("the sort button");
+    rig.cx.simulate_click(button.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    let after = panel.read_with(&rig.cx, |p, cx| p.rows(cx));
+    assert_eq!(after, ["impl Shop", "open", "main", "Shop"]);
+}

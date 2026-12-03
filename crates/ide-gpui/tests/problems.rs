@@ -1,0 +1,58 @@
+//! The Problems window: File and Project tabs, severity filters, collapse and the preview.
+
+mod common;
+
+use common::{Rig, rig_with};
+use gpui_kit::{AppContext as _, TestAppContext};
+use ide_core::{Diagnostic, IdeEvent, Pos, Range, Severity};
+use ide_gpui::backend::BackendEvent;
+use ide_gpui::problems::{Opt, ProblemsPanel, Tab};
+use std::path::Path;
+
+fn send(rig: &mut Rig, path: &Path, severity: Severity, line: u32) {
+    let items = vec![Diagnostic {
+        range: Range::new(Pos::new(line, 0), Pos::new(line, 2)),
+        severity,
+        message: "bad".into(),
+        source: None,
+        code: None,
+        unnecessary: false,
+        deprecated: false,
+        server: None,
+    }];
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let event = IdeEvent::Diagnostics { path: path.to_path_buf().into(), source: "test".into(), items };
+    rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
+}
+
+#[gpui_kit::test]
+fn tabs_filters_collapse_and_preview(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"l0\nl1\nl2\nl3\n"), ("b.txt", b"x\ny\n")]);
+    let (a, b) = (rig.project().join("a.txt"), rig.project().join("b.txt"));
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(a.clone(), None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    send(&mut rig, &a, Severity::Error, 2);
+    send(&mut rig, &b, Severity::Warning, 1);
+    let (backend, intel, editors) =
+        rig.ws.read_with(&rig.cx, |w, _| (w.backend().clone(), w.intel().clone(), w.editors().clone()));
+    let panel = rig.cx.update(|_, cx| cx.new(|cx| ProblemsPanel::new(backend, intel, editors, cx)));
+    let shown =
+        |rig: &Rig| panel.read_with(&rig.cx, |p, cx| p.arranged(cx).into_iter().map(|(f, _)| f).collect::<Vec<_>>());
+    assert_eq!(shown(&rig), vec![a.clone()]);
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.set_tab(Tab::Project, cx)));
+    assert_eq!(shown(&rig), vec![a.clone(), b.clone()]);
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.toggle(Opt::Warnings, cx)));
+    assert_eq!(shown(&rig), vec![a.clone()]);
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.collapse_all(true, cx)));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.collapsed_count()), 1);
+    rig.cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.toggle(Opt::Preview, cx);
+            p.select(a.clone(), Pos::new(2, 0), cx)
+        })
+    });
+    let p = panel.clone();
+    rig.until("the preview", move |cx| p.read_with(cx, |p, _| !p.preview_lines().is_empty()));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.preview_lines()), vec!["l0", "l1", "l2", "l3"]);
+}

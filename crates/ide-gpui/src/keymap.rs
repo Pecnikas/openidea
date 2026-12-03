@@ -14,7 +14,7 @@ use crate::lsp::{
     NextProblem, ParameterInfo, PrevProblem, RenameSymbol, ShowUsages,
 };
 use crate::menus::*;
-use crate::quick::{GoToLine, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
+use crate::quick::{GoToLine, OpenClass, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
 use crate::tree;
 use crate::workspace::{
@@ -40,6 +40,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-alt-left", NavBack, ws),
         KeyBinding::new("cmd-alt-right", NavForward, ws),
         // navigate.gotoFile, gotoSymbol, gotoLine
+        KeyBinding::new("cmd-o", OpenClass, ws),
         KeyBinding::new("cmd-shift-o", OpenFile, ws),
         KeyBinding::new("cmd-alt-o", OpenSymbol, ws),
         KeyBinding::new("cmd-l", GoToLine, ws),
@@ -72,6 +73,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-g", FindPrevious, ed),
         KeyBinding::new("cmd-shift-f", FindInFiles, Some("Input")),
         KeyBinding::new("cmd-shift-f", FindInFiles, ws),
+        KeyBinding::new("cmd-shift-r", crate::find_popup::ReplaceInFiles, ws),
+        KeyBinding::new("cmd-shift-r", crate::find_popup::ReplaceInFiles, Some("Input")),
+        KeyBinding::new("escape", QuickClose, Some("FindPopup")),
         KeyBinding::new("alt-f7", FindReferences, ws),
         KeyBinding::new("cmd-alt-f7", ShowUsages, ws),
         // navigate.nextError, navigate.prevError
@@ -117,6 +121,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-4", ViewRun, ws),
         KeyBinding::new("cmd-5", ViewDebug, ws),
         KeyBinding::new("cmd-6", ViewProblems, ws),
+        KeyBinding::new("cmd-7", ViewStructure, ws),
         KeyBinding::new("cmd-9", ViewGit, ws),
         KeyBinding::new("alt-f12", ViewTerminal, ws),
         // run.run, run.debug, run.stop; a terminal keeps ctrl-r and ctrl-d for the shell

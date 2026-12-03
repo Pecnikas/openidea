@@ -7,25 +7,28 @@
 use crate::backend::{Backend, BackendEvent};
 use crate::debug::Debugger;
 use crate::icons;
+use crate::links::{self, Link};
 use crate::prompt::{Choice, Prompt};
 use crate::serial::Serial;
 use crate::term::{Feed, TermView, pipe};
+use crate::testtree::{self, TestEvt, TestPanel};
 use crate::theme::{self, metrics};
 use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_core::{IdeEvent, RunId};
+use ide_core::{IdeEvent, Pos, RunId};
 use ide_host::ops::{self, Channel};
 use ide_run::import::split_args;
 use ide_run::{OutputChunk, RunConfig};
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 const RESTRICTED: &str = "Running is off in restricted mode. Trust the project to run configurations.";
@@ -36,6 +39,7 @@ struct RunTab {
     config: RunConfig,
     serial: usize,
     exit: Option<Option<i32>>,
+    tests: Option<(testtree::Feed, Entity<TestPanel>, Subscription)>,
 }
 
 pub struct Run {
@@ -50,10 +54,26 @@ pub struct Run {
     /// Exits that arrived before `run_start` returned the id.
     early: Vec<(RunId, Option<i32>)>,
     key: Option<(PathBuf, bool)>,
+    templates: Vec<RunConfig>,
+    soft_wrap: bool,
+    trace_at: Option<usize>,
+    window: Rc<Cell<Option<AnyWindowHandle>>>,
+    find: Option<(Entity<InputState>, Subscription)>,
+    find_open: bool,
     _events: Subscription,
 }
 
 impl EventEmitter<()> for Run {}
+
+#[derive(Clone)]
+struct DraggedTab(usize, String);
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        div().px(px(8.)).py(px(3.)).rounded(metrics::TAB_RADIUS).bg(p.tab_selected).child(self.1.clone())
+    }
+}
 
 impl Run {
     pub fn new(workspace: WeakEntity<Workspace>, backend: Backend, cx: &mut Context<Self>) -> Self {
@@ -62,6 +82,18 @@ impl Run {
                 this.exited(*run, *code, cx);
             }
         });
+        let wrap =
+            backend.call(cx, |host, _| async move { Ok(ops::project::settings_get_global(&host).console.soft_wrap) });
+        cx.spawn(async move |this, cx| {
+            if let Ok(on) = wrap.await {
+                this.update(cx, |this, cx| {
+                    this.soft_wrap = on;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
         Self {
             workspace,
             backend,
@@ -73,8 +105,114 @@ impl Run {
             serial: 0,
             early: Vec::new(),
             key: None,
+            templates: Vec::new(),
+            soft_wrap: false,
+            trace_at: None,
+            window: Rc::new(Cell::new(None)),
+            find: None,
+            find_open: false,
             _events: events,
         }
+    }
+
+    pub fn soft_wrap(&self) -> bool {
+        self.soft_wrap
+    }
+
+    pub fn find_open(&self) -> bool {
+        self.find_open
+    }
+
+    pub fn tab_name(&self, tab: usize) -> Option<&str> {
+        self.tabs.get(tab).map(|t| t.config.name.as_str())
+    }
+
+    pub fn active_tab(&self) -> usize {
+        self.active
+    }
+
+    pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let active_serial = self.tabs.get(self.active).map(|t| t.serial);
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.tabs.iter().position(|t| Some(t.serial) == active_serial).unwrap_or(0);
+        cx.notify();
+    }
+
+    /// Erases the output of a tab (the process goes on).
+    pub fn clear(&mut self, tab: usize, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.get(tab) {
+            t.view.update(cx, |v, cx| v.clear(cx));
+        }
+    }
+
+    /// Console lines of the active tab that hold a file place (a stack frame, a compiler message), with their links.
+    fn trace_lines(&self, cx: &App) -> Vec<Link> {
+        let Some(tab) = self.tabs.get(self.active) else { return Vec::new() };
+        let text = tab.view.read(cx).text();
+        text.lines().filter_map(|l| links::find_links(l).into_iter().find(|k| matches!(k, Link::File { .. }))).collect()
+    }
+
+    /// Up (`-1`) or down (`1`) the stack trace: opens the previous or next place printed in the console.
+    pub fn step_trace(&mut self, dir: i32, cx: &mut Context<Self>) {
+        let found = self.trace_lines(cx);
+        if found.is_empty() {
+            return;
+        }
+        let last = found.len() - 1;
+        let at = match (self.trace_at, dir) {
+            (None, d) if d < 0 => last,
+            (None, _) => 0,
+            (Some(i), d) if d < 0 => i.saturating_sub(1),
+            (Some(i), _) => (i + 1).min(last),
+        };
+        self.trace_at = Some(at);
+        let cwd = self.tabs.get(self.active).and_then(|t| t.config.cwd.clone()).map(|p| p.0);
+        open_link(found[at].clone(), &self.workspace, self.window.get(), &self.backend, cwd, cx);
+    }
+
+    pub fn trace_position(&self) -> Option<usize> {
+        self.trace_at
+    }
+
+    /// Starts the active tab's configuration again under the debugger.
+    pub fn debug_active(&mut self, cx: &mut Context<Self>) {
+        let Some(config) = self.tabs.get(self.active).map(|t| t.config.clone()) else { return };
+        if let Ok(debugger) = self.workspace.read_with(cx, |w, _| w.debugger().clone()) {
+            cx.defer(move |cx| debugger.update(cx, |d, cx| d.start_with(Some(config), cx)));
+        }
+    }
+
+    pub fn toggle_find(&mut self, cx: &mut Context<Self>) {
+        self.find_open = !self.find_open;
+        cx.notify();
+    }
+
+    pub fn scroll_to_end(&mut self, tab: usize, cx: &mut Context<Self>) {
+        if let Some(t) = self.tabs.get(tab) {
+            t.view.update(cx, |v, cx| v.scroll_to_end(cx));
+        }
+    }
+
+    /// The soft wrap toggle is one setting for every tab, as in the web console.
+    pub fn set_soft_wrap(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.soft_wrap = on;
+        self.backend
+            .call(cx, move |host, w| async move {
+                ops::project::settings_set(
+                    &host,
+                    &w,
+                    ide_workspace::settings::SettingsScope::Global,
+                    "console.softWrap".into(),
+                    on.to_string(),
+                )
+                .map(|_| ())
+            })
+            .detach();
+        cx.notify();
     }
 
     /// The configuration the picker shows; the debugger starts from it too.
@@ -93,6 +231,23 @@ impl Run {
 
     pub fn tab_count(&self) -> usize {
         self.tabs.len()
+    }
+
+    pub fn tests(&self, tab: usize) -> Option<&Entity<TestPanel>> {
+        self.tabs.get(tab).and_then(|t| t.tests.as_ref()).map(|t| &t.1)
+    }
+
+    /// The last test result of the gutter target at `path` (module path of a Rust test), over every test run.
+    pub fn test_state(&self, path: &[String], cx: &App) -> Option<testtree::Status> {
+        let mut state = None;
+        for panel in self.tabs.iter().filter_map(|t| t.tests.as_ref()).map(|t| t.1.read(cx)) {
+            match panel.state_of(path) {
+                Some(testtree::Status::Failed) => return Some(testtree::Status::Failed),
+                Some(s) => state = Some(s),
+                None => {}
+            }
+        }
+        state
     }
 
     pub fn view(&self, tab: usize) -> Option<&Entity<TermView>> {
@@ -169,10 +324,21 @@ impl Run {
                     }
                     Err(e) => this.message = Some(e.message),
                 }
+                this.load_templates(cx);
                 cx.emit(());
                 cx.notify();
             })
             .ok();
+        })
+        .detach();
+    }
+
+    fn load_templates(&mut self, cx: &mut Context<Self>) {
+        let task = self.backend.call_trusted(cx, |host, w| async move { ops::run::run_templates(&host, &w).await });
+        cx.spawn(async move |this, cx| {
+            if let Ok(templates) = task.await {
+                this.update(cx, |this, _| this.templates = templates).ok();
+            }
         })
         .detach();
     }
@@ -237,10 +403,31 @@ impl Run {
         let pty = config.extras.emulate_terminal;
         let id = Rc::new(Cell::new(None::<RunId>));
         let (sink, feed) = pipe();
-        let view = self.output_view(id.clone(), feed, pty, cx);
+        let cwd = config.cwd.clone().map(|p| p.0);
+        let view = self.output_view(id.clone(), feed, pty, cwd, cx);
         self.serial += 1;
         let serial = self.serial;
-        let tab = RunTab { view: view.clone(), id: id.clone(), config: config.clone(), serial, exit: None };
+        let tests = testtree::recognised(&config).then(|| {
+            let (feed, wake) = testtree::Shared::new(&config);
+            let panel = cx.new(|cx| TestPanel::new(feed.clone(), wake, cx));
+            let (rerun_of, cwd) = (config.clone(), config.cwd.clone().map(|p| p.0));
+            let sub = cx.subscribe(&panel, move |this, panel, event: &TestEvt, cx| match event {
+                TestEvt::Selected => cx.notify(),
+                TestEvt::Jump(target) => {
+                    let link = Link::File { start: 0, end: 0, target: target.clone() };
+                    open_link(link, &this.workspace, this.window.get(), &this.backend, cwd.clone(), cx);
+                }
+                TestEvt::RerunFailed => {
+                    let failed = panel.read(cx).failed();
+                    if let Some(config) = testtree::rerun_failed(&rerun_of, &failed) {
+                        this.start(config, cx);
+                    }
+                }
+            });
+            (feed, panel, sub)
+        });
+        let feed = tests.as_ref().map(|t| t.0.clone());
+        let tab = RunTab { view: view.clone(), id: id.clone(), config: config.clone(), serial, exit: None, tests };
         // A finished run of the same configuration is replaced; a running one is left alone.
         let reuse = self.tabs.iter().position(|t| t.config.id == config.id && t.exit.is_some());
         match reuse {
@@ -255,7 +442,12 @@ impl Run {
         }
         let output = sink.clone();
         let started = self.backend.call_trusted(cx, move |host, w| async move {
-            let channel = Channel::new(move |chunk: OutputChunk| output.send(render_chunk(chunk, pty)));
+            let channel = Channel::new(move |chunk: OutputChunk| {
+                if let (Some(feed), OutputChunk::Stdout { text } | OutputChunk::Stderr { text }) = (&feed, &chunk) {
+                    feed.lock().unwrap().push(text);
+                }
+                output.send(render_chunk(chunk, pty))
+            });
             ops::run::run_start(&host, &w, config, channel, None).await
         });
         cx.spawn(async move |this, cx| {
@@ -282,6 +474,9 @@ impl Run {
                     sink.try_send(format!("\x1b[31m{}\x1b[0m\r\n", e.message));
                     if let Some(tab) = this.tabs.iter_mut().find(|t| t.serial == serial) {
                         tab.exit = Some(None);
+                        if let Some((feed, ..)) = &tab.tests {
+                            feed.lock().unwrap().finish(None);
+                        }
                     }
                     this.tell(format!("Cannot run: {}", e.message), cx);
                     cx.notify();
@@ -298,9 +493,11 @@ impl Run {
         id: Rc<Cell<Option<RunId>>>,
         feed: Feed,
         pty: bool,
+        cwd: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Entity<TermView> {
         let backend = self.backend.clone();
+        let (workspace, link_backend, handle) = (self.workspace.clone(), self.backend.clone(), self.window.clone());
         let resize_id = id.clone();
         let resize_backend = backend.clone();
         cx.new(|cx| {
@@ -325,6 +522,9 @@ impl Run {
                 cx,
             );
             view.attach(feed, cx);
+            view.on_link(Rc::new(move |link, cx| {
+                open_link(link, &workspace, handle.get(), &link_backend, cwd.clone(), cx)
+            }));
             view
         })
     }
@@ -335,6 +535,9 @@ impl Run {
             return;
         };
         tab.exit = Some(code);
+        if let Some((feed, ..)) = &tab.tests {
+            feed.lock().unwrap().finish(code);
+        }
         cx.emit(());
         cx.notify();
     }
@@ -401,75 +604,319 @@ fn render_chunk(chunk: OutputChunk, pty: bool) -> String {
     }
 }
 
-impl Render for Run {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let tabs = self.tabs.iter().enumerate().map(|(i, tab)| {
-            let label = match tab.exit {
-                Some(Some(code)) => format!("{} (exit {code})", tab.config.name),
-                Some(None) => format!("{} (finished)", tab.config.name),
-                None => tab.config.name.clone(),
-            };
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .child(Button::new(("run-tab", i)).ghost().small().selected(i == self.active).label(label).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.active = i;
-                        cx.notify();
-                    }),
-                ))
-                .child(
-                    Button::new(("run-close", i))
-                        .ghost()
-                        .small()
-                        .label("\u{00d7}")
-                        .on_click(cx.listener(move |this, _, _, cx| this.close_tab(i, cx))),
-                )
-        });
-        let active = self.tabs.get(self.active);
-        let running = active.is_some_and(|t| t.exit.is_none());
-        let rerun = active.map(|t| t.config.clone());
-        let empty = self.message.clone().unwrap_or_else(|| "Pick a configuration and press Run.".into());
+fn show(
+    workspace: WeakEntity<Workspace>,
+    window: Option<AnyWindowHandle>,
+    path: PathBuf,
+    pos: Option<Pos>,
+    cx: &mut App,
+) {
+    cx.defer(move |cx| {
+        let (Some(window), Some(entity)) = (window, workspace.upgrade()) else { return };
+        window.update(cx, |_, window, cx| entity.update(cx, |w, cx| w.open_file(path, pos, window, cx))).ok();
+    });
+}
+
+/// Opens what the user clicked in the output: a URL in the browser, a file at its line. A frame of a JVM stack or a
+/// path that is not under the run directory is looked up in the project index.
+pub(crate) fn open_link(
+    link: Link,
+    workspace: &WeakEntity<Workspace>,
+    window: Option<AnyWindowHandle>,
+    backend: &Backend,
+    cwd: Option<PathBuf>,
+    cx: &mut App,
+) {
+    let target = match link {
+        Link::Url { url, .. } => return cx.open_url(&url),
+        Link::File { target, .. } => target,
+    };
+    let root = workspace.read_with(cx, |w, _| w.project().map(|p| p.root.clone())).ok().flatten();
+    let base = cwd.map(|c| if c.is_absolute() { c } else { root.clone().unwrap_or_default().join(c) }).or(root);
+    let pos = target.line.map(|l| Pos::new(l.saturating_sub(1), target.col.unwrap_or(1).saturating_sub(1)));
+    let direct = PathBuf::from(links::join_path(&base.unwrap_or_default().to_string_lossy(), &target.path));
+    if !target.by_name && direct.exists() {
+        return show(workspace.clone(), window, direct, pos, cx);
+    }
+    let Some(name) = Path::new(&target.path).file_name().map(|n| n.to_string_lossy().into_owned()) else { return };
+    let found = backend.call(cx, move |host, w| async move { ops::nav::find_files_named(&host, &w, name).await });
+    let workspace = workspace.clone();
+    cx.spawn(async move |cx| {
+        let Ok(paths) = found.await else { return };
+        let suffix = target.path.replace('\\', "/");
+        let best = paths.iter().map(|p| p.0.clone()).find(|p| p.to_string_lossy().ends_with(&suffix));
+        if let Some(path) = best.or_else(|| paths.into_iter().next().map(|p| p.0)) {
+            cx.update(|cx| show(workspace, window, path, pos, cx));
+        }
+    })
+    .detach();
+}
+
+impl Run {
+    fn tool(
+        &self,
+        id: &'static str,
+        icon: &str,
+        tip: &str,
+        pressed: bool,
+        enabled: bool,
+        tint: Option<Hsla>,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let p = theme::palette(cx);
+        div()
+            .id(id)
+            .debug_selector(move || id.to_string())
+            .size(px(22.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(metrics::CONTROL_RADIUS)
+            .when(pressed, |d| d.bg(p.tab_selected))
+            .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(p.toolbar_hover)))
+            .when(!enabled, |d| d.opacity(0.4))
+            .child(icons::icon_tinted(icon, metrics::ICON, tint, cx))
+            .tooltip(theme::tooltip(tip.to_owned()))
+    }
+
+    fn test_output(&self, lines: Vec<String>, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let panel = self.tabs.get(self.active).and_then(|t| t.tests.as_ref()).map(|t| t.1.clone());
         div()
             .size_full()
             .flex()
             .flex_col()
             .child(
                 div()
+                    .id("tests-show-all")
+                    .debug_selector(|| "tests-show-all".into())
+                    .flex_none()
+                    .px_2()
+                    .cursor_pointer()
+                    .text_color(p.accent)
+                    .child("Show all output")
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        if let Some(panel) = &panel {
+                            panel.update(cx, |p, cx| p.show_all_output(cx));
+                        }
+                    })),
+            )
+            .child(
+                div()
+                    .id("tests-output")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_2()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .children(lines.into_iter().map(|l| div().child(l))),
+            )
+    }
+
+    fn find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if self.find.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
+            let sub = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
+                let query = input.read(cx).value().to_string();
+                let Some(view) = this.tabs.get(this.active).map(|t| t.view.clone()) else { return };
+                match event {
+                    InputEvent::Change => view.update(cx, |v, cx| {
+                        v.unselect();
+                        v.find(&query, true, cx);
+                    }),
+                    InputEvent::PressEnter { .. } => {
+                        view.update(cx, |v, cx| v.find(&query, true, cx));
+                    }
+                    _ => {}
+                }
+            });
+            self.find = Some((input, sub));
+        }
+        self.find.as_ref().unwrap().0.clone()
+    }
+}
+
+impl Render for Run {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let wrap = self.soft_wrap;
+        self.window.set(Some(window.window_handle()));
+        if let Some(tab) = self.tabs.get(self.active) {
+            tab.view.update(cx, |v, cx| v.set_soft_wrap(wrap, cx));
+        }
+        let find = if self.find_open { Some(self.find_bar(window, cx)) } else { None };
+        let panel = self.tabs.get(self.active).and_then(|t| t.tests.as_ref()).map(|t| t.1.clone());
+        let selected_output = panel.as_ref().and_then(|p| p.read(cx).selected_output());
+        let output_el = selected_output.map(|l| self.test_output(l, cx).into_any_element());
+        let theme = cx.theme();
+        let tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, tab)| {
+                let failed = matches!(tab.exit, Some(Some(code)) if code != 0);
+                let icon = match tab.exit {
+                    None if tab.config.is_test => "check",
+                    None => "run",
+                    Some(_) if failed => "error",
+                    Some(_) if tab.config.is_test => "check",
+                    Some(_) => "config",
+                };
+                let name = tab.config.name.clone();
+                let ghost = DraggedTab(i, name.clone());
+                div()
+                    .id(("run-tab", i))
+                    .debug_selector(move || format!("run-tab-{i}"))
+                    .flex_none()
+                    .h(px(22.))
+                    .px(px(6.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .rounded(metrics::TAB_RADIUS)
+                    .cursor_pointer()
+                    .when(i == self.active, |d| d.bg(p.tab_selected))
+                    .when(i != self.active, |d| d.hover(|d| d.bg(p.tab_hover)))
+                    .on_drag(ghost, |d, _, _, cx| cx.new(|_| d.clone()))
+                    .on_drop(cx.listener(move |this, d: &DraggedTab, _, cx| this.move_tab(d.0, i, cx)))
+                    .child(icons::icon(icon, px(14.), cx))
+                    .child(name)
+                    .child(
+                        div()
+                            .id(("run-close", i))
+                            .debug_selector(move || format!("run-close-{i}"))
+                            .size(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(metrics::CONTROL_RADIUS)
+                            .hover(|d| d.bg(p.toolbar_hover))
+                            .child(icons::icon("close", px(12.), cx))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(i, cx)
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.active = i;
+                        cx.notify();
+                    }))
+            })
+            .collect();
+        let active = self.tabs.get(self.active);
+        let running = active.is_some_and(|t| t.exit.is_none());
+        let has = active.is_some();
+        let at_end = active.is_some_and(|t| t.view.read(cx).display_offset() == 0);
+        let rerun = active.map(|t| t.config.clone());
+        let empty = self.message.clone().unwrap_or_else(|| "Pick a configuration and press Run.".into());
+        let toolbar = div()
+            .flex_none()
+            .min_w(px(32.))
+            .h_full()
+            .py(px(4.))
+            .flex()
+            .flex_col()
+            .flex_wrap()
+            .items_center()
+            .gap(px(1.))
+            .overflow_hidden()
+            .border_r_1()
+            .border_color(theme.border)
+            .child(self.tool("run-rerun", "rerun", "Rerun", false, has && !running, None, cx).when(
+                has && !running,
+                |d| {
+                    d.on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(config) = rerun.clone() {
+                            this.start(config, cx)
+                        }
+                    }))
+                },
+            ))
+            .child(
+                self.tool("run-debug", "debug", "Debug", false, has, None, cx)
+                    .when(has, |d| d.on_click(cx.listener(|this, _, _, cx| this.debug_active(cx)))),
+            )
+            .child(
+                self.tool("run-stop", "stop", "Stop", false, running, running.then_some(p.danger), cx)
+                    .when(running, |d| d.on_click(cx.listener(|this, _, _, cx| this.stop(this.active, cx)))),
+            )
+            .child(div().w(px(16.)).h(px(1.)).my(px(3.)).bg(p.border))
+            .child(
+                self.tool("run-trace-up", "arrow-up", "Up the Stack Trace", false, has, None, cx)
+                    .when(has, |d| d.on_click(cx.listener(|this, _, _, cx| this.step_trace(-1, cx)))),
+            )
+            .child(
+                self.tool("run-trace-down", "arrow-down", "Down the Stack Trace", false, has, None, cx)
+                    .when(has, |d| d.on_click(cx.listener(|this, _, _, cx| this.step_trace(1, cx)))),
+            )
+            .child(
+                self.tool("run-find", "search", "Find\u{2026}", self.find_open, has, None, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_find(cx))),
+            )
+            .child(
+                self.tool("run-scroll-end", "scroll-to-end", "Scroll to End", at_end, has, None, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.scroll_to_end(this.active, cx))),
+            )
+            .child(
+                self.tool("run-soft-wrap", "soft-wrap", "Soft-Wrap", wrap, true, None, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_soft_wrap(!this.soft_wrap, cx))),
+            )
+            .child(
+                self.tool("run-clear", "trash", "Clear All", false, has, None, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.clear(this.active, cx))),
+            );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_1()
                     .px_2()
+                    .py(px(2.))
                     .border_b_1()
                     .border_color(theme.border)
-                    .children(tabs)
-                    .child(div().flex_1())
-                    .when_some(rerun, |d, config| {
-                        d.child(
-                            Button::new("run-rerun")
-                                .ghost()
-                                .small()
-                                .label("Rerun")
-                                .disabled(running)
-                                .on_click(cx.listener(move |this, _, _, cx| this.start(config.clone(), cx))),
-                        )
-                        .child(
-                            Button::new("run-stop")
-                                .ghost()
-                                .small()
-                                .label("Stop")
-                                .disabled(!running)
-                                .on_click(cx.listener(|this, _, _, cx| this.stop(this.active, cx))),
-                        )
-                    }),
+                    .children(tabs),
             )
-            .child(div().flex_1().min_h_0().p_1().map(|d| match active {
-                Some(tab) => d.child(tab.view.clone()),
-                None => d.text_color(theme.muted_foreground).child(empty),
-            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .child(toolbar)
+                    .when_some(panel, |d, panel| {
+                        d.child(div().flex_none().w(px(320.)).border_r_1().border_color(theme.border).child(panel))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .when_some(find, |d, input| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .p_1()
+                                        .border_b_1()
+                                        .border_color(theme.border)
+                                        .child(Input::new(&input)),
+                                )
+                            })
+                            .child(div().flex_1().min_h_0().p_1().map(|d| match active {
+                                Some(_) if output_el.is_some() => d.child(output_el.unwrap()),
+                                Some(tab) => d.child(tab.view.clone()),
+                                None => d.text_color(theme.muted_foreground).child(empty),
+                            })),
+                    ),
+            )
     }
 }
 
@@ -561,7 +1008,9 @@ impl RunBar {
     /// Opens the editor dialog on the selected configuration, or on a blank one.
     pub fn edit(&mut self, blank: bool, window: &mut Window, cx: &mut Context<Self>) {
         let base = if blank { None } else { self.run.read(cx).selected_config().cloned() };
-        let form = cx.new(|cx| ConfigForm::new(base, window, cx));
+        let templates = self.run.read(cx).templates.clone();
+        let all = self.run.read(cx).configs().to_vec();
+        let form = cx.new(|cx| ConfigForm::new(base, templates, all, window, cx));
         self.form = Some(form.clone());
         let run = self.run.clone();
         window.open_dialog(cx, move |dialog, _, _| {
@@ -571,7 +1020,7 @@ impl RunBar {
                     .child(Button::new("cfg-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(Button::new("cfg-save").primary().label("Save").on_click(move |_, window, cx| {
                         let config = save_form.read(cx).config(cx);
-                        if !config.name.trim().is_empty() && !config.command.trim().is_empty() {
+                        if save_form.read(cx).is_complete(cx) {
                             save_run.update(cx, |run, cx| run.save(config, cx));
                             window.close_dialog(cx);
                         }
@@ -726,17 +1175,39 @@ impl Render for RunBar {
     }
 }
 
+const KINDS: [&str; 6] = ["shell", "program", "cargo", "npm", "python", "compound"];
+const LAUNCH_KINDS: [&str; 6] = ["build", "run", "command", "tool", "maven", "gradle"];
+
 pub struct ConfigForm {
     base: Option<RunConfig>,
+    kind: String,
+    templates: Vec<RunConfig>,
+    all: Vec<RunConfig>,
     pub name: Entity<InputState>,
     pub command: Entity<InputState>,
     pub args: Entity<InputState>,
     pub cwd: Entity<InputState>,
     pub env: Entity<InputState>,
+    pub env_files: Entity<InputState>,
+    pub stdin_file: Entity<InputState>,
+    pub output_file: Entity<InputState>,
+    pub compound: Entity<InputState>,
+    pub launch_target: Entity<InputState>,
+    launch_kind: &'static str,
+    before_launch: Vec<ide_run::BeforeLaunchTask>,
+    allow_parallel: bool,
+    emulate_terminal: bool,
+    include_system_env: bool,
 }
 
 impl ConfigForm {
-    fn new(base: Option<RunConfig>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        base: Option<RunConfig>,
+        templates: Vec<RunConfig>,
+        all: Vec<RunConfig>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let text = |value: String, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
@@ -756,60 +1227,337 @@ impl ConfigForm {
             window,
             cx,
         );
+        let x = b.map(|c| &c.extras);
+        let env_files = text(
+            x.map(|x| x.env_files.join(";")).unwrap_or_default(),
+            "Paths to .env files, separated by ;",
+            window,
+            cx,
+        );
+        let stdin_file =
+            text(x.and_then(|x| x.stdin_file.clone()).unwrap_or_default(), "File to redirect input from", window, cx);
+        let output_file = text(
+            x.and_then(|x| x.output_file.clone()).unwrap_or_default(),
+            "File to save console output to",
+            window,
+            cx,
+        );
+        let compound = text(
+            x.map(|x| x.compound.join(" ")).unwrap_or_default(),
+            "Configuration ids, separated by spaces",
+            window,
+            cx,
+        );
+        let launch_target = text(String::new(), "Target of the new step", window, cx);
         name.update(cx, |s, cx| s.focus(window, cx));
-        Self { base, name, command, args, cwd, env }
+        Self {
+            all,
+            kind: b.map_or_else(|| "shell".to_owned(), |c| c.kind.clone()),
+            before_launch: x.map(|x| x.before_launch.clone()).unwrap_or_default(),
+            allow_parallel: b.is_some_and(|c| c.allow_parallel),
+            emulate_terminal: x.is_some_and(|x| x.emulate_terminal),
+            include_system_env: x.is_none_or(|x| x.include_system_env),
+            launch_kind: LAUNCH_KINDS[0],
+            base,
+            templates,
+            name,
+            command,
+            args,
+            cwd,
+            env,
+            env_files,
+            stdin_file,
+            output_file,
+            compound,
+            launch_target,
+        }
+    }
+
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    pub fn before_launch(&self) -> &[ide_run::BeforeLaunchTask] {
+        &self.before_launch
+    }
+
+    /// Picks the configuration type of a new configuration; a stored template of that type fills the fields in.
+    pub fn set_kind(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.kind = kind.to_owned();
+        if let Some(t) = self.templates.iter().find(|t| t.kind == kind).cloned() {
+            let set = |state: &Entity<InputState>, text: String, window: &mut Window, cx: &mut Context<Self>| {
+                state.update(cx, |s, cx| s.set_value(text, window, cx))
+            };
+            set(&self.command, t.command.clone(), window, cx);
+            set(&self.args, join_args(&t.args), window, cx);
+            set(&self.env, format_env(&t.env), window, cx);
+            self.before_launch = t.extras.before_launch.clone();
+            self.allow_parallel = t.allow_parallel;
+            self.emulate_terminal = t.extras.emulate_terminal;
+            self.include_system_env = t.extras.include_system_env;
+        }
+        cx.notify();
+    }
+
+    pub fn add_step(&mut self, cx: &mut Context<Self>) {
+        let target = self.launch_target.read(cx).value().trim().to_owned();
+        if target.is_empty() && self.launch_kind != "build" {
+            return;
+        }
+        self.before_launch.push(ide_run::BeforeLaunchTask {
+            kind: self.launch_kind.to_owned(),
+            target,
+            project_dir: None,
+        });
+        cx.notify();
+    }
+
+    pub fn remove_step(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.before_launch.len() {
+            self.before_launch.remove(index);
+            cx.notify();
+        }
+    }
+
+    pub fn is_complete(&self, cx: &App) -> bool {
+        self.errors(cx).is_empty()
+    }
+
+    /// The messages of `validateConfig` (`features/run/configs.ts`), by the field they belong to.
+    pub fn errors(&self, cx: &App) -> BTreeMap<&'static str, String> {
+        let config = self.config(cx);
+        let mut errors = BTreeMap::new();
+        let same = |c: &&RunConfig| c.id != config.id && c.name.trim() == config.name.trim();
+        if config.name.trim().is_empty() {
+            errors.insert("name", "Name is required".to_owned());
+        } else if self.all.iter().any(|c| same(&c)) {
+            errors.insert("name", "Another configuration has this name".to_owned());
+        }
+        if config.kind == "compound" {
+            let members = &config.extras.compound;
+            if members.is_empty() {
+                errors.insert("compound", "Add at least one configuration".to_owned());
+            } else if members.contains(&config.id) {
+                errors.insert("compound", "A compound configuration can't include itself".to_owned());
+            } else if members.iter().any(|m| !self.all.iter().any(|c| &c.id == m)) {
+                errors.insert("compound", "Some configurations no longer exist".to_owned());
+            }
+        } else if config.command.trim().is_empty() {
+            errors.insert("command", "Command is required".to_owned());
+        }
+        for t in &config.extras.before_launch {
+            let missing = !self.all.iter().any(|c| c.id == t.target) || t.target == config.id;
+            if t.kind == "run" || (t.kind == "build" && !t.target.is_empty()) {
+                if missing {
+                    errors.insert(
+                        "beforeLaunch",
+                        "A before launch task runs a missing configuration or this one".to_owned(),
+                    );
+                }
+            } else if !matches!(t.kind.as_str(), "build" | "buildArtifacts" | "dotnetBuild")
+                && t.target.trim().is_empty()
+            {
+                errors.insert("beforeLaunch", "A before launch task is incomplete".to_owned());
+            }
+        }
+        errors
+    }
+
+    /// Labels of the command and arguments fields, and whether the type uses a working directory and environment.
+    fn labels(kind: &str) -> (&'static str, &'static str) {
+        match kind {
+            "program" => ("Executable", "Program arguments"),
+            "shell" => ("Script or command", "Arguments"),
+            "npm" => ("Package manager", "Command and arguments"),
+            "python" => ("Interpreter", "Script and arguments"),
+            "cargo" => ("Cargo", "Arguments"),
+            _ => ("Command", "Arguments"),
+        }
     }
 
     /// The configuration the fields describe; everything the form does not show stays as it was.
     pub fn config(&self, cx: &App) -> RunConfig {
         let value = |s: &Entity<InputState>| s.read(cx).value().to_string();
+        let optional = |s: &Entity<InputState>| Some(value(s).trim().to_owned()).filter(|t| !t.is_empty());
         let env = parse_env(&value(&self.env));
-        let cwd = Some(value(&self.cwd).trim().to_owned()).filter(|c| !c.is_empty()).map(Into::into);
+        let cwd = optional(&self.cwd).map(Into::into);
         let args = split_args(&value(&self.args));
         let (name, command) = (value(&self.name).trim().to_owned(), value(&self.command).trim().to_owned());
-        match &self.base {
-            Some(base) => RunConfig { name, command, args, cwd, env, ..base.clone() },
-            None => RunConfig {
-                id: format!(
-                    "user:{:x}",
-                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
-                ),
-                name,
-                kind: "shell".into(),
-                command,
-                args,
-                cwd,
-                env,
-                detected: false,
-                is_test: false,
-                debug_adapter: None,
-                allow_parallel: false,
-                extras: Default::default(),
-            },
-        }
+        let blank = RunConfig {
+            id: format!(
+                "user:{:x}",
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+            ),
+            name: String::new(),
+            kind: self.kind.clone(),
+            command: String::new(),
+            args: Vec::new(),
+            cwd: None,
+            env: Default::default(),
+            detected: false,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        let mut config = RunConfig {
+            name,
+            command,
+            args,
+            cwd,
+            env,
+            allow_parallel: self.allow_parallel,
+            ..self.base.clone().unwrap_or(blank)
+        };
+        config.kind = self.kind.clone();
+        let x = &mut config.extras;
+        x.env_files =
+            value(&self.env_files).split(';').map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned).collect();
+        x.stdin_file = optional(&self.stdin_file);
+        x.output_file = optional(&self.output_file);
+        x.compound = value(&self.compound).split_whitespace().map(str::to_owned).collect();
+        x.before_launch = self.before_launch.clone();
+        x.emulate_terminal = self.emulate_terminal;
+        x.include_system_env = self.include_system_env;
+        config
     }
 }
 
 impl Render for ConfigForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let muted = cx.theme().muted_foreground;
+        let errors = self.errors(cx);
+        let danger = cx.theme().danger;
         let row = |label: &'static str, state: &Entity<InputState>| {
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_2()
-                .child(div().w(px(110.)).text_color(cx.theme().muted_foreground).child(label))
+                .child(div().w(px(130.)).flex_none().text_color(muted).child(label))
                 .child(div().flex_1().child(Input::new(state)))
         };
+        let error = |key: &'static str| {
+            errors.get(key).map(|m| {
+                div()
+                    .id(format!("cfg-error-{key}"))
+                    .debug_selector(move || format!("cfg-error-{key}"))
+                    .pl(px(138.))
+                    .text_color(danger)
+                    .text_size(metrics::FS_SMALL)
+                    .child(m.clone())
+            })
+        };
+        let (command_label, args_label) = Self::labels(&self.kind);
+        let chip = |id: String, label: &str, on: bool| {
+            div()
+                .id(SharedString::from(id.clone()))
+                .debug_selector(move || id.clone())
+                .px(px(8.))
+                .py(px(2.))
+                .rounded(metrics::CONTROL_RADIUS)
+                .cursor_pointer()
+                .when(on, |d| d.bg(p.tab_selected))
+                .when(!on, |d| d.hover(|d| d.bg(p.toolbar_hover)))
+                .child(label.to_owned())
+        };
+        let check = |id: &'static str, label: &'static str, on: bool| {
+            div().debug_selector(move || id.to_owned()).child(Checkbox::new(id).label(label).checked(on))
+        };
+        let compound = self.kind == "compound";
+        let kinds = KINDS.iter().map(|&k| {
+            chip(format!("cfg-kind-{k}"), k, self.kind == k).when(self.base.is_none(), |d| {
+                d.on_click(cx.listener(move |this, _, window, cx| this.set_kind(k, window, cx)))
+            })
+        });
+        let steps = self.before_launch.iter().enumerate().map(|(i, t)| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().child(format!("{}  {}", t.kind, t.target)))
+                .child(
+                    chip(format!("cfg-step-remove-{i}"), "\u{00d7}", false)
+                        .on_click(cx.listener(move |this, _, _, cx| this.remove_step(i, cx))),
+                )
+        });
+        let launch_kinds = LAUNCH_KINDS.iter().map(|&k| {
+            chip(format!("cfg-launch-{k}"), k, self.launch_kind == k).on_click(cx.listener(move |this, _, _, cx| {
+                this.launch_kind = k;
+                cx.notify();
+            }))
+        });
         div()
             .flex()
             .flex_col()
             .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(div().w(px(130.)).text_color(muted).child("Type"))
+                    .children(kinds),
+            )
             .child(row("Name", &self.name))
-            .child(row("Command", &self.command))
-            .child(row("Arguments", &self.args))
-            .child(row("Working dir", &self.cwd))
-            .child(row("Environment", &self.env))
+            .children(error("name"))
+            .when(!compound, |d| {
+                d.child(row(command_label, &self.command))
+                    .children(error("command"))
+                    .child(row(args_label, &self.args))
+                    .child(row("Working dir", &self.cwd))
+                    .child(row("Environment", &self.env))
+                    .child(row(".env files", &self.env_files))
+                    .child(row("Redirect input", &self.stdin_file))
+                    .child(row("Save output to", &self.output_file))
+            })
+            .when(compound, |d| d.child(row("Configurations", &self.compound)).children(error("compound")))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_3()
+                    .child(check("cfg-parallel", "Allow multiple instances", self.allow_parallel).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.allow_parallel = !this.allow_parallel;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(check("cfg-terminal", "Emulate terminal", self.emulate_terminal).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.emulate_terminal = !this.emulate_terminal;
+                            cx.notify();
+                        }),
+                    ))
+                    .child(check("cfg-sysenv", "Include system environment", self.include_system_env).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.include_system_env = !this.include_system_env;
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(div().text_color(muted).child("Before launch"))
+            .children(steps)
+            .children(error("beforeLaunch"))
+            .child(div().flex().flex_row().items_center().gap_1().children(launch_kinds))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.launch_target)))
+                    .child(
+                        chip("cfg-step-add".into(), "Add", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.add_step(cx))),
+                    ),
+            )
     }
 }
 

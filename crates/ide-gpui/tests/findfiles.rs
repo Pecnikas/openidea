@@ -1,0 +1,94 @@
+//! Find in Files: the popup, scopes, the preview, tabs and the replace with excluded rows.
+
+mod common;
+
+use common::{Rig, rig_with};
+use gpui_kit::{Entity, TestAppContext};
+use ide_gpui::search::{DEBOUNCE, Scope, SearchPanel};
+
+fn popup_panel(rig: &mut Rig, replacing: bool) -> Entity<SearchPanel> {
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.find_in_files(replacing, window, cx)));
+    rig.cx.run_until_parked();
+    rig.ws.read_with(&rig.cx, |w, cx| w.find_popup().read(cx).panel().clone())
+}
+
+fn groups(rig: &Rig, panel: &Entity<SearchPanel>) -> Vec<String> {
+    panel.read_with(&rig.cx, |p, _| p.groups().iter().map(|g| g.rel.clone()).collect())
+}
+
+#[gpui_kit::test]
+fn the_popup_searches_while_typing_and_a_newer_query_wins(cx: &mut TestAppContext) {
+    let mut rig =
+        rig_with(cx, &[("a.txt", b"one needle\ntwo\nthree\n"), ("sub/b.txt", b"needle\nhay\n"), ("c.md", b"hay\n")]);
+    let panel = popup_panel(&mut rig, false);
+    assert!(rig.ws.read_with(&rig.cx, |w, cx| w.find_popup().read(cx).is_open()));
+    rig.cx.simulate_input("needle");
+    rig.cx.executor().advance_clock(DEBOUNCE);
+    let p = panel.clone();
+    rig.until("both files", move |cx| p.read_with(cx, |p, _| p.groups().len() == 2 && !p.is_running()));
+
+    rig.cx.simulate_input("x");
+    rig.cx.executor().advance_clock(DEBOUNCE);
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.select(1, cx)));
+    let p = panel.clone();
+    rig.until("the empty list", move |cx| p.read_with(cx, |p, _| p.groups().is_empty() && !p.is_running()));
+
+    let dir = rig.project().join("sub");
+    let input = panel.read_with(&rig.cx, |p, _| p.directory_input().clone());
+    rig.cx.update(|window, cx| input.update(cx, |i, cx| i.set_value(dir.display().to_string(), window, cx)));
+    let query = panel.read_with(&rig.cx, |p, _| p.query_input().clone());
+    rig.cx.update(|window, cx| query.update(cx, |i, cx| i.set_value("needle", window, cx)));
+    rig.cx.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            p.set_scope(Scope::Directory, ide_gpui::search::Named::Project, cx);
+            p.start(window, cx)
+        })
+    });
+    let p = panel.clone();
+    rig.until("the directory scope", move |cx| p.read_with(cx, |p, _| p.groups().len() == 1 && !p.is_running()));
+    assert!(groups(&rig, &panel)[0].ends_with("sub/b.txt"));
+
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.select(1, cx)));
+    let p = panel.clone();
+    rig.until("the preview", move |cx| p.read_with(cx, |p, _| !p.preview_lines().is_empty()));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.preview_lines()), vec!["needle", "hay"]);
+}
+
+#[gpui_kit::test]
+fn open_in_find_window_and_usages_make_tabs_and_excluded_rows_stay(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one needle\ntwo needle\n"), ("sub/b.txt", b"needle\n")]);
+    rig.trust();
+    let popup = popup_panel(&mut rig, true);
+    let query = popup.read_with(&rig.cx, |p, _| p.query_input().clone());
+    let replace = popup.read_with(&rig.cx, |p, _| p.replace_input().clone());
+    rig.cx.update(|window, cx| {
+        query.update(cx, |i, cx| i.set_value("needle", window, cx));
+        replace.update(cx, |i, cx| i.set_value("pin", window, cx));
+    });
+    let main = rig.ws.read_with(&rig.cx, |w, _| w.search_panel().clone());
+    rig.cx.update(|window, cx| main.update(cx, |p, cx| p.adopt(&popup, window, cx)));
+    let p = main.clone();
+    rig.until("the window search", move |cx| p.read_with(cx, |p, _| p.groups().len() == 2 && !p.is_running()));
+
+    // rows: head a, hit, hit, head b, hit; leave out the second hit of a.txt and all of sub/b.txt
+    rig.cx.update(|_, cx| {
+        main.update(cx, |p, cx| {
+            p.toggle_exclude(2, cx);
+            p.toggle_exclude(3, cx);
+        })
+    });
+    assert_eq!(main.read_with(&rig.cx, |p, _| p.excluded_count()), 2);
+    rig.cx.update(|window, cx| main.update(cx, |p, cx| p.replace_all(window, cx)));
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Replace", window, cx)));
+    let file = rig.project().join("a.txt");
+    rig.until("the replacement", move |_| std::fs::read_to_string(&file).unwrap() == "one pin\ntwo needle\n");
+    assert_eq!(std::fs::read_to_string(rig.project().join("sub/b.txt")).unwrap(), "needle\n");
+
+    let intel = rig.ws.read_with(&rig.cx, |w, _| w.intel().clone());
+    let places =
+        vec![(rig.project().join("a.txt"), ide_core::Range::new(ide_core::Pos::new(1, 4), ide_core::Pos::new(1, 10)))];
+    rig.cx.update(|_, cx| intel.update(cx, |i, cx| i.references("Usages of x".into(), places, cx)));
+    rig.until("a second tab", |cx| main.read_with(cx, |p, _| p.tab_labels().len() == 2));
+    assert_eq!(main.read_with(&rig.cx, |p, _| p.tab_labels()[0].clone()), "Find");
+}

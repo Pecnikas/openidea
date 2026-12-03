@@ -5,8 +5,9 @@ mod common;
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use common::{Rig, rig};
-use gpui_kit::{Entity, TestAppContext};
+use gpui_kit::{Entity, Modifiers, TestAppContext};
 use ide_gpui::run::Run;
+use ide_gpui::workspace::ToolId;
 use ide_run::RunConfig;
 
 fn sh(name: &str, script: &str) -> RunConfig {
@@ -221,4 +222,351 @@ fn a_first_stop_ends_a_run_even_when_the_parent_ignored_sigint(cx: &mut TestAppC
     rig.until("the run", |cx| r.read_with(cx, |r, _| r.run_id(0).is_some()));
     rig.cx.update(|_, cx| run.update(cx, |r, cx| r.stop(0, cx)));
     wait_exit(&mut rig, &run, 0);
+}
+
+fn show_run(rig: &mut Rig) {
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ToolId::Run, cx)));
+    rig.cx.run_until_parked();
+}
+
+fn click(rig: &mut Rig, selector: &'static str) {
+    let at = rig.cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}"));
+    rig.cx.simulate_click(at.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_clicked_file_link_in_the_output_opens_the_file_at_its_line(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("src/a.rs", b"one\ntwo\nthree\n")]);
+    rig.trust();
+    let run = run(&rig);
+    start(&mut rig, sh("link", "echo src/a.rs:2:1: boom; echo https://example.com/x"));
+    show_run(&mut rig);
+    wait_text(&mut rig, &run, 0, "boom");
+    rig.cx.run_until_parked();
+    let (row, view) = run.read_with(&rig.cx, |r, cx| {
+        let v = r.view(0).unwrap().clone();
+        (v.read(cx).text().lines().position(|l| l.starts_with("src/a.rs:2")).unwrap(), v)
+    });
+    let at = view.read_with(&rig.cx, |v, _| v.position_of(row, 3));
+    rig.cx.simulate_click(at, Modifiers::default());
+    let ws = rig.ws.clone();
+    rig.until("the file", |cx| {
+        ws.read_with(cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/a.rs")))
+    });
+    let line = rig.ws.read_with(&rig.cx, |w, cx| {
+        let v = w.editors().read(cx).active().unwrap().read(cx);
+        let s = v.state.read(cx);
+        ide_gpui::lsp::pos_at(s.text(), s.cursor()).line
+    });
+    assert_eq!(line, 1);
+}
+
+#[gpui_kit::test]
+fn the_toolbar_clears_finds_wraps_and_the_tabs_reorder(cx: &mut TestAppContext) {
+    let mut rig = common::rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    start(&mut rig, sh("first", "echo alpha-output; sleep 300"));
+    show_run(&mut rig);
+    wait_text(&mut rig, &run, 0, "alpha-output");
+    start(&mut rig, sh("second", "exit 2"));
+    wait_exit(&mut rig, &run, 1);
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("run-tab-0").is_some() && rig.cx.debug_bounds("run-tab-1").is_some());
+
+    run.update(&mut rig.cx, |r, cx| r.move_tab(1, 0, cx));
+    assert_eq!(
+        run.read_with(&rig.cx, |r, _| (r.tab_name(0).map(str::to_owned), r.active_tab())),
+        (Some("second".into()), 0)
+    );
+    click(&mut rig, "run-tab-1");
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.active_tab()), 1);
+
+    click(&mut rig, "run-soft-wrap");
+    assert!(run.read_with(&rig.cx, |r, _| r.soft_wrap()));
+    rig.cx.run_until_parked();
+    assert!(run.read_with(&rig.cx, |r, cx| r.view(1).unwrap().read(cx).soft_wrap()));
+
+    click(&mut rig, "run-find");
+    assert!(run.read_with(&rig.cx, |r, _| r.find_open()));
+    let view = run.read_with(&rig.cx, |r, _| r.view(1).unwrap().clone());
+    assert!(view.update(&mut rig.cx, |v, cx| v.find("alpha", true, cx)));
+
+    click(&mut rig, "run-clear");
+    assert!(!text(&rig, &run, 1).contains("alpha-output"), "{:?}", text(&rig, &run, 1));
+    click(&mut rig, "run-stop");
+    click(&mut rig, "run-close-1");
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.tab_count()), 1);
+}
+
+#[gpui_kit::test]
+fn a_test_run_fills_the_tree_and_a_click_shows_the_output_of_one_test(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("src/math.rs", b"a\nb\n")]);
+    rig.trust();
+    let run = run(&rig);
+    let script = "echo '     Running unittests src/lib.rs (target/debug/deps/app-1)'; echo 'test math::adds ... ok'; \
+        echo 'test math::fails ... FAILED'; echo '---- math::fails stdout ----'; \
+        echo \"thread 'x' panicked at src/math.rs:2:5:\"; echo 'boom text'; echo 'failures:'; \
+        echo 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 101";
+    let mut config = sh("cargo test", script);
+    config.kind = "cargo".into();
+    config.args.push("test".into());
+    config.is_test = true;
+    start(&mut rig, config);
+    show_run(&mut rig);
+    wait_exit(&mut rig, &run, 0);
+    let panel = run.read_with(&rig.cx, |r, _| r.tests(0).cloned().expect("a test tree"));
+    let p = panel.clone();
+    rig.until("the failing test", |cx| p.read_with(cx, |p, _| p.counts().failed == 1 && p.counts().passed == 1));
+    rig.cx.run_until_parked();
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.failed()), [["src/lib.rs", "math", "fails"]]);
+    let names: Vec<String> = panel.read_with(&rig.cx, |p, _| p.row_names().into_iter().map(|r| r.0).collect());
+    assert_eq!(names, ["src/lib.rs", "math", "fails"], "passed tests are hidden by default");
+
+    let fails = ["math".to_owned(), "fails".to_owned()];
+    let state = run.read_with(&rig.cx, |r, cx| r.test_state(&fails, cx));
+    assert_eq!(state, Some(ide_gpui::testtree::Status::Failed));
+    assert_eq!(
+        run.read_with(&rig.cx, |r, cx| r.test_state(&["adds".to_owned()], cx)),
+        Some(ide_gpui::testtree::Status::Passed)
+    );
+
+    click(&mut rig, "test-row-fails");
+    let out = panel.read_with(&rig.cx, |p, _| p.selected_output().unwrap());
+    assert!(out.iter().any(|l| l == "boom text"), "{out:?}");
+    assert!(rig.cx.debug_bounds("tests-show-all").is_some());
+    click(&mut rig, "tests-show-all");
+    assert!(panel.read_with(&rig.cx, |p, _| p.selected_output().is_none()));
+
+    click(&mut rig, "test-row-fails");
+    let at = rig.cx.debug_bounds("test-row-fails").unwrap().center();
+    for count in [1, 2] {
+        rig.cx.simulate_event(gpui_kit::MouseDownEvent {
+            position: at,
+            button: gpui_kit::MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: count,
+            first_mouse: false,
+        });
+        rig.cx.simulate_event(gpui_kit::MouseUpEvent {
+            position: at,
+            button: gpui_kit::MouseButton::Left,
+            modifiers: Default::default(),
+            click_count: count,
+        });
+    }
+    let ws = rig.ws.clone();
+    rig.until("the panic location", |cx| {
+        ws.read_with(cx, |w, cx| {
+            w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/math.rs"))
+        })
+    });
+
+    click(&mut rig, "tests-show-passed");
+    let names: Vec<String> = panel.read_with(&rig.cx, |p, _| p.row_names().into_iter().map(|r| r.0).collect());
+    assert!(names.contains(&"adds".to_owned()), "{names:?}");
+}
+
+#[gpui_kit::test]
+fn the_form_picks_a_type_and_edits_the_before_launch_steps(cx: &mut TestAppContext) {
+    let mut rig = common::rig(cx);
+    rig.trust();
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.edit(true, window, cx)));
+    rig.cx.run_until_parked();
+    let form = bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone());
+    click(&mut rig, "cfg-kind-compound");
+    assert_eq!(form.read_with(&rig.cx, |f, _| f.kind().to_owned()), "compound");
+    assert!(rig.cx.debug_bounds("cfg-parallel").is_some());
+    click(&mut rig, "cfg-launch-command");
+    rig.cx.update(|window, cx| {
+        let f = form.read(cx);
+        let (name, target, compound) = (f.name.clone(), f.launch_target.clone(), f.compound.clone());
+        name.update(cx, |s, cx| s.set_value("Both".to_owned(), window, cx));
+        target.update(cx, |s, cx| s.set_value("echo before".to_owned(), window, cx));
+        compound.update(cx, |s, cx| s.set_value("a b".to_owned(), window, cx));
+    });
+    click(&mut rig, "cfg-step-add");
+    let config = form.read_with(&rig.cx, |f, cx| {
+        let errors = f.errors(cx);
+        assert_eq!(
+            errors.keys().copied().collect::<Vec<&str>>(),
+            ["compound"],
+            "a compound needs no command, only members that exist"
+        );
+        assert_eq!(errors["compound"], "Some configurations no longer exist");
+        f.config(cx)
+    });
+    assert!(rig.cx.debug_bounds("cfg-error-compound").is_some());
+    assert!(rig.cx.debug_bounds("cfg-error-command").is_none(), "a compound has no command field");
+    assert_eq!((config.kind.as_str(), config.extras.compound.clone()), ("compound", vec!["a".to_owned(), "b".into()]));
+    assert_eq!(config.extras.before_launch.len(), 1);
+    assert_eq!(config.extras.before_launch[0].kind, "command");
+    click(&mut rig, "cfg-step-remove-0");
+    assert!(form.read_with(&rig.cx, |f, _| f.before_launch().is_empty()));
+}
+
+#[gpui_kit::test]
+fn build_messages_are_listed_and_a_click_opens_the_file_at_the_place(cx: &mut TestAppContext) {
+    use ide_build::compile::{BuildEvent, BuildMessage, BuildSystem};
+    let mut rig = common::rig_with(cx, &[("src/lib.rs", b"a\nb\nc\n")]);
+    rig.trust();
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ToolId::Build, cx)));
+    rig.cx.run_until_parked();
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.build().clone());
+    let file = rig.project().join("src/lib.rs");
+    let message = BuildMessage {
+        severity: ide_core::Severity::Error,
+        text: "mismatched types".into(),
+        path: Some(file.into()),
+        range: Some(ide_core::Range { start: ide_core::Pos::new(2, 0), end: ide_core::Pos::new(2, 1) }),
+        code: None,
+    };
+    rig.cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.apply(BuildEvent::Started { system: BuildSystem::Cargo, title: "cargo".into() }, cx);
+            p.apply(BuildEvent::Message { message }, cx);
+        })
+    });
+    rig.cx.run_until_parked();
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.messages().len()), 1);
+    click(&mut rig, "build-row-1");
+    let ws = rig.ws.clone();
+    rig.until("the file", |cx| {
+        ws.read_with(cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/lib.rs")))
+    });
+}
+
+#[gpui_kit::test]
+fn a_finished_test_run_recolours_the_play_icons_of_open_files(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("src/math.rs", b"#[test]\nfn adds() {}\n\n#[test]\nfn fails() {}\n")]);
+    rig.trust();
+    let file = rig.project().join("src/math.rs");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let executor = rig.cx.executor();
+    rig.until("the targets", |cx| {
+        executor.advance_clock(std::time::Duration::from_millis(100));
+        cx.update(|window, _| window.refresh());
+        view.read_with(cx, |v, _| v.decor.marks.nth(4, 0).is_some())
+    });
+    let look = |rig: &Rig, row| rig.cx.read(|cx| view.read(cx).decor.marks.run_look(row, cx).0);
+    assert_eq!(look(&rig, 4), "icons/play.svg");
+
+    let script = "echo 'test math::adds ... ok'; echo 'test math::fails ... FAILED'; \
+        echo 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 101";
+    let mut config = sh("cargo test", script);
+    config.kind = "cargo".into();
+    config.args.push("test".into());
+    config.is_test = true;
+    let run = run(&rig);
+    start(&mut rig, config);
+    wait_exit(&mut rig, &run, 0);
+    rig.until("the icons", |cx| view.read_with(cx, |v, cx| v.decor.marks.run_look(4, cx).0.ends_with("runError.svg")));
+    assert!(look(&rig, 1).ends_with("runSuccess.svg"));
+    let drawn = |rig: &Rig, row: usize| {
+        let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+        rig.cx.read(|cx| {
+            let found = state.read(cx).line_decorations_in(0..6, cx);
+            found.iter().find(|d| d.row() == row).and_then(|d| d.gutter_icon().map(|(i, _)| i.to_string()))
+        })
+    };
+    assert!(drawn(&rig, 4).is_some_and(|i| i.ends_with("runError.svg")), "{:?}", drawn(&rig, 4));
+    assert!(drawn(&rig, 1).is_some_and(|i| i.ends_with("runSuccess.svg")));
+}
+
+#[gpui_kit::test]
+fn the_form_shows_the_fields_of_its_type_and_says_what_is_missing(cx: &mut TestAppContext) {
+    let mut rig = common::rig(cx);
+    rig.trust();
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.edit(true, window, cx)));
+    rig.cx.run_until_parked();
+    let form = bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone());
+    let errors = |rig: &Rig| form.read_with(&rig.cx, |f, cx| f.errors(cx).into_iter().collect::<Vec<_>>());
+    assert_eq!(errors(&rig), [("command", "Command is required".to_owned()), ("name", "Name is required".to_owned())]);
+    assert!(rig.cx.debug_bounds("cfg-error-name").is_some() && rig.cx.debug_bounds("cfg-error-command").is_some());
+    click(&mut rig, "cfg-kind-compound");
+    assert!(rig.cx.debug_bounds("cfg-error-command").is_none());
+    assert_eq!(
+        errors(&rig),
+        [("compound", "Add at least one configuration".to_owned()), ("name", "Name is required".to_owned())]
+    );
+    click(&mut rig, "cfg-kind-shell");
+    assert_eq!(form.read_with(&rig.cx, |f, _| f.kind().to_owned()), "shell");
+    rig.cx.update(|window, cx| {
+        let (name, command) = form.read_with(cx, |f, _| (f.name.clone(), f.command.clone()));
+        name.update(cx, |s, cx| s.set_value("Build".to_owned(), window, cx));
+        command.update(cx, |s, cx| s.set_value("make".to_owned(), window, cx));
+    });
+    assert!(errors(&rig).is_empty());
+}
+
+#[gpui_kit::test]
+fn up_and_down_the_stack_trace_open_the_printed_places_and_debug_is_in_the_toolbar(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(
+        cx,
+        &[
+            ("src/a.rs", b"one\ntwo\nthree\n"),
+            ("src/b.rs", b"x\ny\n"),
+            ("t.sh", b"echo src/a.rs:3:1: first\necho src/b.rs:2:1: second\nsleep 300\n"),
+        ],
+    );
+    rig.trust();
+    let run = run(&rig);
+    start(&mut rig, sh("trace", "sh t.sh"));
+    show_run(&mut rig);
+    wait_text(&mut rig, &run, 0, "second");
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("run-debug").is_some());
+    click(&mut rig, "run-trace-down");
+    let ws = rig.ws.clone();
+    let open = |rig: &mut Rig, name: &'static str| {
+        rig.until(name, |cx| {
+            ws.read_with(cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with(name)))
+        })
+    };
+    open(&mut rig, "src/a.rs");
+    click(&mut rig, "run-trace-down");
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.trace_position()), Some(1));
+    open(&mut rig, "src/b.rs");
+    click(&mut rig, "run-trace-down");
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.trace_position()), Some(1), "stays on the last place");
+    click(&mut rig, "run-trace-up");
+    open(&mut rig, "src/a.rs");
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.trace_position()), Some(0));
+    click(&mut rig, "run-stop");
+}
+
+#[gpui_kit::test]
+fn a_cargo_build_groups_its_error_by_file_and_a_click_jumps_to_it(cx: &mut TestAppContext) {
+    if std::process::Command::new("cargo").arg("--version").output().is_err() {
+        return;
+    }
+    let manifest = b"[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let mut rig = common::rig_with(
+        cx,
+        &[("Cargo.toml", manifest), ("src/main.rs", b"fn main() {\n    let x: u32 = \"a\";\n}\n")],
+    );
+    rig.trust();
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ToolId::Build, cx)));
+    rig.cx.run_until_parked();
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.build().clone());
+    click(&mut rig, "build-run");
+    rig.until("the error", |cx| {
+        panel.read_with(cx, |p, _| p.files().iter().any(|f| f.0.ends_with("src/main.rs") && f.1 >= 1))
+    });
+    rig.until("the build to end", |cx| panel.read_with(cx, |p, _| p.status().is_some_and(|s| s.contains("failed"))));
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("build-row-0").is_some(), "the file row");
+    click(&mut rig, "build-row-1");
+    let ws = rig.ws.clone();
+    rig.until("the file", |cx| {
+        ws.read_with(cx, |w, cx| {
+            w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/main.rs"))
+        })
+    });
 }

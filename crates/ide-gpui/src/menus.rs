@@ -2,8 +2,9 @@
 //! action, so actions that cannot run now are simply not handled (and the menu disables them).
 
 use crate::actions::*;
+use crate::everywhere::SearchEverywhere;
 use crate::lsp::{FindReferences, FormatDocument, RenameSymbol};
-use crate::quick::{GoToLine, OpenFile, OpenSymbol};
+use crate::quick::{GoToLine, OpenClass, OpenFile, OpenSymbol};
 use crate::search::FindInFiles;
 use crate::workspace::{
     CloseTab, NewWindow, NextTab, OpenFolder, OpenInNewWindow, PrevTab, Quit, ReopenClosedTab, Save, SaveAll, ToolId,
@@ -20,6 +21,7 @@ actions!(
         ViewProject,
         ViewGit,
         ViewProblems,
+        ViewStructure,
         ViewTerminal,
         ViewRun,
         ViewDebug,
@@ -54,19 +56,26 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     on!(true, ViewProject, |this, _, cx| this.show_tool(ToolId::Project, cx));
     on!(true, ViewGit, |this, _, cx| this.show_tool(ToolId::Git, cx));
     on!(true, ViewProblems, |this, _, cx| this.show_tool(ToolId::Problems, cx));
+    on!(true, ViewStructure, |this, _, cx| this.show_tool(ToolId::Structure, cx));
     on!(true, ViewTerminal, |this, _, cx| this.show_tool(ToolId::Terminal, cx));
     on!(true, ViewRun, |this, _, cx| this.show_tool(ToolId::Run, cx));
     on!(true, ViewDebug, |this, _, cx| this.show_tool(ToolId::Debug, cx));
-    on!(run, RunSelected, |this, _, cx| this.run_bar().update(cx, |b, cx| b.start(cx)));
+    on!(run, RunSelected, |this, window, cx| {
+        let bar = this.run_bar().clone();
+        window.defer(cx, move |_, cx| bar.update(cx, |b, cx| b.start(cx)))
+    });
     on!(running, StopSelected, |this, _, cx| this.run_bar().update(cx, |b, cx| b.stop(cx)));
     on!(project == Some(true), NewConfiguration, |this, window, cx| {
-        this.run_bar().update(cx, |b, cx| b.edit(true, window, cx))
+        let bar = this.run_bar().clone();
+        window.defer(cx, move |window, cx| bar.update(cx, |b, cx| b.edit(true, window, cx)))
     });
     on!(configured, EditConfiguration, |this, window, cx| {
-        this.run_bar().update(cx, |b, cx| b.edit(false, window, cx))
+        let bar = this.run_bar().clone();
+        window.defer(cx, move |window, cx| bar.update(cx, |b, cx| b.edit(false, window, cx)))
     });
     on!(configured, DeleteConfiguration, |this, window, cx| {
-        this.run_bar().update(cx, |b, cx| b.ask_delete(window, cx))
+        let bar = this.run_bar().clone();
+        window.defer(cx, move |window, cx| bar.update(cx, |b, cx| b.ask_delete(window, cx)))
     });
     on!(in_repo, GitRefresh, |this, _, cx| this.git(cx).update(cx, |g, cx| g.refresh(cx)));
     on!(in_repo, GitFetch, |this, _, cx| this.git(cx).update(cx, |g, cx| g.fetch(cx)));
@@ -91,6 +100,7 @@ fn tools() -> Vec<MenuItem> {
         MenuItem::action("Project", ViewProject),
         MenuItem::action("Git", ViewGit),
         MenuItem::action("Problems", ViewProblems),
+        MenuItem::action("Structure", ViewStructure),
         MenuItem::action("Find in Files", FindInFiles),
         MenuItem::action("Terminal", ViewTerminal),
         MenuItem::action("Run", ViewRun),
@@ -161,12 +171,15 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Find\u{2026}", Search),
                 MenuItem::action("Replace\u{2026}", Replace),
                 MenuItem::action("Find in Files\u{2026}", FindInFiles),
+                MenuItem::action("Replace in Files\u{2026}", crate::find_popup::ReplaceInFiles),
             ],
         ),
         menu("View", tools()),
         menu(
             "Navigate",
             vec![
+                MenuItem::action("Search Everywhere", SearchEverywhere),
+                MenuItem::action("Go to Class\u{2026}", OpenClass),
                 MenuItem::action("Go to File\u{2026}", OpenFile),
                 MenuItem::action("Go to Symbol\u{2026}", OpenSymbol),
                 MenuItem::action("Go to Line\u{2026}", GoToLine),

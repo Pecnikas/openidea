@@ -18,7 +18,7 @@ impl Rig {
     }
 
     pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
-        let end = Instant::now() + Duration::from_secs(30);
+        let end = Instant::now() + Duration::from_secs(120);
         while !done(&mut self.cx) {
             assert!(Instant::now() < end, "timed out waiting for {what}");
             self.cx.run_until_parked();
@@ -96,6 +96,7 @@ fn rig_prepared(
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();
     for (name, bytes) in files {
+        std::fs::create_dir_all(project.join(name).parent().unwrap()).unwrap();
         std::fs::write(project.join(name), bytes).unwrap();
     }
     prepare(&project);

@@ -853,7 +853,16 @@ impl LogPanel {
             .gap_1()
             .child(div().font_weight(FontWeight::SEMIBOLD).child(c.summary.clone()))
             .when(c.message.trim() != c.summary.trim(), |d| {
-                d.child(div().whitespace_normal().child(c.message.trim().to_owned()))
+                d.child(
+                    div()
+                        .id("git-details-message")
+                        .debug_selector(|| "git-details-message".to_string())
+                        .max_h(px(160.))
+                        .flex_none()
+                        .overflow_y_scroll()
+                        .whitespace_normal()
+                        .child(c.message.trim().to_owned()),
+                )
             })
             .child(div().flex().flex_row().flex_wrap().gap(px(4.)).children(self.chips(&c.refs, &remotes, cx)))
             .child(

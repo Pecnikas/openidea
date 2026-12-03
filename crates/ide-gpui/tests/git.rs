@@ -261,6 +261,29 @@ fn the_log_pages_and_a_commit_shows_its_diff(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_long_commit_message_scrolls_inside_the_details_pane(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    let message: String = (0..80).map(|i| format!("body line {i}\n")).collect();
+    git_cli(&dir, &["commit", "-qam", &format!("subject\n\n{message}")]);
+    rig.cx.update(|_, cx| {
+        rig.ws.update(cx, |w, cx| {
+            w.show_tool(ide_gpui::workspace::ToolId::Git, cx);
+            w.git_bar().update(cx, |b, cx| b.toggle(cx));
+        });
+        git.update(cx, |g, cx| g.load_log(true, cx));
+    });
+    wait(&mut rig, &git, "the log", |g| !g.log.is_empty());
+    let id = git.read_with(&rig.cx, |g, _| g.log[0].id.clone());
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.show_commit(id, cx)));
+    wait(&mut rig, &git, "the diff", |g| g.diff.is_some());
+    rig.cx.run_until_parked();
+    let bounds = rig.cx.debug_bounds("git-details-message").expect("the message is shown");
+    assert!(bounds.size.height <= gpui_kit::px(160.), "a scrolled box, not 80 lines: {:?}", bounds.size);
+}
+
+#[gpui_kit::test]
 fn changes_made_outside_show_up_on_their_own(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     let (git, dir) = repo(&mut rig);
@@ -514,7 +537,7 @@ fn the_tree_git_menu_adds_a_file(cx: &mut TestAppContext) {
     rig.cx.update(|window, cx| {
         tree.update(cx, |t, cx| {
             t.select(dir.join("new.txt"), cx);
-            t.run_command(13, window, cx);
+            t.run_command(18, window, cx);
         })
     });
     wait(&mut rig, &git, "the file staged", |_| {
@@ -541,7 +564,7 @@ fn a_tree_rollback_names_untracked_files_and_spares_ignored_ones(cx: &mut TestAp
     rig.cx.update(|window, cx| {
         tree.update(cx, |t, cx| {
             t.select(dir.join(".env"), cx);
-            t.run_command(15, window, cx);
+            t.run_command(25, window, cx);
         })
     });
     rig.cx.run_until_parked();
@@ -551,7 +574,7 @@ fn a_tree_rollback_names_untracked_files_and_spares_ignored_ones(cx: &mut TestAp
     rig.cx.update(|window, cx| {
         tree.update(cx, |t, cx| {
             t.select(dir.join("src"), cx);
-            t.run_command(15, window, cx);
+            t.run_command(25, window, cx);
         })
     });
     rig.cx.run_until_parked();

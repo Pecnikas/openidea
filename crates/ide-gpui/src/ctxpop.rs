@@ -5,19 +5,26 @@ use crate::theme::{self, metrics};
 use gpui_kit::*;
 
 pub enum Row {
-    Item { id: usize, label: String, hint: Option<String>, enabled: bool },
+    Item { id: usize, label: String, hint: Option<String>, enabled: bool, active: bool },
     Sub { label: String, rows: Vec<Row> },
     Sep,
 }
 
 impl Row {
     pub fn item(id: usize, label: impl Into<String>) -> Self {
-        Row::Item { id, label: label.into(), hint: None, enabled: true }
+        Row::Item { id, label: label.into(), hint: None, enabled: true, active: false }
     }
 
     pub fn hint(mut self, text: &str) -> Self {
         if let Row::Item { hint, .. } = &mut self {
             *hint = Some(text.to_owned());
+        }
+        self
+    }
+
+    pub fn active(mut self, on: bool) -> Self {
+        if let Row::Item { active, .. } = &mut self {
+            *active = on;
         }
         self
     }
@@ -38,7 +45,7 @@ fn rows(prefix: &str, list: &[Row], pick: &dyn Fn(usize) -> Pick, cx: &App) -> V
         .enumerate()
         .map(|(n, row)| match row {
             Row::Sep => div().h(px(1.)).mx(px(4.)).my(px(4.)).bg(p.border).into_any_element(),
-            Row::Item { id, label, hint, enabled } => {
+            Row::Item { id, label, hint, enabled, active } => {
                 let key = format!("{prefix}-{id}");
                 let base = div()
                     .id(SharedString::from(key.clone()))
@@ -52,6 +59,7 @@ fn rows(prefix: &str, list: &[Row], pick: &dyn Fn(usize) -> Pick, cx: &App) -> V
                     .rounded(metrics::CONTROL_RADIUS)
                     .child(div().flex_1().truncate().child(label.clone()))
                     .children(hint.clone().map(|h| div().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(h)));
+                let base = if *active { base.bg(p.hover) } else { base };
                 if *enabled {
                     base.cursor_pointer().hover(|d| d.bg(p.hover)).on_click(pick(*id)).into_any_element()
                 } else {

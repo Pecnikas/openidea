@@ -34,6 +34,7 @@ ide-tools = { path = "../ide-tools" }
 ide-vcs.workspace = true
 ide-vfs.workspace = true
 ide-workspace.workspace = true
+ide-build.workspace = true
 lsp-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true

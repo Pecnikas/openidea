@@ -5,14 +5,17 @@ use crate::lsp::{self, Intel, IntelEvent};
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::{IdeResult, Pos, RequestId};
 use ide_host::ops::{self, Channel, search::SearchEvent};
-use ide_search::{ReplaceEvent, ReplaceTarget, SearchContext, SearchQuery, SearchScope};
-use std::path::PathBuf;
+use ide_search::{ProjectFileSet, ReplaceEvent, ReplaceTarget, SearchContext, SearchQuery, SearchScope};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 actions!(search, [ResultUp, ResultDown, ResultOpen, FindInFiles]);
 
@@ -31,6 +34,81 @@ pub struct Group {
     pub path: PathBuf,
     pub rel: String,
     pub hits: Vec<Hit>,
+}
+
+pub const DEBOUNCE: Duration = Duration::from_millis(150);
+const PREVIEW_BEFORE: u32 = 4;
+const PREVIEW_AFTER: u32 = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Project,
+    Module,
+    Directory,
+    Named,
+}
+
+pub const SCOPES: [(Scope, &str); 4] = [
+    (Scope::Project, "In Project"),
+    (Scope::Module, "Module"),
+    (Scope::Directory, "Directory"),
+    (Scope::Named, "Scope"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Named {
+    Project,
+    Production,
+    Test,
+    Open,
+    Recent,
+}
+
+pub const NAMED: [(Named, &str); 5] = [
+    (Named::Project, "Project Files"),
+    (Named::Production, "Project Production Files"),
+    (Named::Test, "Project Test Files"),
+    (Named::Open, "Open Files"),
+    (Named::Recent, "Recently Viewed Files"),
+];
+
+const BUILD_FILES: [&str; 6] = ["Cargo.toml", "package.json", "pom.xml", "build.gradle", "build.gradle.kts", "go.mod"];
+
+/// The nearest folder of `file` (up to `root`) that holds a build file.
+pub fn module_root(file: &Path, root: &Path) -> PathBuf {
+    file.ancestors()
+        .skip(1)
+        .take_while(|d| d.starts_with(root))
+        .find(|d| BUILD_FILES.iter().any(|b| d.join(b).is_file()))
+        .unwrap_or(root)
+        .to_path_buf()
+}
+
+pub enum PanelEvent {
+    Opened,
+}
+
+#[derive(Default)]
+struct Results {
+    groups: Vec<Group>,
+    rows: Vec<Row>,
+    matches: u32,
+    limit_hit: bool,
+    title: Option<String>,
+    listed: Option<SearchQuery>,
+    selected: usize,
+    excluded: HashSet<(usize, usize)>,
+}
+
+struct Tab {
+    label: String,
+    results: Results,
+}
+
+struct Preview {
+    first: u32,
+    lines: Vec<String>,
+    hit: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -58,6 +136,20 @@ pub struct SearchPanel {
     limit_hit: bool,
     running: bool,
     title: Option<String>,
+    excluded: HashSet<(usize, usize)>,
+    tabs: Vec<Tab>,
+    live: usize,
+    popup: bool,
+    replacing: bool,
+    preserve_case: bool,
+    scope: Scope,
+    named: Named,
+    directory: Entity<InputState>,
+    active: Option<PathBuf>,
+    open_files: Vec<PathBuf>,
+    preview: Option<Preview>,
+    preview_task: Option<Task<()>>,
+    debounce: Option<Task<()>>,
     request: Option<RequestId>,
     task: Option<Task<()>>,
     selected: usize,
@@ -66,6 +158,8 @@ pub struct SearchPanel {
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
+
+impl EventEmitter<PanelEvent> for SearchPanel {}
 
 impl SearchPanel {
     pub fn new(
@@ -78,6 +172,7 @@ impl SearchPanel {
         let field = |hint: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(hint))
         };
+        let directory = field("Directory", window, cx);
         let (query, include, exclude, replace) = (
             field("Find in files", window, cx),
             field("Files to include, e.g. *.rs", window, cx),
@@ -86,19 +181,24 @@ impl SearchPanel {
         );
         let subscriptions = vec![
             cx.subscribe_in(&query, window, |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => this.dirty = true,
+                InputEvent::Change => this.changed(window, cx),
                 InputEvent::PressEnter { .. } if !this.dirty && !this.rows.is_empty() => this.open_selected(cx),
                 InputEvent::PressEnter { .. } => this.start(window, cx),
                 _ => {}
             }),
-            cx.subscribe_in(&include, window, |this, _, event: &InputEvent, _, _| {
+            cx.subscribe_in(&include, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.dirty = true;
+                    this.changed(window, cx);
                 }
             }),
-            cx.subscribe_in(&exclude, window, |this, _, event: &InputEvent, _, _| {
+            cx.subscribe_in(&exclude, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.dirty = true;
+                    this.changed(window, cx);
+                }
+            }),
+            cx.subscribe_in(&directory, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.changed(window, cx);
                 }
             }),
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| match event {
@@ -131,6 +231,20 @@ impl SearchPanel {
             limit_hit: false,
             running: false,
             title: None,
+            excluded: HashSet::new(),
+            tabs: Vec::new(),
+            live: 0,
+            popup: false,
+            replacing: false,
+            preserve_case: false,
+            scope: Scope::Project,
+            named: Named::Project,
+            directory,
+            active: None,
+            open_files: Vec::new(),
+            preview: None,
+            preview_task: None,
+            debounce: None,
             request: None,
             task: None,
             selected: 0,
@@ -169,6 +283,179 @@ impl SearchPanel {
         (self.regex, self.case, self.word) = (regex, case, word);
     }
 
+    pub fn focus_query(&mut self, cx: &mut Context<Self>) {
+        self.focus_query = true;
+        cx.notify();
+    }
+
+    pub fn set_popup(&mut self, popup: bool) {
+        self.popup = popup;
+    }
+
+    pub fn set_context(&mut self, active: Option<PathBuf>, open_files: Vec<PathBuf>) {
+        self.active = active;
+        self.open_files = open_files;
+    }
+
+    pub fn set_replacing(&mut self, replacing: bool) {
+        self.replacing = replacing;
+    }
+
+    pub fn set_scope(&mut self, scope: Scope, named: Named, cx: &mut Context<Self>) {
+        (self.scope, self.named) = (scope, named);
+        self.dirty = true;
+        cx.notify();
+    }
+
+    pub fn directory_input(&self) -> &Entity<InputState> {
+        &self.directory
+    }
+
+    pub fn tab_labels(&self) -> Vec<String> {
+        (0..self.tabs.len()).map(|i| self.tab_label(i)).collect()
+    }
+
+    pub fn preview_lines(&self) -> Vec<String> {
+        self.preview.as_ref().map(|p| p.lines.clone()).unwrap_or_default()
+    }
+
+    pub fn excluded_count(&self) -> usize {
+        self.excluded.len()
+    }
+
+    /// A field changed: the popup searches after a pause, the tool window waits for Enter.
+    fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dirty = true;
+        if !self.popup {
+            return;
+        }
+        if self.query.read(cx).value().is_empty() {
+            self.cancel();
+            self.reset();
+            return cx.notify();
+        }
+        self.debounce = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(DEBOUNCE).await;
+            this.update_in(cx, |this, window, cx| this.start(window, cx)).ok();
+        }));
+    }
+
+    /// The query, options and scope of `other` in this panel; the search runs again here.
+    pub fn adopt(&mut self, other: &Entity<SearchPanel>, window: &mut Window, cx: &mut Context<Self>) {
+        let (text, include, replace, dir, o) = {
+            let o = other.read(cx);
+            (
+                o.query.read(cx).value().to_string(),
+                o.include.read(cx).value().to_string(),
+                o.replace.read(cx).value().to_string(),
+                o.directory.read(cx).value().to_string(),
+                (o.regex, o.case, o.word, o.scope, o.named, o.preserve_case),
+            )
+        };
+        (self.regex, self.case, self.word, self.scope, self.named, self.preserve_case) = o;
+        for (input, value) in
+            [(&self.query, text), (&self.include, include), (&self.replace, replace), (&self.directory, dir)]
+        {
+            input.update(cx, |i, cx| i.set_value(value, window, cx));
+        }
+        if !self.groups.is_empty() {
+            self.open_tab();
+        }
+        self.start(window, cx);
+    }
+
+    fn live_label(&self, cx: &App) -> String {
+        self.title.clone().unwrap_or_else(|| {
+            let q = self.query.read(cx).value().to_string();
+            if q.is_empty() { "Find".into() } else { q }
+        })
+    }
+
+    fn tab_label(&self, i: usize) -> String {
+        self.tabs[i].label.clone()
+    }
+
+    fn take_results(&mut self) -> Results {
+        Results {
+            groups: std::mem::take(&mut self.groups),
+            rows: std::mem::take(&mut self.rows),
+            matches: std::mem::take(&mut self.matches),
+            limit_hit: std::mem::take(&mut self.limit_hit),
+            title: self.title.take(),
+            listed: self.listed.take(),
+            selected: std::mem::take(&mut self.selected),
+            excluded: std::mem::take(&mut self.excluded),
+        }
+    }
+
+    fn put_results(&mut self, r: Results) {
+        (self.groups, self.rows, self.matches, self.limit_hit) = (r.groups, r.rows, r.matches, r.limit_hit);
+        (self.title, self.listed, self.selected, self.excluded) = (r.title, r.listed, r.selected, r.excluded);
+        self.preview = None;
+    }
+
+    /// Keeps the list as a tab of its own; the next result fills a new one.
+    fn open_tab(&mut self) {
+        self.cancel();
+        let label = self.title.clone().unwrap_or_else(|| "Find".into());
+        if self.tabs.is_empty() {
+            self.tabs.push(Tab { label: String::new(), results: Results::default() });
+            self.live = 0;
+        }
+        let results = self.take_results();
+        self.tabs[self.live] = Tab { label, results };
+        self.tabs.push(Tab { label: String::new(), results: Results::default() });
+        self.live = self.tabs.len() - 1;
+    }
+
+    pub fn select_tab(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i >= self.tabs.len() || i == self.live {
+            return;
+        }
+        self.cancel();
+        let label = self.live_label(cx);
+        let live = self.take_results();
+        self.tabs[self.live] = Tab { label, results: live };
+        let next = std::mem::take(&mut self.tabs[i].results);
+        self.put_results(next);
+        self.live = i;
+        cx.notify();
+    }
+
+    pub fn close_tab(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i >= self.tabs.len() {
+            return;
+        }
+        if self.tabs.len() == 1 {
+            self.tabs.clear();
+            self.cancel();
+            self.reset();
+            return cx.notify();
+        }
+        if i == self.live {
+            self.cancel();
+            let j = if i + 1 < self.tabs.len() { i + 1 } else { i - 1 };
+            let next = std::mem::take(&mut self.tabs[j].results);
+            self.put_results(next);
+            self.tabs.remove(i);
+            self.live = if j > i { j - 1 } else { j };
+        } else {
+            self.tabs.remove(i);
+            if i < self.live {
+                self.live -= 1;
+            }
+        }
+        if self.tabs.len() == 1 {
+            self.tabs.clear();
+        }
+        cx.notify();
+    }
+
+    pub fn close_other_tabs(&mut self, cx: &mut Context<Self>) {
+        self.tabs.clear();
+        cx.notify();
+    }
+
     pub fn status(&self) -> String {
         let more = if self.limit_hit {
             format!("; only the first {MAX_MATCHES} are listed, narrow the search")
@@ -178,6 +465,28 @@ impl SearchPanel {
         let what = self.title.as_deref().unwrap_or("Matches");
         let busy = if self.running { " (searching\u{2026})" } else { "" };
         format!("{what}: {} in {} files{more}{busy}", self.matches, self.groups.len())
+    }
+
+    fn scope_for(&self, cx: &App) -> SearchScope {
+        let root = self.backend.host.project(&self.backend.window).map(|p| p.root.clone()).unwrap_or_default();
+        match self.scope {
+            Scope::Project => SearchScope::Project,
+            Scope::Module => {
+                let dir = self.active.as_deref().map_or_else(|| root.to_path_buf(), |a| module_root(a, &root));
+                SearchScope::Directory { path: dir.into() }
+            }
+            Scope::Directory => {
+                let text = self.directory.read(cx).value().trim().to_owned();
+                let path = if text.is_empty() { root.to_path_buf() } else { PathBuf::from(text) };
+                SearchScope::Directory { path: path.into() }
+            }
+            Scope::Named => match self.named {
+                Named::Project | Named::Recent => SearchScope::FileSet { set: ProjectFileSet::All },
+                Named::Production => SearchScope::FileSet { set: ProjectFileSet::Production },
+                Named::Test => SearchScope::FileSet { set: ProjectFileSet::Test },
+                Named::Open => SearchScope::Files { paths: self.open_files.iter().cloned().map(Into::into).collect() },
+            },
+        }
     }
 
     fn query_for(&self, cx: &App) -> SearchQuery {
@@ -192,7 +501,7 @@ impl SearchPanel {
             whole_word: self.word,
             include: list(&self.include),
             exclude: list(&self.exclude),
-            scope: SearchScope::Project,
+            scope: self.scope_for(cx),
             max_matches: MAX_MATCHES,
             context: SearchContext::Any,
             include_excluded: false,
@@ -208,6 +517,8 @@ impl SearchPanel {
         self.selected = 0;
         self.title = None;
         self.listed = None;
+        self.excluded.clear();
+        self.preview = None;
     }
 
     /// The list was not made by what the fields hold now, or is still being made.
@@ -230,6 +541,7 @@ impl SearchPanel {
             return;
         }
         self.cancel();
+        self.debounce = None;
         self.reset();
         self.dirty = false;
         self.running = true;
@@ -237,10 +549,15 @@ impl SearchPanel {
         self.listed = Some(query.clone());
         self.request = Some(id);
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let recent = self.scope == Scope::Named && self.named == Named::Recent;
         let call = self.backend.call(cx, move |host, w| async move {
             let sink = Channel::new(move |event| {
                 tx.unbounded_send(event).ok();
             });
+            let mut query = query;
+            if recent {
+                query.scope = SearchScope::Files { paths: ops::nav::recent_files(&host, &w)? };
+            }
             ops::search::search_start(&host, &w, id, query, sink).await
         });
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
@@ -304,6 +621,9 @@ impl SearchPanel {
         cx: &mut Context<Self>,
     ) {
         self.cancel();
+        if !self.groups.is_empty() {
+            self.open_tab();
+        }
         self.reset();
         let root = self.backend.host.project(&self.backend.window).map(|p| p.root.clone()).unwrap_or_default();
         let read = cx.background_spawn(async move { references_in(&root, locations) });
@@ -327,6 +647,8 @@ impl SearchPanel {
         let col = hit.offset + hit.ranges.first().map_or(0, |r| r.0);
         let (path, pos) = (group.path.clone(), Pos::new(hit.line, col));
         self.intel.update(cx, |i, cx| i.open(path, Some(pos), cx));
+        cx.emit(PanelEvent::Opened);
+        self.load_preview(cx);
         cx.notify();
     }
 
@@ -349,7 +671,82 @@ impl SearchPanel {
         }
         self.selected = i as usize;
         self.scroll.scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        self.load_preview(cx);
         cx.notify();
+    }
+
+    fn select_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.selected = row;
+        self.load_preview(cx);
+        cx.notify();
+    }
+
+    /// The lines around the selected hit, read off the UI thread.
+    fn load_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(Row::Hit(g, h)) = self.rows.get(self.selected).copied() else { return };
+        let (path, line) = (self.groups[g].path.clone(), self.groups[g].hits[h].line);
+        let first = line.saturating_sub(PREVIEW_BEFORE);
+        let read = cx.background_spawn(async move {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            text.lines()
+                .skip(first as usize)
+                .take((line - first + PREVIEW_AFTER) as usize)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        });
+        let selected = self.selected;
+        self.preview_task = Some(cx.spawn(async move |this, cx| {
+            let lines = read.await;
+            this.update(cx, |this, cx| {
+                if this.selected == selected {
+                    this.preview = Some(Preview { first, lines, hit: line });
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    pub fn select(&mut self, row: usize, cx: &mut Context<Self>) {
+        self.select_row(row, cx);
+    }
+
+    pub fn toggle_exclude(&mut self, row: usize, cx: &mut Context<Self>) {
+        match self.rows.get(row).copied() {
+            Some(Row::Hit(g, h)) => {
+                if !self.excluded.remove(&(g, h)) {
+                    self.excluded.insert((g, h));
+                }
+            }
+            Some(Row::Head(g)) => {
+                let all = (0..self.groups[g].hits.len()).all(|h| self.excluded.contains(&(g, h)));
+                for h in 0..self.groups[g].hits.len() {
+                    if all {
+                        self.excluded.remove(&(g, h));
+                    } else {
+                        self.excluded.insert((g, h));
+                    }
+                }
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn kept(&self) -> (u32, usize) {
+        let (mut matches, mut files) = (0, 0);
+        for (g, group) in self.groups.iter().enumerate() {
+            let kept: u32 = group
+                .hits
+                .iter()
+                .enumerate()
+                .filter(|(h, _)| !self.excluded.contains(&(g, *h)))
+                .map(|(_, hit)| hit.ranges.len().max(1) as u32)
+                .sum();
+            matches += kept;
+            files += usize::from(kept > 0);
+        }
+        (matches, files)
     }
 
     /// Asks before replacing, with the number of matches and files.
@@ -363,13 +760,17 @@ impl SearchPanel {
         }
         let with = self.replace.read(cx).value().to_string();
         let more = if self.limit_hit { "at least " } else { "" };
+        let (matches, files) = self.kept();
+        if matches == 0 {
+            return;
+        }
         let prompt = Prompt {
             title: "Replace in files?".into(),
             body: format!(
                 "Replace {more}{} matches in {}{} files with \"{with}\"? Open files without unsaved changes are saved; files that already have unsaved changes stay unsaved.",
-                self.matches,
+                matches,
                 if self.limit_hit { "at least " } else { "" },
-                self.groups.len()
+                files
             ),
             input: None,
             choices: vec![
@@ -391,9 +792,24 @@ impl SearchPanel {
             let text = "The search fields changed since the list was made. Search again first.";
             return self.overlay.update(cx, |o, cx| o.notify(Level::Warning, text, cx));
         };
-        let targets: Vec<ReplaceTarget> =
-            self.groups.iter().map(|g| ReplaceTarget { path: g.path.clone().into(), only: None, skip: None }).collect();
-        let all = self.limit_hit;
+        let targets: Vec<ReplaceTarget> = self
+            .groups
+            .iter()
+            .enumerate()
+            .filter(|(g, group)| (0..group.hits.len()).any(|h| !self.excluded.contains(&(*g, h))))
+            .map(|(g, group)| {
+                let skip: Vec<Pos> = group
+                    .hits
+                    .iter()
+                    .enumerate()
+                    .filter(|(h, _)| self.excluded.contains(&(g, *h)))
+                    .flat_map(|(_, hit)| hit.ranges.iter().map(|r| Pos::new(hit.line, hit.offset + r.0)))
+                    .collect();
+                ReplaceTarget { path: group.path.clone().into(), only: None, skip: (!skip.is_empty()).then_some(skip) }
+            })
+            .collect();
+        let all = self.limit_hit && self.excluded.is_empty();
+        let preserve_case = self.preserve_case;
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
         let call = self.backend.call_trusted(cx, move |host, w| async move {
             let sink = Channel::new(move |event| {
@@ -405,7 +821,7 @@ impl SearchPanel {
                 RequestId::next(),
                 query,
                 with,
-                false,
+                preserve_case,
                 targets,
                 all,
                 sink,
@@ -435,12 +851,14 @@ impl SearchPanel {
     }
 
     fn toggle(label: &'static str, on: bool, cx: &mut Context<Self>, flip: fn(&mut Self) -> &mut bool) -> Button {
-        Button::new(label).ghost().small().selected(on).label(label).on_click(cx.listener(move |this, _, _, cx| {
-            let flag = flip(this);
-            *flag = !*flag;
-            this.dirty = true;
-            cx.notify();
-        }))
+        Button::new(label).ghost().small().selected(on).label(label).on_click(cx.listener(
+            move |this, _, window, cx| {
+                let flag = flip(this);
+                *flag = !*flag;
+                this.changed(window, cx);
+                cx.notify();
+            },
+        ))
     }
 }
 
@@ -464,17 +882,15 @@ fn references_in(root: &std::path::Path, mut locations: Vec<(PathBuf, ide_core::
     groups
 }
 
-impl Render for SearchPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.focus_query) {
-            self.query.update(cx, |q, cx| q.focus(window, cx));
-        }
+impl SearchPanel {
+    fn controls(&mut self, cx: &mut Context<Self>) -> Div {
         let toggles = [
             Self::toggle("Aa", self.case, cx, |t| &mut t.case),
-            Self::toggle(".*", self.regex, cx, |t| &mut t.regex),
             Self::toggle("W", self.word, cx, |t| &mut t.word),
+            Self::toggle(".*", self.regex, cx, |t| &mut t.regex),
         ];
         let theme = cx.theme();
+        let (border, muted) = (theme.border, theme.muted_foreground);
         let action = if self.running {
             Button::new("cancel").small().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
                 this.cancel();
@@ -484,16 +900,34 @@ impl Render for SearchPanel {
             Button::new("go")
                 .primary()
                 .small()
-                .label("Search")
+                .label(if self.groups.is_empty() { "Search" } else { "Rerun" })
                 .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
         };
-        let top = div()
+        let scopes = SCOPES.iter().map(|&(scope, label)| {
+            Button::new(label).ghost().small().selected(self.scope == scope).label(label).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    let named = this.named;
+                    this.set_scope(scope, named, cx)
+                },
+            ))
+        });
+        let named = NAMED.iter().find(|(n, _)| *n == self.named).map_or("", |(_, l)| *l);
+        let next = NAMED[(NAMED.iter().position(|(n, _)| *n == self.named).unwrap_or(0) + 1) % NAMED.len()].0;
+        let replace = self.replacing || !self.popup;
+        div()
             .flex()
             .flex_col()
             .gap_1()
             .p_1()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(border)
+            .when(self.popup, |d| {
+                d.child(div().font_weight(FontWeight::SEMIBOLD).child(if self.replacing {
+                    "Replace in Files"
+                } else {
+                    "Find in Files"
+                }))
+            })
             .child(
                 div()
                     .flex()
@@ -502,41 +936,146 @@ impl Render for SearchPanel {
                     .items_center()
                     .child(div().flex_1().child(Input::new(&self.query)))
                     .children(toggles)
-                    .child(action),
+                    .when(!self.popup, |d| d.child(action)),
             )
+            .child(div().flex().flex_row().gap_1().children(scopes))
+            .when(self.scope == Scope::Directory, |d| d.child(Input::new(&self.directory)))
+            .when(self.scope == Scope::Named, |d| {
+                d.child(
+                    Button::new("named")
+                        .small()
+                        .label(named)
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_scope(Scope::Named, next, cx))),
+                )
+            })
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .gap_1()
                     .child(div().flex_1().child(Input::new(&self.include)))
-                    .child(div().flex_1().child(Input::new(&self.exclude)))
-                    .child(div().flex_1().child(Input::new(&self.replace)))
-                    .child(
-                        Button::new("replace-all")
-                            .small()
-                            .label("Replace all")
-                            .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx))),
-                    ),
+                    .when(!self.popup, |d| d.child(div().flex_1().child(Input::new(&self.exclude)))),
             )
-            .child(div().text_sm().text_color(theme.muted_foreground).child(self.status()));
+            .when(replace, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_1()
+                        .child(div().flex_1().child(Input::new(&self.replace)))
+                        .child(Self::toggle("Preserve case", self.preserve_case, cx, |t| &mut t.preserve_case))
+                        .child(
+                            Button::new("replace-all")
+                                .small()
+                                .label("Replace all")
+                                .on_click(cx.listener(|this, _, window, cx| this.replace_all(window, cx))),
+                        ),
+                )
+            })
+            .child(div().text_sm().text_color(muted).child(self.status()))
+    }
+
+    fn tab_strip(&mut self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.tabs.len() < 2 {
+            return None;
+        }
+        let live = self.live_label(cx);
+        let tabs: Vec<_> = (0..self.tabs.len())
+            .map(|i| {
+                let label = if i == self.live { live.clone() } else { self.tab_label(i) };
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new(("find-tab", i))
+                            .ghost()
+                            .small()
+                            .selected(i == self.live)
+                            .label(label)
+                            .on_click(cx.listener(move |this, _, _, cx| this.select_tab(i, cx))),
+                    )
+                    .child(
+                        Button::new(("find-tab-close", i))
+                            .ghost()
+                            .small()
+                            .label("\u{d7}")
+                            .on_click(cx.listener(move |this, _, _, cx| this.close_tab(i, cx))),
+                    )
+            })
+            .collect();
+        Some(
+            div().flex().flex_row().gap_2().px_1().children(tabs).child(
+                Button::new("close-others")
+                    .ghost()
+                    .small()
+                    .label("Close other tabs")
+                    .on_click(cx.listener(|this, _, _, cx| this.close_other_tabs(cx))),
+            ),
+        )
+    }
+
+    fn preview_pane(&self, cx: &App) -> Option<Div> {
+        let p = self.preview.as_ref()?;
+        let theme = cx.theme();
+        let lines = p.lines.iter().enumerate().map(|(n, text)| {
+            let line = p.first + n as u32;
+            div()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .px_2()
+                .h(px(18.))
+                .when(line == p.hit, |d| d.bg(theme.warning.opacity(0.25)))
+                .child(div().w(px(36.)).text_color(theme.muted_foreground).child(format!("{}", line + 1)))
+                .child(text.clone())
+        });
+        Some(div().h(px(160.)).flex_none().overflow_hidden().border_t_1().border_color(theme.border).children(lines))
+    }
+}
+
+impl Render for SearchPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.focus_query) {
+            self.query.update(cx, |q, cx| q.focus(window, cx));
+        }
+        let top = self.controls(cx);
+        let tabs = self.tab_strip(cx);
+        let preview = self.preview_pane(cx);
+        let marking = self.replacing || !self.popup;
+        let popup = self.popup;
         let list = uniform_list(
             "search-rows",
             self.rows.len(),
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 let theme = cx.theme();
                 range
                     .filter_map(|i| this.rows.get(i).copied().map(|row| (i, row)))
                     .map(|(i, row)| match row {
-                        Row::Head(g) => div()
-                            .id(("head", i))
-                            .h(px(22.))
-                            .px_2()
-                            .flex()
-                            .items_center()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{} ({})", this.groups[g].rel, this.groups[g].hits.len()))
-                            .into_any_element(),
+                        Row::Head(g) => {
+                            let name = this.groups[g].rel.rsplit('/').next().unwrap_or_default().to_owned();
+                            let off = (0..this.groups[g].hits.len()).all(|h| this.excluded.contains(&(g, h)));
+                            div()
+                                .id(("head", i))
+                                .h(px(22.))
+                                .px_2()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .items_center()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .when(marking, |d| {
+                                    d.child(
+                                        Checkbox::new(("skip-file", i))
+                                            .checked(!off)
+                                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_exclude(i, cx))),
+                                    )
+                                })
+                                .child(crate::icons::file_icon(&name, crate::theme::metrics::ICON, cx))
+                                .child(format!("{} ({})", this.groups[g].rel, this.groups[g].hits.len()))
+                                .into_any_element()
+                        }
                         Row::Hit(g, h) => {
                             let hit = &this.groups[g].hits[h];
                             let trimmed = hit.text.trim_start();
@@ -555,6 +1094,7 @@ impl Render for SearchPanel {
                                     })
                                 })
                                 .collect();
+                            let kept = !this.excluded.contains(&(g, h));
                             div()
                                 .id(("hit", i))
                                 .h(px(22.))
@@ -568,11 +1108,22 @@ impl Render for SearchPanel {
                                 .overflow_hidden()
                                 .when(i == this.selected, |d| d.bg(theme.list_active))
                                 .when(i != this.selected, |d| d.hover(|d| d.bg(theme.list_hover)))
+                                .when(marking, |d| {
+                                    d.child(
+                                        Checkbox::new(("skip-hit", i))
+                                            .checked(kept)
+                                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_exclude(i, cx))),
+                                    )
+                                })
                                 .child(div().text_color(theme.muted_foreground).child(format!("{}", hit.line + 1)))
                                 .child(StyledText::new(trimmed.to_owned()).with_highlights(marks))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     window.focus(&this.focus, cx);
-                                    this.open_row(i, cx);
+                                    if popup {
+                                        this.select_row(i, cx);
+                                    } else {
+                                        this.open_row(i, cx);
+                                    }
                                 }))
                                 .into_any_element()
                         }
@@ -592,6 +1143,8 @@ impl Render for SearchPanel {
             .flex()
             .flex_col()
             .child(top)
+            .children(tabs)
             .child(list)
+            .children(preview)
     }
 }

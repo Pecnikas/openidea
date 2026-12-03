@@ -7,6 +7,7 @@ use crate::backend::{Backend, BackendEvent};
 use crate::breakpoints::Breakpoints;
 use crate::debug::{DebugPanel, Debugger};
 use crate::editor::{AreaEvent, DocView, EditorArea};
+use crate::find_popup::{FindPopup, PopupEvent, ReplaceInFiles};
 use crate::git::{CommitPanel, ConflictsDialog, Git, GitBar, LogPanel, SyncDialog};
 use crate::groups::Dir;
 use crate::icons;
@@ -109,15 +110,17 @@ pub enum ToolId {
     Debug,
     Problems,
     Git,
+    Build,
 }
 
 impl ToolId {
     /// In stripe order: the upper group, then the bottom tools as the web orders them.
-    pub const ALL: [ToolId; 9] = [
+    pub const ALL: [ToolId; 10] = [
         ToolId::Project,
         ToolId::Commit,
         ToolId::Structure,
         ToolId::Search,
+        ToolId::Build,
         ToolId::Run,
         ToolId::Terminal,
         ToolId::Debug,
@@ -136,6 +139,7 @@ impl ToolId {
             ToolId::Terminal => "Terminal",
             ToolId::Run => "Run",
             ToolId::Debug => "Debug",
+            ToolId::Build => "Build",
         }
     }
 
@@ -155,6 +159,7 @@ impl ToolId {
             ToolId::Terminal => "toolwindow-terminal",
             ToolId::Run => "toolwindow-run",
             ToolId::Debug => "toolwindow-debug",
+            ToolId::Build => "toolwindow-build",
         }
     }
 
@@ -191,6 +196,8 @@ pub struct Workspace {
     welcome: Entity<Welcome>,
     tree: Entity<Tree>,
     editors: Entity<EditorArea>,
+    build: Entity<crate::build::BuildPanel>,
+    term: Entity<TermPanel>,
     overlay: Entity<Overlay>,
     run_bar: Entity<RunBar>,
     /// Widths and heights the user dragged; kept for the session even while a tool window is hidden.
@@ -200,6 +207,10 @@ pub struct Workspace {
     sizes: (Option<f32>, Option<f32>),
     sizes_pending: bool,
     quick: Entity<QuickOpen>,
+    everywhere: Entity<crate::everywhere::Everywhere>,
+    find_popup: Entity<FindPopup>,
+    search_panel: Entity<SearchPanel>,
+    double_shift: crate::everywhere::DoubleShift,
     git_bar: Entity<GitBar>,
     sync_dialog: Entity<SyncDialog>,
     conflicts: Entity<ConflictsDialog>,
@@ -236,8 +247,11 @@ impl Workspace {
         let tree = cx.new(|cx| Tree::new(overlay.clone(), editors.clone(), backend.clone(), window, cx));
         let welcome = cx.new(|cx| Welcome::new(backend.clone(), cx));
         let run = cx.new(|cx| Run::new(weak.clone(), backend.clone(), cx));
+        let term = cx.new(|cx| TermPanel::new(weak.clone(), backend.clone(), cx));
+        let build = cx.new(|cx| crate::build::BuildPanel::new(weak.clone(), backend.clone(), cx));
         let run_bar = cx.new(|cx| RunBar::new(run.clone(), weak.clone(), debugger.clone(), window, cx));
         let quick = cx.new(|cx| QuickOpen::new(backend.clone(), intel.clone(), window, cx));
+        let everywhere = cx.new(|cx| crate::everywhere::Everywhere::new(backend.clone(), intel.clone(), window, cx));
         let git = cx.new(|cx| Git::new(weak.clone(), backend.clone(), cx));
         let sync_dialog = cx.new(|cx| SyncDialog::new(git.clone(), window, cx));
         let conflicts = cx.new(|cx| ConflictsDialog::new(git.clone(), cx));
@@ -256,17 +270,20 @@ impl Workspace {
                 cx,
             )
         });
+        let search_panel = cx.new(|cx| SearchPanel::new(overlay.clone(), backend.clone(), intel.clone(), window, cx));
+        let find_popup = cx.new(|cx| FindPopup::new(overlay.clone(), backend.clone(), intel.clone(), window, cx));
         let panels: Vec<(ToolId, AnyView)> = vec![
             (ToolId::Project, tree.clone().into()),
             (ToolId::Structure, cx.new(|cx| crate::structure::StructurePanel::new(editors.clone(), window, cx)).into()),
             (ToolId::Commit, cx.new(|cx| CommitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
             (ToolId::Git, cx.new(|cx| LogPanel::new(git.clone(), weak.clone(), window, cx)).into()),
-            (ToolId::Problems, cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), cx)).into()),
             (
-                ToolId::Search,
-                cx.new(|cx| SearchPanel::new(overlay.clone(), backend.clone(), intel.clone(), window, cx)).into(),
+                ToolId::Problems,
+                cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), editors.clone(), cx)).into(),
             ),
-            (ToolId::Terminal, cx.new(|cx| TermPanel::new(weak.clone(), backend.clone(), cx)).into()),
+            (ToolId::Search, search_panel.clone().into()),
+            (ToolId::Terminal, term.clone().into()),
+            (ToolId::Build, build.clone().into()),
             (ToolId::Run, run.clone().into()),
             (
                 ToolId::Debug,
@@ -286,6 +303,24 @@ impl Workspace {
                             crate::tree::GitCommand::Rollback => g.confirm_rollback(paths, window, cx),
                         })
                     })
+                }
+                TreeEvent::Terminal(dir) => {
+                    this.show_tool(ToolId::Terminal, cx);
+                    let (dir, term) = (dir.clone(), this.term.clone());
+                    window.defer(cx, move |window, cx| {
+                        term.update(cx, |t, cx| t.new_tab_in(None, Some(dir), window, cx))
+                    });
+                }
+                TreeEvent::Run(config) => {
+                    let run = this.run_bar.read(cx).run().clone();
+                    this.show_tool(ToolId::Run, cx);
+                    let config = (**config).clone();
+                    cx.defer(move |cx| run.update(cx, |r, cx| r.start(config, cx)));
+                }
+                TreeEvent::Debug(config) => {
+                    let debugger = this.debugger.clone();
+                    let config = (**config).clone();
+                    cx.defer(move |cx| debugger.update(cx, |d, cx| d.start_with(Some(config), cx)));
                 }
             }),
             cx.subscribe_in(&welcome, window, |this, _, event: &WelcomeEvent, window, cx| match event {
@@ -309,7 +344,19 @@ impl Workspace {
             }),
             cx.observe(&overlay, |_, _, cx| cx.notify()),
             cx.observe(&quick, |_, _, cx| cx.notify()),
-            cx.observe(&run, |_, _, cx| cx.notify()),
+            cx.observe(&everywhere, |_, _, cx| cx.notify()),
+            cx.observe(&find_popup, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&find_popup, window, |this, popup, _: &PopupEvent, window, cx| {
+                let from = popup.read(cx).panel().clone();
+                this.show_tool(ToolId::Search, cx);
+                this.search_panel.update(cx, |p, cx| p.adopt(&from, window, cx));
+            }),
+            cx.observe(&run, |this, run, cx| {
+                for view in this.editors.read(cx).tabs().to_vec() {
+                    view.update(cx, |v, cx| crate::decor::refresh_states(v, &run, cx));
+                }
+                cx.notify()
+            }),
             cx.observe(&git, {
                 let mut stamp = (u64::MAX, 0);
                 move |this, git, cx| {
@@ -337,6 +384,9 @@ impl Workspace {
                 _ => {}
             }),
             cx.subscribe(&editors, |this, _, event: &AreaEvent, cx| {
+                if matches!(event, AreaEvent::Changed) {
+                    this.schedule_session_save(cx);
+                }
                 match event {
                     AreaEvent::Run(config) => {
                         let run = this.run_bar.read(cx).run().clone();
@@ -374,11 +424,17 @@ impl Workspace {
             editors,
             overlay,
             run_bar,
+            build,
+            term,
             side_split: cx.new(|_| ResizableState::default()),
             bottom_split: cx.new(|_| ResizableState::default()),
             sizes: (None, None),
             sizes_pending: false,
             quick,
+            everywhere,
+            find_popup: find_popup.clone(),
+            search_panel: search_panel.clone(),
+            double_shift: Default::default(),
             git_bar,
             sync_dialog,
             conflicts,
@@ -444,6 +500,14 @@ impl Workspace {
 
     pub fn tree(&self) -> &Entity<Tree> {
         &self.tree
+    }
+
+    pub fn terminal(&self) -> &Entity<TermPanel> {
+        &self.term
+    }
+
+    pub fn build(&self) -> &Entity<crate::build::BuildPanel> {
+        &self.build
     }
 
     pub fn editors(&self) -> &Entity<EditorArea> {
@@ -547,6 +611,29 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    pub fn everywhere(&self) -> &Entity<crate::everywhere::Everywhere> {
+        &self.everywhere
+    }
+
+    pub fn search_panel(&self) -> &Entity<SearchPanel> {
+        &self.search_panel
+    }
+
+    pub fn find_popup(&self) -> &Entity<FindPopup> {
+        &self.find_popup
+    }
+
+    pub fn find_in_files(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active_editor(cx).map(|v| v.read(cx).path.clone());
+        let open: Vec<PathBuf> = self.editors.read(cx).tabs().iter().map(|v| v.read(cx).path.clone()).collect();
+        self.find_popup.update(cx, |p, cx| p.show(replacing, active, open, window, cx));
+    }
+
+    pub fn search_everywhere(&mut self, tab: crate::everywhere::Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.active_editor(cx).map(|v| v.read(cx).path.clone());
+        self.everywhere.update(cx, |e, cx| e.show(tab, active, window, cx));
     }
 
     pub fn quick_open(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -1259,16 +1346,28 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &lsp::NavForward, window, cx| {
                 this.editors.update(cx, |a, cx| a.navigate(true, window, cx))
             }))
+            .on_action(cx.listener(|this, _: &crate::everywhere::SearchEverywhere, window, cx| {
+                this.search_everywhere(crate::everywhere::Tab::All, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::quick::OpenClass, window, cx| this.quick_open(Mode::Classes, window, cx)),
+            )
+            .capture_key_down(cx.listener(|this, _, _, _| this.double_shift.key()))
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, cx| {
+                let m = ev.modifiers;
+                let others = m.control || m.alt || m.platform || m.function;
+                if this.double_shift.modifiers(m.shift, others, std::time::Instant::now()) {
+                    this.search_everywhere(crate::everywhere::Tab::All, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.quick_open(Mode::Files, window, cx)))
             .on_action(cx.listener(|this, _: &OpenSymbol, window, cx| this.quick_open(Mode::Symbols, window, cx)))
             .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.quick_open(Mode::Line, window, cx)))
             .on_action(cx.listener(|this, _: &crate::actions::FileStructure, window, cx| {
                 crate::actions::file_structure(this, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &FindInFiles, _, cx| {
-                this.show_tool(ToolId::Search, cx);
-                this.intel.update(cx, |i, cx| i.focus_search(cx));
-            }))
+            .on_action(cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(false, window, cx)))
+            .on_action(cx.listener(|this, _: &ReplaceInFiles, window, cx| this.find_in_files(true, window, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.browse(window, cx)))
             .on_action(cx.listener(|this, _: &OpenInNewWindow, window, cx| this.browse_new_window(window, cx)))
             .on_action(cx.listener(|_, _: &NewWindow, window, cx| {
@@ -1406,6 +1505,8 @@ impl Render for Workspace {
             )
             .child(self.status_bar.clone())
             .child(self.quick.clone())
+            .child(self.everywhere.clone())
+            .child(self.find_popup.clone())
             .child(self.sync_dialog.clone())
             .child(self.conflicts.clone())
             .child(self.overlay.clone())

@@ -268,6 +268,7 @@ fn apply(
     forget_excluded: bool,
     cx: &mut Context<DocView>,
 ) {
+    // shortcut: the scope is not moved by edits, toggle it again after editing
     if let Some(scope) = &view.find.opts.scope {
         matches.retain(|m| m.start >= scope.start && m.end <= scope.end);
     }

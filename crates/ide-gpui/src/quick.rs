@@ -11,7 +11,7 @@ use ide_host::ops;
 use ide_index::SymbolFilter;
 use std::path::PathBuf;
 
-actions!(quick, [OpenFile, OpenSymbol, GoToLine, QuickUp, QuickDown, QuickClose]);
+actions!(quick, [OpenFile, OpenSymbol, OpenClass, GoToLine, QuickUp, QuickDown, QuickClose]);
 
 const LIMIT: u32 = 50;
 
@@ -19,6 +19,7 @@ const LIMIT: u32 = 50;
 pub enum Mode {
     Files,
     Symbols,
+    Classes,
     Line,
     List,
     Structure,
@@ -77,7 +78,7 @@ impl QuickOpen {
         let indexed = cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, window, cx| {
             if let BackendEvent::Ide(IdeEvent::IndexState { indexing: false, .. }) = event
                 && this.open
-                && matches!(this.mode, Mode::Files | Mode::Symbols)
+                && matches!(this.mode, Mode::Files | Mode::Symbols | Mode::Classes)
             {
                 this.refresh(window, cx);
             }
@@ -124,6 +125,7 @@ impl QuickOpen {
         self.title = match mode {
             Mode::Files => "Go to file (name:line)",
             Mode::Symbols => "Go to symbol",
+            Mode::Classes => "Go to class",
             Mode::Line => "Go to line (line or line:column)",
             Mode::List => "",
             Mode::Structure => "File structure",
@@ -202,9 +204,10 @@ impl QuickOpen {
                 });
                 (true, Some(call))
             }
-            Mode::Symbols if !query.is_empty() => {
+            Mode::Symbols | Mode::Classes if !query.is_empty() => {
+                let filter = if self.mode == Mode::Classes { SymbolFilter::Types } else { SymbolFilter::All };
                 let call = backend.call(cx, move |host, w| async move {
-                    let found = ops::nav::find_symbols(&host, &w, query, SymbolFilter::All, LIMIT).await?;
+                    let found = ops::nav::find_symbols(&host, &w, query, filter, LIMIT).await?;
                     Ok(found
                         .into_iter()
                         .map(|m| Item {

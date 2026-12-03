@@ -11,6 +11,7 @@ use crate::dbgdata::{self, Frame, Saved};
 use crate::exprfield::{ExprEvent, ExprField};
 use crate::icons;
 use crate::launch;
+use crate::links::{self, Link};
 use crate::lsp::Intel;
 use crate::prompt::Level;
 use crate::theme;
@@ -1335,7 +1336,7 @@ impl LineDecorationProvider for Gutter {
         };
         self.marks.for_rows(rows.clone(), |m| {
             let (icon, color) = match m.kind {
-                crate::decor::MarkKind::Run(_) => ("icons/play.svg", theme::palette(cx).success),
+                crate::decor::MarkKind::Run(_) => self.marks.run_look(m.row, cx),
                 crate::decor::MarkKind::Implemented(_) => ("icons/arrow-down.svg", theme::palette(cx).fg_icon),
                 crate::decor::MarkKind::Overrides(_) => ("icons/arrow-up.svg", theme::palette(cx).fg_icon),
             };
@@ -1948,12 +1949,13 @@ impl Render for DebugPanel {
                     let root = self.debugger.read(cx).key.as_ref().map(|k| k.0.clone());
                     let mut parts = div().id(("dbg-line", i)).px_2().flex().flex_row().flex_wrap().text_color(color);
                     let mut at = 0;
-                    for (n, link) in dbgdata::links(&l.text).into_iter().enumerate() {
-                        parts = parts.child(div().whitespace_nowrap().child(l.text[at..link.range.start].to_owned()));
-                        at = link.range.end;
+                    let bytes: Vec<usize> = l.text.char_indices().map(|(i, _)| i).chain([l.text.len()]).collect();
+                    for (n, link) in links::find_links(&l.text).into_iter().enumerate() {
+                        let (start, end) = link.range();
+                        let (start, end) = (bytes[start], bytes[end]);
+                        parts = parts.child(div().whitespace_nowrap().child(l.text[at..start].to_owned()));
+                        at = end;
                         let (intel, root) = (intel.clone(), root.clone());
-                        let pos = Pos::new(link.line, link.col);
-                        let path = PathBuf::from(&link.path);
                         parts = parts.child(
                             div()
                                 .id(("dbg-link", i * 1000 + n))
@@ -1961,13 +1963,20 @@ impl Render for DebugPanel {
                                 .cursor_pointer()
                                 .text_color(theme.primary)
                                 .underline()
-                                .child(l.text[link.range.clone()].to_owned())
-                                .on_click(move |_, _, cx| {
-                                    let path = match &root {
-                                        Some(root) if path.is_relative() => root.join(&path),
-                                        _ => path.clone(),
-                                    };
-                                    intel.update(cx, |i, cx| i.open(path, Some(pos), cx));
+                                .child(l.text[start..end].to_owned())
+                                .on_click(move |_, _, cx| match &link {
+                                    Link::Url { url, .. } => cx.open_url(url),
+                                    Link::File { target, .. } => {
+                                        let pos = target.line.map(|l| {
+                                            Pos::new(l.saturating_sub(1), target.col.map_or(0, |c| c.saturating_sub(1)))
+                                        });
+                                        let path = PathBuf::from(&target.path);
+                                        let path = match &root {
+                                            Some(root) if path.is_relative() => root.join(&path),
+                                            _ => path,
+                                        };
+                                        intel.update(cx, |i, cx| i.open(path, pos, cx));
+                                    }
                                 }),
                         );
                     }

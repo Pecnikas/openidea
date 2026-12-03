@@ -151,3 +151,19 @@ fn a_pinned_tab_moves_first_and_survives_close_others_and_a_closed_tab_comes_bac
     rig.until("the closed tab", |r| order(r).len() == 2);
     assert_eq!(rig.active_name().as_deref(), Some(all[3].as_str()));
 }
+
+#[gpui_kit::test]
+fn typing_in_the_tab_list_jumps_to_a_tab_and_enter_opens_it(cx: &mut TestAppContext) {
+    let mut all = names(40);
+    all.push("zebra.txt".into());
+    let mut rig = rig(cx, &all);
+    rig.open("zebra.txt");
+    for n in &all[..40] {
+        rig.open(n);
+    }
+    rig.click("tabs-more-0");
+    rig.cx.simulate_keystrokes("z");
+    rig.cx.simulate_keystrokes("enter");
+    assert_eq!(rig.active_name().as_deref(), Some("zebra.txt"));
+    assert!(rig.cx.debug_bounds("tabs-menu-0").is_none(), "Enter closed the list");
+}

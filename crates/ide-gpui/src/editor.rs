@@ -377,6 +377,10 @@ impl DocView {
 
     /// `Some(true)`: the host holds exactly the editor's `len` bytes; `Some(false)`: still on its way;
     /// `None`: the text moved on, or edits cannot reach the host.
+    pub(crate) fn sync_version(&self) -> u32 {
+        self.sync.version()
+    }
+
     pub fn sync_state(&self, len: usize) -> Option<bool> {
         (self.sync.len_bytes() == len && self.sync.failure().is_none()).then(|| self.sync.is_idle())
     }
@@ -1683,7 +1687,7 @@ struct Restoring {
 /// The menu being shown: a tab's, or the list of every tab of a group.
 enum Pop {
     Tab { at: Point<Pixels>, gid: usize, view: Entity<DocView> },
-    Overflow { at: Point<Pixels>, gid: usize },
+    Overflow { at: Point<Pixels>, gid: usize, active: usize },
 }
 
 mod cmd {
@@ -1714,6 +1718,7 @@ mod cmd {
 
 pub struct EditorArea {
     menu: Option<Pop>,
+    menu_focus: FocusHandle,
     root: Option<PathBuf>,
     /// Every open document once, whatever groups show it.
     tabs: Vec<Entity<DocView>>,
@@ -1753,6 +1758,7 @@ impl EditorArea {
     pub fn new(overlay: Entity<Overlay>, services: Services, cx: &mut Context<Self>) -> Self {
         Self {
             menu: None,
+            menu_focus: cx.focus_handle(),
             root: None,
             tabs: Vec::new(),
             groups: vec![Group::new(0)],
@@ -1919,6 +1925,9 @@ impl EditorArea {
                     }
                     let Ok(info) = info else { return };
                     let (overlay, services) = (this.overlay.clone(), this.services.clone());
+                    if info.version != tab.read(cx).sync_version() {
+                        return cx.notify();
+                    }
                     let view = cx.new(|cx| DocView::new_sibling(info, &tab, overlay, services, window, cx));
                     cx.subscribe_in(&view, window, Self::on_doc_event).detach();
                     cx.observe(&view, |_, _, cx| cx.notify()).detach();
@@ -2819,18 +2828,59 @@ impl EditorArea {
         cx.notify();
     }
 
+    /// Keys of the tab list: arrows and Home/End move, Enter picks, a letter jumps to the next tab starting with it.
+    fn tabs_menu_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(Pop::Overflow { gid, active, .. }) = self.menu.as_ref() else { return };
+        let (gid, active) = (*gid, *active);
+        let Some(gi) = self.at(gid) else { return };
+        let names: Vec<String> = self.groups[gi].tabs.iter().map(|t| t.read(cx).name().to_lowercase()).collect();
+        let n = names.len();
+        let key = &event.keystroke;
+        let next = match key.key.as_str() {
+            "down" => (active + 1) % n,
+            "up" => (active + n - 1) % n,
+            "home" => 0,
+            "end" => n - 1,
+            "escape" => {
+                self.menu = None;
+                cx.stop_propagation();
+                return cx.notify();
+            }
+            "enter" => {
+                self.menu = None;
+                self.activate_in(gid, active, cx);
+                cx.stop_propagation();
+                return cx.notify();
+            }
+            _ => match key.key_char.as_deref().filter(|c| c.chars().count() == 1 && !key.modifiers.modified()) {
+                Some(c) => {
+                    let c = c.to_lowercase();
+                    (1..=n).map(|s| (active + s) % n).find(|&i| names[i].starts_with(&c)).unwrap_or(active)
+                }
+                None => return,
+            },
+        };
+        if let Some(Pop::Overflow { active, .. }) = self.menu.as_mut() {
+            *active = next;
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn menu_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let me = cx.entity();
         let (at, gid, view, rows, prefix) = match self.menu.as_ref()? {
             Pop::Tab { at, gid, view } => (*at, *gid, Some(view.clone()), self.tab_rows(*gid, view, cx), "tab-menu"),
-            Pop::Overflow { at, gid } => {
+            Pop::Overflow { at, gid, active } => {
                 let g = &self.groups[self.at(*gid)?];
                 let rows = g
                     .tabs
                     .iter()
                     .enumerate()
                     .map(|(i, t)| {
-                        Row::item(cmd::TAB + i, t.read(cx).name()).hint(if i == g.active { "\u{2713}" } else { "" })
+                        Row::item(cmd::TAB + i, t.read(cx).name())
+                            .hint(if i == g.active { "\u{2713}" } else { "" })
+                            .active(i == *active)
                     })
                     .collect();
                 (*at, *gid, None, rows, "tabs-menu")
@@ -3052,8 +3102,10 @@ impl EditorArea {
                 .cursor_pointer()
                 .hover(|d| d.bg(p.toolbar_hover))
                 .child(icons::icon("chevron-down", px(14.), cx))
-                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                    this.menu = Some(Pop::Overflow { at: event.position(), gid: id });
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    let active = this.at(id).map_or(0, |g| this.groups[g].active);
+                    this.menu = Some(Pop::Overflow { at: event.position(), gid: id, active });
+                    this.menu_focus.focus(window, cx);
                     cx.notify();
                 }))
         });
@@ -3183,6 +3235,11 @@ impl Render for EditorArea {
         }
         let layout = if self.maximized { Node::Leaf(self.focus) } else { self.layout.clone() };
         let menu = self.menu_view(cx);
-        div().size_full().child(self.render_node(&layout, &live, cx)).children(menu)
+        div()
+            .size_full()
+            .track_focus(&self.menu_focus)
+            .on_key_down(cx.listener(Self::tabs_menu_key))
+            .child(self.render_node(&layout, &live, cx))
+            .children(menu)
     }
 }

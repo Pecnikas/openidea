@@ -86,6 +86,7 @@ fn rig(cx: &mut TestAppContext) -> Rig {
     for name in ["a.txt", "b.txt", "bee.txt", "sub/c.txt"] {
         std::fs::write(project.join(name), name).unwrap();
     }
+    std::fs::write(project.join("sub/job.py"), "if __name__ == \"__main__\":\n    pass\n").unwrap();
     let project = project.canonicalize().unwrap();
     let (start, base) = (project.clone(), dir.path().to_path_buf());
     let (handle, ws) = cx.update(|cx| {
@@ -177,4 +178,63 @@ fn the_context_menu_and_the_new_popup_work(cx: &mut TestAppContext) {
     rig.cx.update(|window, cx| input.update(cx, |s, cx| s.set_value("made.txt".to_owned(), window, cx)));
     rig.cx.simulate_keystrokes("enter");
     rig.until("the new file", |r| r.project.join("made.txt").is_file());
+}
+
+fn right_click(rig: &mut Rig, selector: &'static str) {
+    let at = rig.bounds(selector).center();
+    rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    rig.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    rig.cx.run_until_parked();
+}
+
+fn run_command(rig: &mut Rig, command: usize) {
+    let tree = rig.tree();
+    rig.cx.update(|window, cx| tree.update(cx, |t, cx| t.run_command(command, window, cx)));
+    rig.cx.run_until_parked();
+}
+
+fn type_destination(rig: &mut Rig, text: &str) {
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    let input = overlay.read_with(&rig.cx, |o, _| o.input().cloned()).expect("the destination field");
+    rig.cx.update(|window, cx| input.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx)));
+}
+
+#[gpui_kit::test]
+fn move_and_copy_ask_for_the_target_directory(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    right_click(&mut rig, "tree-row-3");
+    assert_eq!(rig.selection(), ["bee.txt"]);
+    run_command(&mut rig, 16);
+    assert_eq!(rig.prompt().as_deref(), Some("Move file 'bee.txt'"));
+    type_destination(&mut rig, "sub");
+    rig.answer("Refactor");
+    rig.until("the move", |r| r.project.join("sub/bee.txt").is_file() && !r.project.join("bee.txt").exists());
+
+    right_click(&mut rig, "tree-row-1");
+    run_command(&mut rig, 17);
+    assert_eq!(rig.prompt().as_deref(), Some("Copy file 'a.txt'"));
+    type_destination(&mut rig, "sub");
+    rig.answer("OK");
+    rig.until("the copy", |r| r.project.join("sub/a.txt").is_file() && r.project.join("a.txt").is_file());
+}
+
+#[gpui_kit::test]
+fn the_context_menu_of_a_file_with_main_runs_it_and_a_folder_opens_a_terminal(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.trust_project(cx)));
+    right_click(&mut rig, "tree-row-0");
+    assert!(rig.cx.debug_bounds("tree-menu-14").is_none(), "a folder has nothing to run");
+    run_command(&mut rig, 13);
+    let term = rig.ws.read_with(&rig.cx, |w, _| w.terminal().clone());
+    rig.until("the terminal tab", |r| term.read_with(&r.cx, |t, _| t.tab_count() == 1));
+
+    let tree = rig.tree();
+    rig.cx.update(|window, cx| tree.update(cx, |t, cx| t.expand_selected(window, cx)));
+    rig.until("the folder", |r| r.visible().contains(&"job.py".to_owned()));
+    let row = rig.visible().iter().position(|n| n == "job.py").unwrap();
+    let selector: &'static str = Box::leak(format!("tree-row-{row}").into_boxed_str());
+    right_click(&mut rig, selector);
+    rig.click("tree-menu-14");
+    let run = rig.ws.read_with(&rig.cx, |w, cx| w.run_bar().read(cx).run().clone());
+    rig.until("the run tab", |r| run.read_with(&r.cx, |run, _| run.tab_count() == 1));
 }
