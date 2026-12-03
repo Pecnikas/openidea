@@ -106,6 +106,7 @@ def handle(req):
             "documentSymbolProvider": True,
             "typeHierarchyProvider": True,
             "documentHighlightProvider": True,
+            "codeActionProvider": True,
             "renameProvider": {"prepareProvider": True},
         }})
     elif method == "textDocument/didOpen":
@@ -145,6 +146,11 @@ def handle(req):
                         "children": [f for r, f in fns if n < r <= end]})
         out += [f for r, f in fns if not any(st <= r for st in starts)]
         reply(req, out)
+    elif method == "textDocument/codeAction":
+        uri = params["textDocument"]["uri"]
+        at = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}
+        reply(req, [{"title": "Prefix with underscore", "kind": "quickfix", "isPreferred": True,
+                     "edit": {"changes": {uri: [{"range": at, "newText": "_"}]}}}])
     elif method == "textDocument/codeLens":
         reply(req, lenses(params["textDocument"]["uri"]))
     elif method == "codeLens/resolve":
