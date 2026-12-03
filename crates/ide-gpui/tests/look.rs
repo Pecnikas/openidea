@@ -33,7 +33,7 @@ fn the_kit_reads_the_islands_palettes_and_switches_at_run_time(cx: &mut TestAppC
 
 #[gpui_kit::test]
 fn embedded_icons_rasterise_in_colour(cx: &mut TestAppContext) {
-    let mut rig = rig(cx);
+    let rig = rig(cx);
     rig.cx.read(|cx| {
         for path in [
             "ui-icons/expui/fileTypes/rust.svg",

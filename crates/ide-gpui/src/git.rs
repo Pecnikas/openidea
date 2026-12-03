@@ -801,19 +801,6 @@ impl Git {
         .detach();
     }
 
-    /// Runs a read-only host call on the backend; for the views of this module.
-    fn call<T, Fut>(
-        &self,
-        cx: &App,
-        f: impl FnOnce(std::sync::Arc<ide_host::Host>, std::sync::Arc<str>) -> Fut + Send + 'static,
-    ) -> Task<IdeResult<T>>
-    where
-        T: Send + 'static,
-        Fut: std::future::Future<Output = IdeResult<T>> + Send + 'static,
-    {
-        self.backend.call(cx, f)
-    }
-
     /// Lays out the commits that have no graph row yet on a background thread, one batch at a time.
     fn pump_graph(&mut self, cx: &mut Context<Self>) {
         if self.graph_busy || self.graph.len() >= self.log.len() {

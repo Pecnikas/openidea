@@ -1,4 +1,3 @@
-use gpui_kit::*;
 use ide_gpui::backend::{Backend, Dirs, IDENTITY};
 use ide_gpui::workspace::Workspace;
 use std::path::PathBuf;

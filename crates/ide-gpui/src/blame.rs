@@ -6,7 +6,6 @@
 use crate::backend::{Backend, BackendEvent};
 use crate::git::date;
 use crate::theme::{self, metrics};
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{EditorState, RopeExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -14,7 +13,6 @@ use ide_core::{DocId, IdeEvent};
 use ide_host::ops::vcs::commands as vcs;
 use ide_vcs::{BlameLine, LogQuery};
 use std::collections::HashMap;
-use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
 

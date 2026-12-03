@@ -1308,7 +1308,7 @@ impl TestPanel {
     pub fn new(feed: Feed, mut wake: futures::channel::mpsc::UnboundedReceiver<()>, cx: &mut Context<Self>) -> Self {
         let task = cx.spawn(async move |this, cx| {
             while wake.next().await.is_some() {
-                while wake.try_next().is_ok_and(|m| m.is_some()) {}
+                while wake.try_recv().is_ok() {}
                 if this.update(cx, |_, cx| cx.notify()).is_err() {
                     break;
                 }

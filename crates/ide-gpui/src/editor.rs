@@ -26,7 +26,7 @@ use crate::workspace::Services;
 use gpui_kit::EntityInputHandler as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{
     Editor, EditorState, GutterColumn, IndentInline, InlayHint, InputEditsEvent, InputHitArea, OutdentInline, Position,
     RopeExt as _, TabSize,
@@ -347,10 +347,6 @@ impl DocView {
         this
     }
 
-    pub(crate) fn is_sibling(&self) -> bool {
-        self.owner.is_some()
-    }
-
     /// An edit another view of the document got accepted: take it over without recording it in the undo history.
     pub(crate) fn sibling_patch(
         &mut self,
@@ -375,12 +371,12 @@ impl DocView {
         self.apply_backend(&event, window, cx);
     }
 
-    /// `Some(true)`: the host holds exactly the editor's `len` bytes; `Some(false)`: still on its way;
-    /// `None`: the text moved on, or edits cannot reach the host.
     pub(crate) fn sync_version(&self) -> u32 {
         self.sync.version()
     }
 
+    /// `Some(true)`: the host holds exactly the editor's `len` bytes; `Some(false)`: still on its way;
+    /// `None`: the text moved on, or edits cannot reach the host.
     pub fn sync_state(&self, len: usize) -> Option<bool> {
         (self.sync.len_bytes() == len && self.sync.failure().is_none()).then(|| self.sync.is_idle())
     }

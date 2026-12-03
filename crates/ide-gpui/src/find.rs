@@ -7,13 +7,12 @@ use crate::editor::DocView;
 use crate::icons;
 use crate::lsp;
 use crate::theme;
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{
     Input, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane,
-    RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt as _,
+    RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;

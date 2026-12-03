@@ -729,7 +729,7 @@ impl Render for Everywhere {
 
 #[cfg(test)]
 mod tests {
-    use super::{DOUBLE_SHIFT as _, DoubleShift, Tab, match_text, split_command};
+    use super::{DoubleShift, Tab, match_text, split_command};
     use std::time::{Duration, Instant};
 
     #[test]

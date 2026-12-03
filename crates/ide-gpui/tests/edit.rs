@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Rig, rig_with};
-use gpui_kit::{AppContext as _, Entity, TestAppContext};
+use gpui_kit::{Entity, TestAppContext};
 use ide_gpui::editor::DocView;
 
 fn files(list: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static [u8])> {

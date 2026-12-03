@@ -11,7 +11,7 @@ use crate::workspace::ToolId;
 use futures::future::Future;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{
-    CompletionProvider, DefinitionProvider, HoverProvider, Rope, RopeExt as _, ShowHover, ToggleCodeActions,
+    CompletionProvider, DefinitionProvider, HoverProvider, Rope, RopeExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -700,7 +700,6 @@ pub enum IntelEvent {
     Diagnostics(PathBuf),
     /// Where a symbol is used: shown in the Search window.
     References(String, Vec<(PathBuf, ide_core::Range)>),
-    FocusSearch,
     Changed,
 }
 
@@ -803,10 +802,6 @@ impl Intel {
     pub fn references(&mut self, title: String, locations: Vec<(PathBuf, ide_core::Range)>, cx: &mut Context<Self>) {
         cx.emit(IntelEvent::References(title, locations));
         cx.emit(IntelEvent::Show(ToolId::Search));
-    }
-
-    pub fn focus_search(&mut self, cx: &mut Context<Self>) {
-        cx.emit(IntelEvent::FocusSearch);
     }
 
     pub fn pick_items(&mut self, title: &str, items: Vec<crate::quick::Item>, cx: &mut Context<Self>) {

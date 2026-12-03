@@ -68,12 +68,12 @@ mod cmd {
     pub const COPY_TO: usize = 17;
     pub const GIT_ADD: usize = 18;
     pub const GIT_UNSTAGE: usize = 19;
-    pub const GIT_ROLLBACK: usize = 25;
     pub const AUTOSCROLL: usize = 20;
     pub const FOLDERS_FIRST: usize = 21;
     pub const SORT_NAME: usize = 22;
     pub const SORT_TYPE: usize = 23;
     pub const SORT_MODIFIED: usize = 24;
+    pub const GIT_ROLLBACK: usize = 25;
 }
 
 enum Pop {
@@ -328,7 +328,7 @@ impl Tree {
             let (lo, hi) = (from.min(i), from.max(i));
             self.multi = self.rows[lo..=hi].iter().filter(|r| !r.new).map(|r| r.path.clone()).collect();
             self.selected = Some(path);
-        } else if (mods.platform || mods.control) {
+        } else if mods.platform || mods.control {
             let mut all = self.selection();
             if let Some(at) = all.iter().position(|p| *p == path) {
                 all.remove(at);

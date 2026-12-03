@@ -205,10 +205,6 @@ impl SearchPanel {
                 IntelEvent::References(title, locations) => {
                     this.show_references(title.clone(), locations.clone(), window, cx)
                 }
-                IntelEvent::FocusSearch => {
-                    this.focus_query = true;
-                    cx.notify();
-                }
                 _ => {}
             }),
         ];

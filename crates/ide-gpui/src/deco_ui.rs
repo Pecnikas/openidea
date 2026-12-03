@@ -484,7 +484,7 @@ pub fn breadcrumbs(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyEleme
         .border_color(p.border_gutter);
     for (n, i) in chain.into_iter().enumerate() {
         let node = view.decor.outline.node(i);
-        let at = Pos::new(node.at.0, node.at.1);
+        let _at = Pos::new(node.at.0, node.at.1);
         if n > 0 {
             strip = strip.child(icons::icon("chevron-right", px(12.), cx));
         }

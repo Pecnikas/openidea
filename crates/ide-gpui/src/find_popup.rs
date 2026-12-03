@@ -9,7 +9,7 @@ use crate::quick::QuickClose;
 use crate::search::{PanelEvent, SearchPanel};
 use crate::theme::{self, metrics};
 use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::*;
 use std::path::PathBuf;
 

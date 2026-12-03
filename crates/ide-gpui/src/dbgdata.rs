@@ -137,7 +137,7 @@ fn identifiers(line: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut quote = None;
     let mut word = String::new();
-    let mut flush = |word: &mut String, out: &mut Vec<String>| {
+    let flush = |word: &mut String, out: &mut Vec<String>| {
         if !word.is_empty() && !word.starts_with(|c: char| c.is_ascii_digit()) && !out.contains(word) {
             out.push(word.clone());
         }

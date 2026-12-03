@@ -8,7 +8,6 @@ use crate::workspace::Workspace;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffInlineUnit, DiffMode, DiffState};
 use gpui_kit::component::{Selectable as _, Sizable as _};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use similar::{Algorithm, DiffOp, capture_diff_slices, group_diff_ops};
 use std::path::PathBuf;

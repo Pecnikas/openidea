@@ -159,7 +159,7 @@ fn the_session_brings_back_groups_tabs_caret_and_tool_windows(first: &mut TestAp
         a.groups(),
         [vec!["a.txt", "b.txt"], vec!["c.txt"]].map(|g| g.into_iter().map(String::from).collect::<Vec<_>>())
     );
-    let saved = a.session_file().expect("a session file");
+    let _saved = a.session_file().expect("a session file");
 
     let mut b = rig(second, dir.path(), &files);
     b.until("the tabs", |r| r.groups().concat().len() == 3);

@@ -460,7 +460,7 @@ fn the_resolver_lists_conflicts_resolves_a_block_and_apply_marks_it_resolved(cx:
     let result = dialog.read_with(&rig.cx, |d, cx| d.result().unwrap().read(cx).value().to_string());
     assert!(result.contains("<<<<<<<") && result.contains("from side") && result.contains("from main"), "{result}");
 
-    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.apply(cx)));
+    rig.cx.update(|_window, cx| dialog.update(cx, |d, cx| d.apply(cx)));
     rig.cx.run_until_parked();
     assert!(dialog.read_with(&rig.cx, |d, _| d.error().is_some()), "applying with markers left is refused");
 

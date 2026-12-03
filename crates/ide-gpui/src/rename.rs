@@ -6,7 +6,7 @@
 use crate::editor::DocView;
 use crate::prompt::Level;
 use crate::theme;
-use gpui_kit::component::input::{RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt as _};
+use gpui_kit::component::input::{RangeDecoration, RangeDecorationCollection, RangeDecorationStyle};
 use gpui_kit::*;
 use std::ops::Range;
 
