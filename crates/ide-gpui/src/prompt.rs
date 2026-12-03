@@ -374,7 +374,12 @@ impl Render for Overlay {
             }
             b.on_click(cx.listener(move |this, _, window, cx| this.choose(label, window, cx)))
         });
+        // The overlay is the last child of a column: without its own place it has no height below everything else.
         div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
             .child(stack)
             .children(log)
             .child(
@@ -395,6 +400,7 @@ impl Render for Overlay {
                     }))
                     .child(
                         div()
+                            .debug_selector(|| "prompt-card".into())
                             .w(px(420.))
                             .p_4()
                             .gap_3()
