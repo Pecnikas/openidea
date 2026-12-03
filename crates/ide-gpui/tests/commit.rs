@@ -500,6 +500,11 @@ fn closing_the_push_dialog_leaves_the_focus_in_the_workspace(cx: &mut TestAppCon
     rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
     let ws = rig.ws.clone();
     rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    std::fs::write(dir.join("a.txt"), "a changed\n").unwrap();
+    let file = dir.join("a.txt");
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.open_diff(file, cx)));
+    rig.until("the diff tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).diff_tab().is_some_and(|t| t.1)));
+    assert!(!rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).tab_is_shown(0)), "only the diff tab looks active");
     let dialog = rig.ws.read_with(&rig.cx, |w, _| w.sync_dialog().clone());
     for by_button in [true, false] {
         let gone = rig.cx.update(|window, cx| {
