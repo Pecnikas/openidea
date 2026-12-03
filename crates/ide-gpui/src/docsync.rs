@@ -339,11 +339,11 @@ impl DocSync {
         self.mirror.rope().len_bytes()
     }
 
-    /// Nothing is waiting to reach the backend.
     pub fn version(&self) -> u32 {
         self.version
     }
 
+    /// Nothing is waiting to reach the backend.
     pub fn is_idle(&self) -> bool {
         self.awaiting == Awaiting::Nothing
             && !self.need_snapshot
