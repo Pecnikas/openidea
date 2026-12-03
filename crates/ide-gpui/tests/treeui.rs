@@ -222,6 +222,8 @@ fn move_and_copy_ask_for_the_target_directory(cx: &mut TestAppContext) {
 fn the_context_menu_of_a_file_with_main_runs_it_and_a_folder_opens_a_terminal(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.trust_project(cx)));
+    let ws = rig.ws.clone();
+    rig.until("trust", |r| ws.read_with(&r.cx, |w, _| w.project().is_some_and(|p| p.trusted)));
     right_click(&mut rig, "tree-row-0");
     assert!(rig.cx.debug_bounds("tree-menu-14").is_none(), "a folder has nothing to run");
     run_command(&mut rig, 13);
