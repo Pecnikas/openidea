@@ -1,6 +1,10 @@
-use gpui_kit::Window;
+use crate::workspace::Workspace;
+use gpui_kit::{Context, Task, Window, WindowVisibility};
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// A window that is inactive or hidden and has drawn nothing for this long gives its spare buffers back.
+const QUIET: Duration = Duration::from_secs(2);
 
 /// The graphics switches, read from the environment once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,10 +68,27 @@ mod layer {
             layer.setMaximumDrawableCount(count);
         }
     }
+
+    pub fn trim(window: &Window) {
+        if let Some(layer) = of(window) {
+            shrink(&layer);
+        }
+    }
+
+    // The driver keeps 84 MB live for 1.2 s after the last GPU work, and a blinking caret keeps them alive;
+    // drawableSize there and back frees every buffer but the one on screen.
+    pub fn shrink(layer: &CAMetalLayer) {
+        let size = layer.drawableSize();
+        let mut tiny = size;
+        tiny.width = 1.0;
+        tiny.height = 1.0;
+        layer.setDrawableSize(tiny);
+        layer.setDrawableSize(size);
+    }
 }
 
 #[cfg(target_os = "macos")]
-pub use layer::of as layer;
+pub use layer::{of as layer, shrink};
 
 /// Two drawables are enough for a window that is drawn on demand.
 pub fn set_drawables(window: &Window) {
@@ -75,6 +96,89 @@ pub fn set_drawables(window: &Window) {
     layer::set_drawables(window, config().drawables);
     #[cfg(not(target_os = "macos"))]
     let _ = window;
+}
+
+fn trim(window: &Window) {
+    #[cfg(target_os = "macos")]
+    layer::trim(window);
+    #[cfg(not(target_os = "macos"))]
+    let _ = window;
+}
+
+/// Tracks when a window last drew while nobody looks at it, and trims it once it has been quiet.
+pub struct Quiet {
+    pub enabled: bool,
+    pub trims: usize,
+    pub frames: usize,
+    last: Instant,
+    pending: bool,
+    task: Option<Task<()>>,
+}
+
+impl Default for Quiet {
+    fn default() -> Self {
+        Self { enabled: config().trim, trims: 0, frames: 0, last: Instant::now(), pending: false, task: None }
+    }
+}
+
+impl Quiet {
+    fn idle(window: &Window) -> bool {
+        !window.is_window_active() || !window.is_visible()
+    }
+
+    /// Called from the root view's render, which runs for every frame in which a child view is dirty.
+    pub fn drawn(&mut self, window: &Window, cx: &mut Context<Workspace>) {
+        self.frames += 1;
+        if Self::idle(window) {
+            self.arm(window, cx);
+        }
+    }
+
+    pub fn activation(&mut self, window: &Window, cx: &mut Context<Workspace>) {
+        if Self::idle(window) {
+            self.arm(window, cx);
+        }
+    }
+
+    pub fn visibility(&mut self, visibility: WindowVisibility, window: &Window, cx: &mut Context<Workspace>) {
+        if visibility == WindowVisibility::Hidden {
+            self.arm(window, cx);
+        }
+    }
+
+    fn arm(&mut self, window: &Window, cx: &mut Context<Workspace>) {
+        if !self.enabled {
+            return;
+        }
+        self.last = cx.background_executor().now();
+        if self.pending {
+            return;
+        }
+        self.pending = true;
+        self.task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let executor = cx.background_executor().clone();
+                let Ok(left) = this.update(cx, |this, _| {
+                    (QUIET).saturating_sub(executor.now().saturating_duration_since(this.gfx.last))
+                }) else {
+                    return;
+                };
+                if !left.is_zero() {
+                    executor.timer(left).await;
+                    continue;
+                }
+                let _ = this.update_in(cx, |this, window, _| {
+                    let quiet = &mut this.gfx;
+                    quiet.pending = false;
+                    if Self::idle(window) {
+                        quiet.trims += 1;
+                        trim(window);
+                    }
+                });
+                return;
+            }
+        }));
+    }
 }
 
 #[cfg(test)]
@@ -95,5 +199,19 @@ mod tests {
         assert_eq!(get(&[("OPENIDEA_GPUI_CARET_IDLE", "0")]).caret_idle, None);
         assert_eq!(get(&[("OPENIDEA_GPUI_CARET_IDLE", "3")]).caret_idle, Some(Duration::from_secs(3)));
         assert_eq!(get(&[("OPENIDEA_GPUI_CARET_IDLE", "x")]).caret_idle, Config::default().caret_idle);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn trim_leaves_the_drawable_size() {
+        use objc2_quartz_core::CAMetalLayer;
+        let layer = CAMetalLayer::new();
+        let mut size = layer.drawableSize();
+        size.width = 640.0;
+        size.height = 480.0;
+        layer.setDrawableSize(size);
+        shrink(&layer);
+        let after = layer.drawableSize();
+        assert_eq!((after.width, after.height), (640.0, 480.0));
     }
 }

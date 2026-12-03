@@ -224,9 +224,14 @@ pub struct Workspace {
     session_root: Option<PathBuf>,
     session_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
+    pub(crate) gfx: crate::gfx::Quiet,
 }
 
 impl Workspace {
+    pub fn gfx(&mut self) -> &mut crate::gfx::Quiet {
+        &mut self.gfx
+    }
+
     pub fn new(start: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::theme::attach(window, cx);
         crate::gfx::set_drawables(window);
@@ -337,6 +342,7 @@ impl Workspace {
                 cx.notify()
             }),
             cx.observe_window_activation(window, |this, window, cx| {
+                this.gfx.activation(window, cx);
                 if window.is_window_active() {
                     this.sync_from_disk(cx);
                 } else {
@@ -450,9 +456,18 @@ impl Workspace {
             session_root: None,
             session_task: None,
             _subscriptions: subscriptions,
+            gfx: crate::gfx::Quiet::default(),
         };
         window.focus(&this.focus, cx);
         let weak = cx.entity().downgrade();
+        window
+            .observe_window_visibility({
+                let weak = weak.clone();
+                move |visibility, window, cx| {
+                    weak.update(cx, |this, cx| this.gfx.visibility(visibility, window, cx)).ok();
+                }
+            })
+            .detach();
         window.on_window_should_close(cx, move |window, cx| {
             weak.update(cx, |this, cx| this.should_close(window, cx)).unwrap_or(true)
         });
@@ -1287,6 +1302,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.gfx.drawn(window, cx);
         let p = *theme::palette(cx);
         let root = div()
             .key_context("Workspace")
