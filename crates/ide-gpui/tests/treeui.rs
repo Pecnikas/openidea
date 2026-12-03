@@ -184,15 +184,22 @@ fn the_context_menu_and_the_new_popup_work(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn an_item_of_a_submenu_runs_and_a_click_outside_closes_the_menu(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
-    right_click(&mut rig, "tree-row-2");
+    let file = rig.project.join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    rig.until("the tab", |r| r.ws.read_with(&r.cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    right_click(&mut rig, "tree-row-0");
     let new = rig.bounds("tree-menu-sub-0").center();
     rig.cx.simulate_mouse_move(new, None, Modifiers::none());
     rig.cx.run_until_parked();
     rig.click("tree-menu-0-0");
-    let input = rig.tree().read_with(&rig.cx, |t, _| t.inline_input()).expect("the name editor");
-    rig.cx.update(|window, cx| input.update(cx, |s, cx| s.set_value("made.txt".to_owned(), window, cx)));
+    for _ in 0..40 {
+        rig.cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    rig.cx.simulate_input("made.txt");
     rig.cx.simulate_keystrokes("enter");
-    rig.until("the new file", |r| r.project.join("made.txt").is_file());
+    rig.until("the new file", |r| r.project.join("sub/made.txt").is_file());
 
     right_click(&mut rig, "tree-row-2");
     assert!(rig.cx.debug_bounds("tree-menu-10").is_some());
