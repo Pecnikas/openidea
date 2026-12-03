@@ -2,6 +2,7 @@
 
 use gpui_kit::{
     AppContext as _, Bounds, Entity, Modifiers, MouseButton, Pixels, TestAppContext, VisualTestContext, WindowOptions,
+    point, px,
 };
 use ide_gpui::backend::{Backend, Dirs};
 use ide_gpui::tree::Tree;
@@ -178,6 +179,27 @@ fn the_context_menu_and_the_new_popup_work(cx: &mut TestAppContext) {
     rig.cx.update(|window, cx| input.update(cx, |s, cx| s.set_value("made.txt".to_owned(), window, cx)));
     rig.cx.simulate_keystrokes("enter");
     rig.until("the new file", |r| r.project.join("made.txt").is_file());
+}
+
+#[gpui_kit::test]
+fn an_item_of_a_submenu_runs_and_a_click_outside_closes_the_menu(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    right_click(&mut rig, "tree-row-2");
+    let new = rig.bounds("tree-menu-sub-0").center();
+    rig.cx.simulate_mouse_move(new, None, Modifiers::none());
+    rig.cx.run_until_parked();
+    rig.click("tree-menu-0-0");
+    let input = rig.tree().read_with(&rig.cx, |t, _| t.inline_input()).expect("the name editor");
+    rig.cx.update(|window, cx| input.update(cx, |s, cx| s.set_value("made.txt".to_owned(), window, cx)));
+    rig.cx.simulate_keystrokes("enter");
+    rig.until("the new file", |r| r.project.join("made.txt").is_file());
+
+    right_click(&mut rig, "tree-row-2");
+    assert!(rig.cx.debug_bounds("tree-menu-10").is_some());
+    let outside = point(px(1400.), px(500.));
+    rig.cx.simulate_click(outside, Modifiers::none());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("tree-menu-10").is_none(), "a click outside closes the menu");
 }
 
 fn right_click(rig: &mut Rig, selector: &'static str) {

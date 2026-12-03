@@ -770,7 +770,8 @@ fn the_stopped_line_keeps_its_band_under_the_caret(cx: &mut TestAppContext) {
     let file = write_project(&rig);
     open(&mut rig, &file);
     let dbg = debugger(&mut rig);
-    let state = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap().read_with(&rig.cx, |v, _| v.state.clone());
+    let state =
+        rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap().read_with(&rig.cx, |v, _| v.state.clone());
     rig.cx.run_until_parked();
     assert_eq!(state.read_with(&rig.cx, |s, _| s.active_fill_row()), Some(0), "the caret row is filled");
     rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stand_at(file.clone(), 0, cx)));

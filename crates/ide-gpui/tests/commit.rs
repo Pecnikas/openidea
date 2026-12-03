@@ -525,4 +525,12 @@ fn closing_the_push_dialog_leaves_the_focus_in_the_workspace(cx: &mut TestAppCon
         let ok = rig.cx.update(|window, cx| window.is_action_available(&ide_gpui::menus::ViewTerminal, cx));
         assert!(ok, "by_button {by_button}");
     }
+
+    rig.cx.simulate_keystrokes("cmd-w");
+    rig.cx.run_until_parked();
+    let (files, diff) = rig.ws.read_with(&rig.cx, |w, cx| {
+        let area = w.editors().read(cx);
+        (area.tabs().len(), area.diff_tab().is_some())
+    });
+    assert_eq!((files, diff), (1, false), "cmd-w closes the diff tab in front, not the file behind it");
 }

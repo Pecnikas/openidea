@@ -1347,7 +1347,8 @@ impl LineDecorationProvider for Gutter {
         let live = breakpoints.is_live();
         let area = self.area_slots();
         let look = *theme::palette(cx);
-        let stopped = self.debugger.read(cx).location().filter(|(path, _)| *path == self.path).map(|(_, line)| line as usize);
+        let stopped =
+            self.debugger.read(cx).location().filter(|(path, _)| *path == self.path).map(|(_, line)| line as usize);
         let mut out: Vec<LineDecoration> = Vec::new();
         let mut taken: BTreeMap<usize, usize> = BTreeMap::new();
         let mut put = |out: &mut Vec<LineDecoration>, row: usize, icon: &'static str, color: Hsla| {
@@ -1969,16 +1970,19 @@ impl Render for DebugPanel {
                         .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.remove_watch(i, cx))),
                 )
         });
-        let vars_pane = self.pane("Variables and watches", cx).child(div().debug_selector(|| "dbg-eval-field".into()).child(self.eval.clone())).child(
-            div()
-                .id("dbg-vars")
-                .flex_1()
-                .overflow_y_scroll()
-                .children(eval_rows)
-                .children(var_rows)
-                .child(div().px_2().text_color(theme.muted_foreground).text_sm().child("Watches"))
-                .children(watch_rows),
-        );
+        let vars_pane = self
+            .pane("Variables and watches", cx)
+            .child(div().debug_selector(|| "dbg-eval-field".into()).child(self.eval.clone()))
+            .child(
+                div()
+                    .id("dbg-vars")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .children(eval_rows)
+                    .children(var_rows)
+                    .child(div().px_2().text_color(theme.muted_foreground).text_sm().child("Watches"))
+                    .children(watch_rows),
+            );
 
         let body = match self.tab {
             DebugTab::Threads => {

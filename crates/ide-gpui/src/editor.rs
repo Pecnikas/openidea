@@ -2375,6 +2375,9 @@ impl EditorArea {
     }
 
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.diff_tab().is_some_and(|(_, front)| front) {
+            return self.close_diff(self.focus, cx);
+        }
         if let Some(view) = self.active_tab().cloned() {
             self.close(&view, window, cx);
         }

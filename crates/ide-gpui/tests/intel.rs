@@ -432,7 +432,8 @@ fn rust_analyzer_hints_and_ranked_completion_for_a_file_opened_before_the_server
     let s = state.clone();
     rig.until_for(60, "helper first after p", |cx| {
         cx.executor().advance_clock(Duration::from_millis(100));
-        let l: Vec<String> = s.read_with(cx, |s, _| s.completion_menu_state().items.iter().map(|i| i.label.clone()).collect());
+        let l: Vec<String> =
+            s.read_with(cx, |s, _| s.completion_menu_state().items.iter().map(|i| i.label.clone()).collect());
         ok(&l) && s.read_with(cx, |s, _| s.completion_menu_state().query.ends_with("help"))
     });
 }

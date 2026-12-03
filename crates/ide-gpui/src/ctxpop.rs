@@ -1,7 +1,8 @@
 //! A right-click menu drawn inside the window (the kit's native menu cannot be driven by a test or follow the theme):
-//! rows with a stable id, separators and submenus that open to the side while the pointer is over their row.
+//! rows with a stable id, separators and submenus that open to the side when the pointer comes over their row and stay until it comes over another one.
 
 use crate::theme::{self, metrics};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 pub enum Row {
@@ -37,10 +38,27 @@ impl Row {
     }
 }
 
+/// The submenu that is open, as the path of its row; empty for none. One menu is on screen at a time.
+#[derive(Default)]
+struct OpenSub(String);
+
+impl Global for OpenSub {}
+
+/// The pointer came over a row: what is open now is `path`, so a sibling's submenu closes.
+fn over(path: String) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    move |entered, window, cx| {
+        if *entered && cx.try_global::<OpenSub>().is_none_or(|o| o.0 != path) {
+            cx.set_global(OpenSub(path.clone()));
+            window.refresh();
+        }
+    }
+}
+
 pub type Pick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-fn rows(prefix: &str, list: &[Row], pick: &dyn Fn(usize) -> Pick, cx: &App) -> Vec<AnyElement> {
+fn rows(prefix: &str, level: &str, list: &[Row], pick: &dyn Fn(usize) -> Pick, cx: &App) -> Vec<AnyElement> {
     let p = theme::palette(cx);
+    let opened = cx.try_global::<OpenSub>().map_or("", |o| o.0.as_str());
     list.iter()
         .enumerate()
         .map(|(n, row)| match row {
@@ -50,6 +68,7 @@ fn rows(prefix: &str, list: &[Row], pick: &dyn Fn(usize) -> Pick, cx: &App) -> V
                 let base = div()
                     .id(SharedString::from(key.clone()))
                     .debug_selector(move || key.clone())
+                    .on_hover(over(level.to_owned()))
                     .h(px(28.))
                     .px(px(8.))
                     .flex()
@@ -68,9 +87,15 @@ fn rows(prefix: &str, list: &[Row], pick: &dyn Fn(usize) -> Pick, cx: &App) -> V
             }
             Row::Sub { label, rows: inner } => {
                 let group = SharedString::from(format!("{prefix}-sub-{n}"));
+                let path = format!("{level}{prefix}-sub-{n}/");
+                let open = opened.starts_with(&path);
                 div()
                     .id(group.clone())
-                    .group(group.clone())
+                    .on_hover(over(path.clone()))
+                    .debug_selector({
+                        let key = group.to_string();
+                        move || key
+                    })
                     .relative()
                     .h(px(28.))
                     .px(px(8.))
@@ -78,18 +103,19 @@ fn rows(prefix: &str, list: &[Row], pick: &dyn Fn(usize) -> Pick, cx: &App) -> V
                     .flex_row()
                     .items_center()
                     .rounded(metrics::CONTROL_RADIUS)
+                    .when(open, |d| d.bg(p.hover))
                     .hover(|d| d.bg(p.hover))
                     .child(div().flex_1().child(label.clone()))
                     .child(icons_chevron(cx))
-                    .child(
-                        div()
-                            .absolute()
-                            .left_full()
-                            .top(px(-4.))
-                            .invisible()
-                            .group_hover(group, |d| d.visible())
-                            .child(frame(rows(&format!("{prefix}-{n}"), inner, pick, cx), cx)),
-                    )
+                    .when(open, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left_full()
+                                .top(px(-4.))
+                                .child(frame(rows(&format!("{prefix}-{n}"), &path, inner, pick, cx), cx)),
+                        )
+                    })
                     .into_any_element()
             }
         })
@@ -126,6 +152,26 @@ pub fn menu(
     close: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> impl IntoElement {
-    let body = frame(rows(prefix, list, &pick, cx), cx).on_mouse_down_out(move |_, window, cx| close(window, cx));
+    // A submenu hangs outside the bounds of the menu. Closing on the press would take its item away before the click,
+    // so the left button closes on release, in the same event that runs the item.
+    let close = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+        cx.set_global(OpenSub::default());
+        close(window, cx)
+    });
+    let pick = |id| -> Pick {
+        let run = pick(id);
+        Box::new(move |event, window, cx| {
+            cx.set_global(OpenSub::default());
+            run(event, window, cx)
+        })
+    };
+    let on_press = close.clone();
+    let body = frame(rows(prefix, "", list, &pick, cx), cx)
+        .on_mouse_down_out(move |event, window, cx| {
+            if event.button != MouseButton::Left {
+                on_press(window, cx)
+            }
+        })
+        .on_mouse_up_out(MouseButton::Left, move |_, window, cx| close(window, cx));
     deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(body)).with_priority(2)
 }

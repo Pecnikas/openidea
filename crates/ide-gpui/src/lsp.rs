@@ -367,7 +367,13 @@ fn word_start(text: &Rope, offset: usize) -> usize {
 /// What the web filters on: a `filterText` that is not the label plus an insertion tail (`String(${0})`).
 fn filter_label<'a>(label: &'a str, filter: Option<&'a str>) -> &'a str {
     match filter {
-        Some(f) if f != label && !(f.starts_with(label) && f[label.len()..].starts_with(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')) => f,
+        Some(f)
+            if f != label
+                && !(f.starts_with(label)
+                    && f[label.len()..].starts_with(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')) =>
+        {
+            f
+        }
         _ => label,
     }
 }
@@ -378,7 +384,13 @@ fn rank(items: Vec<CompletionItem>, typed: &str) -> Vec<CompletionItem> {
         .into_iter()
         .filter_map(|i| {
             let m = crate::fuzzy::fuzzy(typed, filter_label(&i.label, i.filter_text.as_deref()))?;
-            let boost = if i.preselect { 99 } else if i.deprecated { -20 } else { 0 };
+            let boost = if i.preselect {
+                99
+            } else if i.deprecated {
+                -20
+            } else {
+                0
+            };
             Some((m.score + boost, i))
         })
         .collect();

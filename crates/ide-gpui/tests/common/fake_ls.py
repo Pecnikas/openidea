@@ -169,8 +169,8 @@ def handle(req):
                  "insertText": "imp(${1:arg})"}]})
         elif before.endswith("m"):
             reply(req, {"isIncomplete": False, "items": [
-                {"label": "имя1", "kind": 6, "sortText": "1"},
-                {"label": "имя2", "kind": 6, "sortText": "2"}]})
+                {"label": "имя1", "filterText": "m1", "kind": 6, "sortText": "1"},
+                {"label": "имя2", "filterText": "m2", "kind": 6, "sortText": "2"}]})
         elif before.endswith("b"):
             reply(req, {"isIncomplete": False, "items": [
                 {"label": "Button", "kind": 7, "sortText": "1", "data": {"module": "mod_one"}},

@@ -92,13 +92,8 @@ fn hints_are_asked_again_when_the_server_becomes_ready(cx: &mut TestAppContext) 
 
     let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
     for status in [ServerStatus::Busy, ServerStatus::Ready] {
-        let event = IdeEvent::LanguageServer {
-            server: ServerId(1),
-            name: "fake".into(),
-            label: None,
-            status,
-            message: None,
-        };
+        let event =
+            IdeEvent::LanguageServer { server: ServerId(1), name: "fake".into(), label: None, status, message: None };
         rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
     }
     let s = state.clone();
