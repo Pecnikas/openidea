@@ -5,13 +5,13 @@ use crate::lsp::{self, Intel, IntelEvent};
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use futures::StreamExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::{IdeResult, Pos, RequestId};
 use ide_host::ops::{self, Channel, search::SearchEvent};
-use gpui_kit::component::checkbox::Checkbox;
 use ide_search::{ProjectFileSet, ReplaceEvent, ReplaceTarget, SearchContext, SearchQuery, SearchScope};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -48,8 +48,12 @@ pub enum Scope {
     Named,
 }
 
-pub const SCOPES: [(Scope, &str); 4] =
-    [(Scope::Project, "In Project"), (Scope::Module, "Module"), (Scope::Directory, "Directory"), (Scope::Named, "Scope")];
+pub const SCOPES: [(Scope, &str); 4] = [
+    (Scope::Project, "In Project"),
+    (Scope::Module, "Module"),
+    (Scope::Directory, "Directory"),
+    (Scope::Named, "Scope"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Named {
@@ -349,7 +353,9 @@ impl SearchPanel {
             )
         };
         (self.regex, self.case, self.word, self.scope, self.named, self.preserve_case) = o;
-        for (input, value) in [(&self.query, text), (&self.include, include), (&self.replace, replace), (&self.directory, dir)] {
+        for (input, value) in
+            [(&self.query, text), (&self.include, include), (&self.replace, replace), (&self.directory, dir)]
+        {
             input.update(cx, |i, cx| i.set_value(value, window, cx));
         }
         if !self.groups.is_empty() {
@@ -682,7 +688,11 @@ impl SearchPanel {
         let first = line.saturating_sub(PREVIEW_BEFORE);
         let read = cx.background_spawn(async move {
             let text = std::fs::read_to_string(path).unwrap_or_default();
-            text.lines().skip(first as usize).take((line - first + PREVIEW_AFTER) as usize).map(str::to_owned).collect::<Vec<_>>()
+            text.lines()
+                .skip(first as usize)
+                .take((line - first + PREVIEW_AFTER) as usize)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
         });
         let selected = self.selected;
         self.preview_task = Some(cx.spawn(async move |this, cx| {
@@ -841,12 +851,14 @@ impl SearchPanel {
     }
 
     fn toggle(label: &'static str, on: bool, cx: &mut Context<Self>, flip: fn(&mut Self) -> &mut bool) -> Button {
-        Button::new(label).ghost().small().selected(on).label(label).on_click(cx.listener(move |this, _, window, cx| {
-            let flag = flip(this);
-            *flag = !*flag;
-            this.changed(window, cx);
-            cx.notify();
-        }))
+        Button::new(label).ghost().small().selected(on).label(label).on_click(cx.listener(
+            move |this, _, window, cx| {
+                let flag = flip(this);
+                *flag = !*flag;
+                this.changed(window, cx);
+                cx.notify();
+            },
+        ))
     }
 }
 
@@ -892,15 +904,12 @@ impl SearchPanel {
                 .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
         };
         let scopes = SCOPES.iter().map(|&(scope, label)| {
-            Button::new(label)
-                .ghost()
-                .small()
-                .selected(self.scope == scope)
-                .label(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
+            Button::new(label).ghost().small().selected(self.scope == scope).label(label).on_click(cx.listener(
+                move |this, _, _, cx| {
                     let named = this.named;
                     this.set_scope(scope, named, cx)
-                }))
+                },
+            ))
         });
         let named = NAMED.iter().find(|(n, _)| *n == self.named).map_or("", |(_, l)| *l);
         let next = NAMED[(NAMED.iter().position(|(n, _)| *n == self.named).unwrap_or(0) + 1) % NAMED.len()].0;
@@ -913,11 +922,11 @@ impl SearchPanel {
             .border_b_1()
             .border_color(border)
             .when(self.popup, |d| {
-                d.child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(if self.replacing { "Replace in Files" } else { "Find in Files" }),
-                )
+                d.child(div().font_weight(FontWeight::SEMIBOLD).child(if self.replacing {
+                    "Replace in Files"
+                } else {
+                    "Find in Files"
+                }))
             })
             .child(
                 div()

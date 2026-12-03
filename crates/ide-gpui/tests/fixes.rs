@@ -513,7 +513,10 @@ fn the_active_tab_stays_in_view_with_many_tabs(cx: &mut TestAppContext) {
 fn a_binary_file_says_why_it_is_empty(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("pic.bin", &[0u8, 159, 146, 150, 0, 1, 2, 0][..])]);
     open(&mut rig, "pic.bin", 1);
-    assert_eq!(view(&rig).read_with(&rig.cx, |v, _| v.note()), Some("This file appears to be binary and is shown read-only."));
+    assert_eq!(
+        view(&rig).read_with(&rig.cx, |v, _| v.note()),
+        Some("This file appears to be binary and is shown read-only.")
+    );
 }
 
 #[gpui_kit::test]

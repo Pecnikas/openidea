@@ -366,7 +366,12 @@ fn shutting_the_backend_down_kills_the_shells(cx: &mut TestAppContext) {
 
 #[test]
 fn shells_with_one_name_show_their_path() {
-    let paths = ["/bin/zsh".to_owned(), "/bin/bash".to_owned(), "/opt/homebrew/bin/bash".to_owned(), "C:\\x\\pwsh.exe".to_owned()];
+    let paths = [
+        "/bin/zsh".to_owned(),
+        "/bin/bash".to_owned(),
+        "/opt/homebrew/bin/bash".to_owned(),
+        "C:\\x\\pwsh.exe".to_owned(),
+    ];
     assert_eq!(
         ide_gpui::term::shell_labels(&paths),
         ["zsh", "bash (/bin/bash)", "bash (/opt/homebrew/bin/bash)", "pwsh"]

@@ -152,7 +152,18 @@ impl StatusBar {
                 );
             }
         });
-        Self { workspace, editors, overlay, intel, branch, backend, tasks: Vec::new(), open: None, more: false, _subscription: subscription }
+        Self {
+            workspace,
+            editors,
+            overlay,
+            intel,
+            branch,
+            backend,
+            tasks: Vec::new(),
+            open: None,
+            more: false,
+            _subscription: subscription,
+        }
     }
 
     fn upsert(&mut self, task: Task, cx: &mut Context<Self>) {
@@ -225,7 +236,9 @@ impl StatusBar {
                 let lower = v.encoding.to_lowercase();
                 ENCODINGS.iter().find(|(k, _)| *k == lower).map_or_else(|| v.encoding.clone(), |(_, l)| (*l).to_owned())
             }),
-            Item::Indent => v.map(|v| crate::outline::indent_label(v.indent.tab_size.min(255) as u8, v.indent.insert_spaces)),
+            Item::Indent => {
+                v.map(|v| crate::outline::indent_label(v.indent.tab_size.min(255) as u8, v.indent.insert_spaces))
+            }
             Item::ReadOnly => v.map(|_| String::new()),
             Item::Branch => (self.branch.read(cx).git().read(cx).repo == crate::git::RepoState::Repo).then(String::new),
         }
@@ -262,7 +275,13 @@ impl StatusBar {
         cx.notify();
     }
 
-    fn choose_encoding(&mut self, value: &'static str, label: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    fn choose_encoding(
+        &mut self,
+        value: &'static str,
+        label: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open = None;
         cx.notify();
         let Some(view) = self.view(cx) else { return };
@@ -428,12 +447,14 @@ impl StatusBar {
             }
             Item::Encoding => {
                 let current = v?.encoding.to_lowercase();
-                let frame = frame(240., cx).child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("Change File Encoding"));
+                let frame = frame(240., cx)
+                    .child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("Change File Encoding"));
                 frame
                     .children(ENCODINGS.iter().map(|(value, text)| {
                         let (value, text) = (*value, *text);
-                        row(format!("enc-{value}"), text.into(), current == value, cx)
-                            .on_click(cx.listener(move |this, _, window, cx| this.choose_encoding(value, text, window, cx)))
+                        row(format!("enc-{value}"), text.into(), current == value, cx).on_click(
+                            cx.listener(move |this, _, window, cx| this.choose_encoding(value, text, window, cx)),
+                        )
                     }))
                     .into_any_element()
             }
@@ -453,8 +474,13 @@ impl StatusBar {
                 frame(200., cx)
                     .children(choices.into_iter().map(|(text, to)| {
                         let checked = to.insert_spaces == indent.insert_spaces && to.tab_size == indent.tab_size;
-                        row(format!("indent-{}-{}", if to.insert_spaces { "s" } else { "t" }, to.tab_size), text, checked, cx)
-                            .on_click(cx.listener(move |this, _, _, cx| this.set_indent(to, cx)))
+                        row(
+                            format!("indent-{}-{}", if to.insert_spaces { "s" } else { "t" }, to.tab_size),
+                            text,
+                            checked,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_indent(to, cx)))
                     }))
                     .into_any_element()
             }
@@ -472,7 +498,11 @@ impl StatusBar {
                             .flex_col()
                             .gap(px(2.))
                             .child(div().child(t.title.clone()))
-                            .children(t.message.clone().map(|m| div().text_size(metrics::FS_SMALL).text_color(p.fg_muted).child(m)))
+                            .children(
+                                t.message
+                                    .clone()
+                                    .map(|m| div().text_size(metrics::FS_SMALL).text_color(p.fg_muted).child(m)),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -480,7 +510,9 @@ impl StatusBar {
                                     .items_center()
                                     .gap(px(8.))
                                     .child(progress(fraction, px(180.), &p))
-                                    .children(t.fraction.map(|f| div().text_color(p.fg_muted).child(format!("{}%", (f * 100.).round()))))
+                                    .children(t.fraction.map(|f| {
+                                        div().text_color(p.fg_muted).child(format!("{}%", (f * 100.).round()))
+                                    }))
                                     .when(t.cancellable && !t.done, |d| {
                                         d.child(
                                             div()
@@ -501,7 +533,9 @@ impl StatusBar {
                     .child(div().px(px(8.)).py(px(4.)).font_weight(FontWeight::MEDIUM).child("Background Tasks"))
                     .child(popup_rule(cx))
                     .children(rows)
-                    .when(empty, |d| d.child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("No background tasks")))
+                    .when(empty, |d| {
+                        d.child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("No background tasks"))
+                    })
                     .into_any_element()
             }
             Item::Caret | Item::ReadOnly | Item::Branch => return None,
@@ -575,7 +609,8 @@ impl Render for StatusBar {
                 )
             })
             .on_click(cx.listener(|this, _, _, cx| this.overlay.update(cx, |o, cx| o.toggle_log(cx))));
-        let labelled: Vec<(Item, String)> = Item::ALL.into_iter().filter_map(|i| Some((i, self.label(i, cx)?))).collect();
+        let labelled: Vec<(Item, String)> =
+            Item::ALL.into_iter().filter_map(|i| Some((i, self.label(i, cx)?))).collect();
         let widths: Vec<(Item, f32)> = labelled.iter().map(|(i, l)| (*i, self.width(*i, l))).collect();
         let available = f32::from(window.viewport_size().width) - crumb_width - 140.;
         let hidden = overflowing(&widths, available, 4., 30.);
@@ -587,12 +622,7 @@ impl Render for StatusBar {
             let element = if item == Item::Branch {
                 self.branch.clone().into_any_element()
             } else {
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(button)
-                    .children(popup.map(|p| deferred(p)))
-                    .into_any_element()
+                div().relative().flex_none().child(button).children(popup.map(|p| deferred(p))).into_any_element()
             };
             if hidden.contains(&item) {
                 overflow.push(element);
@@ -657,7 +687,8 @@ mod tests {
 
     #[test]
     fn the_lowest_priorities_overflow_first_and_empty_items_take_no_room() {
-        let items = [(Item::Tasks, 100.), (Item::Caret, 60.), (Item::Encoding, 70.), (Item::Indent, 0.), (Item::Branch, 80.)];
+        let items =
+            [(Item::Tasks, 100.), (Item::Caret, 60.), (Item::Encoding, 70.), (Item::Indent, 0.), (Item::Branch, 80.)];
         assert!(overflowing(&items, 400., 4., 30.).is_empty());
         let out = overflowing(&items, 250., 4., 30.);
         assert!(out.contains(&Item::Tasks) && !out.contains(&Item::Branch) && !out.contains(&Item::Indent), "{out:?}");

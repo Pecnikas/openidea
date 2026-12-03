@@ -30,7 +30,8 @@ pub enum Sec {
     Text,
 }
 
-const SECTIONS: [Sec; 7] = [Sec::Recent, Sec::RecentActions, Sec::Classes, Sec::Files, Sec::Symbols, Sec::Actions, Sec::Text];
+const SECTIONS: [Sec; 7] =
+    [Sec::Recent, Sec::RecentActions, Sec::Classes, Sec::Files, Sec::Symbols, Sec::Actions, Sec::Text];
 
 impl Sec {
     fn title(self) -> &'static str {
@@ -134,10 +135,14 @@ pub fn match_text(text: &str, query: &str) -> Option<(i32, Vec<usize>)> {
 }
 
 fn hump(chars: &[char], q: &[char]) -> Option<Vec<usize>> {
-    let start = |i: usize| i == 0 || !chars[i - 1].is_alphanumeric() || (chars[i].is_uppercase() && chars[i - 1].is_lowercase());
+    let start = |i: usize| {
+        i == 0 || !chars[i - 1].is_alphanumeric() || (chars[i].is_uppercase() && chars[i - 1].is_lowercase())
+    };
     let (mut hit, mut at) = (Vec::new(), 0);
     for &c in q {
-        let found = (at..chars.len()).find(|&i| chars[i].to_lowercase().next() == Some(c) && (start(i) || hit.last() == Some(&(i.wrapping_sub(1)))))?;
+        let found = (at..chars.len()).find(|&i| {
+            chars[i].to_lowercase().next() == Some(c) && (start(i) || hit.last() == Some(&(i.wrapping_sub(1))))
+        })?;
         hit.push(found);
         at = found + 1;
     }
@@ -221,7 +226,9 @@ pub fn action_titles() -> Vec<(String, &'static str)> {
     fn walk(menu: &Menu, out: &mut Vec<(String, &'static str)>) {
         for item in &menu.items {
             match item {
-                MenuItem::Action { name, action, .. } => out.push((name.trim_end_matches('\u{2026}').to_string(), action.name())),
+                MenuItem::Action { name, action, .. } => {
+                    out.push((name.trim_end_matches('\u{2026}').to_string(), action.name()))
+                }
                 MenuItem::Submenu(menu) => walk(menu, out),
                 _ => {}
             }
@@ -385,7 +392,16 @@ impl Everywhere {
                 let mut hits: Vec<_> = action_titles()
                     .into_iter()
                     .filter_map(|(title, name)| {
-                        match_text(&title, &query).map(|(score, at)| (score, action_entry(&title, name, marks_of(&title, &at.iter().map(|&a| a as u32).collect::<Vec<_>>()))))
+                        match_text(&title, &query).map(|(score, at)| {
+                            (
+                                score,
+                                action_entry(
+                                    &title,
+                                    name,
+                                    marks_of(&title, &at.iter().map(|&a| a as u32).collect::<Vec<_>>()),
+                                ),
+                            )
+                        })
                     })
                     .collect();
                 hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
@@ -424,7 +440,9 @@ impl Everywhere {
                                 let marks = m
                                     .ranges
                                     .iter()
-                                    .map(|&(a, b)| (crate::lsp::utf16_to_byte(&m.text, a), crate::lsp::utf16_to_byte(&m.text, b)))
+                                    .map(|&(a, b)| {
+                                        (crate::lsp::utf16_to_byte(&m.text, a), crate::lsp::utf16_to_byte(&m.text, b))
+                                    })
                                     .filter(|&(a, b)| a >= cut && b > a)
                                     .map(|(a, b)| a - cut..b - cut)
                                     .collect();
@@ -472,7 +490,9 @@ impl Everywhere {
                                 .map(|m| Entry {
                                     marks: marks_of(&m.name, &m.indices),
                                     icon: crate::deco_ui::symbol_icon(m.kind),
-                                    detail: format!("{} {}", m.container.unwrap_or_default(), m.rel_path).trim().to_owned(),
+                                    detail: format!("{} {}", m.container.unwrap_or_default(), m.rel_path)
+                                        .trim()
+                                        .to_owned(),
                                     label: m.name,
                                     path: m.path.to_path_buf(),
                                     pos: Some(m.range.start),
@@ -571,7 +591,15 @@ fn file_entry(path: PathBuf, rel: String, indices: &[u32], root: &std::path::Pat
     let label = path.file_name().map_or_else(|| rel.clone(), |n| n.to_string_lossy().into_owned());
     let skip = rel.chars().count() - label.chars().count();
     let in_name: Vec<u32> = indices.iter().filter(|&&i| i as usize >= skip).map(|&i| i - skip as u32).collect();
-    Entry { marks: marks_of(&label, &in_name), icon: crate::icons::file_icon_name(&label), label, detail: rel, path, pos: None, action: None }
+    Entry {
+        marks: marks_of(&label, &in_name),
+        icon: crate::icons::file_icon_name(&label),
+        label,
+        detail: rel,
+        path,
+        pos: None,
+        action: None,
+    }
 }
 
 impl Render for Everywhere {
@@ -631,7 +659,10 @@ impl Render for Everywhere {
                         Row::Entry(sec, n) => {
                             let e = &this.sections[sec.index()].entries[n];
                             let marks = e.marks.iter().map(|r| {
-                                (r.clone(), HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() })
+                                (
+                                    r.clone(),
+                                    HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() },
+                                )
                             });
                             div()
                                 .id(("entry", i))
@@ -648,7 +679,12 @@ impl Render for Everywhere {
                                 .when(i != this.selected, |d| d.hover(|d| d.bg(p.hover)))
                                 .child(crate::icons::icon(e.icon, metrics::ICON, cx))
                                 .child(StyledText::new(e.label.clone()).with_highlights(marks))
-                                .child(div().text_size(metrics::FS_SMALL).text_color(p.fg_secondary).child(e.detail.clone()))
+                                .child(
+                                    div()
+                                        .text_size(metrics::FS_SMALL)
+                                        .text_color(p.fg_secondary)
+                                        .child(e.detail.clone()),
+                                )
                                 .on_click(cx.listener(move |this, _, window, cx| this.choose(i, window, cx)))
                                 .into_any_element()
                         }
@@ -693,7 +729,7 @@ impl Render for Everywhere {
 
 #[cfg(test)]
 mod tests {
-    use super::{DoubleShift, DOUBLE_SHIFT as _, Tab, match_text, split_command};
+    use super::{DOUBLE_SHIFT as _, DoubleShift, Tab, match_text, split_command};
     use std::time::{Duration, Instant};
 
     #[test]

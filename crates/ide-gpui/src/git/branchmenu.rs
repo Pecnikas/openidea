@@ -45,9 +45,7 @@ impl Git {
             RENAME => self.ask_rename_branch(b.name, window, cx),
             DELETE => self.confirm_delete_branch(b.name, window, cx),
             PUSH => {
-                self.workspace
-                    .update(cx, |w, cx| w.sync_dialog().update(cx, |d, cx| d.open_push(window, cx)))
-                    .ok();
+                self.workspace.update(cx, |w, cx| w.sync_dialog().update(cx, |d, cx| d.open_push(window, cx))).ok();
             }
             _ => {}
         }

@@ -6,9 +6,9 @@
 use crate::backend::{Backend, BackendEvent};
 use crate::git::date;
 use crate::theme::{self, metrics};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{EditorState, RopeExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::*;
 use ide_core::IdeEvent;
 use ide_host::ops::vcs::commands as vcs;
@@ -31,7 +31,14 @@ pub fn uncommitted(line: &BlameLine) -> bool {
 }
 
 fn placeholder() -> BlameLine {
-    BlameLine { commit: ZERO.into(), author: String::new(), time_ms: 0., summary: String::new(), origin_path: None, origin_line: None }
+    BlameLine {
+        commit: ZERO.into(),
+        author: String::new(),
+        time_ms: 0.,
+        summary: String::new(),
+        origin_path: None,
+        origin_line: None,
+    }
 }
 
 /// "3 days ago", the web's `relativeBlameDate`.
@@ -110,7 +117,9 @@ impl Blame {
                     this.read_settings();
                     this.restart(cx);
                 }
-                BackendEvent::Saved { result: Ok(()), .. } | BackendEvent::Ide(IdeEvent::VcsChanged { .. }) => this.restart(cx),
+                BackendEvent::Saved { result: Ok(()), .. } | BackendEvent::Ide(IdeEvent::VcsChanged { .. }) => {
+                    this.restart(cx)
+                }
                 _ => {}
             }),
         ];
@@ -135,7 +144,8 @@ impl Blame {
     }
 
     fn read_settings(&mut self) {
-        self.inline = ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window).vcs.git.inline_blame;
+        self.inline =
+            ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window).vcs.git.inline_blame;
     }
 
     pub fn lines(&self) -> &[BlameLine] {
@@ -281,7 +291,11 @@ impl Blame {
             .into_iter()
             .filter_map(|(row, y)| {
                 let line = me.lines.get(row).filter(|l| !uncommitted(l))?;
-                let tint = authors.iter().position(|a| *a == line.author).map_or(p.accent, |i| crate::git::lane_color(i, &p)).opacity(0.22);
+                let tint = authors
+                    .iter()
+                    .position(|a| *a == line.author)
+                    .map_or(p.accent, |i| crate::git::lane_color(i, &p))
+                    .opacity(0.22);
                 let entity = this.clone();
                 Some(
                     div()
@@ -329,7 +343,8 @@ impl Blame {
 impl Render for Blame {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.as_millis() as f64);
+        let now =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0., |d| d.as_millis() as f64);
         let me = cx.entity();
         let inline = (self.inline && self.fresh && self.popup.is_none())
             .then(|| {
@@ -338,7 +353,10 @@ impl Render for Blame {
                 let end = s.text().line_end_offset(self.caret);
                 let b = s.range_to_bounds(&(end..end))?;
                 let selection = s.selected_range();
-                if !selection.is_empty() && s.text().offset_to_position(selection.start).line != s.text().offset_to_position(selection.end).line {
+                if !selection.is_empty()
+                    && s.text().offset_to_position(selection.start).line
+                        != s.text().offset_to_position(selection.end).line
+                {
                     return None;
                 }
                 let text = inline_text(line, now);
@@ -364,7 +382,11 @@ impl Render for Blame {
             })
             .flatten();
         let popup = self.popup.as_ref().map(|popup| {
-            let (who, message) = self.message.get(&popup.line.commit).cloned().unwrap_or_else(|| (popup.line.author.clone(), popup.line.summary.clone()));
+            let (who, message) = self
+                .message
+                .get(&popup.line.commit)
+                .cloned()
+                .unwrap_or_else(|| (popup.line.author.clone(), popup.line.summary.clone()));
             let hash = popup.line.commit.clone();
             let copy = hash.clone();
             let close = me.clone();
@@ -390,8 +412,13 @@ impl Render for Blame {
                         .child(hash.chars().take(12).collect::<String>())
                         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
                 );
-            deferred(anchored().position(popup.at).snap_to_window_with_margin(px(8.)).child(crate::ctxpop::frame(vec![body.into_any_element()], cx)))
-                .with_priority(3)
+            deferred(
+                anchored()
+                    .position(popup.at)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(crate::ctxpop::frame(vec![body.into_any_element()], cx)),
+            )
+            .with_priority(3)
         });
         div().children(inline).children(popup)
     }
@@ -403,7 +430,14 @@ mod tests {
     use ide_vcs::BlameLine;
 
     fn line(commit: &str) -> BlameLine {
-        BlameLine { commit: commit.into(), author: "Ada".into(), time_ms: 0., summary: "fix  it".into(), origin_path: None, origin_line: None }
+        BlameLine {
+            commit: commit.into(),
+            author: "Ada".into(),
+            time_ms: 0.,
+            summary: "fix  it".into(),
+            origin_path: None,
+            origin_line: None,
+        }
     }
 
     #[test]

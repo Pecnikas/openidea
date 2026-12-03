@@ -499,12 +499,18 @@ pub fn usage_items(found: &[ide_core::Location]) -> Vec<crate::quick::Item> {
         .take(500)
         .map(|l| {
             let path = l.path.to_path_buf();
-            let lines = files
-                .entry(path.clone())
-                .or_insert_with(|| std::fs::read_to_string(&path).map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default());
+            let lines = files.entry(path.clone()).or_insert_with(|| {
+                std::fs::read_to_string(&path).map(|t| t.lines().map(str::to_owned).collect()).unwrap_or_default()
+            });
             let label = lines.get(l.range.start.line as usize).map_or(String::new(), |t| t.trim().to_owned());
             let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            crate::quick::Item { label, detail: format!("{name}:{}", l.range.start.line + 1), path, pos: Some(l.range.start), find: None }
+            crate::quick::Item {
+                label,
+                detail: format!("{name}:{}", l.range.start.line + 1),
+                path,
+                pos: Some(l.range.start),
+                find: None,
+            }
         })
         .collect()
 }

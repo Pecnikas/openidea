@@ -44,15 +44,25 @@ fn annotate_and_inline_blame_follow_edits_and_open_a_popup_on_click(cx: &mut Tes
     let mut rig = rig_with(cx, &[("a.txt", text.as_bytes())]);
     let dir = rig.project();
     git_cli(&dir, &["init", "-q"]);
-    for args in [["config", "user.name", "Tester"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]] {
+    for args in [
+        ["config", "user.name", "Tester"],
+        ["config", "user.email", "t@example.com"],
+        ["config", "commit.gpgsign", "false"],
+    ] {
         git_cli(&dir, &args);
     }
     git_cli(&dir, &["add", "-A"]);
     git_cli(&dir, &["commit", "-q", "-m", "first commit"]);
     rig.trust();
     let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
-    ide_host::ops::project::settings_set(&backend.host, &backend.window, ide_workspace::settings::SettingsScope::Global, "vcs.git.inlineBlame".into(), "true".into())
-        .unwrap();
+    ide_host::ops::project::settings_set(
+        &backend.host,
+        &backend.window,
+        ide_workspace::settings::SettingsScope::Global,
+        "vcs.git.inlineBlame".into(),
+        "true".into(),
+    )
+    .unwrap();
     let view = open(&mut rig, "a.txt");
     let blame = view.read_with(&rig.cx, |v, _| v.blame.clone());
 
@@ -76,12 +86,20 @@ fn annotate_and_inline_blame_follow_edits_and_open_a_popup_on_click(cx: &mut Tes
         assert!(!b.is_fresh());
         assert!(ide_gpui::blame::uncommitted(&b.lines()[3]) && !ide_gpui::blame::uncommitted(&b.lines()[2]));
     });
-    rig.cx.update(|_, cx| blame.update(cx, |b, cx| b.open_popup(3, gpui_kit::point(gpui_kit::px(10.), gpui_kit::px(10.)), cx)));
+    rig.cx.update(|_, cx| {
+        blame.update(cx, |b, cx| b.open_popup(3, gpui_kit::point(gpui_kit::px(10.), gpui_kit::px(10.)), cx))
+    });
     assert!(blame.read_with(&rig.cx, |b, _| b.popup_line().is_none()), "off for an edited line");
     wait(&mut rig, "the blame again", |cx| blame.read_with(cx, |b, _| b.is_fresh()));
-    blame.read_with(&rig.cx, |b, _| assert!(ide_gpui::blame::uncommitted(&b.lines()[3]) && !ide_gpui::blame::uncommitted(&b.lines()[4])));
+    blame.read_with(&rig.cx, |b, _| {
+        assert!(ide_gpui::blame::uncommitted(&b.lines()[3]) && !ide_gpui::blame::uncommitted(&b.lines()[4]))
+    });
 
     // a click on a committed row opens the popup with the full message
-    rig.cx.update(|_, cx| blame.update(cx, |b, cx| b.open_popup(1, gpui_kit::point(gpui_kit::px(10.), gpui_kit::px(10.)), cx)));
-    wait(&mut rig, "the message", |cx| blame.read_with(cx, |b, _| b.popup_message().is_some_and(|m| m.contains("first commit"))));
+    rig.cx.update(|_, cx| {
+        blame.update(cx, |b, cx| b.open_popup(1, gpui_kit::point(gpui_kit::px(10.), gpui_kit::px(10.)), cx))
+    });
+    wait(&mut rig, "the message", |cx| {
+        blame.read_with(cx, |b, _| b.popup_message().is_some_and(|m| m.contains("first commit")))
+    });
 }

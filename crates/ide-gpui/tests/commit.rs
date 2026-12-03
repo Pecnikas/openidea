@@ -34,7 +34,11 @@ pub fn repo(rig: &mut Rig) -> (Entity<Git>, PathBuf) {
     rig.cx.update(|_, cx| git.update(cx, |g, cx| g.init_repository(cx)));
     wait(rig, &git, "init", |g| g.repo == RepoState::Repo);
     let dir = rig.project();
-    for args in [["config", "user.name", "Tester"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]] {
+    for args in [
+        ["config", "user.name", "Tester"],
+        ["config", "user.email", "t@example.com"],
+        ["config", "commit.gpgsign", "false"],
+    ] {
         git_cli(&dir, &args);
     }
     std::fs::write(dir.join("a.txt"), "a\n").unwrap();
@@ -103,12 +107,18 @@ fn the_tree_has_groups_folders_and_ticks_that_choose_the_commit(cx: &mut TestApp
     // the ticks never touch the index
     assert_eq!(git_cli(&dir, &["diff", "--cached", "--name-only"]).trim(), "b.txt");
 
-    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.message().update(cx, |m, cx| m.set_value("take a", window, cx))));
+    rig.cx.update(|window, cx| {
+        panel.update(cx, |p, cx| p.message().update(cx, |m, cx| m.set_value("take a", window, cx)))
+    });
     let at = bounds(&mut rig, "commit-button").center();
     rig.cx.simulate_click(at, Modifiers::none());
     wait(&mut rig, &git, "the commit", |g| g.changes.len() == 3);
     assert_eq!(git_cli(&dir, &["show", "--name-only", "--format=%s", "HEAD"]).trim(), "take a\n\na.txt");
-    assert_eq!(git_cli(&dir, &["diff", "--cached", "--name-only"]).trim(), "b.txt", "the unticked staged file stays staged");
+    assert_eq!(
+        git_cli(&dir, &["diff", "--cached", "--name-only"]).trim(),
+        "b.txt",
+        "the unticked staged file stays staged"
+    );
 }
 
 #[gpui_kit::test]
@@ -116,13 +126,33 @@ fn double_click_opens_the_diff_and_the_menu_rolls_back_after_asking(cx: &mut Tes
     let mut rig = rig(cx);
     let (git, dir, panel) = changed(&mut rig);
     let at = bounds(&mut rig, "commit-file-a.txt").center();
-    let down = |click_count| MouseDownEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::none(), click_count, first_mouse: false };
+    let down = |click_count| MouseDownEvent {
+        position: at,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count,
+        first_mouse: false,
+    };
     rig.cx.simulate_event(down(1));
-    rig.cx.simulate_event(MouseUpEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::none(), click_count: 1 });
+    rig.cx.simulate_event(MouseUpEvent {
+        position: at,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 1,
+    });
     rig.cx.simulate_event(down(2));
-    rig.cx.simulate_event(MouseUpEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::none(), click_count: 2 });
+    rig.cx.simulate_event(MouseUpEvent {
+        position: at,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+    });
     let ws = rig.ws.clone();
-    rig.until("the diff tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).diff_tab().is_some_and(|(t, front)| front && t.read(cx).title() == "a.txt")));
+    rig.until("the diff tab", |cx| {
+        ws.read_with(cx, |w, cx| {
+            w.editors().read(cx).diff_tab().is_some_and(|(t, front)| front && t.read(cx).title() == "a.txt")
+        })
+    });
 
     rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     rig.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
@@ -173,11 +203,15 @@ fn author_sign_off_hooks_history_and_commit_and_push(cx: &mut TestAppContext) {
     std::fs::write(&hook, "#!/bin/sh\necho no >&2\nexit 1\n").unwrap();
     Command::new("chmod").args(["+x", hook.to_str().unwrap()]).status().unwrap();
 
-    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.message().update(cx, |m, cx| m.set_value("msg one", window, cx))));
+    rig.cx.update(|window, cx| {
+        panel.update(cx, |p, cx| p.message().update(cx, |m, cx| m.set_value("msg one", window, cx)))
+    });
     let at = bounds(&mut rig, "commit-options-button").center();
     rig.cx.simulate_click(at, Modifiers::none());
     rig.cx.update(|window, cx| {
-        panel.update(cx, |p, cx| p.message_author().update(cx, |a, cx| a.set_value("Other Person <o@example.com>", window, cx)))
+        panel.update(cx, |p, cx| {
+            p.message_author().update(cx, |a, cx| a.set_value("Other Person <o@example.com>", window, cx))
+        })
     });
     let at = bounds(&mut rig, "commit-sign-off").center();
     rig.cx.simulate_click(at, Modifiers::none());
@@ -190,7 +224,9 @@ fn author_sign_off_hooks_history_and_commit_and_push(cx: &mut TestAppContext) {
     rig.cx.simulate_click(at, Modifiers::none());
     let at = bounds(&mut rig, "commit-push-button").center();
     rig.cx.simulate_click(at, Modifiers::none());
-    wait(&mut rig, &git, "the commit and the push", |g| g.info.as_ref().is_some_and(|i| i.upstream.is_some() && i.ahead == 0) && g.history.len() == 1);
+    wait(&mut rig, &git, "the commit and the push", |g| {
+        g.info.as_ref().is_some_and(|i| i.upstream.is_some() && i.ahead == 0) && g.history.len() == 1
+    });
     assert_eq!(git_cli(&dir, &["log", "-1", "--format=%an|%ae|%s"]).trim(), "Other Person|o@example.com|msg one");
     assert!(git_cli(&dir, &["log", "-1", "--format=%B"]).contains("Signed-off-by:"));
     assert_eq!(git_cli(&bare, &["log", "--format=%s", "-1", "--all"]).trim(), "msg one");
@@ -250,12 +286,18 @@ fn the_diff_tab_shows_words_modes_whitespace_folds_and_jumps(cx: &mut TestAppCon
     rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.open_diff(path, cx)));
     let tab = diff_tab(&rig);
     rig.until("the diff", |cx| tab.read_with(cx, |t, cx| !t.is_loading() && t.state().read(cx).files().len() == 1));
-    let counts = |rig: &Rig| tab.read_with(&rig.cx, |t, cx| {
-        let f = &t.state().read(cx).files()[0];
-        (f.additions(), f.deletions())
-    });
+    let counts = |rig: &Rig| {
+        tab.read_with(&rig.cx, |t, cx| {
+            let f = &t.state().read(cx).files()[0];
+            (f.additions(), f.deletions())
+        })
+    };
     assert_eq!(counts(&rig), (2, 2), "the whitespace change counts");
-    assert_eq!(tab.read_with(&rig.cx, |t, cx| t.state().read(cx).context_lines()), Some(3), "unchanged parts start folded");
+    assert_eq!(
+        tab.read_with(&rig.cx, |t, cx| t.state().read(cx).context_lines()),
+        Some(3),
+        "unchanged parts start folded"
+    );
 
     let at = bounds(&mut rig, "diff-ignore-whitespace").center();
     rig.cx.simulate_click(at, Modifiers::none());
@@ -327,12 +369,19 @@ fn the_push_dialog_lists_the_commits_and_pushes_only_on_its_button(cx: &mut Test
 
     rig.cx.simulate_keystrokes("cmd-shift-k");
     rig.until("the plan", |cx| dialog.read_with(cx, |d, _| d.plan().is_some()));
-    assert_eq!(dialog.read_with(&rig.cx, |d, _| (d.mode(), d.plan().unwrap().commits.len())), (Some(SyncMode::Push), 2));
+    assert_eq!(
+        dialog.read_with(&rig.cx, |d, _| (d.mode(), d.plan().unwrap().commits.len())),
+        (Some(SyncMode::Push), 2)
+    );
     bounds(&mut rig, "push-dialog-commit-1");
     rig.cx.simulate_keystrokes("escape");
     rig.cx.run_until_parked();
     assert_eq!(dialog.read_with(&rig.cx, |d, _| d.mode()), None);
-    assert_eq!(git_cli(&bare, &["log", "--format=%s", "-1", "--all"]).trim(), "first", "closing the dialog pushes nothing");
+    assert_eq!(
+        git_cli(&bare, &["log", "--format=%s", "-1", "--all"]).trim(),
+        "first",
+        "closing the dialog pushes nothing"
+    );
 
     rig.cx.simulate_keystrokes("cmd-shift-k");
     rig.until("the plan again", |cx| dialog.read_with(cx, |d, _| d.plan().is_some()));
@@ -353,7 +402,11 @@ fn the_update_dialog_rebases_and_says_what_it_did(cx: &mut TestAppContext) {
     git_cli(&dir, &["push", "-q", "-u", "origin", "HEAD"]);
     let other = rig.dir.path().join("other");
     git_cli(rig.dir.path(), &["clone", "-q", bare.to_str().unwrap(), other.to_str().unwrap()]);
-    for args in [["config", "user.name", "Other"], ["config", "user.email", "o@example.com"], ["config", "commit.gpgsign", "false"]] {
+    for args in [
+        ["config", "user.name", "Other"],
+        ["config", "user.email", "o@example.com"],
+        ["config", "commit.gpgsign", "false"],
+    ] {
         git_cli(&other, &args);
     }
     commit_file(&other, "theirs.txt", "t\n", "theirs");

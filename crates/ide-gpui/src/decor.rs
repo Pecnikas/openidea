@@ -10,9 +10,9 @@ use crate::outline::{self, Outline};
 use crate::targets::{self, Target};
 use crate::theme;
 use gpui_kit::component::input::{
-    EditorState, GutterDecorationCollection, GutterDecoration, OverviewRulerDecoration, OverviewRulerDecorationCollection,
-    OverviewRulerLane, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, RopeExt as _, TextDecoration,
-    TextDecorationCollection,
+    EditorState, GutterDecoration, GutterDecorationCollection, OverviewRulerDecoration,
+    OverviewRulerDecorationCollection, OverviewRulerLane, RangeDecoration, RangeDecorationCollection,
+    RangeDecorationStyle, RopeExt as _, TextDecoration, TextDecorationCollection,
 };
 use gpui_kit::*;
 use ide_core::{DocId, IdeResult, Pos, Severity};
@@ -425,7 +425,9 @@ fn implemented_later(view: &mut DocView, cx: &mut Context<DocView>) {
             if positions.is_empty() {
                 return Ok(Vec::new());
             }
-            let found = ide_host::ops::lsp::lsp_implementations(&host, &w, ide_core::RequestId::next(), doc, positions.clone()).await?;
+            let found =
+                ide_host::ops::lsp::lsp_implementations(&host, &w, ide_core::RequestId::next(), doc, positions.clone())
+                    .await?;
             Ok(positions.into_iter().zip(found).collect::<Vec<_>>())
         },
         |v, found, cx| {
@@ -452,7 +454,8 @@ fn override_owners(view: &DocView) -> Vec<(Pos, Vec<(u32, String)>)> {
     let outline = &view.decor.outline;
     let mut owners: Vec<(Pos, Vec<(u32, String)>)> = Vec::new();
     for i in (0..outline.len()).filter(|&i| matches!(outline.node(i).kind, Method | Function)) {
-        let Some(owner) = outline.owner(i).filter(|&o| matches!(outline.node(o).kind, Class | Struct | Interface | Trait | Enum))
+        let Some(owner) =
+            outline.owner(i).filter(|&o| matches!(outline.node(o).kind, Class | Struct | Interface | Trait | Enum))
         else {
             continue;
         };
@@ -482,13 +485,21 @@ fn overrides_later(view: &mut DocView, cx: &mut Context<DocView>) {
         |host, w, doc, owners| async move {
             let mut marks = Vec::new();
             for (at, methods) in owners {
-                let supers =
-                    ide_host::ops::lsp::lsp_type_hierarchy(&host, &w, doc, at, ide_lsp::types::HierarchyDirection::Incoming)
-                        .await?;
+                let supers = ide_host::ops::lsp::lsp_type_hierarchy(
+                    &host,
+                    &w,
+                    doc,
+                    at,
+                    ide_lsp::types::HierarchyDirection::Incoming,
+                )
+                .await?;
                 let supers: Vec<_> = supers.into_iter().filter(|s| s.uri.is_none()).collect();
                 for (row, name) in methods {
-                    let places: Vec<(PathBuf, Pos)> =
-                        supers.iter().filter_map(|s| crate::hints::method_in(s, &name)).map(|(_, p, pos)| (p, pos)).collect();
+                    let places: Vec<(PathBuf, Pos)> = supers
+                        .iter()
+                        .filter_map(|s| crate::hints::method_in(s, &name))
+                        .map(|(_, p, pos)| (p, pos))
+                        .collect();
                     if !places.is_empty() {
                         marks.push(Mark { row, kind: MarkKind::Overrides(places) });
                     }
@@ -656,11 +667,7 @@ fn scan(
 
 /// The bracket before or after `caret` and its partner (the one before wins, as in the web editor); `inert(offset)`
 /// marks the bytes inside strings and comments, which are no brackets.
-pub fn brace_at(
-    text: &gpui_kit::component::input::Rope,
-    caret: usize,
-    inert: &dyn Fn(usize) -> bool,
-) -> Option<Brace> {
+pub fn brace_at(text: &gpui_kit::component::input::Rope, caret: usize, inert: &dyn Fn(usize) -> bool) -> Option<Brace> {
     let before = text.chars_at(caret).reversed().next().map(|c| (caret - c.len_utf8(), c));
     let after = text.chars_at(caret).next().map(|c| (caret, c));
     [before, after].into_iter().flatten().find_map(|(at, c)| {
@@ -670,8 +677,7 @@ pub fn brace_at(
         }
         let found = if open {
             let from = at + c.len_utf8();
-            scan(text.chars_at(from), c, other, &|passed, _| inert(from + passed))
-                .map(|(passed, _)| from + passed)
+            scan(text.chars_at(from), c, other, &|passed, _| inert(from + passed)).map(|(passed, _)| from + passed)
         } else {
             scan(text.chars_at(at).reversed(), c, other, &|passed, len| inert(at - passed - len))
                 .map(|(passed, len)| at - passed - len)
@@ -694,11 +700,16 @@ fn brackets(view: &mut DocView, cx: &mut Context<DocView>) {
     let marks = match &brace {
         Some(Brace::Pair(a, b)) => vec![fill(*a..a + 1, p.matched_brace), fill(*b..b + 1, p.matched_brace)],
         Some(Brace::Lone(a)) => vec![fill(*a..a + 1, p.danger.opacity(0.14))],
-        None => tags.into_iter().flat_map(|(open, close)| [fill(open, p.matched_brace), fill(close, p.matched_brace)]).collect(),
+        None => tags
+            .into_iter()
+            .flat_map(|(open, close)| [fill(open, p.matched_brace), fill(close, p.matched_brace)])
+            .collect(),
     };
     let bold = gpui::HighlightStyle { font_weight: Some(gpui::FontWeight::BOLD), ..Default::default() };
     let bolds = match brace {
-        Some(Brace::Pair(a, b)) if dark => vec![TextDecoration::new(a..a + 1, bold), TextDecoration::new(b..b + 1, bold)],
+        Some(Brace::Pair(a, b)) if dark => {
+            vec![TextDecoration::new(a..a + 1, bold), TextDecoration::new(b..b + 1, bold)]
+        }
         _ => Vec::new(),
     };
     view.decor.brackets.set(marks, cx);
@@ -738,7 +749,11 @@ fn occurrences(view: &mut DocView, cx: &mut Context<DocView>) {
                     .into_iter()
                     .map(|h| {
                         let range = lsp::offset_of(&text, h.range.start)..lsp::offset_of(&text, h.range.end);
-                        let color = if h.kind == ide_lsp::types::HighlightKind::Write { p.identifier_write } else { p.identifier_read };
+                        let color = if h.kind == ide_lsp::types::HighlightKind::Write {
+                            p.identifier_write
+                        } else {
+                            p.identifier_read
+                        };
                         RangeDecoration::new(range).with_style(RangeDecorationStyle::Fill).with_color(color)
                     })
                     .collect();
@@ -760,7 +775,9 @@ fn occurrences(view: &mut DocView, cx: &mut Context<DocView>) {
             this.update(cx, |v, cx| {
                 let marks = found
                     .into_iter()
-                    .map(|r| RangeDecoration::new(r).with_style(RangeDecorationStyle::Fill).with_color(p.identifier_read))
+                    .map(|r| {
+                        RangeDecoration::new(r).with_style(RangeDecorationStyle::Fill).with_color(p.identifier_read)
+                    })
                     .collect();
                 v.decor.occurrences.set(marks, cx);
             })
@@ -800,10 +817,8 @@ pub fn icon_click(view: &mut DocView, row: usize, slot: usize, cx: &mut Context<
             cx.notify();
         }
         MarkKind::Implemented(places) | MarkKind::Overrides(places) => {
-            let items: Vec<(String, PathBuf, Pos)> = places
-                .iter()
-                .map(|(p, pos)| (format!("{}:{}", p.display(), pos.line + 1), p.clone(), *pos))
-                .collect();
+            let items: Vec<(String, PathBuf, Pos)> =
+                places.iter().map(|(p, pos)| (format!("{}:{}", p.display(), pos.line + 1), p.clone(), *pos)).collect();
             let intel = view.intel.clone();
             match items.as_slice() {
                 [(_, path, pos)] => intel.update(cx, |i, cx| i.open(path.clone(), Some(*pos), cx)),

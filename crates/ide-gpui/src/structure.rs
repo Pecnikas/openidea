@@ -29,7 +29,10 @@ impl Default for Options {
 }
 
 fn is_field(kind: SymbolKind) -> bool {
-    matches!(kind, SymbolKind::Field | SymbolKind::Property | SymbolKind::Variable | SymbolKind::Constant | SymbolKind::EnumMember)
+    matches!(
+        kind,
+        SymbolKind::Field | SymbolKind::Property | SymbolKind::Variable | SymbolKind::Constant | SymbolKind::EnumMember
+    )
 }
 
 fn visibility_rank(v: Option<Visibility>) -> u8 {
@@ -180,7 +183,10 @@ impl StructurePanel {
         let view = view.read(cx);
         let outline = &view.decor.outline;
         let query = self.filter.read(cx).value().to_string();
-        visible(outline, &query, &self.collapsed, &self.options).into_iter().map(|i| outline.node(i).name.clone()).collect()
+        visible(outline, &query, &self.collapsed, &self.options)
+            .into_iter()
+            .map(|i| outline.node(i).name.clone())
+            .collect()
     }
 
     /// The name of the row the caret is in.
@@ -211,7 +217,8 @@ impl Render for StructurePanel {
             let query = self.filter.read(cx).value().to_string();
             let line = v.cursor(cx).line;
             let current = outline.chain(line).last().copied();
-            let rows: Vec<usize> = visible(outline, &query, &self.collapsed, &self.options).into_iter().take(MAX_ROWS).collect();
+            let rows: Vec<usize> =
+                visible(outline, &query, &self.collapsed, &self.options).into_iter().take(MAX_ROWS).collect();
             (rows, current, v.path.file_name().map(|n| n.to_string_lossy().to_string()))
         };
         if self.followed != current {
@@ -279,30 +286,26 @@ impl Render for StructurePanel {
                 .cursor_pointer()
                 .when(selected, |d| d.bg(p.selected))
                 .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
-                .child(
-                    div()
-                        .id(("structure-fold", i))
-                        .size(px(14.))
-                        .flex_none()
-                        .when(has_children, |d| {
-                            d.child(icons::icon_tinted(
-                                if collapsed { "chevron-right" } else { "chevron-down" },
-                                px(12.),
-                                Some(p.fg_muted),
-                                cx,
-                            ))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !this.collapsed.remove(&i) {
-                                    this.collapsed.insert(i);
-                                }
-                                cx.notify();
-                                cx.stop_propagation();
-                            }))
-                        }),
-                )
+                .child(div().id(("structure-fold", i)).size(px(14.)).flex_none().when(has_children, |d| {
+                    d.child(icons::icon_tinted(
+                        if collapsed { "chevron-right" } else { "chevron-down" },
+                        px(12.),
+                        Some(p.fg_muted),
+                        cx,
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.collapsed.remove(&i) {
+                            this.collapsed.insert(i);
+                        }
+                        cx.notify();
+                        cx.stop_propagation();
+                    }))
+                }))
                 .child(icons::icon(symbol_icon(node.kind), metrics::ICON, cx))
                 .child(div().truncate().child(node.name.clone()))
-                .children(node.detail.map(|d| div().truncate().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(d)))
+                .children(
+                    node.detail.map(|d| div().truncate().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(d)),
+                )
                 .on_click(move |_, window, cx| target.update(cx, |v, cx| v.goto(at, window, cx)))
         });
         div()
@@ -359,7 +362,8 @@ mod tests {
 
     #[test]
     fn collapsing_hides_children_and_a_query_keeps_ancestors() {
-        let outline = Outline::new(&[item("Outer", vec![item("inner_fn", vec![]), item("other", vec![])]), item("Last", vec![])]);
+        let outline =
+            Outline::new(&[item("Outer", vec![item("inner_fn", vec![]), item("other", vec![])]), item("Last", vec![])]);
         assert_eq!(visible(&outline, "", &HashSet::new(), &Options::default()), vec![0, 1, 2, 3]);
         assert_eq!(visible(&outline, "", &HashSet::from([0]), &Options::default()), vec![0, 3]);
         assert_eq!(visible(&outline, "inf", &HashSet::from([0]), &Options::default()), vec![0, 1]);
@@ -376,7 +380,12 @@ mod tests {
         let all = Options::default();
         assert_eq!(visible(&outline, "", &HashSet::new(), &all), vec![0, 1, 2, 3]);
         let sorted = Options { alphabetical: true, ..all };
-        let names = |o: &Options| visible(&outline, "", &HashSet::new(), o).into_iter().map(|i| outline.node(i).name.clone()).collect::<Vec<_>>();
+        let names = |o: &Options| {
+            visible(&outline, "", &HashSet::new(), o)
+                .into_iter()
+                .map(|i| outline.node(i).name.clone())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(names(&sorted), ["Class", "alpha", "beta", "zeta"]);
         assert_eq!(names(&Options { by_visibility: true, ..all }), ["Class", "zeta", "alpha", "beta"]);
         assert_eq!(names(&Options { show_fields: false, show_non_public: false, ..all }), ["Class", "alpha"]);

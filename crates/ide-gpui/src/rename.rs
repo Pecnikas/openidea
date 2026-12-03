@@ -81,7 +81,8 @@ pub fn start(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>)
                 Ok(None) => return Ok(Found::Cannot),
                 Err(_) => return Ok(Found::Dialog),
             };
-            let found = ide_host::ops::lsp::lsp_document_highlights(&host, &w, doc, range.start).await.unwrap_or_default();
+            let found =
+                ide_host::ops::lsp::lsp_document_highlights(&host, &w, doc, range.start).await.unwrap_or_default();
             Ok(Found::Session(range, found.into_iter().map(|h| h.range).collect()))
         },
         move |this, found, window, cx| {
@@ -102,7 +103,13 @@ pub fn start(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>)
     );
 }
 
-fn begin(view: &mut DocView, primary: ide_core::Range, spans: Vec<ide_core::Range>, window: &mut Window, cx: &mut Context<DocView>) {
+fn begin(
+    view: &mut DocView,
+    primary: ide_core::Range,
+    spans: Vec<ide_core::Range>,
+    window: &mut Window,
+    cx: &mut Context<DocView>,
+) {
     let text = view.state.read(cx).text().clone();
     let offsets = |r: &ide_core::Range| crate::lsp::offset_of(&text, r.start)..crate::lsp::offset_of(&text, r.end);
     let primary = offsets(&primary);
@@ -155,11 +162,13 @@ pub fn tick(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) 
     }
     let part = |r: &Range<usize>| (r.end <= text.len()).then(|| text.slice(r.clone()).to_string());
     let typed = part(&s.primary).unwrap_or_default();
-    let stale: Vec<Range<usize>> = s.others.iter().filter(|o| part(o).as_deref() != Some(typed.as_str())).cloned().collect();
+    let stale: Vec<Range<usize>> =
+        s.others.iter().filter(|o| part(o).as_deref() != Some(typed.as_str())).cloned().collect();
     if !stale.is_empty() {
         let edits: Vec<(Range<usize>, String)> = stale.iter().map(|r| (r.clone(), typed.clone())).collect();
         let caret = view.state.read(cx).cursor();
-        let grown: isize = stale.iter().filter(|r| r.end <= caret).map(|r| typed.len() as isize - r.len() as isize).sum();
+        let grown: isize =
+            stale.iter().filter(|r| r.end <= caret).map(|r| typed.len() as isize - r.len() as isize).sum();
         let caret = (caret as isize + grown) as usize;
         view.state.update(cx, |st, cx| st.edit_atomic(&edits, &[(caret..caret, false)], window, cx));
         return;
@@ -189,14 +198,21 @@ pub fn end(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) -
     let caret = view.state.read(cx).cursor();
     let mut spans: Vec<Range<usize>> = std::iter::once(s.primary.clone()).chain(s.others.iter().cloned()).collect();
     spans.sort_by_key(|r| r.start);
-    let edits: Vec<(Range<usize>, String)> =
-        spans.iter().filter(|r| text.get((*r).clone()) != Some(s.old.as_str())).map(|r| (r.clone(), s.old.clone())).collect();
+    let edits: Vec<(Range<usize>, String)> = spans
+        .iter()
+        .filter(|r| text.get((*r).clone()) != Some(s.old.as_str()))
+        .map(|r| (r.clone(), s.old.clone()))
+        .collect();
     let shift = |p: usize| -> isize {
         spans.iter().filter(|r| r.end <= p).map(|r| s.old.len() as isize - r.len() as isize).sum()
     };
     let start = (s.primary.start as isize + shift(s.primary.start)) as usize;
     let inside = caret >= s.primary.start && caret <= s.primary.end;
-    let keep = if inside { start + (caret - s.primary.start).min(s.old.len()) } else { (caret as isize + shift(caret)) as usize };
+    let keep = if inside {
+        start + (caret - s.primary.start).min(s.old.len())
+    } else {
+        (caret as isize + shift(caret)) as usize
+    };
     view.state.update(cx, |st, cx| {
         if !edits.is_empty() {
             st.edit_atomic(&edits, &[(keep..keep, false)], window, cx);

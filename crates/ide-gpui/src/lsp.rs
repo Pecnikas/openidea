@@ -29,7 +29,20 @@ use std::time::Duration;
 
 actions!(
     lsp,
-    [FindReferences, RenameSymbol, FormatDocument, GotoImplementation, GotoTypeDeclaration, ParameterInfo, NavBack, NavForward, ShowUsages, GotoSuperMethod, NextProblem, PrevProblem]
+    [
+        FindReferences,
+        RenameSymbol,
+        FormatDocument,
+        GotoImplementation,
+        GotoTypeDeclaration,
+        ParameterInfo,
+        NavBack,
+        NavForward,
+        ShowUsages,
+        GotoSuperMethod,
+        NextProblem,
+        PrevProblem
+    ]
 );
 
 /// The host column (UTF-16 units) of byte `offset`.
@@ -136,7 +149,13 @@ pub fn diags_in(text: &Rope, items: &[ide_core::Diagnostic]) -> Vec<Diag> {
                 end = text.slice(start..text.len()).to_string().chars().next().map_or(start, |c| start + c.len_utf8());
             }
             let typo = d.server.as_deref().or(d.source.as_deref()) == Some("spelling");
-            Diag { range: start..end, severity: d.severity, message: d.message.clone(), typo, unnecessary: d.unnecessary }
+            Diag {
+                range: start..end,
+                severity: d.severity,
+                message: d.message.clone(),
+                typo,
+                unnecessary: d.unnecessary,
+            }
         })
         .collect();
     diags.sort_by_key(|d| d.range.start);
@@ -163,7 +182,9 @@ pub struct Extras(RefCell<Vec<Extra>>);
 impl Extras {
     pub fn take(&self, start: usize, text: &str, index: Option<usize>) -> Option<Taken> {
         let mut all = self.0.borrow_mut();
-        let i = all.iter().position(|e| e.start == start && e.snippet.text == text && index.is_none_or(|n| e.index == n))?;
+        let i = all
+            .iter()
+            .position(|e| e.start == start && e.snippet.text == text && index.is_none_or(|n| e.index == n))?;
         let e = all.swap_remove(i);
         Some(Taken { edits: e.edits, snippet: e.snippet })
     }
@@ -531,7 +552,9 @@ impl CompletionProvider for Provider {
                 .zip(listed.text.clone())
                 .map(|(i, t)| (i, t, listed.offset))
         };
-        let (Some(index), Some((host_item, text, offset))) = (index, found) else { return Task::ready(Ok(item.clone())) };
+        let (Some(index), Some((host_item, text, offset))) = (index, found) else {
+            return Task::ready(Ok(item.clone()));
+        };
         let asked = host_item.clone();
         let ask = self.ask(&self.resolving, text.len(), cx, move |host, w, _, doc| async move {
             ide_host::ops::lsp::lsp_resolve_completion(&host, &w, doc, asked).await
@@ -792,7 +815,13 @@ impl Intel {
 }
 
 pub fn pick_item(label: &str, path: &Path, pos: Pos) -> crate::quick::Item {
-    crate::quick::Item { label: label.to_owned(), detail: String::new(), path: path.to_path_buf(), pos: Some(pos), find: None }
+    crate::quick::Item {
+        label: label.to_owned(),
+        detail: String::new(),
+        path: path.to_path_buf(),
+        pos: Some(pos),
+        find: None,
+    }
 }
 
 pub fn server_text(name: &str, status: ServerStatus, message: Option<&str>) -> String {

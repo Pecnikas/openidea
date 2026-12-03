@@ -55,7 +55,11 @@ impl Sel {
         self.anchor == self.head
     }
     fn like(&self, r: Range<usize>) -> Self {
-        if self.head < self.anchor { Self { anchor: r.end, head: r.start } } else { Self { anchor: r.start, head: r.end } }
+        if self.head < self.anchor {
+            Self { anchor: r.end, head: r.start }
+        } else {
+            Self { anchor: r.start, head: r.end }
+        }
     }
 }
 
@@ -220,7 +224,13 @@ fn statement(lines: &[Range<usize>], t: &str, i: usize) -> Range<usize> {
     }
     while j + 1 < lines.len() {
         let next = t[lines[j + 1].clone()].trim_start();
-        if depth == 0 && (next.starts_with("else") || next.starts_with("} else") || next.starts_with("catch") || next.starts_with("finally")) && t[lines[j].clone()].trim_start().starts_with('}') {
+        if depth == 0
+            && (next.starts_with("else")
+                || next.starts_with("} else")
+                || next.starts_with("catch")
+                || next.starts_with("finally"))
+            && t[lines[j].clone()].trim_start().starts_with('}')
+        {
             depth += bracket_delta(&t[lines[j + 1].clone()]);
             j += 1;
             while depth > 0 && j + 1 < lines.len() {
@@ -309,10 +319,10 @@ pub fn move_statement(t: &str, sels: &[Sel], up: bool) -> Option<Out> {
 pub fn comment_tokens(language: &str) -> (Option<&'static str>, Option<(&'static str, &'static str)>) {
     const C: Option<(&str, &str)> = Some(("/*", "*/"));
     match language {
-        "rust" | "java" | "kotlin" | "javascript" | "typescript" | "tsx" | "jsx" | "go" | "c" | "cpp" | "csharp" | "swift"
-        | "scala" | "dart" | "php" | "groovy" | "zig" | "proto" | "jsonc" | "json5" => (Some("//"), C),
-        "python" | "ruby" | "shellscript" | "bash" | "sh" | "yaml" | "toml" | "makefile" | "dockerfile" | "perl" | "r"
-        | "elixir" | "properties" | "gitignore" | "nix" => (Some("#"), None),
+        "rust" | "java" | "kotlin" | "javascript" | "typescript" | "tsx" | "jsx" | "go" | "c" | "cpp" | "csharp"
+        | "swift" | "scala" | "dart" | "php" | "groovy" | "zig" | "proto" | "jsonc" | "json5" => (Some("//"), C),
+        "python" | "ruby" | "shellscript" | "bash" | "sh" | "yaml" | "toml" | "makefile" | "dockerfile" | "perl"
+        | "r" | "elixir" | "properties" | "gitignore" | "nix" => (Some("#"), None),
         "sql" | "lua" | "haskell" => (Some("--"), if language == "sql" { C } else { None }),
         "css" | "scss" | "less" => (None, C),
         "html" | "xml" | "markdown" | "vue" | "svelte" => (None, Some(("<!--", "-->"))),
@@ -431,7 +441,11 @@ pub fn toggle_block_comment(t: &str, sels: &[Sel], open: &str, close: &str) -> O
     let mut out = Vec::new();
     let mut added = 0isize;
     for s in sorted(sels) {
-        let r = if s.empty() { line_start(t, s.head) + leading_ws(&t[line_start(t, s.head)..line_end(t, s.head)])..line_end(t, s.head) } else { s.range() };
+        let r = if s.empty() {
+            line_start(t, s.head) + leading_ws(&t[line_start(t, s.head)..line_end(t, s.head)])..line_end(t, s.head)
+        } else {
+            s.range()
+        };
         let inner = &t[r.clone()];
         let (o, c) = (format!("{open} "), format!(" {close}"));
         if inner.trim().is_empty() && s.empty() {
@@ -439,7 +453,9 @@ pub fn toggle_block_comment(t: &str, sels: &[Sel], open: &str, close: &str) -> O
             out.push(Sel::caret((r.start as isize + added) as usize + open.len() + 1));
             added += (open.len() + close.len() + 2) as isize;
         } else if inner.starts_with(open) && inner.ends_with(close) && inner.len() >= open.len() + close.len() {
-            let body = inner[open.len()..inner.len() - close.len()].strip_prefix(' ').unwrap_or(&inner[open.len()..inner.len() - close.len()]);
+            let body = inner[open.len()..inner.len() - close.len()]
+                .strip_prefix(' ')
+                .unwrap_or(&inner[open.len()..inner.len() - close.len()]);
             let body = body.strip_suffix(' ').unwrap_or(body);
             let start = (r.start as isize + added) as usize;
             edits.push((r.clone(), body.to_owned()));
@@ -588,7 +604,8 @@ pub fn fold_imports(state: &mut EditorState, cx: &mut Context<EditorState>) {
     let text = state.text().to_string();
     let lines: Vec<&str> = text.lines().collect();
     let first = state.fold_candidates().iter().find(|f| {
-        f.end_line > f.start_line && lines.get(f.start_line).is_some_and(|l| l.starts_with("import ") || l.starts_with("use "))
+        f.end_line > f.start_line
+            && lines.get(f.start_line).is_some_and(|l| l.starts_with("import ") || l.starts_with("use "))
     });
     if let Some(f) = first.map(|f| f.start_line) {
         state.set_folded(f, true, cx);
@@ -597,7 +614,11 @@ pub fn fold_imports(state: &mut EditorState, cx: &mut Context<EditorState>) {
 
 /// Every selection of the editor, the active one first.
 pub fn selections(state: &EditorState) -> Vec<Sel> {
-    state.selections().into_iter().map(|(r, rev)| if rev { Sel { anchor: r.end, head: r.start } } else { Sel { anchor: r.start, head: r.end } }).collect()
+    state
+        .selections()
+        .into_iter()
+        .map(|(r, rev)| if rev { Sel { anchor: r.end, head: r.start } } else { Sel { anchor: r.start, head: r.end } })
+        .collect()
 }
 
 fn utf16(t: &str, at: usize) -> usize {
@@ -749,7 +770,9 @@ fn optimize_imports(view: &mut DocView, window: &mut Window, cx: &mut Context<Do
         |host, w, _, doc, _| async move {
             let at = ide_core::Pos::new(0, 0);
             let kinds = vec!["source.organizeImports".to_owned()];
-            let found = ide_host::ops::lsp::lsp_code_actions(&host, &w, doc, ide_core::Range { start: at, end: at }, kinds).await?;
+            let found =
+                ide_host::ops::lsp::lsp_code_actions(&host, &w, doc, ide_core::Range { start: at, end: at }, kinds)
+                    .await?;
             let Some(edit) = found.into_iter().find(|a| a.disabled_reason.is_none()).and_then(|a| a.edit) else {
                 return Ok(false);
             };
@@ -785,12 +808,12 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
         .on_action(cx.listener(|this, _: &DeleteLine, w, cx| edit(this, w, cx, |t, s, _| delete_lines(t, s))))
         .on_action(cx.listener(|this, _: &MoveLineUp, w, cx| edit(this, w, cx, |t, s, _| move_lines(t, s, true))))
         .on_action(cx.listener(|this, _: &MoveLineDown, w, cx| edit(this, w, cx, |t, s, _| move_lines(t, s, false))))
-        .on_action(cx.listener(|this, _: &MoveStatementUp, w, cx| {
-            edit(this, w, cx, |t, s, _| move_statement(t, s, true))
-        }))
-        .on_action(cx.listener(|this, _: &MoveStatementDown, w, cx| {
-            edit(this, w, cx, |t, s, _| move_statement(t, s, false))
-        }))
+        .on_action(
+            cx.listener(|this, _: &MoveStatementUp, w, cx| edit(this, w, cx, |t, s, _| move_statement(t, s, true))),
+        )
+        .on_action(
+            cx.listener(|this, _: &MoveStatementDown, w, cx| edit(this, w, cx, |t, s, _| move_statement(t, s, false))),
+        )
         .on_action(cx.listener(|this, _: &CommentLine, w, cx| edit(this, w, cx, |t, s, l| comment(t, s, l, false))))
         .on_action(cx.listener(|this, _: &CommentBlock, w, cx| edit(this, w, cx, |t, s, l| comment(t, s, l, true))))
         .on_action(cx.listener(|this, _: &ExtendSelection, w, cx| extend(this, true, w, cx)))
@@ -902,7 +925,10 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
                 .map(|s| {
                     let mut around = text.chars_at(s.head);
                     let before = around.clone().reversed().next();
-                    s.range().is_empty().then(|| tab_out(before, around.next()).map(|w| Sel::caret(s.head + w))).flatten()
+                    s.range()
+                        .is_empty()
+                        .then(|| tab_out(before, around.next()).map(|w| Sel::caret(s.head + w)))
+                        .flatten()
                 })
                 .collect();
             if let Some(list) = to {
@@ -923,10 +949,22 @@ pub fn file_structure(ws: &mut Workspace, window: &mut Window, cx: &mut Context<
     cx.spawn_in(window, async move |this, cx| {
         let Ok(items) = call.await else { return };
         this.update_in(cx, |this, window, cx| {
-            fn walk(items: &[ide_core::OutlineItem], path: &std::path::Path, depth: usize, out: &mut Vec<(Item, &'static str)>) {
+            fn walk(
+                items: &[ide_core::OutlineItem],
+                path: &std::path::Path,
+                depth: usize,
+                out: &mut Vec<(Item, &'static str)>,
+            ) {
                 for i in items {
-                    let detail = format!("{}{}", "  ".repeat(depth), i.detail.clone().unwrap_or_default()).trim_end().to_owned();
-                    let item = Item { label: i.name.clone(), detail, path: path.to_path_buf(), pos: Some(i.selection_range.start), find: None };
+                    let detail =
+                        format!("{}{}", "  ".repeat(depth), i.detail.clone().unwrap_or_default()).trim_end().to_owned();
+                    let item = Item {
+                        label: i.name.clone(),
+                        detail,
+                        path: path.to_path_buf(),
+                        pos: Some(i.selection_range.start),
+                        find: None,
+                    };
                     out.push((item, crate::deco_ui::symbol_icon(i.kind)));
                     walk(&i.children, path, depth + 1, out);
                 }

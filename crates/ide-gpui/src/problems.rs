@@ -44,7 +44,15 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { errors: true, warnings: true, infos: true, by_severity: false, by_name: false, preview: false, autoscroll: true }
+        Self {
+            errors: true,
+            warnings: true,
+            infos: true,
+            by_severity: false,
+            by_name: false,
+            preview: false,
+            autoscroll: true,
+        }
     }
 }
 
@@ -160,7 +168,8 @@ impl ProblemsPanel {
     }
 
     pub fn collapse_all(&mut self, collapse: bool, cx: &mut Context<Self>) {
-        self.collapsed = if collapse { self.arranged(cx).into_iter().map(|(p, _)| p).collect() } else { HashSet::new() };
+        self.collapsed =
+            if collapse { self.arranged(cx).into_iter().map(|(p, _)| p).collect() } else { HashSet::new() };
         cx.notify();
     }
 
@@ -187,7 +196,11 @@ impl ProblemsPanel {
             let first = pos.line.saturating_sub(4);
             let read = cx.background_spawn(async move {
                 let text = std::fs::read_to_string(path).unwrap_or_default();
-                text.lines().skip(first as usize).take((pos.line - first + 8) as usize).map(str::to_owned).collect::<Vec<_>>()
+                text.lines()
+                    .skip(first as usize)
+                    .take((pos.line - first + 8) as usize)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
             });
             self.task = Some(cx.spawn(async move |this, cx| {
                 let lines = read.await;
@@ -201,7 +214,14 @@ impl ProblemsPanel {
         cx.notify();
     }
 
-    fn button(&self, id: &'static str, name: &'static str, pressed: bool, p: &theme::Palette, cx: &App) -> Stateful<Div> {
+    fn button(
+        &self,
+        id: &'static str,
+        name: &'static str,
+        pressed: bool,
+        p: &theme::Palette,
+        cx: &App,
+    ) -> Stateful<Div> {
         div()
             .id(id)
             .size(px(22.))
@@ -484,8 +504,12 @@ mod tests {
             (PathBuf::from("/p/a.rs"), vec![diag(1, 0, Severity::Warning, "only a warning")]),
         ];
         let mut o = Options::default();
-        let names = |v: Vec<FileProblems>| v.into_iter().map(|(p, i)| (p.display().to_string(), i.len())).collect::<Vec<_>>();
-        assert_eq!(names(arrange(files.clone(), Tab::Project, None, &o)), [("/p/a.rs".into(), 1), ("/p/b.rs".into(), 2)]);
+        let names =
+            |v: Vec<FileProblems>| v.into_iter().map(|(p, i)| (p.display().to_string(), i.len())).collect::<Vec<_>>();
+        assert_eq!(
+            names(arrange(files.clone(), Tab::Project, None, &o)),
+            [("/p/a.rs".into(), 1), ("/p/b.rs".into(), 2)]
+        );
         assert_eq!(names(arrange(files.clone(), Tab::File, Some(Path::new("/p/b.rs")), &o)), [("/p/b.rs".into(), 2)]);
         assert!(arrange(files.clone(), Tab::File, None, &o).is_empty());
         o.warnings = false;

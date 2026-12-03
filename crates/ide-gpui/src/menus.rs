@@ -2,8 +2,8 @@
 //! action, so actions that cannot run now are simply not handled (and the menu disables them).
 
 use crate::actions::*;
-use crate::lsp::{FindReferences, FormatDocument, RenameSymbol};
 use crate::everywhere::SearchEverywhere;
+use crate::lsp::{FindReferences, FormatDocument, RenameSymbol};
 use crate::quick::{GoToLine, OpenClass, OpenFile, OpenSymbol};
 use crate::search::FindInFiles;
 use crate::workspace::{

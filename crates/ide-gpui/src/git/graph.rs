@@ -57,8 +57,12 @@ pub fn compute(commits: &[Node], state: GraphState) -> (Vec<GraphRow>, GraphStat
     let GraphState { mut lanes, mut next_color } = state;
     let mut rows = Vec::with_capacity(commits.len());
     for c in commits {
-        let matching: Vec<usize> =
-            lanes.iter().enumerate().filter(|(_, l)| l.as_ref().is_some_and(|l| l.id == c.id)).map(|(i, _)| i).collect();
+        let matching: Vec<usize> = lanes
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.as_ref().is_some_and(|l| l.id == c.id))
+            .map(|(i, _)| i)
+            .collect();
         let (lane, color) = match matching.first() {
             Some(&m) => (m, lanes[m].as_ref().map_or(0, |l| l.color)),
             None => {
@@ -178,7 +182,8 @@ mod tests {
 
     #[test]
     fn pages_continue_from_the_state() {
-        let all = [("m", vec!["a".to_owned(), "b".to_owned()]), ("a", vec!["f".to_owned()]), ("b", vec!["f".to_owned()])];
+        let all =
+            [("m", vec!["a".to_owned(), "b".to_owned()]), ("a", vec!["f".to_owned()]), ("b", vec!["f".to_owned()])];
         let nodes: Vec<Node> = all.iter().map(|(id, p)| Node { id, parents: p, dashed: &[] }).collect();
         let (first, state) = compute(&nodes[..2], GraphState::default());
         let (second, _) = compute(&nodes[2..], state);

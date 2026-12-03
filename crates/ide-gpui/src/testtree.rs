@@ -70,7 +70,11 @@ impl Results {
             return i;
         }
         let i = self.nodes.len();
-        self.nodes.push(Node { name: path.last().cloned().unwrap_or_default(), path: path.to_vec(), ..Node::default() });
+        self.nodes.push(Node {
+            name: path.last().cloned().unwrap_or_default(),
+            path: path.to_vec(),
+            ..Node::default()
+        });
         self.index.insert(path.to_vec(), i);
         if path.len() <= 1 {
             self.roots.push(i);
@@ -122,7 +126,11 @@ impl Results {
         self.version += 1;
         for n in &mut self.nodes {
             if n.own == Some(Status::Running) {
-                n.own = if n.children.is_empty() { Some(if code == Some(0) { Status::Passed } else { Status::Skipped }) } else { None };
+                n.own = if n.children.is_empty() {
+                    Some(if code == Some(0) { Status::Passed } else { Status::Skipped })
+                } else {
+                    None
+                };
             }
         }
     }
@@ -198,7 +206,11 @@ impl Results {
     }
 
     pub fn failed_paths(&self) -> Vec<Vec<String>> {
-        self.nodes.iter().filter(|n| n.children.is_empty() && n.own == Some(Status::Failed)).map(|n| n.path.clone()).collect()
+        self.nodes
+            .iter()
+            .filter(|n| n.children.is_empty() && n.own == Some(Status::Failed))
+            .map(|n| n.path.clone())
+            .collect()
     }
 
     /// Visible rows in tree order: (node, depth). Groups hide when none of their tests pass the filters.
@@ -211,7 +223,15 @@ impl Results {
                 n.children.iter().any(|&c| keep(r, c, sp, si))
             }
         }
-        fn walk(r: &Results, i: usize, depth: usize, sp: bool, si: bool, collapsed: &HashSet<usize>, out: &mut Vec<(usize, usize)>) {
+        fn walk(
+            r: &Results,
+            i: usize,
+            depth: usize,
+            sp: bool,
+            si: bool,
+            collapsed: &HashSet<usize>,
+            out: &mut Vec<(usize, usize)>,
+        ) {
             if !keep(r, i, sp, si) {
                 return;
             }
@@ -259,7 +279,10 @@ static FAILURE_HEADER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^---- (.+
 static PANIC: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"panicked at (?:'.*', |".*", )?([^\s:'"][^:'"]*):(\d+):(\d+)"#).unwrap());
 static SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;.*?(?:finished in ([\d.]+s))?$").unwrap()
+    Regex::new(
+        r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;.*?(?:finished in ([\d.]+s))?$",
+    )
+    .unwrap()
 });
 static NEXTEST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(PASS|FAIL|SKIP|SIGSEGV|SIGABRT|TIMEOUT|LEAK)\s+\[\s*([\d.]+s)\]\s+(\S+)\s+(.+)$").unwrap()
@@ -303,7 +326,12 @@ impl CargoParser {
             self.totals.1 += n(2);
             self.totals.2 += n(3);
             self.totals.3 += m.get(4).and_then(|d| seconds(d.as_str())).unwrap_or(0.);
-            out.push(Event::Summary { passed: self.totals.0, failed: self.totals.1, skipped: self.totals.2, ms: Some(self.totals.3) });
+            out.push(Event::Summary {
+                passed: self.totals.0,
+                failed: self.totals.1,
+                skipped: self.totals.2,
+                ms: Some(self.totals.3),
+            });
         } else if let Some(m) = NEXTEST.captures(line) {
             let status = match &m[1] {
                 "PASS" => Status::Passed,
@@ -317,7 +345,12 @@ impl CargoParser {
                 self.failure = None;
             } else {
                 if let Some(p) = PANIC.captures(line) {
-                    let target = FileTarget { path: p[1].to_owned(), line: p[2].parse().ok(), col: p[3].parse().ok(), by_name: false };
+                    let target = FileTarget {
+                        path: p[1].to_owned(),
+                        line: p[2].parse().ok(),
+                        col: p[3].parse().ok(),
+                        by_name: false,
+                    };
                     out.push(Event::Location { path: path.clone(), target });
                 }
                 out.push(Event::Output { path, line: line.to_owned() });
@@ -337,13 +370,17 @@ pub enum Framework {
 }
 
 static GO_TEST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bgo\s+test\b").unwrap());
-static JS_TOOL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(jest|vitest|npm|pnpm|yarn|bun|npx|deno)\b").unwrap());
+static JS_TOOL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(jest|vitest|npm|pnpm|yarn|bun|npx|deno)\b").unwrap());
 static JVM_TOOL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(gradlew?|mvnw?)\b").unwrap());
 static PYTEST_TOOL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bpytest\b").unwrap());
 
 /// The test framework of a run (`frameworkFor` of the web, for the parsers that exist here).
 pub fn framework_of(config: &RunConfig) -> Option<Framework> {
-    let cmd = std::iter::once(config.command.as_str()).chain(config.args.iter().map(String::as_str)).collect::<Vec<_>>().join(" ");
+    let cmd = std::iter::once(config.command.as_str())
+        .chain(config.args.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join(" ");
     match config.kind.as_str() {
         "cargo" => return Some(Framework::Cargo),
         "npm" | "deno" | "bun" => return Some(Framework::Js),
@@ -430,7 +467,8 @@ fn result(path: Vec<String>, status: Status, ms: Option<f64>) -> Event {
 // --- go test (plain and -v) ---
 
 static GO_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^=== (?:RUN|CONT|PAUSE)\s+(\S+)").unwrap());
-static GO_RESULT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*--- (PASS|FAIL|SKIP): (\S+) \(([\d.]+s)\)").unwrap());
+static GO_RESULT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*--- (PASS|FAIL|SKIP): (\S+) \(([\d.]+s)\)").unwrap());
 static GO_PKG: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(ok|FAIL)\s+(\S+)\s+(?:\(cached\)|([\d.]+s)|\[[^\]]+\])").unwrap());
 static GO_LOCATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s+([\w.-]+\.go):(\d+):").unwrap());
@@ -451,7 +489,11 @@ impl GoParser {
         std::mem::take(&mut self.buffer)
             .into_iter()
             .map(|mut e| {
-                if let (Some(pkg), Event::Result { path, .. } | Event::Location { path, .. } | Event::Output { path, .. }) = (pkg, &mut e) {
+                if let (
+                    Some(pkg),
+                    Event::Result { path, .. } | Event::Location { path, .. } | Event::Output { path, .. },
+                ) = (pkg, &mut e)
+                {
                     path.insert(0, pkg.to_owned());
                 }
                 e
@@ -487,7 +529,12 @@ impl LineParser for GoParser {
                 let status = if &m[1] == "ok" { Status::Passed } else { Status::Failed };
                 events.push(result(vec![pkg], status, m.get(3).and_then(|d| duration_ms(d.as_str()))));
             }
-            events.push(Event::Summary { passed: self.totals.0, failed: self.totals.1, skipped: self.totals.2, ms: None });
+            events.push(Event::Summary {
+                passed: self.totals.0,
+                failed: self.totals.1,
+                skipped: self.totals.2,
+                ms: None,
+            });
             return events;
         } else if let Some(path) = self.current.clone().filter(|_| line.starts_with([' ', '\t'])) {
             self.buffer.push(Event::Output { path: path.clone(), line: line.to_owned() });
@@ -508,18 +555,22 @@ impl LineParser for GoParser {
 // --- pytest ---
 
 const OUTCOME: &str = r"(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)";
-static PY_VERBOSE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^(\S+\.py::.+?)\s+{OUTCOME}(?:\s|$)")).unwrap());
+static PY_VERBOSE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"^(\S+\.py::.+?)\s+{OUTCOME}(?:\s|$)")).unwrap());
 static PY_PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"^(?:\[gw\d+\]\s+(?:\[\s*\d+%\]\s+)?)?{OUTCOME}\s+(\S+\.py::.+?)(?:\s+-\s+.*)?$")).unwrap()
 });
-static PY_PROGRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\S+\.py) ([.FEsxX]+)\s*(?:\[\s*\d+%\])?$").unwrap());
+static PY_PROGRESS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(\S+\.py) ([.FEsxX]+)\s*(?:\[\s*\d+%\])?$").unwrap());
 static PY_SECTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^_{3,} (.+?) _{3,}$").unwrap());
 static PY_LOCATION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\S+\.py):(\d+): ").unwrap());
 static PY_SUMMARY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^=+ (.*\b(?:passed|failed|error|errors|skipped|deselected|xfailed|xpassed|no tests ran)\b.*?) =+$").unwrap()
+    Regex::new(r"^=+ (.*\b(?:passed|failed|error|errors|skipped|deselected|xfailed|xpassed|no tests ran)\b.*?) =+$")
+        .unwrap()
 });
 static PY_BANNER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^=+ .* =+$").unwrap());
-static PY_COUNT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed)").unwrap());
+static PY_COUNT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed)").unwrap());
 static PY_IN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r" in ([\d.]+s)").unwrap());
 
 fn py_status(outcome: &str) -> Status {
@@ -586,7 +637,8 @@ impl PytestParser {
     }
 
     fn title_parts(title: &str) -> Vec<String> {
-        static PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(ERROR at \w+ of |ERROR collecting )").unwrap());
+        static PREFIX: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^(ERROR at \w+ of |ERROR collecting )").unwrap());
         let name = PREFIX.replace(title, "");
         let open = name.find('[');
         let mut parts: Vec<String> = open.map_or(&*name, |o| &name[..o]).split('.').map(str::to_owned).collect();
@@ -648,7 +700,9 @@ impl LineParser for PytestParser {
             self.pending = None;
         } else if let Some(path) = self.failure.clone() {
             let mut found = vec![Event::Output { path: path.clone(), line: line.to_owned() }];
-            if !self.located && let Some(l) = PY_LOCATION.captures(line) {
+            if !self.located
+                && let Some(l) = PY_LOCATION.captures(line)
+            {
                 self.located = true;
                 found.push(Event::Location { path, target: target(&l[1], &l[2], None, false) });
             }
@@ -681,16 +735,21 @@ static FRAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:([\w$]+(?:\.[\w$]+)*)\.[\w$<>-]+)?\(([\w$.-]+\.(?:java|kt|kts|scala|groovy)):(\d+)\)|\bat ([\w$.-]+\.(?:java|kt|kts|scala|groovy)):(\d+)").unwrap()
 });
 static SUREFIRE3: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:\[\w+\]\s+)?([\w$.]+)\.([\w$]+)(?:\(\))?\s+--\s+Time elapsed: ([\d.]+ s(?:ec)?)\s+<<<\s+(FAILURE|ERROR)!").unwrap()
+    Regex::new(
+        r"^(?:\[\w+\]\s+)?([\w$.]+)\.([\w$]+)(?:\(\))?\s+--\s+Time elapsed: ([\d.]+ s(?:ec)?)\s+<<<\s+(FAILURE|ERROR)!",
+    )
+    .unwrap()
 });
 static SUREFIRE2: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:\[\w+\]\s+)?([\w$]+)\(([\w$.]+)\)\s+Time elapsed: ([\d.]+ s(?:ec)?)\s+<<<\s+(FAILURE|ERROR)!").unwrap()
+    Regex::new(r"^(?:\[\w+\]\s+)?([\w$]+)\(([\w$.]+)\)\s+Time elapsed: ([\d.]+ s(?:ec)?)\s+<<<\s+(FAILURE|ERROR)!")
+        .unwrap()
 });
 static SUREFIRE_CLASS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:\[\w+\]\s+)?Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+), Time elapsed: ([\d.]+ s(?:ec)?).*?(?:-- in |- in )([\w$.]+)\s*$").unwrap()
 });
-static SUREFIRE_TOTAL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^(?:\[\w+\]\s+)?Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)\s*$").unwrap());
+static SUREFIRE_TOTAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:\[\w+\]\s+)?Tests run: (\d+), Failures: (\d+), Errors: (\d+), Skipped: (\d+)\s*$").unwrap()
+});
 static LIBRARY_FRAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*at\s+(?:\S*/)?(?:org\.junit|junit\.|org\.opentest4j|org\.testng|kotlin\.|jdk\.internal|java\.|javax\.|sun\.|org\.gradle)").unwrap()
 });
@@ -700,7 +759,12 @@ fn frame_target(line: &str) -> Option<FileTarget> {
     let f = FRAME.captures(line).filter(|_| !LIBRARY_FRAME.is_match(line))?;
     Some(match f.get(2) {
         Some(file) => {
-            let dir = f.get(1).map(|c| c.as_str().rsplit_once('.').map_or(String::new(), |(p, _)| format!("{}/", p.replace('.', "/")))).unwrap_or_default();
+            let dir = f
+                .get(1)
+                .map(|c| {
+                    c.as_str().rsplit_once('.').map_or(String::new(), |(p, _)| format!("{}/", p.replace('.', "/")))
+                })
+                .unwrap_or_default();
             target(&format!("{dir}{}", file.as_str()), &f[3], None, true)
         }
         None => target(&f[4], &f[5], None, true),
@@ -716,13 +780,21 @@ pub struct JvmParser {
 impl LineParser for JvmParser {
     fn feed(&mut self, line: &str) -> Vec<Event> {
         let mut events = Vec::new();
-        let totals = |run: u32, failed: u32, skipped: u32| Event::Summary { passed: run.saturating_sub(failed + skipped), failed, skipped, ms: None };
+        let totals = |run: u32, failed: u32, skipped: u32| Event::Summary {
+            passed: run.saturating_sub(failed + skipped),
+            failed,
+            skipped,
+            ms: None,
+        };
         let n = |c: &regex::Captures, i: usize| c.get(i).and_then(|m| m.as_str().parse::<u32>().ok()).unwrap_or(0);
         if let Some(m) = GRADLE.captures(line.trim()).filter(|_| !line.starts_with(' ')) {
             let parts: Vec<&str> = m[1].split(" > ").map(str::trim).collect();
             let last = parts.len() - 1;
-            let path: Vec<String> =
-                parts.iter().enumerate().map(|(i, p)| if i == last { p.strip_suffix("()").unwrap_or(p).to_owned() } else { (*p).to_owned() }).collect();
+            let path: Vec<String> = parts
+                .iter()
+                .enumerate()
+                .map(|(i, p)| if i == last { p.strip_suffix("()").unwrap_or(p).to_owned() } else { (*p).to_owned() })
+                .collect();
             let status = match &m[2] {
                 "PASSED" => Status::Passed,
                 "FAILED" => Status::Failed,
@@ -734,8 +806,11 @@ impl LineParser for JvmParser {
         } else if let Some(m) = GRADLE_SUMMARY.captures(line) {
             events.push(totals(n(&m, 1), n(&m, 2), n(&m, 3)));
             self.failure = None;
-        } else if let Some((m, v3)) = SUREFIRE3.captures(line).map(|m| (m, true)).or_else(|| SUREFIRE2.captures(line).map(|m| (m, false))) {
-            let (class, method) = if v3 { (m[1].to_owned(), m[2].to_owned()) } else { (m[2].to_owned(), m[1].to_owned()) };
+        } else if let Some((m, v3)) =
+            SUREFIRE3.captures(line).map(|m| (m, true)).or_else(|| SUREFIRE2.captures(line).map(|m| (m, false)))
+        {
+            let (class, method) =
+                if v3 { (m[1].to_owned(), m[2].to_owned()) } else { (m[2].to_owned(), m[1].to_owned()) };
             let path = vec![class, method];
             events.push(result(path.clone(), Status::Failed, duration_ms(&m[3])));
             self.failure = Some(path);
@@ -763,7 +838,9 @@ impl LineParser for JvmParser {
                 return events;
             }
             events.push(Event::Output { path: path.clone(), line: line.to_owned() });
-            if !self.located && let Some(target) = frame_target(line) {
+            if !self.located
+                && let Some(target) = frame_target(line)
+            {
                 self.located = true;
                 events.push(Event::Location { path, target });
             }
@@ -779,13 +856,16 @@ const FAIL_MARKS: &str = "\u{2715}\u{00d7}\u{2717}\u{2716}";
 const SKIP_MARKS: &str = "\u{25cb}\u{2193}\u{2298}\u{270e}";
 const TEST_FILE: &str = r"[^\s>()]+\.(?:[cm]?[jt]sx?|vue|svelte|astro)";
 
-static JS_FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^\s*(PASS|FAIL)\s+({TEST_FILE})(?:\s+\(.*\))?\s*$")).unwrap());
-static VITEST_FAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"^\s*FAIL\s+({TEST_FILE})\s+>\s+(.+?)\s*$")).unwrap());
+static JS_FILE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"^\s*(PASS|FAIL)\s+({TEST_FILE})(?:\s+\(.*\))?\s*$")).unwrap());
+static VITEST_FAIL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!(r"^\s*FAIL\s+({TEST_FILE})\s+>\s+(.+?)\s*$")).unwrap());
 static JEST_FAIL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*\u{25cf} (.+)$").unwrap());
 static VITEST_CONSOLE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"^(?:stdout|stderr) \| ({TEST_FILE})(?:\s+>\s+(.+?))?\s*$")).unwrap());
-static JS_LOCATION: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r"(?:\(|\s|^)(?:file://)?((?:/|\.{{0,2}}/?)?{TEST_FILE}):(\d+):(\d+)\)?")).unwrap());
+static JS_LOCATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(r"(?:\(|\s|^)(?:file://)?((?:/|\.{{0,2}}/?)?{TEST_FILE}):(\d+):(\d+)\)?")).unwrap()
+});
 static JEST_SUMMARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^Tests:\s+(.+?)\s*$").unwrap());
 static VITEST_SUMMARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*Tests\s+(.+?)\s+\((\d+)\)\s*$").unwrap());
 static JS_TIME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:Time:|Duration)\s+([\d.]+\s*m?s)").unwrap());
@@ -871,7 +951,11 @@ impl LineParser for JsParser {
             self.describes.clear();
             self.verbose_block = true;
             self.failure = None;
-            events.push(result(vec![m[2].to_owned()], if &m[1] == "PASS" { Status::Passed } else { Status::Failed }, None));
+            events.push(result(
+                vec![m[2].to_owned()],
+                if &m[1] == "PASS" { Status::Passed } else { Status::Failed },
+                None,
+            ));
             return events;
         }
         let trimmed = line.trim_start();
@@ -942,7 +1026,9 @@ impl LineParser for JsParser {
             if let Some(f) = FILE_START.captures(&body) {
                 let rest = &body[f.get(1).unwrap().end()..];
                 let file = f[1].to_owned();
-                if let Some(sub) = rest.strip_prefix(char::is_whitespace).and_then(|r| r.trim_start().strip_prefix("> ")) {
+                if let Some(sub) =
+                    rest.strip_prefix(char::is_whitespace).and_then(|r| r.trim_start().strip_prefix("> "))
+                {
                     let mut path = vec![file];
                     path.extend(names(sub.trim()));
                     events.push(result(path, status, ms));
@@ -1042,7 +1128,11 @@ pub fn rerun_failed(config: &RunConfig, failed: &[Vec<String>]) -> Option<RunCon
         Framework::Go => go_args(&config.args, &failed)?,
         Framework::Pytest => {
             let ids = unique(failed.iter().map(|p| pytest_node_id(p)));
-            let kept = drop_flag(&config.args, &["-k"]).into_iter().filter(|a| !a.contains(".py::") && !a.ends_with(".py") && !matches!(a.as_str(), "test" | "tests" | "test/" | "tests/"));
+            let kept = drop_flag(&config.args, &["-k"]).into_iter().filter(|a| {
+                !a.contains(".py::")
+                    && !a.ends_with(".py")
+                    && !matches!(a.as_str(), "test" | "tests" | "test/" | "tests/")
+            });
             kept.chain(ids).collect()
         }
         Framework::Jvm => jvm_args(config, &failed)?,
@@ -1059,7 +1149,10 @@ fn go_args(base: &[String], failed: &[&Vec<String>]) -> Option<Vec<String>> {
     if failed.iter().any(|p| p.len() == 1) {
         return Some(base.to_vec());
     }
-    let pattern = unique(failed.iter().map(|p| p[1..].iter().map(|n| format!("^{}$", escape_regex(n))).collect::<Vec<_>>().join("/"))).join("|");
+    let pattern = unique(
+        failed.iter().map(|p| p[1..].iter().map(|n| format!("^{}$", escape_regex(n))).collect::<Vec<_>>().join("/")),
+    )
+    .join("|");
     let rest = drop_flag(base.get(1..).unwrap_or(&[]), &["-run", "-test.run"]);
     Some(["test".to_owned(), "-run".to_owned(), pattern].into_iter().chain(rest).collect())
 }
@@ -1086,7 +1179,12 @@ fn jvm_args(config: &RunConfig, failed: &[&Vec<String>]) -> Option<Vec<String>> 
         return Some(args);
     }
     let filters = unique(tests.iter().map(|t| format!("{}.{}", t.0, t.1)).chain(classes));
-    Some(drop_flag(&config.args, &["--tests"]).into_iter().chain(filters.into_iter().flat_map(|f| ["--tests".to_owned(), f])).collect())
+    Some(
+        drop_flag(&config.args, &["--tests"])
+            .into_iter()
+            .chain(filters.into_iter().flat_map(|f| ["--tests".to_owned(), f]))
+            .collect(),
+    )
 }
 
 fn js_args(config: &RunConfig, failed: &[&Vec<String>]) -> Option<Vec<String>> {
@@ -1099,16 +1197,26 @@ fn js_args(config: &RunConfig, failed: &[&Vec<String>]) -> Option<Vec<String>> {
     let flags = ["-t", "--testNamePattern"];
     let mut args = match dashes {
         None => drop_flag(&config.args, &flags),
-        Some(i) => config.args[..i].iter().cloned().chain(["--".to_owned()]).chain(drop_flag(&config.args[i + 1..], &flags)).collect(),
+        Some(i) => config.args[..i]
+            .iter()
+            .cloned()
+            .chain(["--".to_owned()])
+            .chain(drop_flag(&config.args[i + 1..], &flags))
+            .collect(),
     };
-    let base = std::path::Path::new(&config.command).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let script = matches!(base.as_str(), "npm" | "pnpm") || (matches!(base.as_str(), "yarn" | "bun") && args.first().is_some_and(|a| a == "run"));
+    let base =
+        std::path::Path::new(&config.command).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let script = matches!(base.as_str(), "npm" | "pnpm")
+        || (matches!(base.as_str(), "yarn" | "bun") && args.first().is_some_and(|a| a == "run"));
     if script && dashes.is_none() {
         args.push("--".into());
     }
     args.extend(files);
     if !names.is_empty() {
-        args.extend(["-t".to_owned(), format!("^(?:{})$", names.iter().map(|n| escape_regex(n)).collect::<Vec<_>>().join("|"))]);
+        args.extend([
+            "-t".to_owned(),
+            format!("^(?:{})$", names.iter().map(|n| escape_regex(n)).collect::<Vec<_>>().join("|")),
+        ]);
     }
     Some(args)
 }
@@ -1129,7 +1237,8 @@ fn rerun_cargo(config: &RunConfig, failed: Vec<&Vec<String>>) -> Option<RunConfi
         None => (config.args.clone(), Vec::new()),
     };
     let rest = after.into_iter().filter(|a| a != "--exact");
-    let args = before.into_iter().chain(["--".to_owned()]).chain(rest).chain(names).chain(["--exact".to_owned()]).collect();
+    let args =
+        before.into_iter().chain(["--".to_owned()]).chain(rest).chain(names).chain(["--exact".to_owned()]).collect();
     Some(RunConfig { args, ..config.clone() })
 }
 
@@ -1146,7 +1255,15 @@ pub type Feed = Arc<Mutex<Shared>>;
 impl Shared {
     pub fn new(config: &RunConfig) -> (Feed, futures::channel::mpsc::UnboundedReceiver<()>) {
         let (wake, rx) = unbounded();
-        (Arc::new(Mutex::new(Self { pending: String::new(), parser: parser_for(config), results: Results::default(), wake })), rx)
+        (
+            Arc::new(Mutex::new(Self {
+                pending: String::new(),
+                parser: parser_for(config),
+                results: Results::default(),
+                wake,
+            })),
+            rx,
+        )
     }
 
     pub fn push(&mut self, text: &str) {
@@ -1283,7 +1400,8 @@ impl Render for TestPanel {
             None
         };
         let running = !self.feed.lock().unwrap().results.finished;
-        let count = |n: u32, text: &str, color: Hsla| (n > 0).then(|| div().text_color(color).child(format!("{n} {text}")));
+        let count =
+            |n: u32, text: &str, color: Hsla| (n > 0).then(|| div().text_color(color).child(format!("{n} {text}")));
         let status_bar = div()
             .flex_none()
             .h(px(26.))
@@ -1298,7 +1416,9 @@ impl Render for TestPanel {
             .children(count(counts.failed, "failing", p.danger))
             .children(count(counts.passed, "passed", p.fg))
             .children(count(counts.skipped, "ignored", p.fg_muted))
-            .when(outcome.is_none(), |d| d.child(div().text_color(p.fg_muted).child(if running { "Running\u{2026}" } else { "No tests" })))
+            .when(outcome.is_none(), |d| {
+                d.child(div().text_color(p.fg_muted).child(if running { "Running\u{2026}" } else { "No tests" }))
+            })
             .children(total.map(|ms| div().text_color(p.fg_muted).child(format_duration(ms))));
         let button = |id: &'static str, icon: &str, tip: &str, pressed: bool, enabled: bool, cx: &App| {
             div()
@@ -1325,29 +1445,36 @@ impl Render for TestPanel {
             .px_1()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(button("tests-rerun-failed", "rerun", "Rerun Failed Tests", false, failed_any && !running, cx).when(failed_any && !running, |d| {
-                d.on_click(cx.listener(|_, _, _, cx| cx.emit(TestEvt::RerunFailed)))
-            }))
-            .child(button("tests-show-passed", "show-passed", "Show Passed", self.show_passed, true, cx).on_click(cx.listener(
-                |this, _, _, cx| {
+            .child(
+                button("tests-rerun-failed", "rerun", "Rerun Failed Tests", false, failed_any && !running, cx)
+                    .when(failed_any && !running, |d| {
+                        d.on_click(cx.listener(|_, _, _, cx| cx.emit(TestEvt::RerunFailed)))
+                    }),
+            )
+            .child(button("tests-show-passed", "show-passed", "Show Passed", self.show_passed, true, cx).on_click(
+                cx.listener(|this, _, _, cx| {
                     this.show_passed = !this.show_passed;
                     cx.notify();
-                },
-            )))
-            .child(button("tests-show-ignored", "show-ignored", "Show Ignored", self.show_ignored, true, cx).on_click(cx.listener(
-                |this, _, _, cx| {
+                }),
+            ))
+            .child(button("tests-show-ignored", "show-ignored", "Show Ignored", self.show_ignored, true, cx).on_click(
+                cx.listener(|this, _, _, cx| {
                     this.show_ignored = !this.show_ignored;
+                    cx.notify();
+                }),
+            ))
+            .child(button("tests-expand", "expand-all", "Expand All", false, true, cx).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.collapsed.clear();
                     cx.notify();
                 },
             )))
-            .child(button("tests-expand", "expand-all", "Expand All", false, true, cx).on_click(cx.listener(|this, _, _, cx| {
-                this.collapsed.clear();
-                cx.notify();
-            })))
-            .child(button("tests-collapse", "collapse-all", "Collapse All", false, true, cx).on_click(cx.listener(|this, _, _, cx| {
-                this.collapsed = this.feed.lock().unwrap().results.groups().collect();
-                cx.notify();
-            })));
+            .child(button("tests-collapse", "collapse-all", "Collapse All", false, true, cx).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.collapsed = this.feed.lock().unwrap().results.groups().collect();
+                    cx.notify();
+                },
+            )));
         let list = uniform_list(
             "test-rows",
             rows.len(),
@@ -1376,11 +1503,17 @@ impl Render for TestPanel {
                                 .when(this.selected == Some(i), |d| d.bg(p.selected))
                                 .when(this.selected != Some(i), |d| d.hover(|d| d.bg(p.hover)))
                                 .child(div().w(px(12.)).flex_none().when(group, |d| {
-                                    d.child(icons::icon(if this.collapsed.contains(&i) { "chevron-right" } else { "chevron-down" }, px(12.), cx))
+                                    d.child(icons::icon(
+                                        if this.collapsed.contains(&i) { "chevron-right" } else { "chevron-down" },
+                                        px(12.),
+                                        cx,
+                                    ))
                                 }))
                                 .child(icons::icon(Self::status_icon(status), px(14.), cx))
                                 .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(n.name.clone()))
-                                .children(ms.map(|ms| div().flex_none().text_color(p.fg_muted).child(format_duration(ms))))
+                                .children(
+                                    ms.map(|ms| div().flex_none().text_color(p.fg_muted).child(format_duration(ms))),
+                                )
                                 .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                                     if e.click_count() >= 2 {
                                         this.jump(i, cx);
@@ -1440,7 +1573,10 @@ mod tests {
         assert_eq!(r.counts(), Counts { passed: 1, failed: 1, skipped: 1, running: 0 });
         assert_eq!(r.total_ms(), Some(20.));
         let fails = r.index[&vec!["src/lib.rs".to_owned(), "math".into(), "fails".into()]];
-        assert_eq!(r.get(fails).unwrap().location.as_ref().map(|t| (t.path.as_str(), t.line)), Some(("src/math.rs", Some(12))));
+        assert_eq!(
+            r.get(fails).unwrap().location.as_ref().map(|t| (t.path.as_str(), t.line)),
+            Some(("src/math.rs", Some(12)))
+        );
         assert_eq!(r.output(fails), ["thread 'math::fails' panicked at src/math.rs:12:5:", "assertion failed"]);
         let math = r.index[&vec!["src/lib.rs".to_owned(), "math".into()]];
         assert_eq!(r.status(math), Some(Status::Failed));
@@ -1460,7 +1596,12 @@ mod tests {
     #[test]
     fn passed_tests_are_filtered_out_until_asked_for() {
         let r = run(OUTPUT);
-        let names = |p, i| r.rows(p, i, &HashSet::new()).iter().filter_map(|&(n, _)| r.get(n).map(|n| n.name.clone())).collect::<Vec<_>>();
+        let names = |p, i| {
+            r.rows(p, i, &HashSet::new())
+                .iter()
+                .filter_map(|&(n, _)| r.get(n).map(|n| n.name.clone()))
+                .collect::<Vec<_>>()
+        };
         assert_eq!(names(false, true), ["src/lib.rs", "math", "fails", "slow"]);
         assert_eq!(names(true, false), ["src/lib.rs", "math", "adds", "fails"]);
     }
@@ -1554,7 +1695,8 @@ mod tests {
     #[test]
     fn go_without_verbose_locates_failures_printed_after_the_result() {
         let c = cfg("go", "go", &["test"]);
-        let r = parse(&c, "--- FAIL: TestSub (0.00s)\n    math_test.go:9: nope\nFAIL\nFAIL\texample.com/calc\t0.002s\n");
+        let r =
+            parse(&c, "--- FAIL: TestSub (0.00s)\n    math_test.go:9: nope\nFAIL\nFAIL\texample.com/calc\t0.002s\n");
         let i = at(&r, &["example.com/calc", "TestSub"]).unwrap();
         assert_eq!(r.get(i).unwrap().location.as_ref().and_then(|l| l.line), Some(9));
     }
@@ -1589,7 +1731,10 @@ mod tests {
     #[test]
     fn gradle_logging_and_surefire_reports_are_read_and_rerun() {
         let c = cfg("gradle", "./gradlew", &["test", "--tests", "Old"]);
-        let r = parse(&c, "> Task :test\n\nOrderControllerTest > shouldListOrders() PASSED\n\nOrderControllerTest > shouldCreateOrder() FAILED\n    org.opentest4j.AssertionFailedError at OrderControllerTest.kt:22\n\nOrderControllerTest > Paging > firstPage() SKIPPED\n\n3 tests completed, 1 failed, 1 skipped\n");
+        let r = parse(
+            &c,
+            "> Task :test\n\nOrderControllerTest > shouldListOrders() PASSED\n\nOrderControllerTest > shouldCreateOrder() FAILED\n    org.opentest4j.AssertionFailedError at OrderControllerTest.kt:22\n\nOrderControllerTest > Paging > firstPage() SKIPPED\n\n3 tests completed, 1 failed, 1 skipped\n",
+        );
         assert_eq!(own(&r, &["OrderControllerTest", "shouldListOrders"]), Some(Status::Passed));
         assert_eq!(own(&r, &["OrderControllerTest", "Paging", "firstPage"]), Some(Status::Skipped));
         let i = at(&r, &["OrderControllerTest", "shouldCreateOrder"]).unwrap();
@@ -1599,7 +1744,10 @@ mod tests {
         assert_eq!(rerun_args(&c, &r), ["test", "--tests", "OrderControllerTest.shouldCreateOrder"]);
 
         let m = cfg("maven", "mvn", &["test"]);
-        let r = parse(&m, "[INFO] Running com.acme.OrderTest\n[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.05 s <<< FAILURE! -- in com.acme.OrderTest\n[ERROR] com.acme.OrderTest.shouldTotal -- Time elapsed: 0.01 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: expected: <3> but was: <2>\n\tat org.junit.jupiter.api.AssertionUtils.fail(AssertionUtils.java:151)\n\tat com.acme.OrderTest.shouldTotal(OrderTest.java:31)\n\n[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.01 s -- in com.acme.UserTest\n[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0\n");
+        let r = parse(
+            &m,
+            "[INFO] Running com.acme.OrderTest\n[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.05 s <<< FAILURE! -- in com.acme.OrderTest\n[ERROR] com.acme.OrderTest.shouldTotal -- Time elapsed: 0.01 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: expected: <3> but was: <2>\n\tat org.junit.jupiter.api.AssertionUtils.fail(AssertionUtils.java:151)\n\tat com.acme.OrderTest.shouldTotal(OrderTest.java:31)\n\n[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.01 s -- in com.acme.UserTest\n[ERROR] Tests run: 3, Failures: 1, Errors: 0, Skipped: 0\n",
+        );
         assert_eq!(own(&r, &["com.acme.UserTest"]), Some(Status::Passed));
         let i = at(&r, &["com.acme.OrderTest", "shouldTotal"]).unwrap();
         let loc = r.get(i).unwrap().location.clone().unwrap();
@@ -1625,7 +1773,15 @@ mod tests {
         assert!(r.output(i).iter().any(|l| l.contains("Expected: 2")));
         assert_eq!(r.counts(), Counts { passed: 4, failed: 1, skipped: 1, running: 0 });
         assert_eq!(r.total_ms(), Some(6100.));
-        assert_eq!(rerun_args(&c, &r), ["jest", "--", "src/order.test.ts", "-t", "^(?:orders creates)$"].map(String::from).iter().filter(|a| *a != "--").cloned().collect::<Vec<_>>());
+        assert_eq!(
+            rerun_args(&c, &r),
+            ["jest", "--", "src/order.test.ts", "-t", "^(?:orders creates)$"]
+                .map(String::from)
+                .iter()
+                .filter(|a| *a != "--")
+                .cloned()
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

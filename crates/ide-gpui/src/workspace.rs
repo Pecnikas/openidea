@@ -7,8 +7,9 @@ use crate::backend::{Backend, BackendEvent};
 use crate::breakpoints::Breakpoints;
 use crate::debug::{DebugPanel, Debugger};
 use crate::editor::{AreaEvent, DocView, EditorArea};
-use crate::groups::Dir;
+use crate::find_popup::{FindPopup, PopupEvent, ReplaceInFiles};
 use crate::git::{CommitPanel, ConflictsDialog, Git, GitBar, LogPanel, SyncDialog};
+use crate::groups::Dir;
 use crate::icons;
 use crate::lsp::{self, Intel, IntelEvent};
 use crate::problems::ProblemsPanel;
@@ -16,7 +17,6 @@ use crate::prompt::{Choice, Level, Overlay, Prompt};
 use crate::quick::{GoToLine, Mode, OpenFile, OpenSymbol, QuickOpen};
 use crate::recovery::{Found, Recovery};
 use crate::run::{Run, RunBar};
-use crate::find_popup::{FindPopup, PopupEvent, ReplaceInFiles};
 use crate::search::{FindInFiles, SearchPanel};
 use crate::term::TermPanel;
 use crate::theme::{self, metrics};
@@ -273,7 +273,10 @@ impl Workspace {
             (ToolId::Structure, cx.new(|cx| crate::structure::StructurePanel::new(editors.clone(), window, cx)).into()),
             (ToolId::Commit, cx.new(|cx| CommitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
             (ToolId::Git, cx.new(|cx| LogPanel::new(git.clone(), weak.clone(), window, cx)).into()),
-            (ToolId::Problems, cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), editors.clone(), cx)).into()),
+            (
+                ToolId::Problems,
+                cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), editors.clone(), cx)).into(),
+            ),
             (ToolId::Search, search_panel.clone().into()),
             (ToolId::Terminal, term.clone().into()),
             (ToolId::Build, build.clone().into()),
@@ -289,7 +292,9 @@ impl Workspace {
                 TreeEvent::Terminal(dir) => {
                     this.show_tool(ToolId::Terminal, cx);
                     let (dir, term) = (dir.clone(), this.term.clone());
-                    window.defer(cx, move |window, cx| term.update(cx, |t, cx| t.new_tab_in(None, Some(dir), window, cx)));
+                    window.defer(cx, move |window, cx| {
+                        term.update(cx, |t, cx| t.new_tab_in(None, Some(dir), window, cx))
+                    });
                 }
                 TreeEvent::Run(config) => {
                     let run = this.run_bar.read(cx).run().clone();
@@ -648,7 +653,8 @@ impl Workspace {
         let Some(session) = crate::session::load(&self.backend.dirs.data, root) else { return };
         if let Some(tools) = &session.tools {
             let find = |name: &Option<String>| ToolId::ALL.into_iter().find(|t| Some(t.label()) == name.as_deref());
-            (self.left, self.bottom) = (find(&tools.left).filter(|t| t.is_left()), find(&tools.bottom).filter(|t| !t.is_left()));
+            (self.left, self.bottom) =
+                (find(&tools.left).filter(|t| t.is_left()), find(&tools.bottom).filter(|t| !t.is_left()));
         }
         self.editors.update(cx, |a, cx| a.restore(&session, window, cx));
     }
@@ -1241,73 +1247,94 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
-        let root =
-            div()
-                .key_context("Workspace")
-                .track_focus(&self.focus)
-                .size_full()
-                .relative()
-                .flex()
-                .flex_col()
-                .bg(p.frame)
-                .text_color(p.fg)
-                .text_size(metrics::FS_UI)
-                .on_action(cx.listener(|this, _: &Save, _, cx| this.editors.update(cx, |a, cx| a.save_active(cx))))
-                .on_action(cx.listener(|this, _: &SaveAll, _, cx| this.editors.update(cx, |a, cx| a.save_all(cx))))
-                .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+        let root = div()
+            .key_context("Workspace")
+            .track_focus(&self.focus)
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(p.frame)
+            .text_color(p.fg)
+            .text_size(metrics::FS_UI)
+            .on_action(cx.listener(|this, _: &Save, _, cx| this.editors.update(cx, |a, cx| a.save_active(cx))))
+            .on_action(cx.listener(|this, _: &SaveAll, _, cx| this.editors.update(cx, |a, cx| a.save_all(cx))))
+            .on_action(
+                cx.listener(|this, _: &CloseTab, window, cx| {
                     this.editors.update(cx, |a, cx| a.close_active(window, cx))
-                }))
-                .on_action(cx.listener(|this, _: &SplitRight, _, cx| this.editors.update(cx, |a, cx| a.split(Dir::Row, false, cx))))
-                .on_action(cx.listener(|this, _: &SplitDown, _, cx| this.editors.update(cx, |a, cx| a.split(Dir::Column, false, cx))))
-                .on_action(cx.listener(|this, _: &SplitAndMoveRight, _, cx| this.editors.update(cx, |a, cx| a.split(Dir::Row, true, cx))))
-                .on_action(cx.listener(|this, _: &SplitAndMoveDown, _, cx| this.editors.update(cx, |a, cx| a.split(Dir::Column, true, cx))))
-                .on_action(cx.listener(|this, _: &NextSplitter, _, cx| this.editors.update(cx, |a, cx| a.next_group_by(1, cx))))
-                .on_action(cx.listener(|this, _: &PrevSplitter, _, cx| this.editors.update(cx, |a, cx| a.next_group_by(-1, cx))))
-                .on_action(cx.listener(|this, _: &Unsplit, _, cx| {
-                    this.editors.update(cx, |a, cx| {
-                        let id = a.focused_id();
-                        a.unsplit(id, cx)
-                    })
-                }))
-                .on_action(cx.listener(|this, _: &UnsplitAll, _, cx| this.editors.update(cx, |a, cx| a.unsplit_all(cx))))
-                .on_action(cx.listener(|this, _: &ChangeSplitterOrientation, _, cx| this.editors.update(cx, |a, cx| a.flip_split(cx))))
-                .on_action(cx.listener(|this, _: &MaximizeEditor, _, cx| this.editors.update(cx, |a, cx| a.toggle_maximized(cx))))
-                .on_action(cx.listener(|this, _: &NextTab, _, cx| this.editors.update(cx, |a, cx| a.next(1, cx))))
-                .on_action(cx.listener(|this, _: &PrevTab, _, cx| this.editors.update(cx, |a, cx| a.next(-1, cx))))
-                .on_action(cx.listener(|this, _: &lsp::NavBack, window, cx| {
-                    this.editors.update(cx, |a, cx| a.navigate(false, window, cx))
-                }))
-                .on_action(cx.listener(|this, _: &lsp::NavForward, window, cx| {
-                    this.editors.update(cx, |a, cx| a.navigate(true, window, cx))
-                }))
-                .on_action(cx.listener(|this, _: &crate::everywhere::SearchEverywhere, window, cx| {
-                    this.search_everywhere(crate::everywhere::Tab::All, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &crate::quick::OpenClass, window, cx| this.quick_open(Mode::Classes, window, cx)))
-                .capture_key_down(cx.listener(|this, _, _, _| this.double_shift.key()))
-                .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, cx| {
-                    let m = ev.modifiers;
-                    let others = m.control || m.alt || m.platform || m.function;
-                    if this.double_shift.modifiers(m.shift, others, std::time::Instant::now()) {
-                        this.search_everywhere(crate::everywhere::Tab::All, window, cx);
-                    }
-                }))
-                .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.quick_open(Mode::Files, window, cx)))
-                .on_action(cx.listener(|this, _: &OpenSymbol, window, cx| this.quick_open(Mode::Symbols, window, cx)))
-                .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.quick_open(Mode::Line, window, cx)))
-                .on_action(cx.listener(|this, _: &crate::actions::FileStructure, window, cx| {
-                    crate::actions::file_structure(this, window, cx)
-                }))
-                .on_action(cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(false, window, cx)))
-                .on_action(cx.listener(|this, _: &ReplaceInFiles, window, cx| this.find_in_files(true, window, cx)))
-                .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.browse(window, cx)))
-                .on_action(cx.listener(|this, _: &OpenInNewWindow, window, cx| this.browse_new_window(window, cx)))
-                .on_action(cx.listener(|_, _: &NewWindow, window, cx| {
-                    window.defer(cx, |_, cx| {
-                        Workspace::open_new(None, cx);
-                    })
-                }))
-                .on_action(cx.listener(|this, _: &Quit, window, cx| this.request_quit(window, cx)));
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &SplitRight, _, cx| {
+                    this.editors.update(cx, |a, cx| a.split(Dir::Row, false, cx))
+                }),
+            )
+            .on_action(cx.listener(|this, _: &SplitDown, _, cx| {
+                this.editors.update(cx, |a, cx| a.split(Dir::Column, false, cx))
+            }))
+            .on_action(cx.listener(|this, _: &SplitAndMoveRight, _, cx| {
+                this.editors.update(cx, |a, cx| a.split(Dir::Row, true, cx))
+            }))
+            .on_action(cx.listener(|this, _: &SplitAndMoveDown, _, cx| {
+                this.editors.update(cx, |a, cx| a.split(Dir::Column, true, cx))
+            }))
+            .on_action(
+                cx.listener(|this, _: &NextSplitter, _, cx| this.editors.update(cx, |a, cx| a.next_group_by(1, cx))),
+            )
+            .on_action(
+                cx.listener(|this, _: &PrevSplitter, _, cx| this.editors.update(cx, |a, cx| a.next_group_by(-1, cx))),
+            )
+            .on_action(cx.listener(|this, _: &Unsplit, _, cx| {
+                this.editors.update(cx, |a, cx| {
+                    let id = a.focused_id();
+                    a.unsplit(id, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &UnsplitAll, _, cx| this.editors.update(cx, |a, cx| a.unsplit_all(cx))))
+            .on_action(cx.listener(|this, _: &ChangeSplitterOrientation, _, cx| {
+                this.editors.update(cx, |a, cx| a.flip_split(cx))
+            }))
+            .on_action(
+                cx.listener(|this, _: &MaximizeEditor, _, cx| this.editors.update(cx, |a, cx| a.toggle_maximized(cx))),
+            )
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.editors.update(cx, |a, cx| a.next(1, cx))))
+            .on_action(cx.listener(|this, _: &PrevTab, _, cx| this.editors.update(cx, |a, cx| a.next(-1, cx))))
+            .on_action(cx.listener(|this, _: &lsp::NavBack, window, cx| {
+                this.editors.update(cx, |a, cx| a.navigate(false, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &lsp::NavForward, window, cx| {
+                this.editors.update(cx, |a, cx| a.navigate(true, window, cx))
+            }))
+            .on_action(cx.listener(|this, _: &crate::everywhere::SearchEverywhere, window, cx| {
+                this.search_everywhere(crate::everywhere::Tab::All, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &crate::quick::OpenClass, window, cx| this.quick_open(Mode::Classes, window, cx)),
+            )
+            .capture_key_down(cx.listener(|this, _, _, _| this.double_shift.key()))
+            .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, cx| {
+                let m = ev.modifiers;
+                let others = m.control || m.alt || m.platform || m.function;
+                if this.double_shift.modifiers(m.shift, others, std::time::Instant::now()) {
+                    this.search_everywhere(crate::everywhere::Tab::All, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.quick_open(Mode::Files, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenSymbol, window, cx| this.quick_open(Mode::Symbols, window, cx)))
+            .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.quick_open(Mode::Line, window, cx)))
+            .on_action(cx.listener(|this, _: &crate::actions::FileStructure, window, cx| {
+                crate::actions::file_structure(this, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FindInFiles, window, cx| this.find_in_files(false, window, cx)))
+            .on_action(cx.listener(|this, _: &ReplaceInFiles, window, cx| this.find_in_files(true, window, cx)))
+            .on_action(cx.listener(|this, _: &OpenFolder, window, cx| this.browse(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenInNewWindow, window, cx| this.browse_new_window(window, cx)))
+            .on_action(cx.listener(|_, _: &NewWindow, window, cx| {
+                window.defer(cx, |_, cx| {
+                    Workspace::open_new(None, cx);
+                })
+            }))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| this.request_quit(window, cx)));
         let root = crate::menus::attach(root, self, cx);
         let Some(project) = &self.project else {
             return root.child(self.welcome.clone()).child(self.overlay.clone());

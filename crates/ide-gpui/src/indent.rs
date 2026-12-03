@@ -90,7 +90,11 @@ pub fn effective(
     base.indent_size = lang.and_then(|l| l.indent).map(|i| i as usize).filter(|i| *i != base.tab_size);
     if let (Some(d), true) = (detected, style.detect_indents) {
         base = if d.insert_spaces {
-            Indent { tab_size: d.size.or(base.indent_size).unwrap_or(base.tab_size), insert_spaces: true, indent_size: None }
+            Indent {
+                tab_size: d.size.or(base.indent_size).unwrap_or(base.tab_size),
+                insert_spaces: true,
+                indent_size: None,
+            }
         } else {
             Indent { insert_spaces: false, indent_size: None, ..base }
         };

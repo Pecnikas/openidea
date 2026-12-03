@@ -18,7 +18,8 @@ fn groups(rig: &Rig, panel: &Entity<SearchPanel>) -> Vec<String> {
 
 #[gpui_kit::test]
 fn the_popup_searches_while_typing_and_a_newer_query_wins(cx: &mut TestAppContext) {
-    let mut rig = rig_with(cx, &[("a.txt", b"one needle\ntwo\nthree\n"), ("sub/b.txt", b"needle\nhay\n"), ("c.md", b"hay\n")]);
+    let mut rig =
+        rig_with(cx, &[("a.txt", b"one needle\ntwo\nthree\n"), ("sub/b.txt", b"needle\nhay\n"), ("c.md", b"hay\n")]);
     let panel = popup_panel(&mut rig, false);
     assert!(rig.ws.read_with(&rig.cx, |w, cx| w.find_popup().read(cx).is_open()));
     rig.cx.simulate_input("needle");
@@ -85,7 +86,8 @@ fn open_in_find_window_and_usages_make_tabs_and_excluded_rows_stay(cx: &mut Test
     assert_eq!(std::fs::read_to_string(rig.project().join("sub/b.txt")).unwrap(), "needle\n");
 
     let intel = rig.ws.read_with(&rig.cx, |w, _| w.intel().clone());
-    let places = vec![(rig.project().join("a.txt"), ide_core::Range::new(ide_core::Pos::new(1, 4), ide_core::Pos::new(1, 10)))];
+    let places =
+        vec![(rig.project().join("a.txt"), ide_core::Range::new(ide_core::Pos::new(1, 4), ide_core::Pos::new(1, 10)))];
     rig.cx.update(|_, cx| intel.update(cx, |i, cx| i.references("Usages of x".into(), places, cx)));
     rig.until("a second tab", |cx| main.read_with(cx, |p, _| p.tab_labels().len() == 2));
     assert_eq!(main.read_with(&rig.cx, |p, _| p.tab_labels()[0].clone()), "Find");

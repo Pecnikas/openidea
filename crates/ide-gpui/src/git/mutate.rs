@@ -33,7 +33,12 @@ impl Git {
     }
 
     pub fn revert_commit(&mut self, id: String, cx: &mut Context<Self>) {
-        self.operation("Reverting the commit\u{2026}", GitOperation::Revert { commits: vec![id] }, "Reverted".into(), cx);
+        self.operation(
+            "Reverting the commit\u{2026}",
+            GitOperation::Revert { commits: vec![id] },
+            "Reverted".into(),
+            cx,
+        );
     }
 
     pub fn confirm_reset(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -86,8 +91,9 @@ impl Git {
         if self.busy.is_some() {
             return;
         }
-        let task =
-            self.backend.call_trusted(cx, move |host, w| async move { vcs::vcs_rebase(&host, &w, None, onto, None).await });
+        let task = self
+            .backend
+            .call_trusted(cx, move |host, w| async move { vcs::vcs_rebase(&host, &w, None, onto, None).await });
         self.exec("Rebasing\u{2026}", task, cx, |this, (), cx| this.done("Rebased".into(), cx));
     }
 
@@ -138,9 +144,14 @@ impl Git {
                 this.done(format!("Merged {name}"), cx)
             }
             MergeOutcome::AlreadyUpToDate => this.done("Already up to date".into(), cx),
-            MergeOutcome::Conflicts => this.fail(format!("Merging {name} left conflicts. Resolve them in the Conflicts window."), cx),
+            MergeOutcome::Conflicts => {
+                this.fail(format!("Merging {name} left conflicts. Resolve them in the Conflicts window."), cx)
+            }
             MergeOutcome::LocalChanges { files } => this.fail(
-                format!("Merge blocked: local changes would be overwritten. Nothing was changed.\n{}", files.join("\n")),
+                format!(
+                    "Merge blocked: local changes would be overwritten. Nothing was changed.\n{}",
+                    files.join("\n")
+                ),
                 cx,
             ),
         });
@@ -194,8 +205,9 @@ impl Git {
         if self.busy.is_some() {
             return;
         }
-        let task =
-            self.backend.call_trusted(cx, move |host, w| async move { vcs::vcs_delete_branch(&host, &w, None, branch).await });
+        let task = self
+            .backend
+            .call_trusted(cx, move |host, w| async move { vcs::vcs_delete_branch(&host, &w, None, branch).await });
         self.exec("Deleting the branch\u{2026}", task, cx, |this, _, cx| this.done("Branch deleted".into(), cx));
     }
 
@@ -203,9 +215,9 @@ impl Git {
         if self.busy.is_some() {
             return;
         }
-        let task = self
-            .backend
-            .call_trusted(cx, move |host, w| async move { vcs::vcs_accept_conflict_side(&host, &w, paths, side).await });
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            vcs::vcs_accept_conflict_side(&host, &w, paths, side).await
+        });
         self.exec("Resolving\u{2026}", task, cx, |_, (), _| {});
     }
 

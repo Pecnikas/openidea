@@ -6,13 +6,13 @@
 
 use crate::backend::{Backend, BackendEvent};
 use crate::debug::Debugger;
-use crate::prompt::{Choice, Prompt};
 use crate::icons;
 use crate::links::{self, Link};
+use crate::prompt::{Choice, Prompt};
 use crate::serial::Serial;
-use crate::theme::{self, metrics};
 use crate::term::{Feed, TermView, pipe};
 use crate::testtree::{self, TestEvt, TestPanel};
+use crate::theme::{self, metrics};
 use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -82,7 +82,8 @@ impl Run {
                 this.exited(*run, *code, cx);
             }
         });
-        let wrap = backend.call(cx, |host, _| async move { Ok(ops::project::settings_get_global(&host).console.soft_wrap) });
+        let wrap =
+            backend.call(cx, |host, _| async move { Ok(ops::project::settings_get_global(&host).console.soft_wrap) });
         cx.spawn(async move |this, cx| {
             if let Ok(on) = wrap.await {
                 this.update(cx, |this, cx| {
@@ -152,9 +153,7 @@ impl Run {
     fn trace_lines(&self, cx: &App) -> Vec<Link> {
         let Some(tab) = self.tabs.get(self.active) else { return Vec::new() };
         let text = tab.view.read(cx).text();
-        text.lines()
-            .filter_map(|l| links::find_links(l).into_iter().find(|k| matches!(k, Link::File { .. })))
-            .collect()
+        text.lines().filter_map(|l| links::find_links(l).into_iter().find(|k| matches!(k, Link::File { .. }))).collect()
     }
 
     /// Up (`-1`) or down (`1`) the stack trace: opens the previous or next place printed in the console.
@@ -203,8 +202,14 @@ impl Run {
         self.soft_wrap = on;
         self.backend
             .call(cx, move |host, w| async move {
-                ops::project::settings_set(&host, &w, ide_workspace::settings::SettingsScope::Global, "console.softWrap".into(), on.to_string())
-                    .map(|_| ())
+                ops::project::settings_set(
+                    &host,
+                    &w,
+                    ide_workspace::settings::SettingsScope::Global,
+                    "console.softWrap".into(),
+                    on.to_string(),
+                )
+                .map(|_| ())
             })
             .detach();
         cx.notify();
@@ -517,7 +522,9 @@ impl Run {
                 cx,
             );
             view.attach(feed, cx);
-            view.on_link(Rc::new(move |link, cx| open_link(link, &workspace, handle.get(), &link_backend, cwd.clone(), cx)));
+            view.on_link(Rc::new(move |link, cx| {
+                open_link(link, &workspace, handle.get(), &link_backend, cwd.clone(), cx)
+            }));
             view
         })
     }
@@ -597,7 +604,13 @@ fn render_chunk(chunk: OutputChunk, pty: bool) -> String {
     }
 }
 
-fn show(workspace: WeakEntity<Workspace>, window: Option<AnyWindowHandle>, path: PathBuf, pos: Option<Pos>, cx: &mut App) {
+fn show(
+    workspace: WeakEntity<Workspace>,
+    window: Option<AnyWindowHandle>,
+    path: PathBuf,
+    pos: Option<Pos>,
+    cx: &mut App,
+) {
     cx.defer(move |cx| {
         let (Some(window), Some(entity)) = (window, workspace.upgrade()) else { return };
         window.update(cx, |_, window, cx| entity.update(cx, |w, cx| w.open_file(path, pos, window, cx))).ok();
@@ -811,29 +824,33 @@ impl Render for Run {
             .overflow_hidden()
             .border_r_1()
             .border_color(theme.border)
-            .child(
-                self.tool("run-rerun", "rerun", "Rerun", false, has && !running, None, cx).when(has && !running, |d| {
+            .child(self.tool("run-rerun", "rerun", "Rerun", false, has && !running, None, cx).when(
+                has && !running,
+                |d| {
                     d.on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(config) = rerun.clone() {
                             this.start(config, cx)
                         }
                     }))
-                }),
+                },
+            ))
+            .child(
+                self.tool("run-debug", "debug", "Debug", false, has, None, cx)
+                    .when(has, |d| d.on_click(cx.listener(|this, _, _, cx| this.debug_active(cx)))),
             )
-            .child(self.tool("run-debug", "debug", "Debug", false, has, None, cx).when(has, |d| {
-                d.on_click(cx.listener(|this, _, _, cx| this.debug_active(cx)))
-            }))
             .child(
                 self.tool("run-stop", "stop", "Stop", false, running, running.then_some(p.danger), cx)
                     .when(running, |d| d.on_click(cx.listener(|this, _, _, cx| this.stop(this.active, cx)))),
             )
             .child(div().w(px(16.)).h(px(1.)).my(px(3.)).bg(p.border))
-            .child(self.tool("run-trace-up", "arrow-up", "Up the Stack Trace", false, has, None, cx).when(has, |d| {
-                d.on_click(cx.listener(|this, _, _, cx| this.step_trace(-1, cx)))
-            }))
-            .child(self.tool("run-trace-down", "arrow-down", "Down the Stack Trace", false, has, None, cx).when(has, |d| {
-                d.on_click(cx.listener(|this, _, _, cx| this.step_trace(1, cx)))
-            }))
+            .child(
+                self.tool("run-trace-up", "arrow-up", "Up the Stack Trace", false, has, None, cx)
+                    .when(has, |d| d.on_click(cx.listener(|this, _, _, cx| this.step_trace(-1, cx)))),
+            )
+            .child(
+                self.tool("run-trace-down", "arrow-down", "Down the Stack Trace", false, has, None, cx)
+                    .when(has, |d| d.on_click(cx.listener(|this, _, _, cx| this.step_trace(1, cx)))),
+            )
             .child(
                 self.tool("run-find", "search", "Find\u{2026}", self.find_open, has, None, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_find(cx))),
@@ -884,7 +901,14 @@ impl Render for Run {
                             .flex()
                             .flex_col()
                             .when_some(find, |d, input| {
-                                d.child(div().flex_none().p_1().border_b_1().border_color(theme.border).child(Input::new(&input)))
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .p_1()
+                                        .border_b_1()
+                                        .border_color(theme.border)
+                                        .child(Input::new(&input)),
+                                )
                             })
                             .child(div().flex_1().min_h_0().p_1().map(|d| match active {
                                 Some(_) if output_el.is_some() => d.child(output_el.unwrap()),
@@ -1111,7 +1135,9 @@ impl Render for RunBar {
                                 cx.notify();
                             }))
                     }))
-                    .when(configs.is_empty(), |d| d.child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("No configurations"))),
+                    .when(configs.is_empty(), |d| {
+                        d.child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("No configurations"))
+                    }),
                 Menu::More => frame
                     .child(row("run-new", "New Configuration\u{2026}", true, cx).on_click(cx.listener(
                         |this, _, window, cx| {
@@ -1175,7 +1201,13 @@ pub struct ConfigForm {
 }
 
 impl ConfigForm {
-    fn new(base: Option<RunConfig>, templates: Vec<RunConfig>, all: Vec<RunConfig>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        base: Option<RunConfig>,
+        templates: Vec<RunConfig>,
+        all: Vec<RunConfig>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let text = |value: String, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
@@ -1196,10 +1228,26 @@ impl ConfigForm {
             cx,
         );
         let x = b.map(|c| &c.extras);
-        let env_files = text(x.map(|x| x.env_files.join(";")).unwrap_or_default(), "Paths to .env files, separated by ;", window, cx);
-        let stdin_file = text(x.and_then(|x| x.stdin_file.clone()).unwrap_or_default(), "File to redirect input from", window, cx);
-        let output_file = text(x.and_then(|x| x.output_file.clone()).unwrap_or_default(), "File to save console output to", window, cx);
-        let compound = text(x.map(|x| x.compound.join(" ")).unwrap_or_default(), "Configuration ids, separated by spaces", window, cx);
+        let env_files = text(
+            x.map(|x| x.env_files.join(";")).unwrap_or_default(),
+            "Paths to .env files, separated by ;",
+            window,
+            cx,
+        );
+        let stdin_file =
+            text(x.and_then(|x| x.stdin_file.clone()).unwrap_or_default(), "File to redirect input from", window, cx);
+        let output_file = text(
+            x.and_then(|x| x.output_file.clone()).unwrap_or_default(),
+            "File to save console output to",
+            window,
+            cx,
+        );
+        let compound = text(
+            x.map(|x| x.compound.join(" ")).unwrap_or_default(),
+            "Configuration ids, separated by spaces",
+            window,
+            cx,
+        );
         let launch_target = text(String::new(), "Target of the new step", window, cx);
         name.update(cx, |s, cx| s.focus(window, cx));
         Self {
@@ -1256,7 +1304,11 @@ impl ConfigForm {
         if target.is_empty() && self.launch_kind != "build" {
             return;
         }
-        self.before_launch.push(ide_run::BeforeLaunchTask { kind: self.launch_kind.to_owned(), target, project_dir: None });
+        self.before_launch.push(ide_run::BeforeLaunchTask {
+            kind: self.launch_kind.to_owned(),
+            target,
+            project_dir: None,
+        });
         cx.notify();
     }
 
@@ -1297,9 +1349,14 @@ impl ConfigForm {
             let missing = !self.all.iter().any(|c| c.id == t.target) || t.target == config.id;
             if t.kind == "run" || (t.kind == "build" && !t.target.is_empty()) {
                 if missing {
-                    errors.insert("beforeLaunch", "A before launch task runs a missing configuration or this one".to_owned());
+                    errors.insert(
+                        "beforeLaunch",
+                        "A before launch task runs a missing configuration or this one".to_owned(),
+                    );
                 }
-            } else if !matches!(t.kind.as_str(), "build" | "buildArtifacts" | "dotnetBuild") && t.target.trim().is_empty() {
+            } else if !matches!(t.kind.as_str(), "build" | "buildArtifacts" | "dotnetBuild")
+                && t.target.trim().is_empty()
+            {
                 errors.insert("beforeLaunch", "A before launch task is incomplete".to_owned());
             }
         }
@@ -1343,10 +1400,19 @@ impl ConfigForm {
             allow_parallel: false,
             extras: Default::default(),
         };
-        let mut config = RunConfig { name, command, args, cwd, env, allow_parallel: self.allow_parallel, ..self.base.clone().unwrap_or(blank) };
+        let mut config = RunConfig {
+            name,
+            command,
+            args,
+            cwd,
+            env,
+            allow_parallel: self.allow_parallel,
+            ..self.base.clone().unwrap_or(blank)
+        };
         config.kind = self.kind.clone();
         let x = &mut config.extras;
-        x.env_files = value(&self.env_files).split(';').map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned).collect();
+        x.env_files =
+            value(&self.env_files).split(';').map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned).collect();
         x.stdin_file = optional(&self.stdin_file);
         x.output_file = optional(&self.output_file);
         x.compound = value(&self.compound).split_whitespace().map(str::to_owned).collect();
@@ -1374,7 +1440,13 @@ impl Render for ConfigForm {
         };
         let error = |key: &'static str| {
             errors.get(key).map(|m| {
-                div().id(format!("cfg-error-{key}")).debug_selector(move || format!("cfg-error-{key}")).pl(px(138.)).text_color(danger).text_size(metrics::FS_SMALL).child(m.clone())
+                div()
+                    .id(format!("cfg-error-{key}"))
+                    .debug_selector(move || format!("cfg-error-{key}"))
+                    .pl(px(138.))
+                    .text_color(danger)
+                    .text_size(metrics::FS_SMALL)
+                    .child(m.clone())
             })
         };
         let (command_label, args_label) = Self::labels(&self.kind);
@@ -1421,7 +1493,15 @@ impl Render for ConfigForm {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().flex().flex_row().items_center().gap_1().child(div().w(px(130.)).text_color(muted).child("Type")).children(kinds))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(div().w(px(130.)).text_color(muted).child("Type"))
+                    .children(kinds),
+            )
             .child(row("Name", &self.name))
             .children(error("name"))
             .when(!compound, |d| {
@@ -1473,7 +1553,10 @@ impl Render for ConfigForm {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().child(Input::new(&self.launch_target)))
-                    .child(chip("cfg-step-add".into(), "Add", false).on_click(cx.listener(|this, _, _, cx| this.add_step(cx)))),
+                    .child(
+                        chip("cfg-step-add".into(), "Add", false)
+                            .on_click(cx.listener(|this, _, _, cx| this.add_step(cx))),
+                    ),
             )
     }
 }

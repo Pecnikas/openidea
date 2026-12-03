@@ -68,7 +68,11 @@ impl Rig {
     }
 
     fn session_file(&self) -> Option<PathBuf> {
-        std::fs::read_dir(self.base.join("data/sessions")).ok()?.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "json"))
+        std::fs::read_dir(self.base.join("data/sessions"))
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|x| x == "json"))
     }
 }
 
@@ -151,7 +155,10 @@ fn the_session_brings_back_groups_tabs_caret_and_tool_windows(first: &mut TestAp
     a.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(5..5, cx)));
     a.cx.update(|_, cx| a.ws.update(cx, |w, cx| w.toggle_tool(ide_gpui::workspace::ToolId::Terminal, cx)));
     a.cx.update(|_, cx| Workspace::flush_recovery(cx));
-    assert_eq!(a.groups(), [vec!["a.txt", "b.txt"], vec!["c.txt"]].map(|g| g.into_iter().map(String::from).collect::<Vec<_>>()));
+    assert_eq!(
+        a.groups(),
+        [vec!["a.txt", "b.txt"], vec!["c.txt"]].map(|g| g.into_iter().map(String::from).collect::<Vec<_>>())
+    );
     let saved = a.session_file().expect("a session file");
 
     let mut b = rig(second, dir.path(), &files);

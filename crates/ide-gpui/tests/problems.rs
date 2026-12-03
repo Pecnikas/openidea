@@ -37,9 +37,8 @@ fn tabs_filters_collapse_and_preview(cx: &mut TestAppContext) {
     let (backend, intel, editors) =
         rig.ws.read_with(&rig.cx, |w, _| (w.backend().clone(), w.intel().clone(), w.editors().clone()));
     let panel = rig.cx.update(|_, cx| cx.new(|cx| ProblemsPanel::new(backend, intel, editors, cx)));
-    let shown = |rig: &Rig| {
-        panel.read_with(&rig.cx, |p, cx| p.arranged(cx).into_iter().map(|(f, _)| f).collect::<Vec<_>>())
-    };
+    let shown =
+        |rig: &Rig| panel.read_with(&rig.cx, |p, cx| p.arranged(cx).into_iter().map(|(f, _)| f).collect::<Vec<_>>());
     assert_eq!(shown(&rig), vec![a.clone()]);
     rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.set_tab(Tab::Project, cx)));
     assert_eq!(shown(&rig), vec![a.clone(), b.clone()]);

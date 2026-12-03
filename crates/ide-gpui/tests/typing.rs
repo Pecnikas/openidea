@@ -42,12 +42,14 @@ fn a_key_in_a_50000_line_file_costs_what_the_kit_costs(cx: &mut gpui_kit::TestAp
     };
     round(&mut rig, "plain");
     rig.cx.update(|window, cx| view.update(cx, |v, cx| ide_gpui::find::open(v, false, window, cx)));
-    rig.cx.update(|window, cx| view.update(cx, |v, cx| {
-        ide_gpui::find::set_search(v, "fn".into(), cx);
-        v.state.update(cx, |s, cx| s.set_selected_range(mid..mid, cx));
-        v.request_focus(cx);
-        window.refresh();
-    }));
+    rig.cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            ide_gpui::find::set_search(v, "fn".into(), cx);
+            v.state.update(cx, |s, cx| s.set_selected_range(mid..mid, cx));
+            v.request_focus(cx);
+            window.refresh();
+        })
+    });
     rig.cx.run_until_parked();
     round(&mut rig, "find bar open, 9999+ matches");
     assert_eq!(view.read_with(&rig.cx, |v, cx| v.text(cx).len()), src.len() + typed, "the keys reached the text");

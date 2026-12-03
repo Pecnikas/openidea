@@ -3,7 +3,7 @@
 mod common;
 
 use common::rig_fake;
-use gpui_kit::{MouseMoveEvent, Modifiers, TestAppContext};
+use gpui_kit::{Modifiers, MouseMoveEvent, TestAppContext};
 use std::time::Duration;
 
 #[gpui_kit::test]

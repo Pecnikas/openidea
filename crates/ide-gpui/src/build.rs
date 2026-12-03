@@ -45,7 +45,10 @@ fn group(messages: &[BuildMessage]) -> (Vec<Group>, Vec<usize>) {
     let mut by_file: Vec<Group> = Vec::new();
     let mut general = Vec::new();
     for (i, m) in messages.iter().enumerate() {
-        let Some(path) = &m.path else { general.push(i) ; continue };
+        let Some(path) = &m.path else {
+            general.push(i);
+            continue;
+        };
         let at = by_file.iter().position(|g| g.path == path.0).unwrap_or_else(|| {
             by_file.push(Group { path: path.0.clone(), msgs: Vec::new(), errors: 0, warnings: 0 });
             by_file.len() - 1
@@ -94,13 +97,21 @@ pub struct BuildPanel {
 
 impl BuildPanel {
     pub fn new(workspace: WeakEntity<Workspace>, backend: Backend, _: &mut Context<Self>) -> Self {
-        Self { workspace, backend, title: None, messages: Vec::new(),
+        Self {
+            workspace,
+            backend,
+            title: None,
+            messages: Vec::new(),
             groups: Vec::new(),
             general: Vec::new(),
             stale: false,
             collapsed: Default::default(),
             rows: Vec::new(),
-            status: None, running: false, window: None, _events: None }
+            status: None,
+            running: false,
+            window: None,
+            _events: None,
+        }
     }
 
     pub fn messages(&self) -> &[BuildMessage] {
@@ -202,7 +213,10 @@ impl BuildPanel {
 
     fn open(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(m) = self.messages.get(i) else { return };
-        let (Some(path), Some(window), Some(workspace)) = (m.path.clone(), self.window, self.workspace.upgrade()) else { return };
+        let (Some(path), Some(window), Some(workspace)) = (m.path.clone(), self.window, self.workspace.upgrade())
+        else {
+            return;
+        };
         let pos = m.range.map(|r| r.start);
         let path: PathBuf = path.0;
         cx.defer(move |cx| {
@@ -240,7 +254,14 @@ impl Render for BuildPanel {
             .border_color(cx.theme().border)
             .child(button("build-run", "Build", BuildKind::Build, cx))
             .child(button("build-rebuild", "Rebuild", BuildKind::Rebuild, cx))
-            .child(div().flex_1().min_w_0().overflow_hidden().text_color(p.fg_muted).child(self.status.clone().unwrap_or_default()));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_color(p.fg_muted)
+                    .child(self.status.clone().unwrap_or_default()),
+            );
         let list = uniform_list(
             "build-rows",
             self.rows.len(),
@@ -264,14 +285,33 @@ impl Render for BuildPanel {
                             Row::File(gi) => {
                                 let g = &this.groups[gi];
                                 let open = !this.collapsed.contains(&g.path);
-                                let dir: Vec<_> = g.path.parent().into_iter().flat_map(|d| d.components().rev().take(2)).collect();
-                                let dir = dir.iter().rev().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-                                let name = g.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                                line.child(icons::icon(if open { "chevron-down" } else { "chevron-right" }, px(14.), cx))
-                                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(name))
-                                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().text_color(p.fg_muted).child(dir))
-                                    .child(div().flex_none().text_color(p.fg_muted).child(counts(g.errors, g.warnings)))
-                                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(gi, cx)))
+                                let dir: Vec<_> =
+                                    g.path.parent().into_iter().flat_map(|d| d.components().rev().take(2)).collect();
+                                let dir = dir
+                                    .iter()
+                                    .rev()
+                                    .map(|c| c.as_os_str().to_string_lossy())
+                                    .collect::<Vec<_>>()
+                                    .join("/");
+                                let name =
+                                    g.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                                line.child(icons::icon(
+                                    if open { "chevron-down" } else { "chevron-right" },
+                                    px(14.),
+                                    cx,
+                                ))
+                                .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(name))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .text_color(p.fg_muted)
+                                        .child(dir),
+                                )
+                                .child(div().flex_none().text_color(p.fg_muted).child(counts(g.errors, g.warnings)))
+                                .on_click(cx.listener(move |this, _, _, cx| this.toggle(gi, cx)))
                             }
                             Row::Message(mi) => {
                                 let m = &this.messages[mi];
@@ -279,7 +319,14 @@ impl Render for BuildPanel {
                                 let icon = if m.severity == Severity::Error { "error" } else { "warning" };
                                 line.when(m.path.is_some(), |d| d.pl(px(20.)))
                                     .child(icons::icon(icon, px(14.), cx))
-                                    .child(div().flex_1().min_w_0().overflow_hidden().text_ellipsis().child(m.text.lines().next().unwrap_or("").to_owned()))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(m.text.lines().next().unwrap_or("").to_owned()),
+                                    )
                                     .children(place.map(|t| div().flex_none().text_color(p.fg_muted).child(t)))
                                     .on_click(cx.listener(move |this, _, _, cx| this.open(mi, cx)))
                             }

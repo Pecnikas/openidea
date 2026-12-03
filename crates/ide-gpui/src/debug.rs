@@ -787,7 +787,12 @@ impl Debugger {
     }
 
     /// The adapter's completions for `text` with the caret at byte `caret`, in the selected frame.
-    pub fn complete(&self, text: String, caret: usize, cx: &mut Context<Self>) -> Option<Task<Vec<ide_dap::DebugCompletion>>> {
+    pub fn complete(
+        &self,
+        text: String,
+        caret: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<Vec<ide_dap::DebugCompletion>>> {
         let id = self.active.filter(|_| self.is_stopped())?;
         let frame = self.frame_id();
         let column = text[..caret].encode_utf16().count() as u32;
@@ -828,7 +833,11 @@ impl Debugger {
                 let state = match &s.stopped {
                     _ if s.running => ThreadState::Running,
                     Some((id, reason, _)) if *id == t.id => {
-                        if reason.contains("breakpoint") { ThreadState::AtBreakpoint } else { ThreadState::Suspended }
+                        if reason.contains("breakpoint") {
+                            ThreadState::AtBreakpoint
+                        } else {
+                            ThreadState::Suspended
+                        }
                     }
                     Some((_, _, true)) => ThreadState::Suspended,
                     _ => ThreadState::Running,
@@ -1259,21 +1268,29 @@ pub fn open_evaluate(debugger: Entity<Debugger>, window: &mut Window, cx: &mut A
     let focus = field.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         let theme = cx.theme().clone();
-        let rows = debugger.read(cx).eval_rows().into_iter().enumerate().map(|(i, (path, depth, name, value, expandable, open))| {
-            let debugger = debugger.clone();
-            div()
-                .id(("eval-row", i))
-                .pl(px(8. + 12. * depth as f32))
-                .flex()
-                .flex_row()
-                .gap_2()
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.list_hover))
-                .child(div().w(px(10.)).child(if !expandable { "" } else if open { "\u{25be}" } else { "\u{25b8}" }))
-                .child(div().child(name))
-                .child(div().flex_1().text_color(theme.muted_foreground).child(value))
-                .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.toggle_eval(path.clone(), cx)))
-        });
+        let rows = debugger.read(cx).eval_rows().into_iter().enumerate().map(
+            |(i, (path, depth, name, value, expandable, open))| {
+                let debugger = debugger.clone();
+                div()
+                    .id(("eval-row", i))
+                    .pl(px(8. + 12. * depth as f32))
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.list_hover))
+                    .child(div().w(px(10.)).child(if !expandable {
+                        ""
+                    } else if open {
+                        "\u{25be}"
+                    } else {
+                        "\u{25b8}"
+                    }))
+                    .child(div().child(name))
+                    .child(div().flex_1().text_color(theme.muted_foreground).child(value))
+                    .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.toggle_eval(path.clone(), cx)))
+            },
+        );
         dialog.title("Evaluate").w(px(560.)).child(
             div()
                 .flex()
@@ -1474,8 +1491,9 @@ impl DebugPanel {
     ) -> Self {
         debugger.update(cx, |d, _| d.attach(workspace.clone()));
         let eval = cx.new(|cx| ExprField::new("Evaluate expression", false, true, debugger.clone(), window, cx));
-        let console_eval =
-            cx.new(|cx| ExprField::new("Evaluate an expression, Enter to run", true, false, debugger.clone(), window, cx));
+        let console_eval = cx.new(|cx| {
+            ExprField::new("Evaluate an expression, Enter to run", true, false, debugger.clone(), window, cx)
+        });
         let subscriptions = vec![
             // The workspace decides which debug actions exist from the debugger's state.
             cx.observe(&debugger, |this, _, cx| {
@@ -1527,27 +1545,25 @@ impl DebugPanel {
     ) -> impl IntoElement {
         let p = *theme::palette(cx);
         let debugger = self.debugger.clone();
-        div()
-            .debug_selector(move || id.into())
-            .child(
-                div()
-                    .id(id)
-                    .size(px(22.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .when(pressed, |d| d.bg(p.selected))
-                    .when(on, |d| {
-                        d.cursor_pointer()
-                            .hover(|d| d.bg(p.toolbar_hover))
-                            .on_click(cx.listener(move |_, _, _, cx| debugger.update(cx, |d, cx| f(d, cx))))
-                    })
-                    .when(!on, |d| d.opacity(0.4))
-                    .tooltip(theme::tooltip(tip.to_owned()))
-                    .child(icons::icon_tinted(icon, px(16.), tint, cx)),
-            )
+        div().debug_selector(move || id.into()).child(
+            div()
+                .id(id)
+                .size(px(22.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .when(pressed, |d| d.bg(p.selected))
+                .when(on, |d| {
+                    d.cursor_pointer()
+                        .hover(|d| d.bg(p.toolbar_hover))
+                        .on_click(cx.listener(move |_, _, _, cx| debugger.update(cx, |d, cx| f(d, cx))))
+                })
+                .when(!on, |d| d.opacity(0.4))
+                .tooltip(theme::tooltip(tip.to_owned()))
+                .child(icons::icon_tinted(icon, px(16.), tint, cx)),
+        )
     }
 
     fn pane(&self, title: &'static str, cx: &Context<Self>) -> Div {
@@ -1585,7 +1601,16 @@ impl Render for DebugPanel {
         let (frames, frame_index, threads, selected_thread, variables, watches, console, finished_name) = {
             let d = self.debugger.read(cx);
             let finished = d.finished().map(|f| format!("{} finished", f.name));
-            (d.frame_list(), d.frame_index(), d.thread_states(), d.selected_thread(), d.current_rows(), d.watch_rows(), d.console(), finished)
+            (
+                d.frame_list(),
+                d.frame_index(),
+                d.thread_states(),
+                d.selected_thread(),
+                d.current_rows(),
+                d.watch_rows(),
+                d.console(),
+                finished,
+            )
         };
         if console.len() != self.console_len {
             self.console_len = console.len();
@@ -1637,7 +1662,9 @@ impl Render for DebugPanel {
             .border_b_1()
             .border_color(theme.border)
             .child(self.tool("dbg-rerun", "rerun", "Rerun (\u{2318}R)", live, false, None, cx, |d, cx| d.rerun(cx)))
-            .child(self.tool("dbg-stop", "stop", "Stop (\u{2318}F2)", live, false, Some(p.danger), cx, |d, cx| d.stop(cx)))
+            .child(
+                self.tool("dbg-stop", "stop", "Stop (\u{2318}F2)", live, false, Some(p.danger), cx, |d, cx| d.stop(cx)),
+            )
             .child(sep())
             .child(self.tool("dbg-resume", "resume", "Resume (F9)", stopped, false, None, cx, |d, cx| d.resume(cx)))
             .child(self.tool("dbg-pause", "pause", "Pause", running, false, None, cx, |d, cx| d.pause(cx)))
@@ -1671,9 +1698,16 @@ impl Render for DebugPanel {
                 cx,
                 move |_, cx| breakpoints.update(cx, |b, cx| b.set_muted(!b.is_muted(), cx)),
             ))
-            .child(self.tool("dbg-to", "run-to-cursor", "Run to Cursor (\u{2325}F9)", stopped, false, None, cx, |d, cx| {
-                d.run_to_cursor(cx)
-            }))
+            .child(self.tool(
+                "dbg-to",
+                "run-to-cursor",
+                "Run to Cursor (\u{2325}F9)",
+                stopped,
+                false,
+                None,
+                cx,
+                |d, cx| d.run_to_cursor(cx),
+            ))
             .child(self.tool(
                 "dbg-point",
                 "show-execution-point",
@@ -1806,20 +1840,15 @@ impl Render for DebugPanel {
         let frames_pane = self
             .pane("Frames", cx)
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .child(div().flex_1().children(thread_header))
-                    .child(
-                        div()
-                            .debug_selector(|| "dbg-copy-stack".into())
-                            .child(
-                                Button::new("dbg-copy-stack").ghost().small().label("Copy Stack").on_click(
-                                    move |_, _, cx| copy_debugger.update(cx, |d, cx| d.copy_stack(cx)),
-                                ),
-                            ),
+                div().flex().flex_row().items_center().child(div().flex_1().children(thread_header)).child(
+                    div().debug_selector(|| "dbg-copy-stack".into()).child(
+                        Button::new("dbg-copy-stack")
+                            .ghost()
+                            .small()
+                            .label("Copy Stack")
+                            .on_click(move |_, _, cx| copy_debugger.update(cx, |d, cx| d.copy_stack(cx))),
                     ),
+                ),
             )
             .children(thread_rows.into_iter().flatten())
             .child(div().id("dbg-frames").flex_1().overflow_y_scroll().children(frame_rows));
@@ -1904,7 +1933,9 @@ impl Render for DebugPanel {
         );
 
         let body = match self.tab {
-            DebugTab::Threads => div().flex_1().min_w_0().flex().flex_row().child(frames_pane).child(vars_pane).into_any_element(),
+            DebugTab::Threads => {
+                div().flex_1().min_w_0().flex().flex_row().child(frames_pane).child(vars_pane).into_any_element()
+            }
             DebugTab::Console => {
                 let lines = console.iter().rev().take(MAX_ROWS).rev().enumerate().map(|(i, l)| {
                     let color = match l.kind {
@@ -1935,7 +1966,9 @@ impl Render for DebugPanel {
                                 .on_click(move |_, _, cx| match &link {
                                     Link::Url { url, .. } => cx.open_url(url),
                                     Link::File { target, .. } => {
-                                        let pos = target.line.map(|l| Pos::new(l.saturating_sub(1), target.col.map_or(0, |c| c.saturating_sub(1))));
+                                        let pos = target.line.map(|l| {
+                                            Pos::new(l.saturating_sub(1), target.col.map_or(0, |c| c.saturating_sub(1)))
+                                        });
                                         let path = PathBuf::from(&target.path);
                                         let path = match &root {
                                             Some(root) if path.is_relative() => root.join(&path),
@@ -1948,7 +1981,7 @@ impl Render for DebugPanel {
                     }
                     parts.child(div().whitespace_nowrap().child(l.text[at..].to_owned()))
                 });
-                                div()
+                div()
                     .flex_1()
                     .min_h_0()
                     .flex()

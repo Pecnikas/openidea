@@ -54,7 +54,11 @@ pub fn build(
                 .iter()
                 .filter(|c| c.unstaged != Some(ChangeKind::Untracked) && list_of(lists, &c.rel_path) == l.id)
                 .collect();
-            (format!("list:{}", l.id), Item::List { id: l.id.clone(), name: l.name.clone(), active: l.id == lists.active }, own)
+            (
+                format!("list:{}", l.id),
+                Item::List { id: l.id.clone(), name: l.name.clone(), active: l.id == lists.active },
+                own,
+            )
         })
         .collect();
     let untracked: Vec<_> = changes.iter().filter(|c| c.unstaged == Some(ChangeKind::Untracked)).collect();
@@ -65,12 +69,20 @@ pub fn build(
     ));
     let mut rows = Vec::new();
     for (key, item, mut files) in groups {
-        if files.is_empty() && (key == format!("list:{UNVERSIONED}") || matches!(&item, Item::List { id, .. } if id == &lists.active)) {
+        if files.is_empty()
+            && (key == format!("list:{UNVERSIONED}") || matches!(&item, Item::List { id, .. } if id == &lists.active))
+        {
             continue;
         }
         files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
         let closed = collapsed.contains(&key);
-        rows.push(TreeRow { key: key.clone(), depth: 0, item, files: files.iter().map(|f| f.path.0.clone()).collect(), collapsed: closed });
+        rows.push(TreeRow {
+            key: key.clone(),
+            depth: 0,
+            item,
+            files: files.iter().map(|f| f.path.0.clone()).collect(),
+            collapsed: closed,
+        });
         if closed {
             continue;
         }
@@ -85,7 +97,8 @@ pub fn build(
             rows.extend(files.iter().map(|f| file_row(f, 1)));
             continue;
         }
-        let dir_of = |f: &FileStatus| Path::new(&f.rel_path).parent().map(|p| p.display().to_string()).unwrap_or_default();
+        let dir_of =
+            |f: &FileStatus| Path::new(&f.rel_path).parent().map(|p| p.display().to_string()).unwrap_or_default();
         let mut dirs: Vec<String> = files.iter().map(|f| dir_of(f)).filter(|d| !d.is_empty()).collect();
         dirs.dedup();
         for dir in dirs {
@@ -491,7 +504,8 @@ impl CommitPanel {
             cmd::NEW_LIST => self.ask_list("New Changelist", String::new(), None, rels, window, cx),
             cmd::RENAME => {
                 let id = menu.list.clone().unwrap_or_default();
-                let name = git.read(cx).lists.lists.iter().find(|l| l.id == id).map(|l| l.name.clone()).unwrap_or_default();
+                let name =
+                    git.read(cx).lists.lists.iter().find(|l| l.id == id).map(|l| l.name.clone()).unwrap_or_default();
                 self.ask_list("Edit Changelist", name, Some(id), Vec::new(), window, cx);
             }
             cmd::SET_ACTIVE => {
@@ -536,7 +550,9 @@ impl CommitPanel {
                     git.update(cx, |g, cx| {
                         g.edit_lists(
                             |s| match rename {
-                                Some(id) => s.lists.iter_mut().filter(|l| l.id == id).for_each(|l| l.name = name.clone()),
+                                Some(id) => {
+                                    s.lists.iter_mut().filter(|l| l.id == id).for_each(|l| l.name = name.clone())
+                                }
                                 None => {
                                     let id = super::add_list(s, &name);
                                     super::move_files(s, &rels, &id);
@@ -567,7 +583,9 @@ impl CommitPanel {
                 let text = format!("{name}{}", if *active { " (active)" } else { "" });
                 (text, format!("{} files", row.files.len()), p.fg_strong, format!("commit-group-{name}"))
             }
-            Item::Dir { name } => (name.clone(), format!("{} files", row.files.len()), p.fg, format!("commit-dir-{name}")),
+            Item::Dir { name } => {
+                (name.clone(), format!("{} files", row.files.len()), p.fg, format!("commit-dir-{name}"))
+            }
             Item::File { path, rel } => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let dir = Path::new(rel).parent().filter(|d| !self.by_dir && !d.as_os_str().is_empty());
@@ -584,7 +602,9 @@ impl CommitPanel {
         };
         let is_file = matches!(row.item, Item::File { .. });
         let icon = match &row.item {
-            Item::File { path, .. } => crate::icons::file_icon(&path.file_name().unwrap_or_default().to_string_lossy(), metrics::ICON, cx),
+            Item::File { path, .. } => {
+                crate::icons::file_icon(&path.file_name().unwrap_or_default().to_string_lossy(), metrics::ICON, cx)
+            }
             _ => crate::icons::icon(if row.collapsed { "chevron-right" } else { "chevron-down" }, metrics::ICON, cx),
         };
         let (click_key, menu_key, check_key) = (key.clone(), key.clone(), key.clone());
@@ -607,11 +627,11 @@ impl CommitPanel {
             .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
             .child(icon)
             .child(
-                div()
-                    .debug_selector(move || check_sel.clone())
-                    .child(Checkbox::new(check_id).checked(ticked).on_click(cx.listener(
-                        move |this, _: &bool, _, cx| this.toggle_row(&check_key, cx),
-                    ))),
+                div().debug_selector(move || check_sel.clone()).child(
+                    Checkbox::new(check_id)
+                        .checked(ticked)
+                        .on_click(cx.listener(move |this, _: &bool, _, cx| this.toggle_row(&check_key, cx))),
+                ),
             )
             .child(div().truncate().text_color(if is_file { tone } else { p.fg }).child(label))
             .child(div().flex_1().truncate().text_size(metrics::FS_SMALL).text_color(p.fg_muted).child(hint))
@@ -720,26 +740,30 @@ impl CommitPanel {
                             .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_amend(*checked, cx))),
                     )
                     .child(div().flex_1())
-                    .child(div().debug_selector(|| "commit-history-button".to_owned()).child(
-                        Button::new("commit-history-toggle")
-                            .ghost()
-                            .small()
-                            .label("History")
-                            .disabled(git.history.is_empty())
-                            .selected(self.history_open)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx))),
-                    ))
-                    .child(div().debug_selector(|| "commit-options-button".to_owned()).child(
-                        Button::new("commit-options-toggle")
-                            .ghost()
-                            .small()
-                            .label("Options")
-                            .selected(self.options_open)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.options_open = !this.options_open;
-                                cx.notify();
-                            })),
-                    )),
+                    .child(
+                        div().debug_selector(|| "commit-history-button".to_owned()).child(
+                            Button::new("commit-history-toggle")
+                                .ghost()
+                                .small()
+                                .label("History")
+                                .disabled(git.history.is_empty())
+                                .selected(self.history_open)
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx))),
+                        ),
+                    )
+                    .child(
+                        div().debug_selector(|| "commit-options-button".to_owned()).child(
+                            Button::new("commit-options-toggle")
+                                .ghost()
+                                .small()
+                                .label("Options")
+                                .selected(self.options_open)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.options_open = !this.options_open;
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
             )
             .when(self.history_open, |d| {
                 d.child(div().id("commit-history-list").max_h(px(120.)).overflow_y_scroll().children(history))
@@ -751,38 +775,29 @@ impl CommitPanel {
                         .flex_col()
                         .gap_1()
                         .child(Input::new(&self.author))
-                        .child(
-                            div().debug_selector(|| "commit-sign-off".to_owned()).child(
-                                Checkbox::new("commit-sign-off")
-                                    .label("Sign-off commit")
-                                    .checked(self.sign_off)
-                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                        this.sign_off = *on;
-                                        cx.notify();
-                                    })),
+                        .child(div().debug_selector(|| "commit-sign-off".to_owned()).child(
+                            Checkbox::new("commit-sign-off").label("Sign-off commit").checked(self.sign_off).on_click(
+                                cx.listener(|this, on: &bool, _, cx| {
+                                    this.sign_off = *on;
+                                    cx.notify();
+                                }),
                             ),
-                        )
-                        .child(
-                            div().debug_selector(|| "commit-hooks".to_owned()).child(
-                                Checkbox::new("commit-hooks")
-                                    .label("Run Git hooks")
-                                    .checked(self.hooks)
-                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                        this.hooks = *on;
-                                        cx.notify();
-                                    })),
+                        ))
+                        .child(div().debug_selector(|| "commit-hooks".to_owned()).child(
+                            Checkbox::new("commit-hooks").label("Run Git hooks").checked(self.hooks).on_click(
+                                cx.listener(|this, on: &bool, _, cx| {
+                                    this.hooks = *on;
+                                    cx.notify();
+                                }),
                             ),
-                        ),
+                        )),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .child(button("commit-button", "Commit", false))
-                    .child(button("commit-push-button", "Commit and Push", true)),
-            )
+            .child(div().flex().flex_row().gap_2().child(button("commit-button", "Commit", false)).child(button(
+                "commit-push-button",
+                "Commit and Push",
+                true,
+            )))
             .children(block.map(|reason| div().text_sm().text_color(theme.muted_foreground).child(reason)))
             .children(git.busy.clone().map(|b| div().text_sm().child(format!("{b} {}", git.progress))))
             .when(!git.output.is_empty(), |d| {
@@ -851,22 +866,14 @@ impl Render for CommitPanel {
             .on_action(cx.listener(|this, _: &ToggleAmend, _, cx| this.set_amend(!this.amend, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.toggle_history(cx)))
             .child(
-                div()
-                    .flex_none()
-                    .h(px(28.))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .child(
-                        Button::new("commit-group-by-dir")
-                            .ghost()
-                            .small()
-                            .selected(self.by_dir)
-                            .label("Group by folder")
-                            .on_click(cx.listener(|this, _, _, cx| this.set_by_dir(!this.by_dir, cx))),
-                    ),
+                div().flex_none().h(px(28.)).flex().flex_row().items_center().gap_1().px_2().child(
+                    Button::new("commit-group-by-dir")
+                        .ghost()
+                        .small()
+                        .selected(self.by_dir)
+                        .label("Group by folder")
+                        .on_click(cx.listener(|this, _, _, cx| this.set_by_dir(!this.by_dir, cx))),
+                ),
             )
             .child(
                 div()

@@ -108,7 +108,11 @@ fn counts_wait_900_ms_after_an_edit_and_cover_only_what_is_in_view(cx: &mut Test
     assert_eq!(rig.asked("textDocument/references"), asked, "nothing is asked before 900 ms");
     let log = rig.dir.path().join("fake_ls.log");
     let count = move || {
-        std::fs::read_to_string(&log).unwrap_or_default().lines().filter(|l| l.starts_with("textDocument/references")).count()
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|l| l.starts_with("textDocument/references"))
+            .count()
     };
     wait(&mut rig, "the pass after the edit", 100, |_| count() > asked);
     rig.cx.executor().advance_clock(Duration::from_secs(1));

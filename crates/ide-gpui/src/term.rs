@@ -8,8 +8,8 @@ use crate::backend::{Backend, BackendEvent};
 use crate::ctxpop;
 use crate::icons;
 use crate::links::{self, Link};
-use crate::theme::{self, metrics};
 use crate::serial::Serial;
+use crate::theme::{self, metrics};
 use crate::workspace::Workspace;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Grid, Scroll};
@@ -421,7 +421,12 @@ impl TermView {
             return false;
         }
         let (top, bottom) = (self.term.topmost_line().0, self.term.bottommost_line().0);
-        let from = self.term.selection.as_ref().and_then(|s| s.to_range(&self.term)).map(|r| (r.start.line.0, r.start.column.0));
+        let from = self
+            .term
+            .selection
+            .as_ref()
+            .and_then(|s| s.to_range(&self.term))
+            .map(|r| (r.start.line.0, r.start.column.0));
         let hit = |line: i32, skip_to: Option<usize>, back: bool| -> Option<usize> {
             let text = self.line_text(Line(line));
             let chars: Vec<char> = text.chars().collect();
@@ -442,7 +447,8 @@ impl TermView {
             let line = order[(begin + k) % len];
             let skip = (k == 0).then(|| from.map(|(_, c)| c)).flatten();
             let Some(col) = hit(line, skip, !forward) else { continue };
-            let mut selection = Selection::new(SelectionType::Simple, GridPoint::new(Line(line), Column(col)), Side::Left);
+            let mut selection =
+                Selection::new(SelectionType::Simple, GridPoint::new(Line(line), Column(col)), Side::Left);
             selection.update(GridPoint::new(Line(line), Column(col + query.chars().count() - 1)), Side::Right);
             self.term.selection = Some(selection);
             let visible = self.term.screen_lines() as i32;
@@ -1067,7 +1073,9 @@ pub fn shell_labels(paths: &[String]) -> Vec<String> {
     };
     paths
         .iter()
-        .map(|p| if paths.iter().filter(|q| name(q) == name(p)).count() > 1 { format!("{} ({p})", name(p)) } else { name(p) })
+        .map(|p| {
+            if paths.iter().filter(|q| name(q) == name(p)).count() > 1 { format!("{} ({p})", name(p)) } else { name(p) }
+        })
         .collect()
 }
 
@@ -1220,7 +1228,13 @@ impl TermPanel {
     }
 
     /// A tab whose shell starts in `dir` (the project root when `None`).
-    pub fn new_tab_in(&mut self, shell: Option<String>, dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn new_tab_in(
+        &mut self,
+        shell: Option<String>,
+        dir: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.workspace.read_with(cx, |w, _| w.project().map(|p| p.root.clone())).ok().flatten() else {
             return;
         };
@@ -1436,11 +1450,12 @@ impl Render for TermPanel {
                     })
                 },
                 move |_, cx| {
-                    close.update(cx, |this, cx| {
-                        this.shell_menu = None;
-                        cx.notify();
-                    })
-                    .ok();
+                    close
+                        .update(cx, |this, cx| {
+                            this.shell_menu = None;
+                            cx.notify();
+                        })
+                        .ok();
                 },
                 cx,
             )

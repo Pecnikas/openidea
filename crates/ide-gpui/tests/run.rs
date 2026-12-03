@@ -6,8 +6,8 @@ use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use common::{Rig, rig};
 use gpui_kit::{Entity, Modifiers, TestAppContext};
-use ide_gpui::workspace::ToolId;
 use ide_gpui::run::Run;
+use ide_gpui::workspace::ToolId;
 use ide_run::RunConfig;
 
 fn sh(name: &str, script: &str) -> RunConfig {
@@ -252,9 +252,7 @@ fn a_clicked_file_link_in_the_output_opens_the_file_at_its_line(cx: &mut TestApp
     rig.cx.simulate_click(at, Modifiers::default());
     let ws = rig.ws.clone();
     rig.until("the file", |cx| {
-        ws.read_with(cx, |w, cx| {
-            w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/a.rs"))
-        })
+        ws.read_with(cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/a.rs")))
     });
     let line = rig.ws.read_with(&rig.cx, |w, cx| {
         let v = w.editors().read(cx).active().unwrap().read(cx);
@@ -278,7 +276,10 @@ fn the_toolbar_clears_finds_wraps_and_the_tabs_reorder(cx: &mut TestAppContext) 
     assert!(rig.cx.debug_bounds("run-tab-0").is_some() && rig.cx.debug_bounds("run-tab-1").is_some());
 
     run.update(&mut rig.cx, |r, cx| r.move_tab(1, 0, cx));
-    assert_eq!(run.read_with(&rig.cx, |r, _| (r.tab_name(0).map(str::to_owned), r.active_tab())), (Some("second".into()), 0));
+    assert_eq!(
+        run.read_with(&rig.cx, |r, _| (r.tab_name(0).map(str::to_owned), r.active_tab())),
+        (Some("second".into()), 0)
+    );
     click(&mut rig, "run-tab-1");
     assert_eq!(run.read_with(&rig.cx, |r, _| r.active_tab()), 1);
 
@@ -326,7 +327,10 @@ fn a_test_run_fills_the_tree_and_a_click_shows_the_output_of_one_test(cx: &mut T
     let fails = ["math".to_owned(), "fails".to_owned()];
     let state = run.read_with(&rig.cx, |r, cx| r.test_state(&fails, cx));
     assert_eq!(state, Some(ide_gpui::testtree::Status::Failed));
-    assert_eq!(run.read_with(&rig.cx, |r, cx| r.test_state(&["adds".to_owned()], cx)), Some(ide_gpui::testtree::Status::Passed));
+    assert_eq!(
+        run.read_with(&rig.cx, |r, cx| r.test_state(&["adds".to_owned()], cx)),
+        Some(ide_gpui::testtree::Status::Passed)
+    );
 
     click(&mut rig, "test-row-fails");
     let out = panel.read_with(&rig.cx, |p, _| p.selected_output().unwrap());
@@ -354,7 +358,9 @@ fn a_test_run_fills_the_tree_and_a_click_shows_the_output_of_one_test(cx: &mut T
     }
     let ws = rig.ws.clone();
     rig.until("the panic location", |cx| {
-        ws.read_with(cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/math.rs")))
+        ws.read_with(cx, |w, cx| {
+            w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/math.rs"))
+        })
     });
 
     click(&mut rig, "tests-show-passed");
@@ -384,7 +390,11 @@ fn the_form_picks_a_type_and_edits_the_before_launch_steps(cx: &mut TestAppConte
     click(&mut rig, "cfg-step-add");
     let config = form.read_with(&rig.cx, |f, cx| {
         let errors = f.errors(cx);
-        assert_eq!(errors.keys().copied().collect::<Vec<&str>>(), ["compound"], "a compound needs no command, only members that exist");
+        assert_eq!(
+            errors.keys().copied().collect::<Vec<&str>>(),
+            ["compound"],
+            "a compound needs no command, only members that exist"
+        );
         assert_eq!(errors["compound"], "Some configurations no longer exist");
         f.config(cx)
     });
@@ -477,14 +487,14 @@ fn the_form_shows_the_fields_of_its_type_and_says_what_is_missing(cx: &mut TestA
     rig.cx.run_until_parked();
     let form = bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone());
     let errors = |rig: &Rig| form.read_with(&rig.cx, |f, cx| f.errors(cx).into_iter().collect::<Vec<_>>());
-    assert_eq!(
-        errors(&rig),
-        [("command", "Command is required".to_owned()), ("name", "Name is required".to_owned())]
-    );
+    assert_eq!(errors(&rig), [("command", "Command is required".to_owned()), ("name", "Name is required".to_owned())]);
     assert!(rig.cx.debug_bounds("cfg-error-name").is_some() && rig.cx.debug_bounds("cfg-error-command").is_some());
     click(&mut rig, "cfg-kind-compound");
     assert!(rig.cx.debug_bounds("cfg-error-command").is_none());
-    assert_eq!(errors(&rig), [("compound", "Add at least one configuration".to_owned()), ("name", "Name is required".to_owned())]);
+    assert_eq!(
+        errors(&rig),
+        [("compound", "Add at least one configuration".to_owned()), ("name", "Name is required".to_owned())]
+    );
     click(&mut rig, "cfg-kind-shell");
     assert_eq!(form.read_with(&rig.cx, |f, _| f.kind().to_owned()), "shell");
     rig.cx.update(|window, cx| {
@@ -497,7 +507,14 @@ fn the_form_shows_the_fields_of_its_type_and_says_what_is_missing(cx: &mut TestA
 
 #[gpui_kit::test]
 fn up_and_down_the_stack_trace_open_the_printed_places_and_debug_is_in_the_toolbar(cx: &mut TestAppContext) {
-    let mut rig = common::rig_with(cx, &[("src/a.rs", b"one\ntwo\nthree\n"), ("src/b.rs", b"x\ny\n"), ("t.sh", b"echo src/a.rs:3:1: first\necho src/b.rs:2:1: second\nsleep 300\n")]);
+    let mut rig = common::rig_with(
+        cx,
+        &[
+            ("src/a.rs", b"one\ntwo\nthree\n"),
+            ("src/b.rs", b"x\ny\n"),
+            ("t.sh", b"echo src/a.rs:3:1: first\necho src/b.rs:2:1: second\nsleep 300\n"),
+        ],
+    );
     rig.trust();
     let run = run(&rig);
     start(&mut rig, sh("trace", "sh t.sh"));
@@ -530,19 +547,26 @@ fn a_cargo_build_groups_its_error_by_file_and_a_click_jumps_to_it(cx: &mut TestA
         return;
     }
     let manifest = b"[package]\nname = \"tiny\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
-    let mut rig = common::rig_with(cx, &[("Cargo.toml", manifest), ("src/main.rs", b"fn main() {\n    let x: u32 = \"a\";\n}\n")]);
+    let mut rig = common::rig_with(
+        cx,
+        &[("Cargo.toml", manifest), ("src/main.rs", b"fn main() {\n    let x: u32 = \"a\";\n}\n")],
+    );
     rig.trust();
     rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ToolId::Build, cx)));
     rig.cx.run_until_parked();
     let panel = rig.ws.read_with(&rig.cx, |w, _| w.build().clone());
     click(&mut rig, "build-run");
-    rig.until("the error", |cx| panel.read_with(cx, |p, _| p.files().iter().any(|f| f.0.ends_with("src/main.rs") && f.1 >= 1)));
+    rig.until("the error", |cx| {
+        panel.read_with(cx, |p, _| p.files().iter().any(|f| f.0.ends_with("src/main.rs") && f.1 >= 1))
+    });
     rig.until("the build to end", |cx| panel.read_with(cx, |p, _| p.status().is_some_and(|s| s.contains("failed"))));
     rig.cx.run_until_parked();
     assert!(rig.cx.debug_bounds("build-row-0").is_some(), "the file row");
     click(&mut rig, "build-row-1");
     let ws = rig.ws.clone();
     rig.until("the file", |cx| {
-        ws.read_with(cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/main.rs")))
+        ws.read_with(cx, |w, cx| {
+            w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/main.rs"))
+        })
     });
 }

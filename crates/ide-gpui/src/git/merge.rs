@@ -42,7 +42,9 @@ pub fn parse(text: &str) -> Vec<Block> {
         lines.push((at, l));
         at += l.len();
     }
-    let slice = |a: usize, b: usize| -> String { if a >= b { String::new() } else { lines[a..b].iter().map(|l| l.1).collect() } };
+    let slice = |a: usize, b: usize| -> String {
+        if a >= b { String::new() } else { lines[a..b].iter().map(|l| l.1).collect() }
+    };
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
@@ -145,7 +147,16 @@ fn editor(text: &str, readonly: bool, window: &mut Window, cx: &mut Context<Conf
 impl ConflictsDialog {
     pub fn new(git: Entity<Git>, cx: &mut Context<Self>) -> Self {
         cx.observe(&git, |_, _, cx| cx.notify()).detach();
-        Self { git, open: false, selected: None, loaded: None, error: None, generation: 0, focus: cx.focus_handle(), task: None }
+        Self {
+            git,
+            open: false,
+            selected: None,
+            loaded: None,
+            error: None,
+            generation: 0,
+            focus: cx.focus_handle(),
+            task: None,
+        }
     }
 
     pub fn is_open(&self) -> bool {
@@ -291,11 +302,22 @@ impl ConflictsDialog {
             .flex_col()
             .border_r_1()
             .border_color(p.border)
-            .child(div().h(px(24.)).px_2().flex().items_center().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(title))
             .child(
-                div().id(id).flex_1().min_h_0().child(
-                    Editor::new(state).h(relative(1.)).bordered(false).line_height(metrics::LH_CODE),
-                ),
+                div()
+                    .h(px(24.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .text_color(p.fg_muted)
+                    .text_size(metrics::FS_SMALL)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .id(id)
+                    .flex_1()
+                    .min_h_0()
+                    .child(Editor::new(state).h(relative(1.)).bordered(false).line_height(metrics::LH_CODE)),
             )
     }
 }
@@ -342,16 +364,20 @@ impl Render for ConflictsDialog {
             Some(l) if l.versions.binary => div().p_3().child("Binary file: accept one side as a whole."),
             Some(l) => {
                 let sides = &l.versions.sides;
-                let yours = format!("Your version{}", sides.branch.as_ref().map(|b| format!(" ({b})")).unwrap_or_default());
-                let theirs = format!("Their version{}", sides.other_branch.as_ref().map(|b| format!(" ({b})")).unwrap_or_default());
+                let yours =
+                    format!("Your version{}", sides.branch.as_ref().map(|b| format!(" ({b})")).unwrap_or_default());
+                let theirs = format!(
+                    "Their version{}",
+                    sides.other_branch.as_ref().map(|b| format!(" ({b})")).unwrap_or_default()
+                );
                 let strip: Vec<AnyElement> = blocks
                     .iter()
                     .enumerate()
                     .map(|(i, _)| {
                         let button = |id: &'static str, label: &'static str, how: How, cx: &mut Context<Self>| {
-                            Button::new((id, i)).ghost().small().label(label).on_click(cx.listener(move |this, _, window, cx| {
-                                this.resolve(Some(i), how, window, cx)
-                            }))
+                            Button::new((id, i)).ghost().small().label(label).on_click(
+                                cx.listener(move |this, _, window, cx| this.resolve(Some(i), how, window, cx)),
+                            )
                         };
                         div()
                             .flex()
@@ -384,7 +410,9 @@ impl Render for ConflictsDialog {
                             .border_b_1()
                             .border_color(p.border)
                             .children(strip)
-                            .when(blocks.is_empty(), |d| d.child(div().text_color(p.success).child("All changes have been processed."))),
+                            .when(blocks.is_empty(), |d| {
+                                d.child(div().text_color(p.success).child("All changes have been processed."))
+                            }),
                     )
                     .child(
                         div()
@@ -398,7 +426,9 @@ impl Render for ConflictsDialog {
                     )
             }
             None => div().p_3().text_color(p.fg_muted).child(
-                self.error.clone().unwrap_or_else(|| if files.is_empty() { "No conflicts".into() } else { "Loading\u{2026}".into() }),
+                self.error
+                    .clone()
+                    .unwrap_or_else(|| if files.is_empty() { "No conflicts".into() } else { "Loading\u{2026}".into() }),
             ),
         };
         let can_apply = self.loaded.as_ref().is_some_and(|l| !l.versions.binary) && blocks.is_empty() && !busy;
@@ -449,7 +479,12 @@ impl Render for ConflictsDialog {
                             .border_color(p.border)
                             .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.fg_strong).child("Conflicts"))
                             .child(div().flex_1().text_color(p.fg_muted).child(summary))
-                            .children(self.error.clone().filter(|_| self.loaded.is_some()).map(|e| div().text_color(p.danger).child(e)))
+                            .children(
+                                self.error
+                                    .clone()
+                                    .filter(|_| self.loaded.is_some())
+                                    .map(|e| div().text_color(p.danger).child(e)),
+                            )
                             .child(whole("conflict-accept-yours", "Accept Yours", ConflictSide::Ours, cx))
                             .child(whole("conflict-accept-theirs", "Accept Theirs", ConflictSide::Theirs, cx))
                             .child(
@@ -459,7 +494,11 @@ impl Render for ConflictsDialog {
                                     .disabled(!can_apply)
                                     .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
                             )
-                            .child(Button::new("conflict-close").label("Close").on_click(cx.listener(|this, _, _, cx| this.close(cx)))),
+                            .child(
+                                Button::new("conflict-close")
+                                    .label("Close")
+                                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                            ),
                     )
                     .child(
                         div()
@@ -495,14 +534,20 @@ mod tests {
     fn blocks_are_found_with_their_base() {
         let blocks = parse(TEXT);
         assert_eq!(blocks.len(), 2);
-        assert_eq!((blocks[0].ours.as_str(), blocks[0].base.as_deref(), blocks[0].theirs.as_str()), ("mine\n", Some("orig\n"), "theirs\n"));
+        assert_eq!(
+            (blocks[0].ours.as_str(), blocks[0].base.as_deref(), blocks[0].theirs.as_str()),
+            ("mine\n", Some("orig\n"), "theirs\n")
+        );
         assert_eq!(blocks[1].base, None);
     }
 
     #[test]
     fn a_block_or_all_resolve_to_a_side_and_a_rebase_swaps_them() {
         let blocks = parse(TEXT);
-        assert_eq!(resolve_block(TEXT, &blocks[0], How::Theirs, false), TEXT.replacen(&TEXT[blocks[0].from..blocks[0].to], "theirs\n", 1));
+        assert_eq!(
+            resolve_block(TEXT, &blocks[0], How::Theirs, false),
+            TEXT.replacen(&TEXT[blocks[0].from..blocks[0].to], "theirs\n", 1)
+        );
         assert_eq!(resolve_all(TEXT, How::Ours, false), "top\nmine\nmiddle\na\nend\n");
         assert_eq!(resolve_all(TEXT, How::Ours, true), "top\ntheirs\nmiddle\nb\nend\n");
         assert_eq!(resolve_all(TEXT, How::Both, false), "top\nmine\ntheirs\nmiddle\na\nb\nend\n");

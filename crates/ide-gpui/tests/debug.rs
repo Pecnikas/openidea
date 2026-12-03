@@ -721,10 +721,8 @@ fn the_toolbar_has_icon_buttons_in_the_web_order_and_mute_reaches_the_breakpoint
         "dbg-to",
         "dbg-point",
     ];
-    let xs: Vec<_> = order
-        .iter()
-        .map(|id| rig.cx.debug_bounds(id).unwrap_or_else(|| panic!("button {id}")).origin.x)
-        .collect();
+    let xs: Vec<_> =
+        order.iter().map(|id| rig.cx.debug_bounds(id).unwrap_or_else(|| panic!("button {id}")).origin.x).collect();
     assert!(xs.windows(2).all(|w| w[0] < w[1]), "{xs:?}");
     for tab in ["dbg-tab-threads", "dbg-tab-console"] {
         assert!(rig.cx.debug_bounds(tab).is_some(), "{tab}");
