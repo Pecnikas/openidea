@@ -532,6 +532,7 @@ pub fn init(cx: &mut App) {
     let dark = setting.is_dark(cx.window_appearance() == gpui_kit::WindowAppearance::Dark);
     cx.set_global(setting);
     install(dark, cx);
+    Theme::update(cx, |theme| theme.cursor_blink = crate::gfx::caret_policy(crate::gfx::config()));
     crate::icons::load(cx);
 }
 

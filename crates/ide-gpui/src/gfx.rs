@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 /// A window that is inactive or hidden and has drawn nothing for this long gives its spare buffers back.
 const QUIET: Duration = Duration::from_secs(2);
+const BLINK: Duration = Duration::from_millis(500);
 
 /// The graphics switches, read from the environment once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +44,15 @@ impl Config {
 pub fn config() -> Config {
     static CONFIG: OnceLock<Config> = OnceLock::new();
     *CONFIG.get_or_init(|| Config::parse(|name| std::env::var(name).ok()))
+}
+
+/// The kit's caret policy for `config`.
+pub fn caret_policy(config: Config) -> gpui_kit::component::input::CursorBlink {
+    let blink = gpui_kit::component::input::CursorBlink::blinking(BLINK);
+    match config.caret_idle {
+        Some(idle) => blink.with_idle_timeout(idle),
+        None => blink,
+    }
 }
 
 #[cfg(target_os = "macos")]
