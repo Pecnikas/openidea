@@ -738,3 +738,21 @@ fn a_refresh_keeps_as_many_commits_as_were_loaded(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     wait(&mut rig, &git, "the log back", |g| g.log.len() == 60);
 }
+
+#[gpui_kit::test]
+fn a_file_changed_outside_the_editor_shows_up_as_a_change(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    // The events of the git commands above refresh by themselves; let them pass.
+    for _ in 0..40 {
+        rig.cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    std::fs::write(dir.join("a.txt"), "changed outside\n").unwrap();
+    std::fs::write(dir.join("new.txt"), "n\n").unwrap();
+    let executor = rig.cx.executor();
+    rig.until("both files in the changes", |cx| {
+        executor.advance_clock(std::time::Duration::from_millis(100));
+        git.read_with(cx, |g, _| ["a.txt", "new.txt"].iter().all(|n| g.changes.iter().any(|c| c.path.ends_with(n))))
+    });
+}
