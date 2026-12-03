@@ -3,6 +3,7 @@
 
 use crate::actions::*;
 use crate::everywhere::SearchEverywhere;
+use crate::find::{FindInFile, ReplaceInFile};
 use crate::lsp::{FindReferences, FormatDocument, RenameSymbol};
 use crate::quick::{GoToLine, OpenClass, OpenFile, OpenSymbol};
 use crate::search::FindInFiles;
@@ -10,9 +11,7 @@ use crate::workspace::{
     CloseTab, NewWindow, NextTab, OpenFolder, OpenInNewWindow, PrevTab, Quit, ReopenClosedTab, Save, SaveAll, ToolId,
     Workspace,
 };
-use gpui_kit::component::input::{
-    Copy, Cut, GoToDefinition, Paste, Redo, Replace, Search, SelectAll, ShowCompletions, Undo,
-};
+use gpui_kit::component::input::{Copy, Cut, GoToDefinition, Paste, Redo, SelectAll, ShowCompletions, Undo};
 use gpui_kit::*;
 
 actions!(
@@ -168,8 +167,8 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Paste", Paste),
                 MenuItem::action("Select All", SelectAll),
                 MenuItem::separator(),
-                MenuItem::action("Find\u{2026}", Search),
-                MenuItem::action("Replace\u{2026}", Replace),
+                MenuItem::action("Find\u{2026}", FindInFile),
+                MenuItem::action("Replace\u{2026}", ReplaceInFile),
                 MenuItem::action("Find in Files\u{2026}", FindInFiles),
                 MenuItem::action("Replace in Files\u{2026}", crate::find_popup::ReplaceInFiles),
             ],

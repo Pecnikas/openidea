@@ -244,3 +244,27 @@ fn the_selection_scope_follows_edits_and_stays_in_its_file(cx: &mut TestAppConte
     press(&mut rig, "cmd-f");
     assert_eq!(view(&rig).read_with(&rig.cx, |v, _| v.find.opts.scope.clone()), None);
 }
+
+#[gpui_kit::test]
+fn the_edit_menu_opens_this_bar_and_not_the_one_of_the_editor_kit(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"foo\n")]);
+    open(&mut rig, "a.txt");
+    let action = |wanted: &str| {
+        let edit = ide_gpui::menus::menus().into_iter().find(|m| m.name == "Edit").expect("the Edit menu");
+        edit.items
+            .into_iter()
+            .find_map(|i| match i {
+                gpui_kit::MenuItem::Action { name, action, .. } if name == wanted => Some(action),
+                _ => None,
+            })
+            .expect("the menu item")
+    };
+    for item in ["Find\u{2026}", "Replace\u{2026}"] {
+        rig.cx.update(|window, cx| window.dispatch_action(action(item), cx));
+        rig.cx.run_until_parked();
+        assert!(view(&rig).read_with(&rig.cx, |v, _| v.find.open), "{item}");
+        press(&mut rig, "escape");
+    }
+    rig.cx.simulate_input("x");
+    assert_eq!(text(&rig), "xfoo\n", "the focus is back in the text");
+}
