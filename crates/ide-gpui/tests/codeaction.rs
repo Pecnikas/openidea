@@ -17,9 +17,8 @@ fn alt_enter_then_enter_applies_the_fix_once_and_undoes_in_one_step(cx: &mut Tes
     let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
     let text = |cx: &gpui_kit::VisualTestContext| view.read_with(cx, |v, cx| v.text(cx));
     rig.cx.simulate_keystrokes("alt-enter");
-    let asked = rig.dir.path().join("fake_ls.log");
-    rig.until("the list", |_| std::fs::read_to_string(&asked).unwrap_or_default().contains("textDocument/codeAction"));
-    rig.cx.run_until_parked();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.until("the list", |cx| state.read_with(cx, |s, _| s.code_action_menu_state().open));
     rig.cx.simulate_keystrokes("enter");
     rig.until("the fix", |cx| text(cx) == "_let value = 1;\n");
     let end = std::time::Instant::now() + std::time::Duration::from_millis(500);
