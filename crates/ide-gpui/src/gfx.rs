@@ -85,8 +85,7 @@ mod layer {
         }
     }
 
-    // The driver keeps 84 MB live for 1.2 s after the last GPU work, and a blinking caret keeps them alive;
-    // drawableSize there and back frees every buffer but the one on screen.
+    // A changed drawableSize frees every buffer but the one on screen; the next frame allocates again (about 1 ms).
     pub fn shrink(layer: &CAMetalLayer) {
         let size = layer.drawableSize();
         let mut tiny = size;
