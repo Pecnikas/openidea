@@ -242,7 +242,13 @@ fn a_clicked_file_link_in_the_output_opens_the_file_at_its_line(cx: &mut TestApp
     let run = run(&rig);
     start(&mut rig, sh("link", "echo src/a.rs:2:1: boom; echo https://example.com/x"));
     show_run(&mut rig);
-    wait_text(&mut rig, &run, 0, "boom");
+    // "boom" is in the echoed command too: wait for the line of the output itself.
+    let printed = run.clone();
+    rig.until("the printed link", |cx| {
+        printed.read_with(cx, |r, cx| {
+            r.view(0).is_some_and(|v| v.read(cx).text().lines().any(|l| l.starts_with("src/a.rs:2")))
+        })
+    });
     rig.cx.run_until_parked();
     let (row, view) = run.read_with(&rig.cx, |r, cx| {
         let v = r.view(0).unwrap().clone();
