@@ -1487,7 +1487,10 @@ impl Render for DocView {
         }
         let signature = self.hints.signature_popup(self.state.read(cx), cx);
         if std::mem::take(&mut self.focus_pending) {
-            self.state.read(cx).focus_handle(cx).focus(window, cx);
+            let handle = self.state.read(cx).focus_handle(cx);
+            if !self.overlay.update(cx, |o, _| o.keep_focus_for(handle.clone())) {
+                handle.focus(window, cx);
+            }
         }
         if self.fold_open && !self.state.read(cx).fold_candidates().is_empty() {
             self.fold_open = false;
@@ -2006,6 +2009,15 @@ impl EditorArea {
         let g = self.cur_mut();
         (g.diff, g.diff_front) = (Some(tab), true);
         self.changed(cx);
+    }
+
+    /// Whether tab `i` of group `gi` is the one on screen: a diff tab in front hides the active file tab.
+    fn shows(&self, gi: usize, i: usize) -> bool {
+        self.groups[gi].active == i && !self.groups[gi].diff_front
+    }
+
+    pub fn tab_is_shown(&self, i: usize) -> bool {
+        self.at(self.focus).is_some_and(|gi| self.shows(gi, i))
     }
 
     /// The diff tab of the focused group and whether it is the shown one.
@@ -2938,7 +2950,7 @@ impl EditorArea {
         let dirty = v.is_dirty();
         let name = v.name();
         let icon = icons::file_icon(&name, metrics::ICON, cx);
-        let active = self.groups[gi].active == i;
+        let active = self.shows(gi, i);
         let (close_view, middle_view) = (view.clone(), view.clone());
         let pinned = self.pinned.contains(&view.entity_id());
         let key = if gi == 0 { format!("{i}") } else { format!("{gi}-{i}") };

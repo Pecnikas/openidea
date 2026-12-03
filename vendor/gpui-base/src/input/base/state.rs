@@ -520,6 +520,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) input_bounds: Bounds<Pixels>,
     /// The text bounds
     pub(super) last_bounds: Option<Bounds<Pixels>>,
+    pub(super) active_fill: Option<usize>,
     /// The fully visible part of the window this input last asked its scroll
     /// containers to reveal it in, while focused. `None` while unfocused.
     pub(super) revealed_viewport: Option<Bounds<Pixels>>,
@@ -1094,6 +1095,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             last_layout: None,
             prepaint_caret_geometry: None,
             last_bounds: None,
+            active_fill: None,
             revealed_viewport: None,
             last_gutter_bounds: None,
             last_selected_range: None,
@@ -4760,6 +4762,11 @@ impl<M: InputModeKind> InputBaseState<M> {
             point(self.input_bounds.origin.x, last_bounds.origin.y + top),
             gpui::size(self.input_bounds.size.width, height),
         ))
+    }
+
+    /// OpenIDEA: the row the last paint gave the active-line fill; none when a decoration colours it.
+    pub fn active_fill_row(&self) -> Option<usize> {
+        self.active_fill
     }
 
     /// OpenIDEA: x (window coordinates) and width of a gutter column, as last painted.

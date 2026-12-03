@@ -208,11 +208,17 @@ impl CodeActionProvider for Fixes {
     ) -> Task<Result<()>> {
         let wanted = self.cache.borrow().iter().find(|a| a.title == action.title).cloned();
         let Some(wanted) = wanted else { return Task::ready(Ok(())) };
-        let len = state.read(cx).text().len();
-        let ask = self.provider.ask(&self.slot, len, cx, move |host, w, _, doc| async move {
-            ide_host::ops::lsp::lsp_apply_code_action(&host, &w, doc, wanted).await
-        });
-        cx.spawn(async move |_| ask.await)
+        let (provider, slot) = (self.provider.clone(), self.slot.clone());
+        // The kit calls this inside `state.update`, so the state is read only once the task runs.
+        cx.spawn(async move |cx| {
+            let ask = cx.update(|cx| {
+                let len = state.read(cx).text().len();
+                provider.ask(&slot, len, cx, move |host, w, _, doc| async move {
+                    ide_host::ops::lsp::lsp_apply_code_action(&host, &w, doc, wanted).await
+                })
+            });
+            ask.await
+        })
     }
 }
 

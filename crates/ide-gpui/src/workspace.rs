@@ -403,9 +403,11 @@ impl Workspace {
                 }
                 cx.notify()
             }),
-            cx.on_focus_lost(window, |this, window, cx| match this.editors.read(cx).active().cloned() {
-                Some(view) => view.update(cx, |v, cx| v.request_focus(cx)),
-                None => this.focus.focus(window, cx),
+            cx.on_focus_lost(window, |this, window, cx| {
+                if let Some(view) = this.editors.read(cx).active().cloned() {
+                    view.update(cx, |v, cx| v.request_focus(cx));
+                }
+                this.focus.focus(window, cx);
             }),
         ];
         let mut this = Self {

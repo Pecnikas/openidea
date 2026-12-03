@@ -10,9 +10,7 @@ use crate::snippet::{self, Snippet};
 use crate::workspace::ToolId;
 use futures::future::Future;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::input::{
-    CompletionProvider, DefinitionProvider, HoverProvider, Rope, RopeExt as _,
-};
+use gpui_kit::component::input::{CompletionProvider, DefinitionProvider, HoverProvider, Rope, RopeExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::event::ServerStatus;

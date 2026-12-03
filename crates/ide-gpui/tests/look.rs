@@ -74,3 +74,23 @@ fn the_close_button_of_the_active_tab_closes_it(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     assert_eq!(rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).tabs().len()), 0);
 }
+
+#[gpui_kit::test]
+fn a_prompt_stands_in_the_middle_of_the_window(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("a.txt", b"a\n")]);
+    let file = rig.project().join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    rig.cx.simulate_input("x");
+    rig.cx.run_until_parked();
+    let close = rig.cx.debug_bounds("tab-close-0").expect("the close button of the tab");
+    rig.cx.simulate_click(close.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    let card = rig.cx.debug_bounds("prompt-card").expect("the question about the unsaved file");
+    let window = rig.cx.update(|window, _| window.viewport_size());
+    assert!(card.top() > gpui_kit::px(0.) && card.bottom() < window.height, "{card:?} in {window:?}");
+    assert!((card.center().x - window.width / 2.).abs() < gpui_kit::px(2.), "{card:?} in {window:?}");
+    assert!((card.center().y - window.height / 2.).abs() < gpui_kit::px(2.), "{card:?} in {window:?}");
+}

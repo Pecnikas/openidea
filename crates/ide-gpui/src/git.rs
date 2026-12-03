@@ -36,6 +36,7 @@ use ide_vcs::{
     LogQuery, PushSelection, PushTags,
 };
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const PAGE: u32 = 50;
 
@@ -112,8 +113,13 @@ pub struct Git {
     refreshing: bool,
     lists_edits: u64,
     again: bool,
+    /// The refresh that waits for files changed outside the editor to settle.
+    files_changed: Option<Task<()>>,
     _events: Subscription,
 }
+
+/// Debounce of the web version's `fsChanged` handler.
+const FILES_CHANGED_AFTER: Duration = Duration::from_millis(250);
 
 impl Git {
     pub fn new(workspace: WeakEntity<Workspace>, backend: Backend, cx: &mut Context<Self>) -> Self {
@@ -121,9 +127,24 @@ impl Git {
             BackendEvent::Ide(IdeEvent::VcsChanged { .. }) | BackendEvent::Saved { result: Ok(()), .. } => {
                 this.refresh(cx)
             }
+            // A status run rewrites `.git/index`, so a batch with nothing outside `.git` is left alone.
+            BackendEvent::Ide(IdeEvent::FsChanged { created, modified, removed, ignore_rules })
+                if !ignore_rules.is_empty()
+                    || created
+                        .iter()
+                        .chain(modified)
+                        .chain(removed)
+                        .any(|p| !p.components().any(|c| c.as_os_str() == ".git")) =>
+            {
+                this.files_changed = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(FILES_CHANGED_AFTER).await;
+                    this.update(cx, |this, cx| this.refresh(cx)).ok();
+                }))
+            }
             _ => {}
         });
         Self {
+            files_changed: None,
             workspace,
             backend,
             key: None,

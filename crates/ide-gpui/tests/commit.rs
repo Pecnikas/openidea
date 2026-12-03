@@ -484,3 +484,45 @@ fn a_refresh_that_started_before_a_list_edit_does_not_undo_it(cx: &mut TestAppCo
     wait(&mut rig, &git, "the refresh", |g| g.revision > before);
     assert!(git.read_with(&rig.cx, |g, _| g.lists.lists.iter().any(|l| l.name == "Late")));
 }
+
+#[gpui_kit::test]
+fn closing_the_push_dialog_leaves_the_focus_in_the_workspace(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let bare = rig.dir.path().join("remote.git");
+    git_cli(rig.dir.path(), &["init", "--bare", bare.to_str().unwrap()]);
+    git_cli(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    commit_file(&dir, "c1.txt", "1\n", "second");
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(&mut rig, &git, "a commit to push", |g| g.info.is_some());
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = dir.join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    std::fs::write(dir.join("a.txt"), "a changed\n").unwrap();
+    let file = dir.join("a.txt");
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.open_diff(file, cx)));
+    rig.until("the diff tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).diff_tab().is_some_and(|t| t.1)));
+    assert!(!rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).tab_is_shown(0)), "only the diff tab looks active");
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.sync_dialog().clone());
+    for by_button in [true, false] {
+        let gone = rig.cx.update(|window, cx| {
+            let gone = cx.focus_handle();
+            window.focus(&gone, cx);
+            gone
+        });
+        rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.open_push(window, cx)));
+        rig.until("the plan", |cx| dialog.read_with(cx, |d, _| d.plan().is_some()));
+        drop(gone);
+        if by_button {
+            let at = bounds(&mut rig, "push-dialog-run").center();
+            rig.cx.simulate_click(at, Modifiers::none());
+        } else {
+            rig.cx.simulate_keystrokes("escape");
+        }
+        rig.cx.run_until_parked();
+        let ok = rig.cx.update(|window, cx| window.is_action_available(&ide_gpui::menus::ViewTerminal, cx));
+        assert!(ok, "by_button {by_button}");
+    }
+}
