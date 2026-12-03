@@ -269,3 +269,14 @@ fn the_context_menu_of_a_file_with_main_runs_it_and_a_folder_opens_a_terminal(cx
     let run = rig.ws.read_with(&rig.cx, |w, cx| w.run_bar().read(cx).run().clone());
     rig.until("the run tab", |r| run.read_with(&r.cx, |run, _| run.tab_count() == 1));
 }
+
+#[gpui_kit::test]
+fn rows_and_the_name_editor_are_as_wide_as_the_tree(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let row = rig.bounds("tree-row-1");
+    assert!(row.size.width > px(180.), "a row fills the panel, not only its text: {row:?}");
+    right_click(&mut rig, "tree-row-1");
+    run_command(&mut rig, 0);
+    let editor = rig.bounds("tree-inline");
+    assert!(editor.size.width > px(120.), "the name editor has room for a name: {editor:?}");
+}

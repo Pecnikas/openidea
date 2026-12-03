@@ -463,6 +463,7 @@ impl LogPanel {
         Some(
             div()
                 .id(("git-row", i))
+                .w_full()
                 .h(px(ROW))
                 .flex()
                 .flex_row()
@@ -713,7 +714,15 @@ impl LogPanel {
         p: theme::Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let base = div().id(("git-bpane", n)).h(px(24.)).flex().flex_row().items_center().gap(px(4.)).cursor_pointer();
+        let base = div()
+            .id(("git-bpane", n))
+            .w_full()
+            .h(px(24.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .cursor_pointer();
         match row.clone() {
             BRow::Head => {
                 let on = active == Some("HEAD");
@@ -824,7 +833,7 @@ impl LogPanel {
                 range
                     .map(|n| {
                         let (lead, file) = &file_rows[n];
-                        let row = div().h(px(20.)).flex().flex_row().items_center().gap(px(6.));
+                        let row = div().w_full().h(px(20.)).flex().flex_row().items_center().gap(px(6.));
                         match file {
                             None => row.text_color(p.fg_secondary).child(lead.clone()).into_any_element(),
                             Some((name, kind)) => {

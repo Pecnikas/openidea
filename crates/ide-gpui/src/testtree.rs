@@ -1491,6 +1491,7 @@ impl Render for TestPanel {
                         Some(
                             div()
                                 .id(("test-row", k))
+                                .w_full()
                                 .debug_selector(move || format!("test-row-{name}"))
                                 .h(metrics::ROW)
                                 .pl(px(6. + 14. * depth as f32))

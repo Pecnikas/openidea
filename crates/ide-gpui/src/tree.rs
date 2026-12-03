@@ -1246,6 +1246,7 @@ impl Render for Tree {
                             let input = this.inline.as_ref().map(|inline| Input::new(&inline.input));
                             return div()
                                 .id(("row", i))
+                                .w_full()
                                 .h(metrics::ROW)
                                 .pl(px(4.) + metrics::TREE_INDENT * row.depth as f32)
                                 .flex()
@@ -1286,6 +1287,7 @@ impl Render for Tree {
                         };
                         div()
                             .id(("row", i))
+                            .w_full()
                             .debug_selector(move || format!("tree-row-{i}"))
                             .h(metrics::ROW)
                             .pl(px(4.) + metrics::TREE_INDENT * row.depth as f32)

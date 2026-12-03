@@ -632,6 +632,7 @@ impl CommitPanel {
         div()
             .id(("commit-row", i))
             .debug_selector(move || sel.clone())
+            .w_full()
             .h(px(22.))
             .pl(px(6. + 16. * row.depth as f32))
             .pr(px(8.))

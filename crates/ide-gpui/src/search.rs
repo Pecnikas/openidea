@@ -1054,6 +1054,7 @@ impl Render for SearchPanel {
                             let off = (0..this.groups[g].hits.len()).all(|h| this.excluded.contains(&(g, h)));
                             div()
                                 .id(("head", i))
+                                .w_full()
                                 .h(px(22.))
                                 .px_2()
                                 .flex()
@@ -1093,6 +1094,7 @@ impl Render for SearchPanel {
                             let kept = !this.excluded.contains(&(g, h));
                             div()
                                 .id(("hit", i))
+                                .w_full()
                                 .h(px(22.))
                                 .pl_6()
                                 .pr_2()

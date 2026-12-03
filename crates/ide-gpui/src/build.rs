@@ -272,6 +272,7 @@ impl Render for BuildPanel {
                     .map(|(i, row)| {
                         let line = div()
                             .id(("build-row", i))
+                            .w_full()
                             .debug_selector(move || format!("build-row-{i}"))
                             .h(metrics::ROW)
                             .px_2()

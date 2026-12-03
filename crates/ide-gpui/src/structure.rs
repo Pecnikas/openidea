@@ -212,6 +212,7 @@ impl StructurePanel {
         let label = node.name.clone();
         div()
             .id(("structure-row", i))
+            .w_full()
             .debug_selector(move || format!("structure-row-{label}"))
             .h(metrics::ROW)
             .flex_none()

@@ -636,6 +636,7 @@ impl Render for Everywhere {
                     .map(|(i, row)| match row {
                         Row::Head(sec) => div()
                             .id(("head", i))
+                            .w_full()
                             .h(metrics::ROW)
                             .px_2()
                             .flex()
@@ -646,6 +647,7 @@ impl Render for Everywhere {
                             .into_any_element(),
                         Row::More(_) => div()
                             .id(("more", i))
+                            .w_full()
                             .h(metrics::ROW)
                             .px_2()
                             .flex()
@@ -666,6 +668,7 @@ impl Render for Everywhere {
                             });
                             div()
                                 .id(("entry", i))
+                                .w_full()
                                 .px_2()
                                 .h(metrics::ROW)
                                 .rounded(metrics::CONTROL_RADIUS)
