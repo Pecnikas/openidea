@@ -762,3 +762,37 @@ fn watches_are_edited_removed_and_kept_for_the_project(cx: &mut TestAppContext) 
     let saved = ide_gpui::dbgdata::load(&rig.dir.path().join("config/debugger.json"), &root);
     assert_eq!(saved.watches, ["x + 2"]);
 }
+
+#[gpui_kit::test]
+fn the_stopped_line_keeps_its_band_under_the_caret(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    open(&mut rig, &file);
+    let dbg = debugger(&mut rig);
+    let state = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap().read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.run_until_parked();
+    assert_eq!(state.read_with(&rig.cx, |s, _| s.active_fill_row()), Some(0), "the caret row is filled");
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stand_at(file.clone(), 0, cx)));
+    rig.cx.run_until_parked();
+    assert_eq!(state.read_with(&rig.cx, |s, _| s.active_fill_row()), None, "the stopped row has its own band");
+}
+
+#[gpui_kit::test]
+fn the_evaluate_field_shows_its_result_in_the_variables_tree(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    open(&mut rig, &file);
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stand_at(file.clone(), 0, cx)));
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Debug, cx)));
+    rig.cx.run_until_parked();
+    let field = rig.cx.debug_bounds("dbg-eval-field").expect("the Evaluate field");
+    rig.cx.simulate_click(field.center(), Modifiers::default());
+    rig.cx.simulate_input("1 + 1");
+    rig.cx.simulate_keystrokes("enter");
+    rig.until("the result row", |cx| dbg.read_with(cx, |d, _| !d.eval_rows().is_empty()));
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("dbg-eval-0").is_some(), "the result is a row of the tree");
+}

@@ -365,6 +365,25 @@ impl Debugger {
         &mut self.sessions[i]
     }
 
+    /// A session stopped at `path:line` without an adapter, for tests of what the editor and the window show.
+    #[doc(hidden)]
+    pub fn stand_at(&mut self, path: PathBuf, line: u32, cx: &mut Context<Self>) {
+        let id = DebugSessionId(u32::MAX);
+        let s = self.session_mut(id);
+        s.running = false;
+        s.frames = vec![StackFrame {
+            id: 1,
+            name: "main".into(),
+            path: Some(ide_core::IpcPath(path)),
+            line,
+            column: 0,
+            presentation_hint: None,
+            instruction_pointer_reference: None,
+        }];
+        self.active = Some(id);
+        cx.notify();
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.current().is_some_and(|s| !s.running)
     }
@@ -1327,6 +1346,8 @@ impl LineDecorationProvider for Gutter {
         let breakpoints = self.breakpoints.read(cx);
         let live = breakpoints.is_live();
         let area = self.area_slots();
+        let look = *theme::palette(cx);
+        let stopped = self.debugger.read(cx).location().filter(|(path, _)| *path == self.path).map(|(_, line)| line as usize);
         let mut out: Vec<LineDecoration> = Vec::new();
         let mut taken: BTreeMap<usize, usize> = BTreeMap::new();
         let mut put = |out: &mut Vec<LineDecoration>, row: usize, icon: &'static str, color: Hsla| {
@@ -1351,13 +1372,14 @@ impl LineDecorationProvider for Gutter {
                 Some(Verified { ok: false, .. }) if live => ("icons/circle-dashed.svg", theme.warning),
                 _ => (breakpoints::DOT, theme.danger),
             };
-            out.push(LineDecoration::new(bp.line as usize).with_gutter_icon(icon, color).with_slot(area));
+            let mut decoration = LineDecoration::new(bp.line as usize).with_gutter_icon(icon, color).with_slot(area);
+            if bp.enabled && !breakpoints.is_muted() && stopped != Some(bp.line as usize) {
+                decoration = decoration.with_background(look.breakpoint_line);
+            }
+            out.push(decoration);
         }
-        if let Some((path, line)) = self.debugger.read(cx).location()
-            && path == self.path
-            && rows.contains(&(line as usize))
-        {
-            out.push(LineDecoration::new(line as usize).with_background(theme.primary.opacity(0.25)));
+        if let Some(line) = stopped.filter(|line| rows.contains(line)) {
+            out.push(LineDecoration::new(line).with_background(look.debug_line));
         }
         out
     }
@@ -1507,7 +1529,7 @@ impl DebugPanel {
             }),
             cx.observe(&breakpoints, |_, _, cx| cx.notify()),
             cx.subscribe(&eval, |this, _, event: &ExprEvent, cx| match event {
-                ExprEvent::Submit(text) => this.debugger.update(cx, |d, cx| d.evaluate(text.clone(), cx)),
+                ExprEvent::Submit(text) => this.debugger.update(cx, |d, cx| d.evaluate_tree(text.clone(), cx)),
                 ExprEvent::Watch(text) => this.debugger.update(cx, |d, cx| d.add_watch(text.clone(), cx)),
             }),
             cx.subscribe(&console_eval, |this, _, event: &ExprEvent, cx| {
@@ -1876,6 +1898,30 @@ impl Render for DebugPanel {
                 .child(div().flex_1().truncate().text_color(theme.muted_foreground).child(value))
                 .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.toggle_node(path.clone(), cx)))
         });
+        let eval_rows = self.debugger.read(cx).eval_rows().into_iter().enumerate().map(
+            |(i, (path, depth, name, value, expandable, open))| {
+                let debugger = self.debugger.clone();
+                div()
+                    .id(("dbg-eval", i))
+                    .debug_selector(move || format!("dbg-eval-{i}"))
+                    .pl(px(8. + 12. * depth as f32))
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme.list_hover))
+                    .child(div().w(px(10.)).child(if !expandable {
+                        ""
+                    } else if open {
+                        "\u{25be}"
+                    } else {
+                        "\u{25b8}"
+                    }))
+                    .child(div().child(name))
+                    .child(div().flex_1().truncate().text_color(theme.muted_foreground).child(value))
+                    .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.toggle_eval(path.clone(), cx)))
+            },
+        );
         let editing = self.editing.clone();
         let watch_rows = watches.into_iter().enumerate().map(|(i, (name, value))| {
             let (debugger, edit_debugger) = (self.debugger.clone(), self.debugger.clone());
@@ -1923,11 +1969,12 @@ impl Render for DebugPanel {
                         .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.remove_watch(i, cx))),
                 )
         });
-        let vars_pane = self.pane("Variables and watches", cx).child(self.eval.clone()).child(
+        let vars_pane = self.pane("Variables and watches", cx).child(div().debug_selector(|| "dbg-eval-field".into()).child(self.eval.clone())).child(
             div()
                 .id("dbg-vars")
                 .flex_1()
                 .overflow_y_scroll()
+                .children(eval_rows)
                 .children(var_rows)
                 .child(div().px_2().text_color(theme.muted_foreground).text_sm().child("Watches"))
                 .children(watch_rows),

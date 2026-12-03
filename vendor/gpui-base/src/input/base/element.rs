@@ -4698,6 +4698,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         }
 
         // Paint active line
+        let mut active_fill = None;
         if let Some(line_numbers) = prepaint.line_numbers.as_ref() {
             // Each item is the normal lines, painted where its row is laid out.
             for (((_, rows), &buffer_line), (top, _)) in line_numbers
@@ -4708,8 +4709,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 let is_active = prepaint.active_row == Some(buffer_line);
                 let p = point(input_bounds.origin.x, origin.y + top);
                 let height = line_height * *rows as f32;
+                // OpenIDEA: a row with a decoration background keeps that colour.
+                let decorated = line_backgrounds.iter().any(|&(y, ..)| y == origin.y + top);
+                if is_active && !decorated {
+                    active_fill = Some(buffer_line);
+                }
                 // Paint the current line background
-                if is_active {
+                if is_active && !decorated {
                     if let Some(bg_color) = active_line_color {
                         window.paint_quad(fill(
                             Bounds::new(p, size(bounds.size.width, height)),
@@ -4719,6 +4725,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 }
             }
         }
+
+        self.state.update(cx, |state, _| state.active_fill = active_fill);
 
         // Keep scrollbar offset always be positive，Start from the left position
         let scroll_offset = if text_align == TextAlign::Right {
@@ -4933,7 +4941,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
 
                 let height = line_height * *rows as f32;
                 // paint active line number background
-                if is_active {
+                if is_active && !line_backgrounds.iter().any(|&(by, ..)| by == y) {
                     if let Some(bg_color) = active_line_color {
                         window.paint_quad(fill(
                             Bounds::new(
