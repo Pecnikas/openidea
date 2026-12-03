@@ -1,7 +1,7 @@
 //! The Structure tool window: the outline of the active file as a tree that follows the caret.
 
 use crate::deco_ui::symbol_icon;
-use crate::editor::EditorArea;
+use crate::editor::{DocView, EditorArea};
 use crate::icons;
 use crate::outline::Outline;
 use crate::theme::{self, metrics};
@@ -20,7 +20,7 @@ pub struct StructurePanel {
     collapsed: HashSet<usize>,
     path: Option<PathBuf>,
     followed: Option<usize>,
-    scroll: ScrollHandle,
+    scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -87,7 +87,7 @@ impl StructurePanel {
             collapsed: HashSet::new(),
             path: None,
             followed: None,
-            scroll: ScrollHandle::new(),
+            scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -111,6 +111,58 @@ impl StructurePanel {
         let view = view.read(cx);
         let i = self.followed?;
         (i < view.decor.outline.len()).then(|| view.decor.outline.node(i).name.clone())
+    }
+}
+
+impl StructurePanel {
+    fn row(&self, view: &Entity<DocView>, i: usize, current: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
+        let p = *theme::palette(cx);
+        let v = view.read(cx);
+        let outline = &v.decor.outline;
+        let node = outline.node(i).clone();
+        let has_children = i + 1 < outline.len() && outline.parent(i + 1) == Some(i);
+        let selected = current == Some(i);
+        let collapsed = self.collapsed.contains(&i);
+        let at = Pos::new(node.at.0, node.at.1);
+        let target = view.clone();
+        let label = node.name.clone();
+        div()
+            .id(("structure-row", i))
+            .debug_selector(move || format!("structure-row-{label}"))
+            .h(metrics::ROW)
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .pl(px(6. + 16. * depth(outline, i) as f32))
+            .pr(px(8.))
+            .rounded(metrics::CONTROL_RADIUS)
+            .cursor_pointer()
+            .when(selected, |d| d.bg(p.selected))
+            .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
+            .child(div().id(("structure-fold", i)).size(px(14.)).flex_none().when(has_children, |d| {
+                d.child(icons::icon_tinted(
+                    if collapsed { "chevron-right" } else { "chevron-down" },
+                    px(12.),
+                    Some(p.fg_muted),
+                    cx,
+                ))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.collapsed.remove(&i) {
+                        this.collapsed.insert(i);
+                    }
+                    cx.notify();
+                    cx.stop_propagation();
+                }))
+            }))
+            .child(icons::icon(symbol_icon(node.kind), metrics::ICON, cx))
+            .child(div().truncate().child(node.name.clone()))
+            .children(
+                node.detail.map(|d| div().truncate().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(d)),
+            )
+            .on_click(move |_, window, cx| target.update(cx, |v, cx| v.goto(at, window, cx)))
+            .into_any_element()
     }
 }
 
@@ -138,57 +190,22 @@ impl Render for StructurePanel {
         };
         if self.followed != current {
             if let Some(at) = current.and_then(|c| rows.iter().position(|&r| r == c)) {
-                self.scroll.scroll_to_item(at);
+                self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
             }
             self.followed = current;
         }
-        let list = rows.iter().map(|&i| {
-            let v = view.read(cx);
-            let outline = &v.decor.outline;
-            let node = outline.node(i).clone();
-            let has_children = i + 1 < outline.len() && outline.parent(i + 1) == Some(i);
-            let selected = current == Some(i);
-            let collapsed = self.collapsed.contains(&i);
-            let at = Pos::new(node.at.0, node.at.1);
-            let target = view.clone();
-            let label = node.name.clone();
-            div()
-                .id(("structure-row", i))
-                .debug_selector(move || format!("structure-row-{label}"))
-                .h(metrics::ROW)
-                .flex_none()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(4.))
-                .pl(px(6. + 16. * depth(outline, i) as f32))
-                .pr(px(8.))
-                .rounded(metrics::CONTROL_RADIUS)
-                .cursor_pointer()
-                .when(selected, |d| d.bg(p.selected))
-                .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
-                .child(div().id(("structure-fold", i)).size(px(14.)).flex_none().when(has_children, |d| {
-                    d.child(icons::icon_tinted(
-                        if collapsed { "chevron-right" } else { "chevron-down" },
-                        px(12.),
-                        Some(p.fg_muted),
-                        cx,
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.collapsed.remove(&i) {
-                            this.collapsed.insert(i);
-                        }
-                        cx.notify();
-                        cx.stop_propagation();
-                    }))
-                }))
-                .child(icons::icon(symbol_icon(node.kind), metrics::ICON, cx))
-                .child(div().truncate().child(node.name.clone()))
-                .children(
-                    node.detail.map(|d| div().truncate().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(d)),
-                )
-                .on_click(move |_, window, cx| target.update(cx, |v, cx| v.goto(at, window, cx)))
-        });
+        let count = rows.len();
+        let list = uniform_list(
+            "structure-list",
+            count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                range.map(|n| this.row(&view, rows[n], current, cx)).collect()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .flex_1()
+        .min_h_0()
+        .px(px(4.));
         div()
             .size_full()
             .flex()
@@ -196,16 +213,7 @@ impl Render for StructurePanel {
             .text_size(metrics::FS_UI)
             .child(div().p(px(6.)).flex_none().child(Input::new(&self.filter)))
             .children(header.map(|h| div().px(px(10.)).h(metrics::ROW).flex_none().text_color(p.fg_muted).child(h)))
-            .child(
-                div()
-                    .id("structure-list")
-                    .flex_1()
-                    .min_h_0()
-                    .px(px(4.))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .children(list),
-            )
+            .child(list)
             .into_any_element()
     }
 }

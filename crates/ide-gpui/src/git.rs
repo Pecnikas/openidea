@@ -110,6 +110,7 @@ pub struct Git {
     /// What the last failed or blocked operation said, in full.
     pub output: String,
     refreshing: bool,
+    lists_edits: u64,
     again: bool,
     _events: Subscription,
 }
@@ -152,6 +153,7 @@ impl Git {
             progress: String::new(),
             output: String::new(),
             refreshing: false,
+            lists_edits: 0,
             again: false,
             _events: events,
         }
@@ -232,6 +234,7 @@ impl Git {
             return;
         }
         self.refreshing = true;
+        let edits = self.lists_edits;
         let task = self.backend.call(cx, |host, w| async move {
             let status = ops::vcs::vcs_status(&host, &w).await?;
             let info = vcs::vcs_branch_info(&host, &w, None).await?;
@@ -247,10 +250,13 @@ impl Git {
                     Ok((changes, info, branches, lists)) => {
                         this.repo = RepoState::Repo;
                         this.revision += 1;
-                        (this.changes, this.info, this.branches, this.lists) = (changes, Some(info), branches, lists);
+                        (this.changes, this.info, this.branches) = (changes, Some(info), branches);
+                        if edits == this.lists_edits {
+                            this.lists = lists;
+                        }
                         this.reload_diff(cx);
                         if this.log_wanted {
-                            this.load_log(true, cx);
+                            this.reload_log(cx);
                         }
                     }
                     Err(e) if e.kind == ErrorKind::Unavailable && e.message.contains("not a git repository") => {
@@ -343,13 +349,19 @@ impl Git {
         self.confirm_rollback(vec![path], window, cx);
     }
 
-    /// Asks before throwing away the working tree changes of `paths`; Cancel changes nothing.
+    /// Asks before throwing away the working tree changes under `paths` (folders included); only
+    /// paths that have a change are rolled back, so an ignored or clean file is never touched.
+    /// Cancel changes nothing.
     pub fn confirm_rollback(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let rel = |p: &PathBuf| {
-            self.changes.iter().find(|c| c.path.0 == *p).map_or_else(|| p.display().to_string(), |c| c.rel_path.clone())
-        };
-        let untracked = paths.iter().any(|p| self.untracked().iter().any(|c| c.path.0 == *p));
-        let name = if let [one] = paths.as_slice() { rel(one) } else { format!("{} files", paths.len()) };
+        let canon: Vec<PathBuf> = paths.iter().map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())).collect();
+        let hit: Vec<&FileStatus> =
+            self.changes.iter().filter(|c| paths.iter().chain(&canon).any(|p| c.path.0.starts_with(p))).collect();
+        if hit.is_empty() {
+            return;
+        }
+        let untracked = hit.iter().any(|c| c.unstaged == Some(ChangeKind::Untracked));
+        let name = if let [one] = hit.as_slice() { one.rel_path.clone() } else { format!("{} files", hit.len()) };
+        let paths: Vec<PathBuf> = hit.iter().map(|c| c.path.0.clone()).collect();
         let body = if untracked {
             format!("{name}: untracked files are deleted by a rollback; this cannot be undone.")
         } else {
@@ -398,23 +410,18 @@ impl Git {
             run_hooks: !request.no_hooks,
             ..Default::default()
         };
-        if let Some(include) = &request.include {
-            for c in &self.changes {
-                let on = include.contains(&c.path.0);
-                if on && c.staged.is_none() && c.unstaged.is_some() {
-                    options.stage.push(c.path.clone());
-                } else if !on && c.staged.is_some() {
-                    options.exclude.push(c.path.clone());
-                }
-            }
-        }
         let (message, push) = (request.message.clone(), request.push);
+        let include = request.include.clone();
         let task = self.backend.call_trusted(cx, move |host, w| async move {
+            if let Some(include) = include {
+                let status = ops::vcs::vcs_status(&host, &w).await?;
+                plan_ticked(&status, &include, &mut options);
+            }
             vcs::vcs_commit(&host, &w, None, request.message, options).await
         });
         self.exec("Committing\u{2026}", task, cx, move |this, _, cx| {
             this.remember(message);
-            this.log_wanted.then(|| this.load_log(true, cx));
+            this.log_wanted.then(|| this.reload_log(cx));
             cx.emit(GitEvent::Committed);
             if push {
                 this.push(cx);
@@ -439,6 +446,7 @@ impl Git {
             self.lists.files.insert(rel, id);
         }
         edit(&mut self.lists);
+        self.lists_edits += 1;
         let state = self.lists.clone();
         let task =
             self.backend.call_trusted(cx, move |host, w| async move { vcs::vcs_changelists_save(&host, &w, state) });
@@ -749,9 +757,19 @@ impl Git {
     /// Loads the first page of the log, or the next one. A page from before the latest reset is
     /// dropped, and a "load more" asked during a reset runs after it.
     pub fn load_log(&mut self, reset: bool, cx: &mut Context<Self>) {
+        self.load_log_sized(reset, PAGE, cx);
+    }
+
+    /// Starts over like `load_log(true)` but as far down as the log was already loaded.
+    fn reload_log(&mut self, cx: &mut Context<Self>) {
+        self.load_log_sized(true, (self.log.len() as u32).max(PAGE), cx);
+    }
+
+    fn load_log_sized(&mut self, reset: bool, limit: u32, cx: &mut Context<Self>) {
         self.log_wanted = true;
         let Some((generation, skip)) = self.log_gate.begin(reset, self.log.len() as u32) else { return };
-        let query = self.filter.query(skip);
+        let mut query = self.filter.query(skip);
+        query.limit = limit;
         let task = self.backend.call(cx, move |host, w| async move { vcs::vcs_log(&host, &w, None, query).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -759,7 +777,7 @@ impl Git {
                 let (landed, more_now) = this.log_gate.finish(generation, reset);
                 match (result, landed) {
                     (Ok(page), Landed::Replace) => {
-                        this.log_more = page.len() as u32 == PAGE;
+                        this.log_more = page.len() as u32 == limit;
                         this.log = page;
                         this.graph.clear();
                         this.graph_state = graph::GraphState::default();
@@ -963,6 +981,24 @@ fn push_notice(count: usize, to: &str) -> String {
         0 => format!("Pushed to {to}"),
         1 => format!("Pushed 1 commit to {to}"),
         n => format!("Pushed {n} commits to {to}"),
+    }
+}
+
+/// Stages every ticked file that has working tree changes and leaves the unticked staged ones out,
+/// with the old name of a staged rename: committing only its deletion would drop the file.
+fn plan_ticked(status: &[FileStatus], include: &[PathBuf], options: &mut CommitOptions) {
+    for c in status {
+        if include.contains(&c.path.0) {
+            if c.unstaged.is_some() {
+                options.stage.push(c.path.clone());
+            }
+        } else if c.staged.is_some() {
+            options.exclude.push(c.path.clone());
+            let root = c.path.0.ancestors().nth(Path::new(&c.rel_path).components().count());
+            if let (Some(root), Some(from)) = (root, &c.renamed_from) {
+                options.exclude.push(ide_core::IpcPath(root.join(from)));
+            }
+        }
     }
 }
 

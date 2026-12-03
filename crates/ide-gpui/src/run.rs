@@ -6,11 +6,11 @@
 
 use crate::backend::{Backend, BackendEvent};
 use crate::debug::Debugger;
-use crate::prompt::{Choice, Prompt};
 use crate::icons;
+use crate::prompt::{Choice, Prompt};
 use crate::serial::Serial;
-use crate::theme::{self, metrics};
 use crate::term::{Feed, TermView, pipe};
+use crate::theme::{self, metrics};
 use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -686,7 +686,9 @@ impl Render for RunBar {
                                 cx.notify();
                             }))
                     }))
-                    .when(configs.is_empty(), |d| d.child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("No configurations"))),
+                    .when(configs.is_empty(), |d| {
+                        d.child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("No configurations"))
+                    }),
                 Menu::More => frame
                     .child(row("run-new", "New Configuration\u{2026}", true, cx).on_click(cx.listener(
                         |this, _, window, cx| {

@@ -1,6 +1,7 @@
 //! The Push dialog (commits that go out, target, options) and the Update dialog (merge or rebase).
 
 use super::{Git, PushOptions, PushPlan};
+use crate::prompt::{Choice, Prompt};
 use crate::theme::{self, metrics};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -74,6 +75,7 @@ impl SyncDialog {
     pub fn open_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = Some(Mode::Push);
         (self.plan, self.error) = (None, None);
+        (self.tags, self.hooks, self.force) = (false, true, false);
         self.generation += 1;
         let generation = self.generation;
         let read = self.git.read(cx).push_plan(cx);
@@ -110,7 +112,7 @@ impl SyncDialog {
     }
 
     /// Pushes with the chosen options and closes.
-    pub fn run_push(&mut self, cx: &mut Context<Self>) {
+    pub fn run_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(plan) = self.plan.clone() else { return };
         let target = self.target.read(cx).value().trim().to_owned();
         let options = PushOptions {
@@ -119,8 +121,33 @@ impl SyncDialog {
             force_with_lease: self.force,
             target: (!target.is_empty() && target != plan.target).then_some(target),
         };
+        if !options.force_with_lease {
+            return self.push_now(plan, options, cx);
+        }
+        let (dialog, to) =
+            (cx.entity(), format!("{}/{}", plan.remote, options.target.as_deref().unwrap_or(&plan.target)));
+        let prompt = Prompt {
+            title: "Force Push".into(),
+            body: format!(
+                "You're going to force push to '{to}'. It may overwrite commits at the remote. Are you sure you want to proceed?"
+            ),
+            input: None,
+            choices: vec![
+                Choice::new("Force Push", move |_, _, cx| dialog.update(cx, |d, cx| d.push_now(plan, options, cx)))
+                    .danger(),
+                Choice::cancel(),
+            ],
+        };
+        self.git.update(cx, |g, cx| g.ask(prompt, window, cx));
+    }
+
+    fn push_now(&mut self, plan: PushPlan, options: PushOptions, cx: &mut Context<Self>) {
         self.git.update(cx, |g, cx| g.push_with(plan, options, cx));
         self.close(cx);
+    }
+
+    pub fn force(&self) -> bool {
+        self.force
     }
 
     pub fn run_update(&mut self, cx: &mut Context<Self>) {
@@ -228,7 +255,7 @@ impl Render for SyncDialog {
                                         .primary()
                                         .label("Push")
                                         .disabled(busy || self.plan.is_none())
-                                        .on_click(cx.listener(|this, _, _, cx| this.run_push(cx))),
+                                        .on_click(cx.listener(|this, _, window, cx| this.run_push(window, cx))),
                                 ),
                             ),
                     )
