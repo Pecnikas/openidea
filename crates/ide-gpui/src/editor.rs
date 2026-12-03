@@ -1475,7 +1475,10 @@ impl Render for DocView {
         }
         let signature = self.hints.signature_popup(self.state.read(cx), cx);
         if std::mem::take(&mut self.focus_pending) {
-            self.state.read(cx).focus_handle(cx).focus(window, cx);
+            let handle = self.state.read(cx).focus_handle(cx);
+            if !self.overlay.update(cx, |o, _| o.keep_focus_for(handle.clone())) {
+                handle.focus(window, cx);
+            }
         }
         if self.fold_open && !self.state.read(cx).fold_candidates().is_empty() {
             self.fold_open = false;
