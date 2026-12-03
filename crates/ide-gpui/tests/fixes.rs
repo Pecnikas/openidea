@@ -440,6 +440,8 @@ fn git_saves_unsaved_tabs_first_and_stops_when_that_fails(cx: &mut TestAppContex
     rig.cx.update(|_, cx| git.update(cx, |g, cx| g.stage(vec![a], cx)));
     rig.until("the staged text", |_| git_cli(&dir, &["diff", "--cached", "--stat"]).contains("a.txt"));
     assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "Xhello\n");
+    let g = git.clone();
+    rig.until("the model shows it staged", |cx| g.read_with(cx, |g, _| g.busy.is_none() && !g.staged().is_empty()));
 
     open(&mut rig, "b.txt", 2);
     let doc = doc(&rig);
