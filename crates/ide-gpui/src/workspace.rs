@@ -971,8 +971,10 @@ impl Workspace {
         let windows = cx.default_global::<Windows>();
         let step = px(28. * (windows.opened % 8) as f32);
         windows.opened += 1;
-        let options =
-            crate::titlebar::window_options(Bounds::new(point(px(60.) + step, px(60.) + step), size(px(1200.), px(800.))));
+        let options = crate::titlebar::window_options(Bounds::new(
+            point(px(60.) + step, px(60.) + step),
+            size(px(1200.), px(800.)),
+        ));
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(start, window, cx))).ok()?;
         Workspace::last_opened(cx)
     }

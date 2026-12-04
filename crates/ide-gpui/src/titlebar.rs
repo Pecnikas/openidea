@@ -37,7 +37,12 @@ pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
 /// except in full screen, where there are none.
 pub fn bar(window: &Window, cx: &App) -> gpui_kit::component::TitleBar {
     let lights = if cfg!(target_os = "macos") && !window.is_fullscreen() { LIGHTS } else { px(0.) };
-    gpui_kit::component::TitleBar::new().h(metrics::TITLEBAR).pl(lights).pr(px(0.)).border_b_0().bg(theme::palette(cx).frame)
+    gpui_kit::component::TitleBar::new()
+        .h(metrics::TITLEBAR)
+        .pl(lights)
+        .pr(px(0.))
+        .border_b_0()
+        .bg(theme::palette(cx).frame)
 }
 
 /// IDEA's avatar initials (`projectInitials` of the web version).

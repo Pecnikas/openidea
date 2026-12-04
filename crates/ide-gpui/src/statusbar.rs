@@ -8,11 +8,11 @@ use crate::git::GitBar;
 use crate::icons;
 use crate::indent::Indent;
 use crate::lsp::Intel;
-use crate::workspace::ToolId;
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use crate::quick::Mode;
 use crate::theme::{self, metrics};
 use crate::titlebar::{popup_frame, popup_row, popup_rule};
+use crate::workspace::ToolId;
 use crate::workspace::Workspace;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -71,7 +71,11 @@ impl Item {
 
     const ALL: [Item; 8] = [
         Item::Servers,
-        Item::Tasks, Item::Caret, Item::LineEnding, Item::Encoding, Item::Indent,
+        Item::Tasks,
+        Item::Caret,
+        Item::LineEnding,
+        Item::Encoding,
+        Item::Indent,
         Item::ReadOnly,
         Item::Branch,
     ];
@@ -464,7 +468,12 @@ impl StatusBar {
                             })),
                     )
                     .children(servers.into_iter().enumerate().map(|(i, text)| {
-                        div().id(("server", i)).debug_selector(move || format!("server-{i}")).px(px(8.)).py(px(4.)).child(text)
+                        div()
+                            .id(("server", i))
+                            .debug_selector(move || format!("server-{i}"))
+                            .px(px(8.))
+                            .py(px(4.))
+                            .child(text)
                     }))
                     .into_any_element()
             }

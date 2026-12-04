@@ -67,8 +67,8 @@ fn actions_that_cannot_run_are_not_available(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn edit_items_act_on_the_active_editor_while_a_tool_window_has_the_focus(cx: &mut TestAppContext) {
-    use gpui_kit::component::input::Undo;
     use gpui_kit::Focusable;
+    use gpui_kit::component::input::Undo;
     let mut rig = common::rig_with(cx, &[("a.txt", b"one\n")]);
     rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
     let file = rig.project().join("a.txt");

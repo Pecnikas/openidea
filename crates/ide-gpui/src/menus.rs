@@ -56,10 +56,32 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
             };
         }
         forward!(
-            Undo, Redo, Cut, Copy, Paste, SelectAll, FindInFile, ReplaceInFile, FormatDocument, RenameSymbol,
-            FindReferences, GoToDefinition, ShowCompletions, DuplicateLine, DeleteLine, MoveLineUp, MoveLineDown,
-            MoveStatementUp, MoveStatementDown, CommentLine, CommentBlock, ExtendSelection, ShrinkSelection,
-            AddNextOccurrence, SelectAllOccurrences, OptimizeImports
+            Undo,
+            Redo,
+            Cut,
+            Copy,
+            Paste,
+            SelectAll,
+            FindInFile,
+            ReplaceInFile,
+            FormatDocument,
+            RenameSymbol,
+            FindReferences,
+            GoToDefinition,
+            ShowCompletions,
+            DuplicateLine,
+            DeleteLine,
+            MoveLineUp,
+            MoveLineDown,
+            MoveStatementUp,
+            MoveStatementDown,
+            CommentLine,
+            CommentBlock,
+            ExtendSelection,
+            ShrinkSelection,
+            AddNextOccurrence,
+            SelectAllOccurrences,
+            OptimizeImports
         );
     }
     let project = ws.project().map(|p| p.trusted);
