@@ -414,6 +414,33 @@ fn the_form_picks_a_type_and_edits_the_before_launch_steps(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn the_form_edits_the_adapter_the_stop_command_and_the_console_options(cx: &mut TestAppContext) {
+    let mut rig = common::rig(cx);
+    rig.trust();
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.edit(true, window, cx)));
+    rig.cx.run_until_parked();
+    let form = bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone());
+    assert!(rig.cx.debug_bounds("cfg-watch").is_none(), "Watch belongs to test configurations");
+    rig.cx.update(|window, cx| {
+        let f = form.read(cx);
+        let (adapter, stop) = (f.debug_adapter.clone(), f.stop_command.clone());
+        adapter.update(cx, |s, cx| s.set_value("codelldb".to_owned(), window, cx));
+        stop.update(cx, |s, cx| s.set_value("docker stop app".to_owned(), window, cx));
+    });
+    for id in ["cfg-stdout", "cfg-open-tool", "cfg-is-test", "cfg-shared"] {
+        click(&mut rig, id);
+    }
+    assert!(rig.cx.debug_bounds("cfg-watch").is_some());
+    let config = form.read_with(&rig.cx, |f, cx| f.config(cx));
+    assert_eq!(config.debug_adapter.as_deref(), Some("codelldb"));
+    let x = &config.extras;
+    assert_eq!(x.stop_command.as_deref(), Some("docker stop app"));
+    assert!(x.show_on_stdout && !x.show_on_stderr && x.local && config.is_test);
+    assert_eq!(x.open_tool_window, Some(false));
+}
+
+#[gpui_kit::test]
 fn build_messages_are_listed_and_a_click_opens_the_file_at_the_place(cx: &mut TestAppContext) {
     use ide_build::compile::{BuildEvent, BuildMessage, BuildSystem};
     let mut rig = common::rig_with(cx, &[("src/lib.rs", b"a\nb\nc\n")]);
