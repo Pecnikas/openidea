@@ -11,6 +11,7 @@ mod log;
 mod merge;
 mod mutate;
 mod panel;
+mod rewrite;
 mod sync;
 
 pub use branchmenu::rows as branch_menu_rows;
@@ -94,6 +95,12 @@ pub struct Git {
     pub log: Vec<Commit>,
     pub log_more: bool,
     pub filter: LogFilter,
+    /// Branch comparison shown in the log: (the other branch, the current one).
+    pub compare: Option<(String, String)>,
+    /// What the last update brought in: the range `from..to` and the number of commits.
+    pub update_info: Option<(String, usize)>,
+    /// Favorite branches of this repository; `None` until the user edits them (then main and master are favorites).
+    pub favorites: Option<Vec<String>>,
     /// Lane layout of `log`, computed off the UI thread; it trails `log` by the page being laid out.
     pub graph: Vec<GraphRow>,
     graph_state: graph::GraphState,
@@ -161,6 +168,9 @@ impl Git {
             log: Vec::new(),
             log_more: false,
             filter: LogFilter::default(),
+            compare: None,
+            update_info: None,
+            favorites: None,
             graph: Vec::new(),
             graph_state: graph::GraphState::default(),
             graph_epoch: 0,
@@ -191,6 +201,8 @@ impl Git {
         self.changes.clear();
         self.lists = ChangelistState::initial();
         self.history = key_history(&self.backend, self.key.as_deref());
+        self.favorites = self.key.as_deref().and_then(|r| load_json(&keyed_file(&self.backend, r, "branch-favorites")));
+        self.compare = None;
         self.info = None;
         self.branches.clear();
         self.diff = None;
@@ -539,24 +551,18 @@ impl Git {
     }
 
     pub fn pull(&mut self, cx: &mut Context<Self>) {
-        self.after_saving(|this, cx| this.do_pull(cx), cx);
-    }
-
-    fn do_pull(&mut self, cx: &mut Context<Self>) {
-        self.remote(
-            "Pulling\u{2026}",
-            RemoteOp::Pull { rebase: false, expected_branch: None },
-            "Updated by merge".into(),
-            cx,
-        );
+        self.pull_with(false, cx);
     }
 
     /// Update Project: pull by merge or by rebase.
     pub fn pull_with(&mut self, rebase: bool, cx: &mut Context<Self>) {
         self.after_saving(
             move |this, cx| {
-                let how = if rebase { "Updated by rebase" } else { "Updated by merge" };
-                this.remote("Updating\u{2026}", RemoteOp::Pull { rebase, expected_branch: None }, how.into(), cx)
+                let op = RemoteOp::Pull { rebase, expected_branch: None };
+                this.remote_tracked("Updating\u{2026}", op, true, cx, move |this, received, cx| {
+                    this.update_info = received.clone().filter(|(_, n)| *n > 0);
+                    this.notify_update(received.map_or(0, |(_, n)| n), rebase, cx)
+                })
             },
             cx,
         );
@@ -620,6 +626,22 @@ impl Git {
         self.remote("Pushing\u{2026}", op, push_notice(count, &to), cx);
     }
 
+    fn notify_update(&self, count: usize, rebase: bool, cx: &mut Context<Self>) {
+        let Ok(overlay) = self.workspace.read_with(cx, |w, _| w.overlay().clone()) else { return };
+        if count == 0 {
+            return overlay.update(cx, |o, cx| o.notify(Level::Info, "All files are up-to-date", cx));
+        }
+        let how = if rebase { "rebase" } else { "merge" };
+        let git = cx.entity();
+        let workspace = self.workspace.clone();
+        let view = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+            git.update(cx, |g, cx| g.show_update_info(cx));
+            workspace.update(cx, |w, cx| w.show_tool(crate::workspace::ToolId::Git, cx)).ok();
+        });
+        let text = format!("Updated by {how}: {count} {}", if count == 1 { "commit" } else { "commits" });
+        overlay.update(cx, |o, cx| o.notify_with(Level::Info, text, vec![("View Commits", view)], cx));
+    }
+
     /// Shows `text` as the notice of a finished operation.
     fn done(&self, text: String, cx: &mut Context<Self>) {
         if let Ok(overlay) = self.workspace.read_with(cx, |w, _| w.overlay().clone()) {
@@ -628,15 +650,51 @@ impl Git {
     }
 
     fn remote(&mut self, label: &str, op: RemoteOp, notice: String, cx: &mut Context<Self>) {
+        self.remote_tracked(label, op, false, cx, move |this, _, cx| this.done(notice, cx));
+    }
+
+    /// With `track`, `then` gets the commits the operation brought in as `from..to` and their number: `from` is where
+    /// the branch met its upstream before the operation (HEAD without an upstream), `to` the upstream tip after it (HEAD without one).
+    fn remote_tracked(
+        &mut self,
+        label: &str,
+        op: RemoteOp,
+        track: bool,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Option<(String, usize)>, &mut Context<Self>) + 'static,
+    ) {
         if self.busy.is_some() {
             return;
         }
         let (tx, mut lines) = futures::channel::mpsc::unbounded::<String>();
         let task = self.backend.call_trusted(cx, move |host, w| async move {
+            let from = if track {
+                let head = vcs::vcs_branch_info(&host, &w, None).await?.head_commit;
+                match vcs::vcs_merge_base(&host, &w, None, "HEAD".into(), "@{u}".into()).await.ok().flatten() {
+                    Some(base) => Some(base),
+                    None => head,
+                }
+            } else {
+                None
+            };
             let out = Channel::new(move |line: String| {
                 tx.unbounded_send(line).ok();
             });
-            vcs::vcs_remote(&host, &w, None, RequestId::next(), op, out, None).await.map(|_| ())
+            vcs::vcs_remote(&host, &w, None, RequestId::next(), op, out, None).await?;
+            let Some(from) = from else { return Ok(None) };
+            // The incoming commits only: up to the upstream, not to the local commits a rebase rewrites.
+            let info = vcs::vcs_branch_info(&host, &w, None).await?;
+            let tip = match &info.upstream {
+                Some(up) => {
+                    vcs::vcs_branches(&host, &w, None).await?.into_iter().find(|b| &b.name == up).map(|b| b.commit)
+                }
+                None => None,
+            };
+            let Some(to) = tip.filter(|t| !t.is_empty()).or(info.head_commit) else { return Ok(None) };
+            let range = format!("{from}..{to}");
+            let query = LogQuery { range: Some(range.clone()), skip: 0, limit: 0, ..Default::default() };
+            let count = vcs::vcs_log(&host, &w, None, query).await.map_or(0, |l| l.len());
+            Ok(Some((range, count)))
         });
         self.progress.clear();
         cx.spawn(async move |this, cx| {
@@ -649,7 +707,23 @@ impl Git {
             }
         })
         .detach();
-        self.exec(label, task, cx, move |this, (), cx| this.done(notice, cx));
+        self.exec(label, task, cx, move |this, range, cx| then(this, range, cx));
+    }
+
+    /// The log of the commits an update brought in (the web's Update Info tab).
+    pub fn show_update_info(&mut self, cx: &mut Context<Self>) {
+        let Some((range, _)) = self.update_info.clone() else { return };
+        self.compare = None;
+        let mut filter = self.filter.clone();
+        filter.range = Some(range);
+        self.set_filter(filter, cx);
+    }
+
+    pub fn end_update_info(&mut self, cx: &mut Context<Self>) {
+        self.update_info = None;
+        let mut filter = self.filter.clone();
+        filter.range = None;
+        self.set_filter(filter, cx);
     }
 
     pub fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
@@ -940,7 +1014,13 @@ pub struct LogFilter {
     pub branch: Option<String>,
     pub author: Option<String>,
     pub since_ms: Option<f64>,
+    /// Exclusive: the day after the chosen "To" date.
+    pub until_ms: Option<f64>,
+    /// What the Date button shows.
+    pub date_label: Option<String>,
     pub path: Option<String>,
+    /// A revision range such as `main..topic` (branch comparison).
+    pub range: Option<String>,
 }
 
 impl LogFilter {
@@ -955,6 +1035,8 @@ impl LogFilter {
             branch: self.branch.clone(),
             author: self.author.clone(),
             since_ms: self.since_ms,
+            until_ms: self.until_ms,
+            range: self.range.clone(),
             paths: self.path.iter().map(|p| ide_core::IpcPath(PathBuf::from(p))).collect(),
             ..Default::default()
         }
@@ -1061,11 +1143,19 @@ pub fn remove_list(state: &mut ChangelistState, id: &str) -> bool {
 }
 
 fn history_file(backend: &Backend, root: &Path) -> PathBuf {
+    keyed_file(backend, root, "commit-messages")
+}
+
+fn load_json<T: serde::de::DeserializeOwned>(file: &Path) -> Option<T> {
+    std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+fn keyed_file(backend: &Backend, root: &Path, dir: &str) -> PathBuf {
     let hash = root
         .to_string_lossy()
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    backend.dirs.data.join("commit-messages").join(format!("{hash:016x}.json"))
+    backend.dirs.data.join(dir).join(format!("{hash:016x}.json"))
 }
 
 fn key_history(backend: &Backend, root: Option<&Path>) -> Vec<String> {
@@ -1154,10 +1244,68 @@ pub fn date(ms: f64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+const DAY_MS: f64 = 86_400_000.;
+
+/// `2024-05-17` to the start of that day, Unix milliseconds (UTC), as the log's date range dialog reads it.
+pub fn parse_day(text: &str) -> Option<f64> {
+    let mut parts = text.trim().split('-');
+    let (y, m, d) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || y.len() != 4 || m.len() != 2 || d.len() != 2 {
+        return None;
+    }
+    let (y, m, d): (i64, i64, i64) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    // A day the month does not have (2024-02-31) would roll over: reject it.
+    (date(days as f64 * DAY_MS).ends_with(&format!("-{m:02}-{d:02}"))).then_some(days as f64 * DAY_MS)
+}
+
+/// The range of the date dialog: `after` inclusive, `before` the day after the chosen "To" date.
+pub fn day_range(from: &str, to: &str) -> Result<(Option<f64>, Option<f64>), &'static str> {
+    let day =
+        |text: &str| if text.trim().is_empty() { Ok(None) } else { parse_day(text).map(Some).ok_or("Use YYYY-MM-DD") };
+    let (after, before) = (day(from)?, day(to)?.map(|t| t + DAY_MS));
+    match (after, before) {
+        (None, None) => Err("Choose a start or end date"),
+        (Some(a), Some(b)) if a >= b => Err("The start date is after the end date"),
+        _ => Ok((after, before)),
+    }
+}
+
+pub fn range_label(after: Option<f64>, before: Option<f64>) -> String {
+    match (after, before) {
+        (Some(a), Some(b)) => format!("{} \u{2013} {}", date(a), date(b - DAY_MS)),
+        (Some(a), None) => format!("after {}", date(a)),
+        (None, Some(b)) => format!("until {}", date(b - DAY_MS)),
+        (None, None) => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use super::{Landed, LogGate};
+
+    #[test]
+    fn day_ranges_follow_the_web_dialog() {
+        assert_eq!(parse_day("1970-01-02"), Some(DAY_MS));
+        assert_eq!(parse_day("2024-02-31"), None);
+        assert_eq!(parse_day("24-1-1"), None);
+        let (a, b) = day_range("2024-05-01", "2024-05-17").unwrap();
+        assert_eq!(range_label(a, b), "2024-05-01 \u{2013} 2024-05-17");
+        assert_eq!(b.unwrap() - parse_day("2024-05-17").unwrap(), DAY_MS);
+        assert_eq!(day_range("", ""), Err("Choose a start or end date"));
+        assert_eq!(day_range("2024-05-17", "2024-05-01"), Err("The start date is after the end date"));
+        assert_eq!(range_label(day_range("2024-05-01", "").unwrap().0, None), "after 2024-05-01");
+        assert_eq!(range_label(None, day_range("", "2024-05-01").unwrap().1), "until 2024-05-01");
+    }
     use core::prelude::v1::test;
 
     fn line(start: u32) -> LineHunk {

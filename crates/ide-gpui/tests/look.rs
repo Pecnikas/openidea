@@ -94,3 +94,33 @@ fn a_prompt_stands_in_the_middle_of_the_window(cx: &mut TestAppContext) {
     assert!((card.center().x - window.width / 2.).abs() < gpui_kit::px(2.), "{card:?} in {window:?}");
     assert!((card.center().y - window.height / 2.).abs() < gpui_kit::px(2.), "{card:?} in {window:?}");
 }
+
+#[gpui_kit::test]
+fn the_diff_and_the_consoles_wear_the_editor_background_in_both_themes(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    for dark in [false, true] {
+        let setting = Setting { theme: if dark { "dark" } else { "light" }.into(), ..Setting::default() };
+        rig.cx.update(|_, cx| theme::set_setting(setting, false, cx));
+        rig.cx.read(|cx| {
+            assert_eq!(theme::code_background(cx), Palette::of(dark).island);
+            assert_ne!(theme::code_background(cx), cx.theme().background, "not the frame grey");
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn structure_stands_below_project_and_both_stay_open(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.run_until_parked();
+    let button = rig.cx.debug_bounds("stripe-Structure").expect("the Structure stripe button");
+    rig.cx.simulate_click(button.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    let (left, low) = rig.ws.read_with(&rig.cx, |w, _| (w.open_tools().0, w.open_left_low()));
+    assert_eq!((left, low), (Some(ToolId::Project), Some(ToolId::Structure)));
+    let project = rig.cx.debug_bounds("island-Project").expect("Project island");
+    let structure = rig.cx.debug_bounds("island-Structure").expect("Structure island");
+    assert!(structure.top() >= project.bottom());
+    rig.cx.simulate_click(button.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    assert_eq!(rig.ws.read_with(&rig.cx, |w, _| (w.open_tools().0, w.open_left_low())), (Some(ToolId::Project), None));
+}

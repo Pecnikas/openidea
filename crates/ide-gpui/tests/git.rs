@@ -395,7 +395,7 @@ fn the_branch_popup_searches_and_its_menu_merges_renames_and_asks_before_delete(
     wait(&mut rig, &git, "both branches", |g| g.branches.len() == 2 && g.branch_name() == Some(base.as_str()));
     let feature = git.read_with(&rig.cx, |g, _| g.branches.iter().find(|b| b.name == "feature/x").cloned().unwrap());
 
-    let rows = ide_gpui::git::branch_menu_rows(&feature, Some(&base));
+    let rows = ide_gpui::git::branch_menu_rows(&feature, Some(&base), false);
     assert!(rows.len() >= 6);
     let bar = rig.ws.read_with(&rig.cx, |w, _| w.git_bar().clone());
     rig.cx.update(|window, cx| {
@@ -459,6 +459,13 @@ fn the_resolver_lists_conflicts_resolves_a_block_and_apply_marks_it_resolved(cx:
     rig.until("the three panes", |cx| dialog.read_with(cx, |d, _| d.result().is_some()));
     let result = dialog.read_with(&rig.cx, |d, cx| d.result().unwrap().read(cx).value().to_string());
     assert!(result.contains("<<<<<<<") && result.contains("from side") && result.contains("from main"), "{result}");
+    rig.cx.run_until_parked();
+    let tinted = dialog.read_with(&rig.cx, |d, _| d.tinted().to_vec());
+    assert_eq!(tinted.len(), 1, "the conflict block is tinted");
+    assert!(
+        result[tinted[0].clone()].starts_with("<<<<<<<") && result[tinted[0].clone()].contains(">>>>>>>"),
+        "{tinted:?}"
+    );
 
     rig.cx.update(|_window, cx| dialog.update(cx, |d, cx| d.apply(cx)));
     rig.cx.run_until_parked();
@@ -755,4 +762,403 @@ fn a_file_changed_outside_the_editor_shows_up_as_a_change(cx: &mut TestAppContex
         executor.advance_clock(std::time::Duration::from_millis(100));
         git.read_with(cx, |g, _| ["a.txt", "new.txt"].iter().all(|n| g.changes.iter().any(|c| c.path.ends_with(n))))
     });
+}
+
+fn show_log(rig: &mut Rig, git: &Entity<Git>, select: bool) {
+    rig.cx.update(|_, cx| {
+        rig.ws.update(cx, |w, cx| {
+            w.show_tool(ide_gpui::workspace::ToolId::Git, cx);
+            w.git_bar().update(cx, |b, cx| b.toggle(cx));
+        });
+        git.update(cx, |g, cx| g.load_log(true, cx));
+    });
+    wait(rig, git, "the log", |g| !g.log.is_empty());
+    if select {
+        let id = git.read_with(&rig.cx, |g, _| g.log[0].id.clone());
+        rig.cx.update(|_, cx| git.update(cx, |g, cx| g.show_commit(id, cx)));
+        wait(rig, git, "the diff", |g| g.diff.is_some());
+    }
+    rig.cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn with_a_commit_selected_the_table_keeps_its_share_and_the_details_do_not_cover_the_filters(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    show_log(&mut rig, &git, true);
+    let list = rig.cx.debug_bounds("git-log-column").expect("the table");
+    let details = rig.cx.debug_bounds("git-details-pane").expect("the details");
+    let filters = rig.cx.debug_bounds("git-filter-bar").expect("the filter bar");
+    assert!(list.size.width > details.size.width, "commits 54%, details 28%: {list:?} {details:?}");
+    assert!(filters.right() <= details.left() + gpui_kit::px(1.), "{filters:?} {details:?}");
+}
+
+#[gpui_kit::test]
+fn a_commit_with_three_labels_keeps_its_message_and_stays_out_of_the_author_column(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    for name in [
+        "feature/a-rather-long-branch-name-one",
+        "feature/a-rather-long-branch-name-two",
+        "feature/a-rather-long-branch-name-three",
+    ] {
+        git_cli(&dir, &["branch", name]);
+    }
+    show_log(&mut rig, &git, false);
+    let summary = rig.cx.debug_bounds("git-row-summary-0").expect("the message is laid out");
+    assert!(summary.size.width >= gpui_kit::px(60.), "{summary:?}");
+}
+
+fn commit_on(dir: &Path, file: &str, message: &str, day: &str) {
+    std::fs::write(dir.join(file), format!("{message}\n")).unwrap();
+    git_cli(dir, &["add", file]);
+    let date = format!("{day}T12:00:00Z");
+    let out = Command::new("git")
+        .args(["commit", "-qm", message])
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Tester")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "Tester")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .env("GIT_AUTHOR_DATE", &date)
+        .env("GIT_COMMITTER_DATE", &date)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[gpui_kit::test]
+fn the_date_filter_takes_a_custom_range_and_refuses_a_bad_one(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    commit_on(&dir, "b.txt", "in march", "2030-03-10");
+    commit_on(&dir, "c.txt", "in may", "2030-05-10");
+    show_log(&mut rig, &git, false);
+    wait(&mut rig, &git, "three commits", |g| g.log.len() == 3);
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.log_panel());
+    let set = |rig: &mut Rig, from: &str, to: &str| {
+        rig.cx.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                let (f, t) = p.range_inputs();
+                let (f, t) = (f.clone(), t.clone());
+                f.update(cx, |i, cx| i.set_value(from, window, cx));
+                t.update(cx, |i, cx| i.set_value(to, window, cx));
+                p.apply_range(cx);
+            })
+        });
+    };
+
+    set(&mut rig, "2030-03-01", "2030-03-10");
+    wait(&mut rig, &git, "the range", |g| g.log.len() == 1 && g.log[0].summary == "in march");
+    let by_git = git_cli(&dir, &["log", "--format=%s", "--since=2030-03-01T00:00:00Z", "--until=2030-03-11T00:00:00Z"]);
+    assert_eq!(by_git.trim(), "in march");
+    git.read_with(&rig.cx, |g, _| assert_eq!(g.filter.date_label.as_deref(), Some("2030-03-01 \u{2013} 2030-03-10")));
+
+    set(&mut rig, "2030-05-10", "2030-03-01");
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.range_error()), Some("The start date is after the end date"));
+    set(&mut rig, "", "");
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.range_error()), Some("Choose a start or end date"));
+    assert_eq!(git.read_with(&rig.cx, |g, _| g.log.len()), 1, "a refused range changes nothing");
+
+    set(&mut rig, "2030-04-01", "");
+    wait(&mut rig, &git, "open start", |g| g.log.len() == 1 && g.log[0].summary == "in may");
+    let by_git = git_cli(&dir, &["log", "--format=%s", "--since=2030-04-01T00:00:00Z"]);
+    assert_eq!(by_git.trim(), "in may");
+}
+
+fn subjects(dir: &Path) -> Vec<String> {
+    git_cli(dir, &["log", "--format=%s"]).lines().map(str::to_owned).collect()
+}
+
+fn id_of(dir: &Path, subject: &str) -> String {
+    git_cli(dir, &["log", "--format=%H", "--grep", &format!("^{subject}$")]).trim().to_owned()
+}
+
+/// `first`, then `b`, `c`, `d`, each adding its own file; the log of the model is loaded.
+fn linear(rig: &mut Rig) -> (Entity<Git>, std::path::PathBuf, Entity<ide_gpui::git::LogPanel>) {
+    let (git, dir) = repo(rig);
+    for name in ["b", "c", "d"] {
+        std::fs::write(dir.join(format!("{name}.txt")), format!("{name}\n")).unwrap();
+        git_cli(&dir, &["add", "-A"]);
+        git_cli(&dir, &["commit", "-qm", name]);
+    }
+    refresh(rig, &git);
+    show_log(rig, &git, false);
+    wait(rig, &git, "four commits", |g| g.log.len() == 4);
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.log_panel());
+    (git, dir, panel)
+}
+
+fn choose(rig: &mut Rig, label: &'static str) {
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose(label, window, cx)));
+}
+
+fn asked(rig: &mut Rig) -> (bool, Vec<&'static str>) {
+    rig.cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    rig.cx.run_until_parked();
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    overlay.read_with(&rig.cx, |o, _| (o.is_open(), o.labels()))
+}
+
+fn menu(rig: &mut Rig, panel: &Entity<ide_gpui::git::LogPanel>, id: &str, action: usize) {
+    let id = id.to_owned();
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.run_commit(id, action, window, cx)));
+}
+
+#[gpui_kit::test]
+fn dropping_a_commit_asks_first_and_git_agrees_afterwards(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, panel) = linear(&mut rig);
+    let c = id_of(&dir, "c");
+    menu(&mut rig, &panel, &c, 11);
+    let (open, labels) = asked(&mut rig);
+    assert!(open && labels.contains(&"Drop"), "{labels:?}");
+    assert_eq!(subjects(&dir), ["d", "c", "b", "first"], "nothing moves before the answer");
+    choose(&mut rig, "Cancel");
+    assert_eq!(subjects(&dir), ["d", "c", "b", "first"]);
+
+    menu(&mut rig, &panel, &c, 11);
+    asked(&mut rig);
+    choose(&mut rig, "Drop");
+    wait(&mut rig, &git, "the drop", |_| subjects(&dir).len() == 3);
+    assert_eq!(subjects(&dir), ["d", "b", "first"]);
+    assert!(!dir.join("c.txt").exists() && dir.join("d.txt").exists());
+    assert!(git_cli(&dir, &["status", "--porcelain"]).trim().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_only_commit_of_a_branch_cannot_be_dropped(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    show_log(&mut rig, &git, false);
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.log_panel());
+    let first = id_of(&dir, "first");
+    menu(&mut rig, &panel, &first, 11);
+    let (open, labels) = asked(&mut rig);
+    assert!(open && labels == ["OK"], "{labels:?}");
+    assert_eq!(subjects(&dir), ["first"]);
+}
+
+#[gpui_kit::test]
+fn a_rewrite_is_refused_during_a_merge(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, panel) = linear(&mut rig);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    git_cli(&dir, &["checkout", "-q", "-b", "side", "HEAD~3"]);
+    std::fs::write(dir.join("a.txt"), "side\n").unwrap();
+    git_cli(&dir, &["commit", "-qam", "side"]);
+    git_cli(&dir, &["checkout", "-q", &base]);
+    std::fs::write(dir.join("a.txt"), "main\n").unwrap();
+    git_cli(&dir, &["commit", "-qam", "main"]);
+    let merge = Command::new("git").args(["merge", "side"]).current_dir(&dir).output().unwrap();
+    assert!(!merge.status.success());
+    assert!(dir.join(".git/MERGE_HEAD").exists());
+    refresh(&mut rig, &git);
+    show_log(&mut rig, &git, false);
+    wait(&mut rig, &git, "the log", |g| g.log.len() >= 5);
+    let before = git_cli(&dir, &["rev-parse", "HEAD"]);
+    let c = id_of(&dir, "c");
+    menu(&mut rig, &panel, &c, 11);
+    let (open, labels) = asked(&mut rig);
+    assert!(open && labels == ["OK"], "{labels:?}");
+    assert_eq!(git_cli(&dir, &["rev-parse", "HEAD"]), before);
+    assert!(dir.join(".git/MERGE_HEAD").exists(), "the merge is left alone");
+}
+
+fn bare_remote(rig: &Rig, dir: &Path) -> std::path::PathBuf {
+    let remote = rig.project().parent().unwrap().join(format!("remote-{}.git", std::process::id()));
+    git_cli(dir, &["init", "-q", "--bare", remote.to_str().unwrap()]);
+    git_cli(dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    remote
+}
+
+#[gpui_kit::test]
+fn commits_on_a_protected_remote_branch_are_not_rewritten_and_pushed_ones_ask(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, panel) = linear(&mut rig);
+    let remote = bare_remote(&rig, &dir);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    git_cli(&dir, &["push", "-q", "-u", "origin", &base]);
+    git_cli(&dir, &["branch", "-m", "work"]);
+    git_cli(&dir, &["fetch", "-q"]);
+    refresh(&mut rig, &git);
+    let c = id_of(&dir, "c");
+    let before = git_cli(&dir, &["rev-parse", "HEAD"]);
+    menu(&mut rig, &panel, &c, 11);
+    let (_, labels) = asked(&mut rig);
+    // origin/<base> is master or main: protected, so no question, only the refusal
+    assert_eq!(labels, ["OK"], "{labels:?}");
+    assert_eq!(git_cli(&dir, &["rev-parse", "HEAD"]), before);
+    choose(&mut rig, "OK");
+
+    // a remote branch that is not protected: the commit is published, so Continue is asked first
+    git_cli(&remote, &["config", "receive.denyDeleteCurrent", "ignore"]);
+    git_cli(&dir, &["push", "-q", "origin", &format!(":{base}")]);
+    git_cli(&dir, &["push", "-q", "-u", "origin", "work"]);
+    git_cli(&dir, &["fetch", "-q", "--prune"]);
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "work tracks origin/work", |g| {
+        g.info.as_ref().is_some_and(|i| i.upstream.as_deref() == Some("origin/work"))
+    });
+    menu(&mut rig, &panel, &c, 11);
+    let (_, labels) = asked(&mut rig);
+    assert_eq!(labels, ["Continue", "Cancel"], "{labels:?}");
+    assert_eq!(git_cli(&dir, &["rev-parse", "HEAD"]), before);
+    choose(&mut rig, "Continue");
+    let (_, labels) = asked(&mut rig);
+    assert!(labels.contains(&"Drop"), "{labels:?}");
+    drop(remote);
+}
+
+#[gpui_kit::test]
+fn picked_commits_are_squashed_with_the_message_that_was_edited(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, panel) = linear(&mut rig);
+    let (c, d) = (id_of(&dir, "c"), id_of(&dir, "d"));
+    rig.cx.update(|_, cx| {
+        panel.update(cx, |p, cx| {
+            p.pick(d.clone(), false, false, cx);
+            p.pick(c.clone(), false, true, cx);
+        })
+    });
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.selection_of(&c).len()), 2);
+    menu(&mut rig, &panel, &c, 12);
+    let (open, labels) = asked(&mut rig);
+    assert!(open && labels.contains(&"Squash"), "{labels:?}");
+    let area = rig.ws.read_with(&rig.cx, |w, cx| w.overlay().read(cx).area().cloned()).unwrap();
+    assert_eq!(area.read_with(&rig.cx, |a, _| a.value().to_string()), "c\n\n\nd");
+    rig.cx.update(|window, cx| area.update(cx, |a, cx| a.set_value("c and d", window, cx)));
+    choose(&mut rig, "Squash");
+    wait(&mut rig, &git, "the squash", |_| subjects(&dir).len() == 3);
+    assert_eq!(subjects(&dir), ["c and d", "b", "first"]);
+    assert!(dir.join("c.txt").exists() && dir.join("d.txt").exists());
+}
+
+#[gpui_kit::test]
+fn a_patch_of_a_commit_is_written_where_asked(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, _panel) = linear(&mut rig);
+    let c = id_of(&dir, "c");
+    let out = dir.join("out").join("c.patch");
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.create_patch(vec![c.clone()], Some(out.clone()), cx)));
+    wait(&mut rig, &git, "the patch", |_| out.exists());
+    let text = std::fs::read_to_string(&out).unwrap();
+    assert!(text.contains("+++ b/c.txt") && !text.contains("d.txt"), "{text}");
+    let scratch = dir.parent().unwrap().join(format!("scratch-{}", std::process::id()));
+    git_cli(&dir, &["init", "-q", scratch.to_str().unwrap()]);
+    git_cli(&scratch, &["apply", "--check", out.to_str().unwrap()]);
+}
+
+#[gpui_kit::test]
+fn a_tag_is_made_on_the_commit_and_a_bad_or_taken_name_is_refused(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, _panel) = linear(&mut rig);
+    let b = id_of(&dir, "b");
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.create_tag(b.clone(), "v1".into(), cx)));
+    wait(&mut rig, &git, "the tag", |_| git_cli(&dir, &["tag", "-l", "v1"]).trim() == "v1");
+    assert_eq!(git_cli(&dir, &["rev-parse", "v1^{commit}"]).trim(), b);
+    for bad in ["has space", "v1"] {
+        let d = id_of(&dir, "d");
+        rig.cx.update(|_, cx| git.update(cx, |g, cx| g.create_tag(d.clone(), bad.into(), cx)));
+        wait(&mut rig, &git, "the refusal", |g| !g.output.is_empty());
+        assert_eq!(git_cli(&dir, &["tag", "-l"]).trim(), "v1");
+    }
+}
+
+#[gpui_kit::test]
+fn the_branch_menu_updates_compares_and_keeps_favorites(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, _panel) = linear(&mut rig);
+    let remote = bare_remote(&rig, &dir);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    git_cli(&dir, &["push", "-q", "-u", "origin", &base]);
+    git_cli(&dir, &["branch", "topic", "HEAD~2"]);
+    git_cli(&dir, &["checkout", "-q", "topic"]);
+    std::fs::write(dir.join("t.txt"), "t\n").unwrap();
+    git_cli(&dir, &["add", "t.txt"]);
+    git_cli(&dir, &["commit", "-qm", "on topic"]);
+    git_cli(&dir, &["checkout", "-q", &base]);
+
+    // a second clone moves the remote ahead; Update fast-forwards the checked out branch
+    let other = remote.parent().unwrap().join(format!("other-{}", std::process::id()));
+    git_cli(&dir, &["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()]);
+    for args in
+        [["config", "user.name", "O"], ["config", "user.email", "o@example.com"], ["config", "commit.gpgsign", "false"]]
+    {
+        git_cli(&other, &args);
+    }
+    std::fs::write(other.join("e.txt"), "e\n").unwrap();
+    git_cli(&other, &["add", "e.txt"]);
+    git_cli(&other, &["commit", "-qm", "from elsewhere"]);
+    git_cli(&other, &["push", "-q", "origin", "HEAD"]);
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "branches", |g| g.branches.iter().any(|b| b.name == "topic"));
+    let current = git.read_with(&rig.cx, |g, _| g.branches.iter().find(|b| b.current).cloned().unwrap());
+    let topic = git.read_with(&rig.cx, |g, _| g.branches.iter().find(|b| b.name == "topic").cloned().unwrap());
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(current.clone(), 7, window, cx)));
+    wait(&mut rig, &git, "the update", |_| dir.join("e.txt").exists());
+    assert_eq!(git_cli(&dir, &["rev-parse", "HEAD"]), git_cli(&other, &["rev-parse", "HEAD"]));
+
+    // compare: the log shows exactly what git says for each side
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(topic.clone(), 8, window, cx)));
+    let incoming = git_cli(&dir, &["log", "--format=%s", &format!("{base}..topic")]);
+    wait(&mut rig, &git, "the incoming side", |g| {
+        g.log.iter().map(|c| c.summary.clone()).collect::<Vec<_>>() == incoming.lines().collect::<Vec<_>>()
+            && !g.log.is_empty()
+    });
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.compare_side(false, cx)));
+    let outgoing = git_cli(&dir, &["log", "--format=%s", &format!("topic..{base}")]);
+    wait(&mut rig, &git, "the outgoing side", |g| {
+        g.log.iter().map(|c| c.summary.clone()).collect::<Vec<_>>() == outgoing.lines().collect::<Vec<_>>()
+    });
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.end_compare(cx)));
+    wait(&mut rig, &git, "the whole log", |g| g.log.len() > outgoing.lines().count() && g.compare.is_none());
+
+    // favorites: main/master by default, an edit replaces the defaults
+    git.read_with(&rig.cx, |g, _| assert!(g.is_favorite(&current) && !g.is_favorite(&topic)));
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(topic.clone(), 9, window, cx)));
+    git.read_with(&rig.cx, |g, _| assert!(g.is_favorite(&topic) && g.is_favorite(&current)));
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(current.clone(), 9, window, cx)));
+    git.read_with(&rig.cx, |g, _| assert!(g.is_favorite(&topic) && !g.is_favorite(&current)));
+}
+
+#[gpui_kit::test]
+fn an_update_keeps_the_commits_it_received_for_the_update_info_log(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, _panel) = linear(&mut rig);
+    let remote = bare_remote(&rig, &dir);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    git_cli(&dir, &["push", "-q", "-u", "origin", &base]);
+    let other = remote.parent().unwrap().join(format!("other2-{}", std::process::id()));
+    git_cli(&dir, &["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()]);
+    for args in
+        [["config", "user.name", "O"], ["config", "user.email", "o@example.com"], ["config", "commit.gpgsign", "false"]]
+    {
+        git_cli(&other, &args);
+    }
+    for name in ["e1", "e2"] {
+        std::fs::write(other.join(format!("{name}.txt")), name).unwrap();
+        git_cli(&other, &["add", "-A"]);
+        git_cli(&other, &["commit", "-qm", name]);
+    }
+    git_cli(&other, &["push", "-q", "origin", "HEAD"]);
+
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.pull_with(false, cx)));
+    wait(&mut rig, &git, "the update", |g| g.update_info.is_some());
+    let (range, count) = git.read_with(&rig.cx, |g, _| g.update_info.clone().unwrap());
+    assert_eq!(count, 2);
+    let expected = git_cli(&dir, &["log", "--format=%s", &range]);
+    assert_eq!(expected.lines().collect::<Vec<_>>(), ["e2", "e1"]);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.show_update_info(cx)));
+    wait(&mut rig, &git, "the received commits", |g| {
+        g.log.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>() == ["e2", "e1"]
+    });
+
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.end_update_info(cx)));
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.pull_with(false, cx)));
+    wait(&mut rig, &git, "a second update brings nothing", |g| g.update_info.is_none() && g.log.len() == 6);
 }

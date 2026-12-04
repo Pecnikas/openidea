@@ -143,6 +143,11 @@ impl ToolId {
         }
     }
 
+    /// Structure stands below Project, in the lower half of the left side.
+    pub fn is_left_low(self) -> bool {
+        self == ToolId::Structure
+    }
+
     pub fn is_left(self) -> bool {
         matches!(self, ToolId::Project | ToolId::Commit | ToolId::Structure)
     }
@@ -202,6 +207,7 @@ pub struct Workspace {
     run_bar: Entity<RunBar>,
     /// Widths and heights the user dragged; kept for the session even while a tool window is hidden.
     side_split: Entity<ResizableState>,
+    low_split: Entity<ResizableState>,
     bottom_split: Entity<ResizableState>,
     /// Side width and bottom height of the session, still to be applied once the panels have a size.
     sizes: (Option<f32>, Option<f32>),
@@ -219,6 +225,7 @@ pub struct Workspace {
     status_branch: Entity<GitBar>,
     panels: Vec<(ToolId, AnyView)>,
     left: Option<ToolId>,
+    left_low: Option<ToolId>,
     bottom: Option<ToolId>,
     /// The project whose editor session is kept up to date; none while it loads.
     session_root: Option<PathBuf>,
@@ -299,6 +306,9 @@ impl Workspace {
         let subscriptions = vec![
             cx.subscribe_in(&tree, window, |this, _, event: &TreeEvent, window, cx| match event {
                 TreeEvent::Open(path) => this.open_file(path.clone(), None, window, cx),
+                TreeEvent::Usages(title, places) => {
+                    this.intel.update(cx, |i, cx| i.references(title.clone(), places.clone(), cx));
+                }
                 TreeEvent::Git(command, paths) => {
                     let (git, paths) = (this.git(cx), paths.clone());
                     let command = *command;
@@ -436,6 +446,7 @@ impl Workspace {
             build,
             term,
             side_split: cx.new(|_| ResizableState::default()),
+            low_split: cx.new(|_| ResizableState::default()),
             bottom_split: cx.new(|_| ResizableState::default()),
             sizes: (None, None),
             sizes_pending: false,
@@ -452,6 +463,7 @@ impl Workspace {
             status_branch,
             panels,
             left: Some(ToolId::Project),
+            left_low: None,
             bottom: None,
             session_root: None,
             session_task: None,
@@ -605,6 +617,18 @@ impl Workspace {
         self.editors.read(cx).active().cloned()
     }
 
+    /// A menu item for the editor while the focus is elsewhere (a tool window): the web version acts on the
+    /// active tab then. Whatever has the focus and handles the action itself, a text field for one, never gets here.
+    pub fn forward_to_editor(&self, action: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.active_editor(cx) else { return };
+        let focus = view.read(cx).state.read(cx).focus_handle(cx);
+        if focus.contains_focused(window, cx) {
+            return;
+        }
+        window.focus(&focus, cx);
+        window.dispatch_action(action.boxed_clone(), cx);
+    }
+
     /// Opens the diff viewer of `path` as a tab of the focused editor group.
     pub fn open_diff(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let (git, weak) = (self.git(cx), cx.weak_entity());
@@ -664,6 +688,19 @@ impl Workspace {
         (self.left, self.bottom)
     }
 
+    /// The tool window in the lower half of the left side.
+    pub fn open_left_low(&self) -> Option<ToolId> {
+        self.left_low
+    }
+
+    fn slot(&mut self, tool: ToolId) -> &mut Option<ToolId> {
+        match (tool.is_left_low(), tool.is_left()) {
+            (true, _) => &mut self.left_low,
+            (_, true) => &mut self.left,
+            _ => &mut self.bottom,
+        }
+    }
+
     /// Writes the editor session shortly after the last change.
     fn schedule_session_save(&mut self, cx: &mut Context<Self>) {
         if self.session_root.is_none() {
@@ -686,7 +723,7 @@ impl Workspace {
                 state.read(cx).sizes().get(ix).map(|s| f32::from(*s)).filter(|s| open && *s > 0.)
             };
             self.sizes = (
-                read(&self.side_split, self.left.is_some(), 0, cx).or(self.sizes.0),
+                read(&self.side_split, self.left.is_some() || self.left_low.is_some(), 0, cx).or(self.sizes.0),
                 read(&self.bottom_split, self.bottom.is_some(), 1, cx).or(self.sizes.1),
             );
         }
@@ -694,6 +731,7 @@ impl Workspace {
         let session = self.editors.read(cx).snapshot(cx).map(|mut s| {
             s.tools = Some(crate::session::Tools {
                 left: self.left.map(|t| t.label().to_owned()),
+                left_low: self.left_low.map(|t| t.label().to_owned()),
                 bottom: self.bottom.map(|t| t.label().to_owned()),
                 left_size: sizes.0,
                 bottom_size: sizes.1,
@@ -709,24 +747,22 @@ impl Workspace {
             let find = |name: &Option<String>| ToolId::ALL.into_iter().find(|t| Some(t.label()) == name.as_deref());
             self.sizes = (tools.left_size, tools.bottom_size);
             self.sizes_pending = self.sizes != (None, None);
-            (self.left, self.bottom) =
-                (find(&tools.left).filter(|t| t.is_left()), find(&tools.bottom).filter(|t| !t.is_left()));
+            let left = find(&tools.left).filter(|t| t.is_left());
+            self.left = left.filter(|t| !t.is_left_low());
+            self.left_low = find(&tools.left_low).or(left).filter(|t| t.is_left_low());
+            self.bottom = find(&tools.bottom).filter(|t| !t.is_left());
         }
         self.editors.update(cx, |a, cx| a.restore(&session, window, cx));
     }
 
     pub fn show_tool(&mut self, tool: ToolId, cx: &mut Context<Self>) {
-        if tool.is_left() {
-            self.left = Some(tool);
-        } else {
-            self.bottom = Some(tool);
-        }
+        *self.slot(tool) = Some(tool);
         self.schedule_session_save(cx);
         cx.notify();
     }
 
     pub fn toggle_tool(&mut self, tool: ToolId, cx: &mut Context<Self>) {
-        let slot = if tool.is_left() { &mut self.left } else { &mut self.bottom };
+        let slot = self.slot(tool);
         *slot = if *slot == Some(tool) { None } else { Some(tool) };
         self.schedule_session_save(cx);
         cx.notify();
@@ -959,13 +995,10 @@ impl Workspace {
         let windows = cx.default_global::<Windows>();
         let step = px(28. * (windows.opened % 8) as f32);
         windows.opened += 1;
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                point(px(60.) + step, px(60.) + step),
-                size(px(1200.), px(800.)),
-            ))),
-            ..WindowOptions::default()
-        };
+        let options = crate::titlebar::window_options(Bounds::new(
+            point(px(60.) + step, px(60.) + step),
+            size(px(1200.), px(800.)),
+        ));
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(start, window, cx))).ok()?;
         Workspace::last_opened(cx)
     }
@@ -1177,7 +1210,7 @@ impl Workspace {
     /// The count on a stripe button: errors on Problems, changed files on Git.
     pub fn badge(&self, tool: ToolId, cx: &App) -> Option<String> {
         let n = match tool {
-            ToolId::Problems => self.intel.read(cx).counts().0,
+            ToolId::Problems => crate::problems::counts(self.intel.read(cx)).0,
             ToolId::Commit => {
                 let git = self.git_bar.read(cx).git().read(cx);
                 if git.repo == crate::git::RepoState::Repo { git.changes.len() } else { 0 }
@@ -1188,7 +1221,7 @@ impl Workspace {
     }
 
     fn stripe_button(&self, tool: ToolId, cx: &mut Context<Self>) -> Stateful<Div> {
-        let active = if tool.is_left() { self.left } else { self.bottom } == Some(tool);
+        let active = [self.left, self.left_low, self.bottom].contains(&Some(tool));
         let p = *theme::palette(cx);
         let tip = match tool.shortcut() {
             Some(keys) => format!("{} ({keys})", tool.label()),
@@ -1263,6 +1296,7 @@ impl Workspace {
     fn island(&self, tool: ToolId, cx: &mut Context<Self>) -> Div {
         let p = *theme::palette(cx);
         div()
+            .debug_selector(move || format!("island-{}", tool.label()))
             .size_full()
             .flex()
             .flex_col()
@@ -1397,7 +1431,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.request_quit(window, cx)));
         let root = crate::menus::attach(root, self, cx);
         let Some(project) = &self.project else {
-            return root.child(self.welcome.clone()).child(self.overlay.clone());
+            return root
+                .child(crate::titlebar::bar(window, cx))
+                .child(div().flex_1().min_h_0().child(self.welcome.clone()))
+                .child(self.overlay.clone());
         };
         let banner =
             (!project.trusted && !project.banner_dismissed).then(|| {
@@ -1431,22 +1468,23 @@ impl Render for Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.stay_restricted(cx))),
                     )
             });
-        let title = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_none()
-            .gap(px(4.))
-            .h(metrics::TITLEBAR)
-            .px(px(10.))
-            .child(self.project_widget.clone())
-            .child(self.git_bar.clone())
-            .child(div().flex_1())
-            .child(self.run_bar.clone())
-            .child(
-                self.title_button("search-everywhere", "search", "Search Everywhere", cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.quick_open(Mode::Files, window, cx))),
-            );
+        let title = crate::titlebar::bar(window, cx).child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .size_full()
+                .gap(px(4.))
+                .px(px(10.))
+                .child(self.project_widget.clone())
+                .child(self.git_bar.clone())
+                .child(div().flex_1())
+                .child(self.run_bar.clone())
+                .child(
+                    self.title_button("search-everywhere", "search", "Search Everywhere", cx)
+                        .on_click(cx.listener(|this, _, window, cx| this.quick_open(Mode::Files, window, cx))),
+                ),
+        );
         let strip = |buttons: Vec<_>| div().flex().flex_col().gap(px(10.)).children(buttons);
         let top: Vec<_> = ToolId::ALL.into_iter().filter(|t| t.is_left()).map(|t| self.stripe_button(t, cx)).collect();
         let low: Vec<_> = ToolId::ALL.into_iter().filter(|t| !t.is_left()).map(|t| self.stripe_button(t, cx)).collect();
@@ -1481,7 +1519,23 @@ impl Render for Workspace {
                     .fixed()
                     .children(bottom),
             );
-        let side = self.left.map(|t| div().size_full().pr(half).child(self.island(t, cx)));
+        let side = match (self.left, self.left_low) {
+            (None, None) => None,
+            (Some(t), None) | (None, Some(t)) => Some(div().size_full().pr(half).child(self.island(t, cx))),
+            (Some(a), Some(b)) => Some(
+                div().size_full().pr(half).child(
+                    v_resizable("left-split")
+                        .with_state(&self.low_split)
+                        .child(resizable_panel().child(div().size_full().pb(half).child(self.island(a, cx))))
+                        .child(
+                            resizable_panel()
+                                .size_range(px(80.)..px(900.))
+                                .child(div().size_full().pt(half).child(self.island(b, cx))),
+                        ),
+                ),
+            ),
+        };
+        let left_open = side.is_some();
         if self.sizes_pending {
             let apply = |state: &Entity<ResizableState>,
                          open: bool,
@@ -1496,7 +1550,7 @@ impl Render for Workspace {
                 }
             };
             let (mut side, mut bottom) = self.sizes;
-            apply(&self.side_split, self.left.is_some(), 0, &mut side, window, cx);
+            apply(&self.side_split, left_open, 0, &mut side, window, cx);
             apply(&self.bottom_split, self.bottom.is_some(), 1, &mut bottom, window, cx);
             if (side, bottom) != self.sizes {
                 self.sizes_pending = side.is_some() || bottom.is_some();

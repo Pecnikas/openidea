@@ -84,6 +84,15 @@ pub fn module_root(file: &Path, root: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+pub const CONTEXTS: [(SearchContext, &str); 6] = [
+    (SearchContext::Any, "Anywhere"),
+    (SearchContext::InComments, "In Comments"),
+    (SearchContext::InStringLiterals, "In String Literals"),
+    (SearchContext::ExceptComments, "Except Comments"),
+    (SearchContext::ExceptStringLiterals, "Except String Literals"),
+    (SearchContext::ExceptCommentsAndStringLiterals, "Except Comments and String Literals"),
+];
+
 pub enum PanelEvent {
     Opened,
 }
@@ -108,6 +117,7 @@ struct Tab {
 struct Preview {
     first: u32,
     lines: Vec<String>,
+    styles: Vec<crate::syntax::LineStyles>,
     hit: u32,
 }
 
@@ -142,6 +152,7 @@ pub struct SearchPanel {
     popup: bool,
     replacing: bool,
     preserve_case: bool,
+    context: SearchContext,
     scope: Scope,
     named: Named,
     directory: Entity<InputState>,
@@ -233,6 +244,7 @@ impl SearchPanel {
             popup: false,
             replacing: false,
             preserve_case: false,
+            context: SearchContext::Any,
             scope: Scope::Project,
             named: Named::Project,
             directory,
@@ -303,6 +315,13 @@ impl SearchPanel {
         cx.notify();
     }
 
+    pub fn next_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = CONTEXTS.iter().position(|c| c.0 == self.context).unwrap_or(0);
+        self.context = CONTEXTS[(at + 1) % CONTEXTS.len()].0;
+        self.changed(window, cx);
+        cx.notify();
+    }
+
     pub fn directory_input(&self) -> &Entity<InputState> {
         &self.directory
     }
@@ -345,10 +364,10 @@ impl SearchPanel {
                 o.include.read(cx).value().to_string(),
                 o.replace.read(cx).value().to_string(),
                 o.directory.read(cx).value().to_string(),
-                (o.regex, o.case, o.word, o.scope, o.named, o.preserve_case),
+                (o.regex, o.case, o.word, o.scope, o.named, o.preserve_case, o.context),
             )
         };
-        (self.regex, self.case, self.word, self.scope, self.named, self.preserve_case) = o;
+        (self.regex, self.case, self.word, self.scope, self.named, self.preserve_case, self.context) = o;
         for (input, value) in
             [(&self.query, text), (&self.include, include), (&self.replace, replace), (&self.directory, dir)]
         {
@@ -499,7 +518,7 @@ impl SearchPanel {
             exclude: list(&self.exclude),
             scope: self.scope_for(cx),
             max_matches: MAX_MATCHES,
-            context: SearchContext::Any,
+            context: self.context,
             include_excluded: false,
             skip_large_files: false,
         }
@@ -681,6 +700,7 @@ impl SearchPanel {
     fn load_preview(&mut self, cx: &mut Context<Self>) {
         let Some(Row::Hit(g, h)) = self.rows.get(self.selected).copied() else { return };
         let (path, line) = (self.groups[g].path.clone(), self.groups[g].hits[h].line);
+        let path_ext = path.extension().map(|e| e.to_string_lossy().into_owned());
         let first = line.saturating_sub(PREVIEW_BEFORE);
         let read = cx.background_spawn(async move {
             let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -691,11 +711,13 @@ impl SearchPanel {
                 .collect::<Vec<_>>()
         });
         let selected = self.selected;
+        let lang = path_ext.unwrap_or_default();
         self.preview_task = Some(cx.spawn(async move |this, cx| {
             let lines = read.await;
             this.update(cx, |this, cx| {
                 if this.selected == selected {
-                    this.preview = Some(Preview { first, lines, hit: line });
+                    let styles = crate::syntax::line_styles(&lang, &lines, cx);
+                    this.preview = Some(Preview { first, lines, styles, hit: line });
                     cx.notify();
                 }
             })
@@ -934,7 +956,18 @@ impl SearchPanel {
                     .children(toggles)
                     .when(!self.popup, |d| d.child(action)),
             )
-            .child(div().flex().flex_row().gap_1().children(scopes))
+            .child(
+                div().flex().flex_row().gap_1().children(scopes).child(
+                    div().debug_selector(|| "search-context".to_owned()).child(
+                        Button::new("search-context")
+                            .ghost()
+                            .small()
+                            .selected(self.context != SearchContext::Any)
+                            .label(CONTEXTS.iter().find(|c| c.0 == self.context).map_or("", |c| c.1))
+                            .on_click(cx.listener(|this, _, window, cx| this.next_context(window, cx))),
+                    ),
+                ),
+            )
             .when(self.scope == Scope::Directory, |d| d.child(Input::new(&self.directory)))
             .when(self.scope == Scope::Named, |d| {
                 d.child(
@@ -1012,10 +1045,19 @@ impl SearchPanel {
         )
     }
 
+    /// The match colour of the web (`--bg-search-match`).
+    pub fn hit_color(cx: &App) -> Hsla {
+        crate::theme::palette(cx).search_match
+    }
+
+    pub fn preview_styles(&self) -> Vec<crate::syntax::LineStyles> {
+        self.preview.as_ref().map(|p| p.styles.clone()).unwrap_or_default()
+    }
+
     fn preview_pane(&self, cx: &App) -> Option<Div> {
         let p = self.preview.as_ref()?;
         let theme = cx.theme();
-        let lines = p.lines.iter().enumerate().map(|(n, text)| {
+        let lines = p.lines.iter().zip(&p.styles).enumerate().map(|(n, (text, styles))| {
             let line = p.first + n as u32;
             div()
                 .flex()
@@ -1023,11 +1065,20 @@ impl SearchPanel {
                 .gap_2()
                 .px_2()
                 .h(px(18.))
-                .when(line == p.hit, |d| d.bg(theme.warning.opacity(0.25)))
+                .when(line == p.hit, |d| d.bg(Self::hit_color(cx)))
                 .child(div().w(px(36.)).text_color(theme.muted_foreground).child(format!("{}", line + 1)))
-                .child(text.clone())
+                .child(StyledText::new(text.clone()).with_highlights(styles.clone()))
         });
-        Some(div().h(px(160.)).flex_none().overflow_hidden().border_t_1().border_color(theme.border).children(lines))
+        Some(
+            div()
+                .h(px(160.))
+                .flex_none()
+                .font_family(theme.mono_font_family.clone())
+                .overflow_hidden()
+                .border_t_1()
+                .border_color(theme.border)
+                .children(lines),
+        )
     }
 }
 
@@ -1084,7 +1135,7 @@ impl Render for SearchPanel {
                                     let (a, b) = (lsp::utf16_to_byte(&hit.text, a), lsp::utf16_to_byte(&hit.text, b));
                                     (a >= cut && b > a).then(|| {
                                         let style = HighlightStyle {
-                                            background_color: Some(theme.warning.opacity(0.4)),
+                                            background_color: Some(Self::hit_color(cx)),
                                             ..Default::default()
                                         };
                                         (a - cut..b - cut, style)

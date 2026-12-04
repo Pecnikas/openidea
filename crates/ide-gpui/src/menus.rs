@@ -49,6 +49,37 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
             }
         };
     }
+    if ws.active_editor(cx).is_some() {
+        macro_rules! forward {
+            ($($action:ty),*) => {
+                $(root = root.on_action(cx.listener(|this, a: &$action, window, cx| this.forward_to_editor(a, window, cx)));)*
+            };
+        }
+        forward!(
+            Undo,
+            Redo,
+            FindInFile,
+            ReplaceInFile,
+            FormatDocument,
+            RenameSymbol,
+            FindReferences,
+            GoToDefinition,
+            ShowCompletions,
+            DuplicateLine,
+            DeleteLine,
+            MoveLineUp,
+            MoveLineDown,
+            MoveStatementUp,
+            MoveStatementDown,
+            CommentLine,
+            CommentBlock,
+            ExtendSelection,
+            ShrinkSelection,
+            AddNextOccurrence,
+            SelectAllOccurrences,
+            OptimizeImports
+        );
+    }
     let project = ws.project().map(|p| p.trusted);
     let (run, configured, running) = ws.run_state(cx);
     let in_repo = ws.in_repo(cx);

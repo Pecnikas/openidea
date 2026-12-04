@@ -325,6 +325,23 @@ fn the_diff_tab_shows_words_modes_whitespace_folds_and_jumps(cx: &mut TestAppCon
     rig.cx.simulate_click(at, Modifiers::none());
     assert_eq!(tab.read_with(&rig.cx, |t, _| t.jumps), 2);
 
+    // the overview lane: a mark per change, 12 px wide, and a click on a mark shows its line
+    let lane = bounds(&mut rig, "diff-lane");
+    assert_eq!(f32::from(lane.size.width), 12.);
+    let marks = tab.read_with(&rig.cx, |t, _| t.marks().to_vec());
+    assert_eq!(marks.len(), 1, "the whitespace change is ignored: {marks:?}");
+    let at = bounds(&mut rig, "diff-lane-mark-0").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    let shown = tab.read_with(&rig.cx, |t, cx| {
+        let pos = gpui_kit::component::diff::DiffLinePosition::new(
+            "a.txt",
+            gpui_kit::component::diff::DiffSide::Modified,
+            marks[0].new_line,
+        );
+        t.state().read(cx).has_line(&pos)
+    });
+    assert!(shown);
+
     // closing the tab leaves the file and the index alone
     let close = bounds(&mut rig, "diff-tab-close-0").center();
     rig.cx.simulate_click(close, Modifiers::none());
@@ -424,7 +441,7 @@ fn the_update_dialog_rebases_and_says_what_it_did(cx: &mut TestAppContext) {
     wait(&mut rig, &git, "the update", |g| g.info.as_ref().is_some_and(|i| i.behind == 0));
     assert_eq!(git_cli(&dir, &["log", "--format=%s", "-2"]).trim(), "mine\ntheirs");
     assert!(git_cli(&dir, &["log", "--merges", "--format=%s"]).trim().is_empty(), "rebased, not merged");
-    assert_eq!(notice(&rig).as_deref(), Some("Updated by rebase"));
+    assert_eq!(notice(&rig).as_deref(), Some("Updated by rebase: 1 commit"));
 }
 
 #[gpui_kit::test]

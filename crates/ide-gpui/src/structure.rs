@@ -8,9 +8,11 @@ use crate::theme::{self, metrics};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_core::{Pos, SymbolKind, Visibility};
-use std::collections::HashSet;
+use ide_core::{DocId, OutlineItem, Pos, SymbolKind, Visibility};
+use ide_lsp::types::HierarchyDirection;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 const MAX_ROWS: usize = 3000;
 
@@ -20,11 +22,18 @@ pub struct Options {
     pub by_visibility: bool,
     pub show_fields: bool,
     pub show_non_public: bool,
+    pub show_inherited: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { alphabetical: false, by_visibility: false, show_fields: true, show_non_public: true }
+        Self {
+            alphabetical: false,
+            by_visibility: false,
+            show_fields: true,
+            show_non_public: true,
+            show_inherited: false,
+        }
     }
 }
 
@@ -45,6 +54,23 @@ fn visibility_rank(v: Option<Visibility>) -> u8 {
     }
 }
 
+/// A member a type gets from a supertype, shown after its own members.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Inherited {
+    pub name: String,
+    pub kind: SymbolKind,
+    pub detail: Option<String>,
+    pub path: PathBuf,
+    pub at: Pos,
+    pub owner: String,
+}
+
+#[derive(Clone, Copy)]
+enum Shown {
+    Node(usize),
+    Inherited(usize, usize),
+}
+
 pub struct StructurePanel {
     editors: Entity<EditorArea>,
     filter: Entity<InputState>,
@@ -52,6 +78,8 @@ pub struct StructurePanel {
     options: Options,
     path: Option<PathBuf>,
     followed: Option<usize>,
+    inherited: HashMap<usize, Vec<Inherited>>,
+    loaded: Option<(PathBuf, usize)>,
     scroll: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -132,6 +160,142 @@ fn ordered(outline: &Outline, opts: &Options) -> Vec<usize> {
     out
 }
 
+/// `visible` with each type's inherited members after its own subtree (filtered like the own ones).
+fn shown(
+    outline: &Outline,
+    query: &str,
+    collapsed: &HashSet<usize>,
+    opts: &Options,
+    inherited: &HashMap<usize, Vec<Inherited>>,
+) -> Vec<Shown> {
+    let rows = visible(outline, query, collapsed, opts);
+    if !opts.show_inherited || inherited.is_empty() {
+        return rows.into_iter().map(Shown::Node).collect();
+    }
+    let query = query.trim();
+    let mut out = Vec::with_capacity(rows.len());
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let flush = |out: &mut Vec<Shown>, t: usize| {
+        let mut members: Vec<usize> = (0..inherited[&t].len())
+            .filter(|&k| {
+                let m = &inherited[&t][k];
+                (opts.show_fields || !is_field(m.kind)) && (query.is_empty() || matches(&m.name, query))
+            })
+            .collect();
+        if opts.alphabetical {
+            members.sort_by_cached_key(|&k| inherited[&t][k].name.to_lowercase());
+        }
+        out.extend(members.into_iter().map(|k| Shown::Inherited(t, k)));
+    };
+    for i in rows {
+        let d = depth(outline, i);
+        while let Some(&(od, t)) = open.last() {
+            if d > od {
+                break;
+            }
+            flush(&mut out, t);
+            open.pop();
+        }
+        out.push(Shown::Node(i));
+        if inherited.contains_key(&i) {
+            open.push((d, i));
+        }
+    }
+    while let Some((_, t)) = open.pop() {
+        flush(&mut out, t);
+    }
+    out
+}
+
+fn base_name(name: &str) -> &str {
+    name.find(['(', '<']).map_or(name, |i| name[..i].trim_end())
+}
+
+fn type_at(items: &[OutlineItem], line: u32) -> Option<&OutlineItem> {
+    items.iter().find_map(|i| {
+        if i.kind.is_type_like() && i.selection_range.start.line == line {
+            return Some(i);
+        }
+        (i.range.start.line <= line && line <= i.range.end.line).then(|| type_at(&i.children, line)).flatten()
+    })
+}
+
+const INHERITED_DEPTH: usize = 6;
+
+/// The members each type in `types` (outline node, name position, own member names) gets from its supertypes,
+/// nearest first; a server without type hierarchy gives none.
+async fn inherited_members(
+    host: &ide_host::Host,
+    window: &str,
+    doc: DocId,
+    path: PathBuf,
+    types: Vec<(usize, Pos, HashSet<String>)>,
+) -> Vec<(usize, Vec<Inherited>)> {
+    use ide_host::ops::{doc as docs, lsp};
+    let mut outlines: HashMap<PathBuf, Vec<OutlineItem>> = HashMap::new();
+    let mut found = Vec::new();
+    for (node, pos, mut taken) in types {
+        let mut level = vec![(path.clone(), pos)];
+        let mut seen = HashSet::new();
+        let mut members = Vec::new();
+        for _ in 0..INHERITED_DEPTH {
+            let mut next = Vec::new();
+            for (from, at) in std::mem::take(&mut level) {
+                let opened = if from == path { None } else { docs::doc_open(host, window, from.clone()).await.ok() };
+                let id = opened.as_ref().map_or(doc, |o| o.id);
+                let supers = lsp::lsp_type_hierarchy(host, window, id, at, HierarchyDirection::Incoming).await;
+                if let Some(o) = opened {
+                    docs::doc_close(host, window, o.id).await.ok();
+                }
+                for s in supers.unwrap_or_default().into_iter().filter(|s| s.uri.is_none()) {
+                    let (sp, line) = (s.path.to_path_buf(), s.selection_range.start.line);
+                    if !seen.insert((sp.clone(), line)) {
+                        continue;
+                    }
+                    next.push((sp.clone(), s.selection_range.start));
+                    if !outlines.contains_key(&sp) {
+                        let items = if sp == path {
+                            docs::commands::doc_outline(host, window, doc).await.ok()
+                        } else if let Ok(o) = docs::doc_open(host, window, sp.clone()).await {
+                            let items = docs::commands::doc_outline(host, window, o.id).await.ok();
+                            docs::doc_close(host, window, o.id).await.ok();
+                            items
+                        } else {
+                            None
+                        };
+                        outlines.insert(sp.clone(), items.unwrap_or_default());
+                    }
+                    let declared: Vec<_> = type_at(&outlines[&sp], line)
+                        .map(|t| t.children.as_slice())
+                        .unwrap_or_default()
+                        .iter()
+                        .filter(|m| m.kind != SymbolKind::Constructor && !m.kind.is_type_like())
+                        .filter(|m| !taken.contains(base_name(&m.name)))
+                        .collect();
+                    let names: Vec<String> = declared.iter().map(|m| base_name(&m.name).to_owned()).collect();
+                    members.extend(declared.into_iter().map(|m| Inherited {
+                        name: m.name.clone(),
+                        kind: m.kind,
+                        detail: m.detail.clone(),
+                        path: sp.clone(),
+                        at: m.selection_range.start,
+                        owner: base_name(&s.name).to_owned(),
+                    }));
+                    taken.extend(names);
+                }
+            }
+            if next.is_empty() {
+                break;
+            }
+            level = next;
+        }
+        if !members.is_empty() {
+            found.push((node, members));
+        }
+    }
+    found
+}
+
 fn depth(outline: &Outline, mut i: usize) -> usize {
     let mut d = 0;
     while let Some(p) = outline.parent(i) {
@@ -159,6 +323,8 @@ impl StructurePanel {
             options: Options::default(),
             path: None,
             followed: None,
+            inherited: HashMap::new(),
+            loaded: None,
             scroll: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
         }
@@ -183,9 +349,12 @@ impl StructurePanel {
         let view = view.read(cx);
         let outline = &view.decor.outline;
         let query = self.filter.read(cx).value().to_string();
-        visible(outline, &query, &self.collapsed, &self.options)
+        shown(outline, &query, &self.collapsed, &self.options, &self.inherited)
             .into_iter()
-            .map(|i| outline.node(i).name.clone())
+            .map(|r| match r {
+                Shown::Node(i) => outline.node(i).name.clone(),
+                Shown::Inherited(t, k) => self.inherited[&t][k].name.clone(),
+            })
             .collect()
     }
 
@@ -199,6 +368,82 @@ impl StructurePanel {
 }
 
 impl StructurePanel {
+    /// Asks the server for the supertypes' members of the types in `view`, once per file and outline.
+    fn load_inherited(&mut self, view: &Entity<DocView>, window: &mut Window, cx: &mut Context<Self>) {
+        let (path, types, key) = {
+            let v = view.read(cx);
+            let outline = &v.decor.outline;
+            let types: Vec<_> = (0..outline.len())
+                .filter(|&i| outline.node(i).kind.is_type_like())
+                .map(|i| {
+                    let own = (i + 1..outline.len()).filter(|&j| outline.parent(j) == Some(i));
+                    let own = own.map(|j| base_name(&outline.node(j).name).to_owned()).collect();
+                    let at = outline.node(i).at;
+                    (i, Pos::new(at.0, at.1), own)
+                })
+                .collect();
+            (v.path.clone(), types, (v.path.clone(), outline.len()))
+        };
+        if self.loaded.as_ref() == Some(&key) {
+            return;
+        }
+        self.loaded = Some(key.clone());
+        self.inherited.clear();
+        if types.is_empty() {
+            return;
+        }
+        let panel = cx.entity();
+        view.update(cx, |v, cx| {
+            v.ask(
+                move |host, w, _, doc, _| async move { Ok(inherited_members(&host, &w, doc, path, types).await) },
+                move |_, found, _, cx| {
+                    panel.update(cx, |p, cx| {
+                        if p.loaded.as_ref() == Some(&key) {
+                            p.inherited = found.into_iter().collect();
+                            cx.notify();
+                        }
+                    })
+                },
+                window,
+                cx,
+            )
+        });
+    }
+
+    fn inherited_row(&self, t: usize, k: usize, cx: &mut Context<Self>) -> AnyElement {
+        let p = *theme::palette(cx);
+        let m = self.inherited[&t][k].clone();
+        let editors = self.editors.clone();
+        let (path, at) = (m.path.clone(), m.at);
+        let depth = self.editors.read(cx).active().map_or(0, |v| depth(&v.read(cx).decor.outline, t) + 1);
+        div()
+            .id(("structure-inherited-row", t * 10_000 + k))
+            .debug_selector({
+                let name = m.name.clone();
+                move || format!("structure-inherited-{name}")
+            })
+            .w_full()
+            .h(metrics::ROW)
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .pl(px(6. + 16. * depth as f32 + 18.))
+            .pr(px(8.))
+            .rounded(metrics::CONTROL_RADIUS)
+            .cursor_pointer()
+            .text_color(p.fg_muted)
+            .hover(|d| d.bg(p.hover))
+            .child(icons::icon(symbol_icon(m.kind), metrics::ICON, cx))
+            .child(div().truncate().child(m.name))
+            .child(div().truncate().text_size(metrics::FS_SMALL).child(format!("\u{2191}{}", m.owner)))
+            .on_click(move |_, window, cx| {
+                editors.update(cx, |e, cx| e.open(path.clone(), Some(at), window, cx));
+            })
+            .into_any_element()
+    }
+
     fn row(&self, view: &Entity<DocView>, i: usize, current: Option<usize>, cx: &mut Context<Self>) -> AnyElement {
         let p = *theme::palette(cx);
         let v = view.read(cx);
@@ -252,7 +497,7 @@ impl StructurePanel {
 }
 
 impl Render for StructurePanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
         let active = self.editors.read(cx).active().cloned();
         let path = active.as_ref().map(|v| v.read(cx).path.clone());
@@ -270,12 +515,17 @@ impl Render for StructurePanel {
             let query = self.filter.read(cx).value().to_string();
             let line = v.cursor(cx).line;
             let current = outline.chain(line).last().copied();
-            let rows: Vec<usize> =
-                visible(outline, &query, &self.collapsed, &self.options).into_iter().take(MAX_ROWS).collect();
+            let rows: Vec<Shown> = shown(outline, &query, &self.collapsed, &self.options, &self.inherited)
+                .into_iter()
+                .take(MAX_ROWS)
+                .collect();
             (rows, current, v.path.file_name().map(|n| n.to_string_lossy().to_string()))
         };
+        if self.options.show_inherited {
+            self.load_inherited(&view, window, cx);
+        }
         if self.followed != current {
-            if let Some(at) = current.and_then(|c| rows.iter().position(|&r| r == c)) {
+            if let Some(at) = current.and_then(|c| rows.iter().position(|r| matches!(r, Shown::Node(n) if *n == c))) {
                 self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
             }
             self.followed = current;
@@ -286,6 +536,7 @@ impl Render for StructurePanel {
             ("structure-vis", "Sort by Visibility", o.by_visibility, 1),
             ("structure-fields", "Show Fields", o.show_fields, 2),
             ("structure-public", "Show Non-Public", o.show_non_public, 3),
+            ("structure-inherited", "Show Inherited", o.show_inherited, 4),
         ]
         .into_iter()
         .map(|(id, label, on, which)| {
@@ -294,8 +545,10 @@ impl Render for StructurePanel {
                 .debug_selector(move || id.to_string())
                 .px(px(6.))
                 .h(px(22.))
+                .flex_none()
                 .flex()
                 .items_center()
+                .whitespace_nowrap()
                 .text_size(metrics::FS_SMALL)
                 .rounded(metrics::CONTROL_RADIUS)
                 .cursor_pointer()
@@ -308,7 +561,8 @@ impl Render for StructurePanel {
                         0 => o.alphabetical = !o.alphabetical,
                         1 => o.by_visibility = !o.by_visibility,
                         2 => o.show_fields = !o.show_fields,
-                        _ => o.show_non_public = !o.show_non_public,
+                        3 => o.show_non_public = !o.show_non_public,
+                        _ => o.show_inherited = !o.show_inherited,
                     }
                     this.set_options(o, cx);
                 }))
@@ -319,7 +573,12 @@ impl Render for StructurePanel {
             "structure-list",
             count,
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                range.map(|n| this.row(&view, rows[n], current, cx)).collect()
+                range
+                    .map(|n| match rows[n] {
+                        Shown::Node(i) => this.row(&view, i, current, cx),
+                        Shown::Inherited(t, k) => this.inherited_row(t, k, cx),
+                    })
+                    .collect()
             }),
         )
         .track_scroll(&self.scroll)
@@ -337,9 +596,11 @@ impl Render for StructurePanel {
                     .flex_none()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .gap(px(4.))
-                    .child(div().flex_1().child(Input::new(&self.filter)))
+                    .debug_selector(|| "structure-toolbar".to_owned())
+                    .child(div().flex_1().min_w(px(100.)).child(Input::new(&self.filter)))
                     .children(toggles),
             )
             .children(header.map(|h| div().px(px(10.)).h(metrics::ROW).flex_none().text_color(p.fg_muted).child(h)))

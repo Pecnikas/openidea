@@ -117,7 +117,22 @@ impl Render for GitBar {
         }
         let needle = self.search.read(cx).value().to_lowercase();
         let shown: Vec<(usize, &Branch)> = if self.open {
-            git.branches.iter().enumerate().filter(|(_, b)| b.name.to_lowercase().contains(&needle)).collect()
+            let mut all: Vec<_> =
+                git.branches.iter().enumerate().filter(|(_, b)| b.name.to_lowercase().contains(&needle)).collect();
+            // The current branch first, then the favorites, as the web's popup.
+            all.sort_by_key(|(_, b)| {
+                (
+                    if b.current {
+                        0
+                    } else if git.is_favorite(b) {
+                        1
+                    } else {
+                        2
+                    },
+                    b.name.to_lowercase(),
+                )
+            });
+            all
         } else {
             Vec::new()
         };
@@ -126,7 +141,13 @@ impl Render for GitBar {
             .map(|&(i, b)| {
                 let (name, menu_branch) = (b.name.clone(), b.clone());
                 let icon = if b.current { "current-branch-label" } else { "branch-label" };
-                let row = crate::titlebar::popup_row(("branch", i), Some(icon), b.name.clone(), None, cx);
+                let row = crate::titlebar::popup_row(
+                    ("branch", i),
+                    Some(icon),
+                    b.name.clone(),
+                    git.is_favorite(b).then(|| "\u{2605}".to_owned()),
+                    cx,
+                );
                 let row = row.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -146,7 +167,7 @@ impl Render for GitBar {
         let p = *crate::theme::palette(cx);
         let current = info.head.clone();
         let menu = self.menu.as_ref().map(|(b, at)| {
-            let rows = super::branch_menu_rows(b, current.as_deref());
+            let rows = super::branch_menu_rows(b, current.as_deref(), git.is_favorite(b));
             let (me, b) = (cx.entity().downgrade(), b.clone());
             let close = {
                 let me = me.clone();

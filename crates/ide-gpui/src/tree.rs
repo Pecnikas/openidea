@@ -10,6 +10,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::IdeEvent;
+use ide_core::ignored::{DEFAULT_IGNORED_NAMES, IgnoredNames};
 use ide_host::ops;
 use ide_vcs::{ChangeKind, FileStatus};
 use ide_vfs::{EntryKind, FileEntry};
@@ -74,6 +75,7 @@ mod cmd {
     pub const SORT_TYPE: usize = 23;
     pub const SORT_MODIFIED: usize = 24;
     pub const GIT_ROLLBACK: usize = 25;
+    pub const USAGES: usize = 26;
 }
 
 enum Pop {
@@ -91,6 +93,8 @@ struct Inline {
 
 pub enum TreeEvent {
     Open(PathBuf),
+    /// Where other files use a file: shown in the Find window.
+    Usages(String, Vec<(PathBuf, ide_core::Range)>),
     Git(GitCommand, Vec<PathBuf>),
     Terminal(PathBuf),
     Run(Box<ide_run::RunConfig>),
@@ -198,6 +202,7 @@ pub struct Tree {
     reveal: Option<PathBuf>,
     clip: Option<(Vec<PathBuf>, bool)>,
     rows: Vec<Row>,
+    ignored: IgnoredNames,
     status: HashMap<PathBuf, ChangeKind>,
     dirs: HashMap<PathBuf, ChangeKind>,
     roots: Vec<SourceFolder>,
@@ -252,6 +257,7 @@ impl Tree {
             reveal: None,
             clip: None,
             rows: Vec::new(),
+            ignored: IgnoredNames::new(&DEFAULT_IGNORED_NAMES.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>()),
             status: HashMap::new(),
             dirs: HashMap::new(),
             roots: Vec::new(),
@@ -279,6 +285,17 @@ impl Tree {
         }
         self.rebuild();
         cx.notify();
+    }
+
+    /// The name and the path (home as `~`) the root row shows.
+    pub fn root_label(&self) -> Option<(String, String)> {
+        let root = self.root.as_deref()?;
+        let name = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let path = match dirs::home_dir().and_then(|h| root.strip_prefix(h).ok().map(Path::to_path_buf)) {
+            Some(rest) => format!("~/{}", rest.display()),
+            None => root.display().to_string(),
+        };
+        Some((name, path))
     }
 
     pub fn selected(&self) -> Option<&Path> {
@@ -417,8 +434,8 @@ impl Tree {
 
     fn rebuild(&mut self) {
         let mut rows = Vec::new();
-        if let Some(root) = &self.root {
-            self.walk(root, 0, &mut rows);
+        if let Some(root) = self.root.as_ref().filter(|r| self.expanded.contains(*r)) {
+            self.walk(root, 1, &mut rows);
         }
         self.rows = rows;
         if let Some(path) = self.reveal.clone()
@@ -444,7 +461,8 @@ impl Tree {
                 new: true,
             });
         }
-        let mut entries: Vec<&FileEntry> = self.children.get(dir).into_iter().flatten().collect();
+        let mut entries: Vec<&FileEntry> =
+            self.children.get(dir).into_iter().flatten().filter(|e| !self.ignored.is_ignored_name(&e.name)).collect();
         let is_dir = |e: &FileEntry| e.kind == EntryKind::Dir || e.target_kind == Some(EntryKind::Dir);
         let extension = |e: &FileEntry| e.name.rsplit_once('.').map(|(_, x)| x.to_lowercase()).unwrap_or_default();
         entries.sort_by(|a, b| {
@@ -874,6 +892,7 @@ impl Tree {
             MenuRow::Sep,
             MenuRow::item(OPEN, "Jump to Source").hint("F4").when(single),
             MenuRow::Sep,
+            MenuRow::item(USAGES, "Find Usages").hint("\u{2325}F7").when(file),
             MenuRow::item(RENAME, "Rename\u{2026}").hint("\u{21E7}F6").when(single),
             MenuRow::Sub {
                 label: "Refactor".into(),
@@ -1022,6 +1041,11 @@ impl Tree {
                     self.activate(i, window, cx)
                 }
             }
+            USAGES => {
+                if let Some(path) = paths.into_iter().next() {
+                    self.find_usages(path, window, cx);
+                }
+            }
             RENAME => self.rename_selected(window, cx),
             DELETE => self.delete_selected(window, cx),
             BESIDE => {
@@ -1138,6 +1162,28 @@ impl Tree {
         self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
+    pub fn find_usages(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let title = format!("Usages of {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            let info = ops::doc::doc_open(&host, &w, path).await?;
+            let found = ops::lsp::lsp_file_references(&host, &w, ide_core::RequestId::next(), info.id).await;
+            ops::doc::doc_close(&host, &w, info.id).await.ok();
+            found
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(found) => {
+                    let places = found.into_iter().map(|l| (l.path.to_path_buf(), l.range)).collect();
+                    cx.emit(TreeEvent::Usages(title, places));
+                }
+                Err(e) => this.overlay.update(cx, |o, cx| o.notify(Level::Error, e.message, cx)),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn transfer(&mut self, paths: Vec<PathBuf>, dir: PathBuf, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         if cut && paths.iter().any(|p| self.blocked_by_unsaved(p, cx)) {
             return;
@@ -1154,7 +1200,11 @@ impl Tree {
                 let (from, to) = (from.clone(), to.clone());
                 move |host, w| async move {
                     if cut {
-                        ops::fs::fs_rename(&host, &w, from, to).await
+                        let moves = vec![ide_core::FileMove { from: from.into(), to: to.into() }];
+                        let request = ide_core::RequestId::next();
+                        let edit = ops::refactor::refactor_file_move_edits(&host, &w, request, moves.clone()).await;
+                        let edit = edit.map(|e| e.edit).unwrap_or_default();
+                        ops::refactor::refactor_move_files(&host, &w, moves, edit, "Move".into()).await.map(|_| ())
                     } else {
                         ops::fs::fs_copy(&host, &w, from, to).await
                     }
@@ -1230,6 +1280,33 @@ impl Render for Tree {
             .child(header_button("tree-options-button", "settings", cx).on_click(
                 cx.listener(|this, event: &ClickEvent, _, cx| this.open_menu(Pop::Options(event.position()), cx)),
             ));
+        let root = self.root_label().zip(self.root.clone()).map(|((name, path), root)| {
+            let open = self.expanded.contains(&root);
+            let selected = self.is_selected(&root);
+            div()
+                .id("tree-root")
+                .debug_selector(|| "tree-root".to_owned())
+                .mx(px(6.))
+                .h(metrics::ROW)
+                .pl(px(4.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .flex_none()
+                .cursor_pointer()
+                .text_color(p.fg_strong)
+                .when(selected, |d| d.bg(p.selected).rounded(metrics::CONTROL_RADIUS))
+                .when(!selected, |d| d.hover(|d| d.bg(p.hover).rounded(metrics::CONTROL_RADIUS)))
+                .child(icons::icon(if open { "chevron-down" } else { "chevron-right" }, metrics::ICON, cx))
+                .child(icons::folder_icon(icons::FolderKind::Plain, metrics::ICON, cx))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                .child(div().min_w_0().truncate().text_size(metrics::FS_SMALL).text_color(p.fg_subtle).child(path))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select(root.clone(), cx);
+                    this.toggle(root.clone(), window, cx);
+                }))
+        });
         let query = (!self.query.is_empty()).then(|| {
             div().px(px(12.)).h(px(22.)).text_size(metrics::FS_SMALL).text_color(p.fg_muted).child(self.query.clone())
         });
@@ -1386,6 +1463,7 @@ impl Render for Tree {
             .flex()
             .flex_col()
             .child(toolbar)
+            .children(root)
             .children(query)
             .child(list)
             .children(menu)

@@ -64,3 +64,54 @@ fn actions_that_cannot_run_are_not_available(cx: &mut TestAppContext) {
     assert!(available(&mut rig, &StopSelected));
     rig.cx.update(|_, cx| run.update(cx, |r, cx| r.close_tab(0, cx)));
 }
+
+#[gpui_kit::test]
+fn edit_items_act_on_the_active_editor_while_a_tool_window_has_the_focus(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable;
+    use gpui_kit::component::input::Undo;
+    let mut rig = common::rig_with(cx, &[("a.txt", b"one\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = rig.project().join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    rig.cx.simulate_input("X");
+    rig.cx.run_until_parked();
+    assert_eq!(view.read_with(&rig.cx, |v, cx| v.text(cx)), "Xone\n");
+    let tree = rig.ws.read_with(&rig.cx, |w, _| w.tree().clone());
+    rig.cx.update(|window, cx| {
+        let handle = tree.read(cx).focus_handle(cx);
+        window.focus(&handle, cx)
+    });
+    rig.cx.run_until_parked();
+    assert!(available(&mut rig, &Undo), "the editor is not focused, the item still works");
+    rig.cx.update(|window, cx| window.dispatch_action(Box::new(Undo), cx));
+    rig.cx.run_until_parked();
+    assert_eq!(view.read_with(&rig.cx, |v, cx| v.text(cx)), "one\n");
+}
+
+#[gpui_kit::test]
+fn paste_with_the_focus_in_the_tree_leaves_the_document(cx: &mut TestAppContext) {
+    use gpui_kit::Focusable;
+    use gpui_kit::component::input::Paste;
+    let mut rig = common::rig_with(cx, &[("a.txt", b"one\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = rig.project().join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let tree = rig.ws.read_with(&rig.cx, |w, _| w.tree().clone());
+    rig.cx.update(|window, cx| {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("PASTED".into()));
+        let handle = tree.read(cx).focus_handle(cx);
+        window.focus(&handle, cx)
+    });
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, cx| window.dispatch_action(Box::new(Paste), cx));
+    rig.cx.run_until_parked();
+    assert_eq!(view.read_with(&rig.cx, |v, cx| v.text(cx)), "one\n");
+}

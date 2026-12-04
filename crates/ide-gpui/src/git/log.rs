@@ -2,7 +2,7 @@
 //! details of the selected commit, and the diff of the shown commit or file.
 
 use super::graph::{self, RefKind};
-use super::{Git, LogFilter, RepoState, date};
+use super::{Git, LogFilter, RepoState, date, day_range, range_label};
 use crate::ctxpop::{self, Row};
 use crate::theme::{self, metrics};
 use crate::workspace::Workspace;
@@ -19,6 +19,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 pub const ROW: f32 = 26.;
+/// `--log-subject-min` of the web, 10ch.
+const SUBJECT_MIN: f32 = 70.;
 pub const LANE: f32 = 14.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +115,12 @@ pub struct LogPanel {
     text: Entity<InputState>,
     paths: Entity<InputState>,
     paths_open: bool,
+    /// Commits picked with cmd/ctrl-click or shift-click next to the one shown.
+    picks: Vec<String>,
+    range_open: bool,
+    range_error: Option<&'static str>,
+    from: Entity<InputState>,
+    to: Entity<InputState>,
     collapsed: HashSet<String>,
     menu: Option<Menu>,
     author_width: f32,
@@ -132,7 +140,19 @@ impl LogPanel {
     ) -> Self {
         let text = cx.new(|cx| InputState::new(window, cx).placeholder("Text or hash"));
         let paths = cx.new(|cx| InputState::new(window, cx).placeholder("Paths, relative to the repository"));
+        let from = cx.new(|cx| InputState::new(window, cx).placeholder("From YYYY-MM-DD"));
+        let to = cx.new(|cx| InputState::new(window, cx).placeholder("To YYYY-MM-DD"));
         let subscriptions = vec![
+            cx.subscribe(&from, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.apply_range(cx);
+                }
+            }),
+            cx.subscribe(&to, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.apply_range(cx);
+                }
+            }),
             cx.observe(&git, |_, _, cx| cx.notify()),
             cx.subscribe(&text, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -156,6 +176,11 @@ impl LogPanel {
             text,
             paths,
             paths_open: false,
+            picks: Vec::new(),
+            range_open: false,
+            range_error: None,
+            from,
+            to,
             collapsed: HashSet::new(),
             menu: None,
             author_width: 130.,
@@ -233,6 +258,7 @@ impl LogPanel {
             .child(
                 div().flex_1().min_h_0().child(
                     Diff::new(&diff.state)
+                        .bg(theme::code_background(cx))
                         .gutter_markers(markers)
                         .render_gutter_marker(move |marker, _, _| {
                             let index: usize = marker.label().parse().unwrap_or(0);
@@ -275,6 +301,12 @@ impl LogPanel {
     fn pick_filter(&mut self, kind: FilterKind, id: usize, cx: &mut Context<Self>) {
         self.menu = None;
         let options = self.filter_options(kind, cx);
+        if kind == FilterKind::Date && id == options.len() + 1 {
+            self.range_open = true;
+            self.range_error = None;
+            cx.notify();
+            return;
+        }
         let chosen = id.checked_sub(1).and_then(|i| options.get(i).cloned());
         self.set_filter(
             |f| match kind {
@@ -284,17 +316,84 @@ impl LogPanel {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0., |d| d.as_millis() as f64);
-                    f.since_ms = id
-                        .checked_sub(1)
-                        .and_then(|i| DATE_PRESETS.get(i))
-                        .map(|(_, days)| now - f64::from(*days) * 86_400_000.);
+                    let preset = id.checked_sub(1).and_then(|i| DATE_PRESETS.get(i));
+                    f.since_ms = preset.map(|(_, days)| now - f64::from(*days) * 86_400_000.);
+                    f.until_ms = None;
+                    f.date_label = preset.map(|(label, _)| (*label).to_owned());
                 }
             },
             cx,
         );
     }
 
+    /// The inline form of the web's "Filter by Date" dialog: From and To, `YYYY-MM-DD`, either may be empty.
+    pub fn apply_range(&mut self, cx: &mut Context<Self>) {
+        let (from, to) = (self.from.read(cx).value().to_string(), self.to.read(cx).value().to_string());
+        match day_range(&from, &to) {
+            Ok((after, before)) => {
+                self.range_open = false;
+                self.range_error = None;
+                self.set_filter(
+                    |f| {
+                        f.since_ms = after;
+                        f.until_ms = before;
+                        f.date_label = Some(range_label(after, before));
+                    },
+                    cx,
+                );
+            }
+            Err(e) => self.range_error = Some(e),
+        }
+        cx.notify();
+    }
+
+    pub fn range_error(&self) -> Option<&'static str> {
+        self.range_error
+    }
+
+    pub fn range_inputs(&self) -> (&Entity<InputState>, &Entity<InputState>) {
+        (&self.from, &self.to)
+    }
+
+    pub fn open_range(&mut self, cx: &mut Context<Self>) {
+        self.range_open = true;
+        self.range_error = None;
+        cx.notify();
+    }
+
+    /// The commits an action of the menu applies to: the picked ones when `id` is among them.
+    pub fn selection_of(&self, id: &str) -> Vec<String> {
+        if self.picks.iter().any(|p| p == id) { self.picks.clone() } else { vec![id.to_owned()] }
+    }
+
+    pub fn pick(&mut self, id: String, shift: bool, toggle: bool, cx: &mut Context<Self>) {
+        let (shown, ids): (Option<String>, Vec<String>) = {
+            let g = self.git.read(cx);
+            (g.selected.clone(), g.log.iter().map(|c| c.id.clone()).collect())
+        };
+        if toggle {
+            if self.picks.is_empty() {
+                self.picks.extend(shown);
+            }
+            match self.picks.iter().position(|p| *p == id) {
+                Some(i) => {
+                    self.picks.remove(i);
+                }
+                None => self.picks.push(id),
+            }
+        } else if let (true, Some(from)) = (shift, shown.and_then(|s| ids.iter().position(|i| *i == s))) {
+            if let Some(to) = ids.iter().position(|i| *i == id) {
+                self.picks = ids[from.min(to)..=from.max(to)].to_vec();
+            }
+        } else {
+            self.picks.clear();
+            self.git.update(cx, |g, cx| g.show_commit(id, cx));
+        }
+        cx.notify();
+    }
+
     fn commit_rows(&self, id: &str, cx: &App) -> Vec<Row> {
+        let many = self.selection_of(id).len() > 1;
         let git = self.git.read(cx);
         let commit = git.log.iter().find(|c| c.id == id);
         let on_head = git.branch_name();
@@ -320,6 +419,11 @@ impl LogPanel {
             Row::item(4, "Revert Commit"),
             Row::item(5, format!("Rebase '{}' onto Selected Commit\u{2026}", on_head.unwrap_or("HEAD")))
                 .when(on_head.is_some()),
+            Row::Sep,
+            Row::item(9, "Create Patch\u{2026}"),
+            Row::item(10, "New Tag\u{2026}"),
+            Row::item(11, if many { "Drop Commits" } else { "Drop Commit" }),
+            Row::item(12, "Squash Commits\u{2026}").when(many),
             Row::Sep,
             Row::item(6, "Go to Parent Commit").when(commit.is_some_and(|c| !c.parents.is_empty())),
             Row::item(7, "Go to Child Commit"),
@@ -367,6 +471,19 @@ impl LogPanel {
                 }
             }
             8 => git.update(cx, |g, cx| g.checkout(id, cx)),
+            9 => {
+                let ids = self.selection_of(&id);
+                git.update(cx, |g, cx| g.ask_patch(ids, window, cx))
+            }
+            10 => git.update(cx, |g, cx| g.ask_new_tag(id, window, cx)),
+            11 => {
+                let ids = self.selection_of(&id);
+                git.update(cx, |g, cx| g.drop_commits(ids, window, cx))
+            }
+            12 => {
+                let ids = self.selection_of(&id);
+                git.update(cx, |g, cx| g.squash_commits(ids, window, cx))
+            }
             n => {
                 if let Some(branch) = heads.get(n - 100) {
                     let branch = branch.clone();
@@ -454,7 +571,7 @@ impl LogPanel {
         let p = *theme::palette(cx);
         let git = self.git.read(cx);
         let c = git.log.get(i)?;
-        let selected = git.selected.as_deref() == Some(c.id.as_str());
+        let selected = git.selected.as_deref() == Some(c.id.as_str()) || self.picks.contains(&c.id);
         let head = c.refs.iter().any(|r| r == "HEAD");
         let cell = self.graph_cell(git.graph.get(i).cloned(), head, graph_width, cx);
         let chips = self.chips(&c.refs, remotes, cx);
@@ -478,16 +595,29 @@ impl LogPanel {
                     div()
                         .flex_1()
                         .min_w_0()
+                        .overflow_hidden()
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(px(4.))
-                        .children(chips)
-                        .child(div().truncate().child(summary)),
+                        .child(
+                            div().flex().flex_row().gap(px(4.)).max_w(relative(0.7)).overflow_hidden().children(chips),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(SUBJECT_MIN))
+                                .truncate()
+                                .debug_selector(move || format!("git-row-summary-{i}"))
+                                .child(summary),
+                        ),
                 )
                 .child(div().w(px(self.author_width)).flex_none().truncate().child(author))
                 .child(div().w(px(self.date_width)).flex_none().truncate().text_color(p.fg_muted).child(when))
-                .on_click(cx.listener(move |this, _, _, cx| this.git.update(cx, |g, cx| g.show_commit(id.clone(), cx))))
+                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    let m = e.modifiers();
+                    this.pick(id.clone(), m.shift, m.platform || m.control, cx)
+                }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
@@ -583,7 +713,11 @@ impl LogPanel {
     fn filter_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
         let f = self.git.read(cx).filter.clone();
-        let since = f.since_ms.map(|_| "set".to_owned());
+        let since = f.date_label.clone();
+        let (compare, info) = {
+            let g = self.git.read(cx);
+            (g.compare.clone(), g.update_info.clone())
+        };
         div()
             .flex_none()
             .flex()
@@ -592,6 +726,51 @@ impl LogPanel {
             .gap_1()
             .px_2()
             .h(px(32.))
+            .overflow_hidden()
+            .debug_selector(|| "git-filter-bar".to_owned())
+            .when_some(info, |d, (range, count)| {
+                d.child(
+                    Button::new("git-update-info")
+                        .ghost()
+                        .small()
+                        .selected(f.range.as_deref() == Some(range.as_str()))
+                        .label(format!("Update Info: {count} {}", if count == 1 { "commit" } else { "commits" }))
+                        .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.show_update_info(cx)))),
+                )
+                .child(
+                    Button::new("git-update-info-close")
+                        .ghost()
+                        .small()
+                        .label("Close")
+                        .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.end_update_info(cx)))),
+                )
+            })
+            .when_some(compare, |d, (other, current)| {
+                let incoming = f.range.as_deref() == Some(format!("{current}..{other}").as_str());
+                d.child(
+                    Button::new("git-compare-in")
+                        .ghost()
+                        .small()
+                        .selected(incoming)
+                        .label(format!("In {other}, not in {current}"))
+                        .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.compare_side(true, cx)))),
+                )
+                .child(
+                    Button::new("git-compare-out")
+                        .ghost()
+                        .small()
+                        .selected(!incoming)
+                        .label(format!("In {current}, not in {other}"))
+                        .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.compare_side(false, cx)))),
+                )
+                .child(
+                    Button::new("git-compare-close")
+                        .ghost()
+                        .small()
+                        .label("Close")
+                        .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.end_compare(cx)))),
+                )
+            })
             .border_b_1()
             .border_color(p.border)
             .child(div().flex_1().min_w(px(80.)).child(Input::new(&self.text)))
@@ -624,6 +803,20 @@ impl LogPanel {
                 }),
             ))
             .when(self.paths_open, |d| d.child(div().w(px(160.)).child(Input::new(&self.paths))))
+            .when(self.range_open, |d| {
+                d.child(div().w(px(120.)).child(Input::new(&self.from)))
+                    .child(div().w(px(120.)).child(Input::new(&self.to)))
+                    .child(
+                        Button::new("git-filter-range-ok")
+                            .ghost()
+                            .small()
+                            .label("OK")
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_range(cx))),
+                    )
+                    .when_some(self.range_error, |d, e| {
+                        d.child(div().text_color(p.danger).debug_selector(|| "git-range-error".to_owned()).child(e))
+                    })
+            })
     }
 
     fn apply_toggle(&mut self, regex: bool, cx: &mut Context<Self>) {
@@ -666,8 +859,10 @@ impl LogPanel {
         div()
             .size_full()
             .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
+            .debug_selector(|| "git-log-column".to_owned())
             .child(self.filter_bar(cx))
             .child(self.header(graph_width, cx))
             .child(if empty {
@@ -800,9 +995,11 @@ impl LogPanel {
         let pane = div()
             .id("git-details")
             .w(relative(0.28))
-            .min_w(px(160.))
+            .min_w(relative(0.15))
             .flex_none()
             .h_full()
+            .overflow_hidden()
+            .debug_selector(|| "git-details-pane".to_owned())
             .border_l_1()
             .border_color(p.border)
             .p_2();
@@ -906,7 +1103,13 @@ impl LogPanel {
             Menu::Filter(kind, at) => {
                 let kind = *kind;
                 let mut rows = vec![Row::item(0, "All")];
-                rows.extend(self.filter_options(kind, cx).into_iter().enumerate().map(|(i, l)| Row::item(i + 1, l)));
+                let options = self.filter_options(kind, cx);
+                let count = options.len();
+                rows.extend(options.into_iter().enumerate().map(|(i, l)| Row::item(i + 1, l)));
+                if kind == FilterKind::Date {
+                    rows.push(Row::Sep);
+                    rows.push(Row::item(count + 1, "Select\u{2026}"));
+                }
                 let pick = move |id| -> ctxpop::Pick {
                     let me = me.clone();
                     Box::new(move |_, _, cx| {
@@ -917,7 +1120,10 @@ impl LogPanel {
             }
             Menu::Branch(branch, at) => {
                 let current = self.git.read(cx).branch_name().map(str::to_owned);
-                let rows = super::branch_menu_rows(branch, current.as_deref());
+                let rows = {
+                    let favorite = self.git.read(cx).is_favorite(branch);
+                    super::branch_menu_rows(branch, current.as_deref(), favorite)
+                };
                 let branch = branch.clone();
                 let pick = move |id| -> ctxpop::Pick {
                     let (me, branch) = (me.clone(), branch.clone());
@@ -1030,12 +1236,28 @@ impl Render for LogPanel {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .flex_row()
-                .child(self.branches(cx))
-                .child(div().flex_1().min_w_0().h_full().child(self.commit_list(cx)))
-                .child(self.details(cx))
+                .flex_col()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_row()
+                        .child(self.branches(cx))
+                        .child(div().flex_1().min_w(relative(0.25)).h_full().child(self.commit_list(cx)))
+                        .child(self.details(cx)),
+                )
                 .when(has_diff, |d| {
-                    d.child(div().w(relative(0.35)).flex_none().h_full().flex().child(self.diff_view(cx)))
+                    d.child(
+                        div()
+                            .h(relative(0.5))
+                            .flex_none()
+                            .w_full()
+                            .flex()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(self.diff_view(cx)),
+                    )
                 }),
         )
         .children(menu)

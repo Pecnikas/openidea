@@ -876,6 +876,14 @@ impl Intel {
         })
     }
 
+    /// One line per language server: its name and state.
+    pub fn server_lines(&self) -> Vec<String> {
+        if self.servers.is_empty() {
+            return vec!["No language server is running".to_owned()];
+        }
+        self.servers.values().map(|s| server_text(&s.name, s.status, s.message.as_deref())).collect()
+    }
+
     pub fn status_text(&self) -> String {
         let (errors, warnings) = self.counts();
         let servers: Vec<String> =
@@ -931,22 +939,6 @@ pub fn server_text(name: &str, status: ServerStatus, message: Option<&str>) -> S
         Some(message) => format!("{name}: {state} ({message})"),
         None => format!("{name}: {state}"),
     }
-}
-
-/// The status bar item: problem counts and server state; a click opens the Problems window.
-pub fn status_item(intel: &Entity<Intel>, cx: &App) -> impl IntoElement {
-    let text = intel.read(cx).status_text();
-    let intel = intel.clone();
-    let (errors, _) = intel.read(cx).counts();
-    div()
-        .id("lsp-status")
-        .cursor_pointer()
-        .max_w(px(520.))
-        .truncate()
-        .text_color(cx.theme().muted_foreground)
-        .when(errors > 0, |d| d.text_color(cx.theme().danger))
-        .child(text)
-        .on_click(move |_, _, cx| intel.update(cx, |i, cx| i.show(ToolId::Problems, cx)))
 }
 
 #[cfg(test)]

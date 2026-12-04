@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Rig, rig_with};
+use common::{Rig, rig_fake, rig_with};
 use gpui_kit::component::input::Position;
 use gpui_kit::{Entity, Modifiers, TestAppContext};
 use ide_gpui::editor::DocView;
@@ -99,4 +99,41 @@ fn the_sort_button_orders_the_rows_alphabetically(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     let after = panel.read_with(&rig.cx, |p, cx| p.rows(cx));
     assert_eq!(after, ["impl Shop", "open", "main", "Shop"]);
+}
+
+#[gpui_kit::test]
+fn every_toolbar_button_shows_its_whole_label_inside_the_panel(cx: &mut TestAppContext) {
+    let (mut rig, _) = setup(cx);
+    let bar = rig.cx.debug_bounds("structure-toolbar").expect("the toolbar");
+    for id in ["structure-sort", "structure-vis", "structure-fields", "structure-public"] {
+        let b = rig.cx.debug_bounds(id).expect(id);
+        assert!(b.size.width >= gpui_kit::px(50.), "{id} is squeezed: {b:?}");
+        assert!(b.right() <= bar.right(), "{id} is cut at the right: {b:?} in {bar:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn show_inherited_lists_the_members_of_the_supertype_after_the_own_ones(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"class Base\n  fn run()\nclass Derived < Base\n  fn other()\n")]);
+    let file = rig.project().join("a.fk");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let view = {
+        let ws = rig.ws.clone();
+        rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.active_editor(cx).is_some()));
+        rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap()
+    };
+    wait(&mut rig, "the outline", |cx| view.read_with(cx, |v, _| v.decor.outline.len() == 4));
+    let button = rig.cx.debug_bounds("stripe-Structure").expect("the Structure stripe button");
+    rig.cx.simulate_click(button.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.structure());
+    let rows = |rig: &Rig| panel.read_with(&rig.cx, |p, cx| p.rows(cx));
+    assert_eq!(rows(&rig), ["Base", "run", "Derived", "other"]);
+    let toggle = rig.cx.debug_bounds("structure-inherited").expect("the Show Inherited toggle");
+    rig.cx.simulate_click(toggle.center(), Modifiers::default());
+    wait(&mut rig, "the inherited member", |cx| panel.read_with(cx, |p, cx| p.rows(cx).len() == 5));
+    assert_eq!(rows(&rig), ["Base", "run", "Derived", "other", "run"]);
+    rig.cx.simulate_click(toggle.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    assert_eq!(rows(&rig), ["Base", "run", "Derived", "other"]);
 }

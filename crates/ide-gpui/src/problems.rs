@@ -11,6 +11,29 @@ use ide_core::{Diagnostic, Pos, Severity};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+/// The problems of every file with the same problem (place, severity, message) listed once: what the build and a
+/// language server both report is one problem, as in the web's `mergedSources`.
+pub fn distinct(files: Vec<(PathBuf, Vec<Diagnostic>)>) -> Vec<(PathBuf, Vec<Diagnostic>)> {
+    files
+        .into_iter()
+        .map(|(path, list)| {
+            let mut seen = HashSet::new();
+            let list = list.into_iter().filter(|d| seen.insert((d.range, d.severity, d.message.clone()))).collect();
+            (path, list)
+        })
+        .collect()
+}
+
+/// Errors and warnings over every file, each problem once.
+pub fn counts(intel: &Intel) -> (usize, usize) {
+    let all = distinct(intel.files()).into_iter().flat_map(|(_, list)| list);
+    all.fold((0, 0), |(e, w), d| match d.severity {
+        Severity::Error => (e + 1, w),
+        Severity::Warning => (e, w + 1),
+        _ => (e, w),
+    })
+}
+
 /// Rows drawn; the rest is counted in the header.
 const MAX_ROWS: usize = 500;
 
@@ -184,7 +207,7 @@ impl ProblemsPanel {
     /// The files and problems the current tab and filters show.
     pub fn arranged(&self, cx: &App) -> Vec<FileProblems> {
         let active = self.editors.read(cx).active().map(|v| v.read(cx).path.clone());
-        arrange(self.intel.read(cx).files(), self.tab, active.as_deref(), &self.options)
+        arrange(distinct(self.intel.read(cx).files()), self.tab, active.as_deref(), &self.options)
     }
 
     pub fn select(&mut self, path: PathBuf, pos: Pos, cx: &mut Context<Self>) {
@@ -281,7 +304,7 @@ impl Render for ProblemsPanel {
         let p = *theme::palette(cx);
         let (all, (errors, _)) = {
             let intel = self.intel.read(cx);
-            (intel.files(), intel.counts())
+            (distinct(intel.files()), counts(intel))
         };
         let active = self.editors.read(cx).active().map(|v| v.read(cx).path.clone());
         let in_file = active.as_ref().map_or(0, |a| all.iter().filter(|(f, _)| f == a).map(|(_, d)| d.len()).sum());
@@ -518,6 +541,14 @@ mod tests {
         let sorted = arrange(files, Tab::Project, None, &o);
         assert_eq!(sorted[0].0, PathBuf::from("/p/b.rs"));
         assert_eq!(sorted[0].1[0].0.message, "z");
+    }
+
+    #[test]
+    fn a_problem_both_the_build_and_a_server_report_is_listed_once() {
+        let twice = vec![diag(1, 0, Severity::Warning, "unused"), diag(1, 0, Severity::Warning, "unused")];
+        let other = diag(1, 0, Severity::Error, "unused");
+        let files = distinct(vec![(PathBuf::from("/p/a.rs"), [twice, vec![other]].concat())]);
+        assert_eq!(files[0].1.len(), 2);
     }
 
     #[test]

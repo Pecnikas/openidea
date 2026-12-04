@@ -414,6 +414,33 @@ fn the_form_picks_a_type_and_edits_the_before_launch_steps(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn the_form_edits_the_adapter_the_stop_command_and_the_console_options(cx: &mut TestAppContext) {
+    let mut rig = common::rig(cx);
+    rig.trust();
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.edit(true, window, cx)));
+    rig.cx.run_until_parked();
+    let form = bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone());
+    assert!(rig.cx.debug_bounds("cfg-watch").is_none(), "Watch belongs to test configurations");
+    rig.cx.update(|window, cx| {
+        let f = form.read(cx);
+        let (adapter, stop) = (f.debug_adapter.clone(), f.stop_command.clone());
+        adapter.update(cx, |s, cx| s.set_value("codelldb".to_owned(), window, cx));
+        stop.update(cx, |s, cx| s.set_value("docker stop app".to_owned(), window, cx));
+    });
+    for id in ["cfg-stdout", "cfg-open-tool", "cfg-is-test", "cfg-shared"] {
+        click(&mut rig, id);
+    }
+    assert!(rig.cx.debug_bounds("cfg-watch").is_some());
+    let config = form.read_with(&rig.cx, |f, cx| f.config(cx));
+    assert_eq!(config.debug_adapter.as_deref(), Some("codelldb"));
+    let x = &config.extras;
+    assert_eq!(x.stop_command.as_deref(), Some("docker stop app"));
+    assert!(x.show_on_stdout && !x.show_on_stderr && x.local && config.is_test);
+    assert_eq!(x.open_tool_window, Some(false));
+}
+
+#[gpui_kit::test]
 fn build_messages_are_listed_and_a_click_opens_the_file_at_the_place(cx: &mut TestAppContext) {
     use ide_build::compile::{BuildEvent, BuildMessage, BuildSystem};
     let mut rig = common::rig_with(cx, &[("src/lib.rs", b"a\nb\nc\n")]);
@@ -460,7 +487,7 @@ fn a_finished_test_run_recolours_the_play_icons_of_open_files(cx: &mut TestAppCo
         view.read_with(cx, |v, _| v.decor.marks.nth(4, 0).is_some())
     });
     let look = |rig: &Rig, row| rig.cx.read(|cx| view.read(cx).decor.marks.run_look(row, cx).0);
-    assert_eq!(look(&rig, 4), "icons/play.svg");
+    assert_eq!(look(&rig, 4), ide_gpui::icons::GUTTER_RUN);
 
     let script = "echo 'test math::adds ... ok'; echo 'test math::fails ... FAILED'; \
         echo 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 101";
@@ -574,5 +601,50 @@ fn a_cargo_build_groups_its_error_by_file_and_a_click_jumps_to_it(cx: &mut TestA
         ws.read_with(cx, |w, cx| {
             w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("src/main.rs"))
         })
+    });
+}
+
+#[gpui_kit::test]
+fn the_run_widget_shows_a_status_dot_on_the_icon_while_the_configuration_runs(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    let config = sh("Napper", "sleep 30");
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.save(config.clone(), cx)));
+    let r = run.clone();
+    rig.until("the saved configuration", |cx| {
+        r.read_with(cx, |r, _| r.selected_config().is_some_and(|c| c.name == "Napper"))
+    });
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("run-status-dot").is_none());
+    let saved = run.read_with(&rig.cx, |r, _| r.selected_config().cloned().unwrap());
+    start(&mut rig, saved);
+    rig.until("the dot", |cx| {
+        cx.update(|window, _| window.refresh());
+        cx.debug_bounds("run-status-dot").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn the_form_browses_for_a_folder_and_files_and_writes_them_project_relative(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.edit(true, window, cx)));
+    rig.cx.run_until_parked();
+    for button in ["cfg-browse-Cwd", "cfg-browse-EnvFiles", "cfg-browse-Stdin"] {
+        assert!(rig.cx.debug_bounds(button).is_some(), "{button}");
+    }
+    let form = bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone());
+    let root = rig.project().canonicalize().unwrap();
+    rig.cx.update(|window, cx| {
+        form.update(cx, |f, cx| {
+            f.picked(ide_gpui::run::Browse::Cwd, &root.join("sub"), window, cx);
+            f.picked(ide_gpui::run::Browse::EnvFiles, &root.join("a.env"), window, cx);
+            f.picked(ide_gpui::run::Browse::EnvFiles, &root.join("b.env"), window, cx);
+        });
+        let f = form.read(cx);
+        assert_eq!(f.cwd.read(cx).value().as_ref(), "sub");
+        assert_eq!(f.env_files.read(cx).value().as_ref(), "a.env, b.env");
     });
 }

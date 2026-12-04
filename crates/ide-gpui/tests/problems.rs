@@ -56,3 +56,27 @@ fn tabs_filters_collapse_and_preview(cx: &mut TestAppContext) {
     rig.until("the preview", move |cx| p.read_with(cx, |p, _| !p.preview_lines().is_empty()));
     assert_eq!(panel.read_with(&rig.cx, |p, _| p.preview_lines()), vec!["l0", "l1", "l2", "l3"]);
 }
+
+#[gpui_kit::test]
+fn a_warning_from_the_build_and_the_server_is_counted_once(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"l0\nl1\n")]);
+    let path = rig.project().join("a.txt");
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    for source in ["build", "rust-analyzer"] {
+        let items = vec![Diagnostic {
+            range: Range::new(Pos::new(0, 0), Pos::new(0, 2)),
+            severity: Severity::Warning,
+            message: "unused variable".into(),
+            source: None,
+            code: None,
+            unnecessary: false,
+            deprecated: false,
+            server: None,
+        }];
+        let event = IdeEvent::Diagnostics { path: path.clone().into(), source: source.into(), items };
+        rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
+    }
+    rig.cx.run_until_parked();
+    let intel = rig.ws.read_with(&rig.cx, |w, _| w.intel().clone());
+    assert_eq!(rig.cx.read(|cx| ide_gpui::problems::counts(intel.read(cx))), (0, 1));
+}

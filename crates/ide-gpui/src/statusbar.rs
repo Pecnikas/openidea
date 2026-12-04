@@ -7,20 +7,24 @@ use crate::editor::{DocView, EditorArea};
 use crate::git::GitBar;
 use crate::icons;
 use crate::indent::Indent;
-use crate::lsp::{self, Intel};
+use crate::lsp::Intel;
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use crate::quick::Mode;
 use crate::theme::{self, metrics};
 use crate::titlebar::{popup_frame, popup_row, popup_rule};
+use crate::workspace::ToolId;
 use crate::workspace::Workspace;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_core::{IdeEvent, TaskId};
+use ide_core::{DocId, IdeEvent, TaskId};
 use ide_text::LineEnding;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 const DONE_LINGER: Duration = Duration::from_millis(600);
+/// A task that ends sooner (a language server's work per keystroke) never reaches the bar.
+const SHOW_DELAY: Duration = Duration::from_millis(500);
 const ENCODINGS: [(&str, &str); 12] = [
     ("utf-8", "UTF-8"),
     ("utf-16le", "UTF-16LE"),
@@ -43,6 +47,7 @@ const LINE_ENDINGS: [(&str, &str, LineEnding); 3] = [
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Item {
+    Servers,
     Tasks,
     Caret,
     LineEnding,
@@ -57,6 +62,7 @@ impl Item {
     pub fn priority(self) -> u32 {
         match self {
             Item::Tasks => 0,
+            Item::Servers => 90,
             Item::Caret => 20,
             Item::LineEnding => 30,
             Item::Encoding => 40,
@@ -66,11 +72,20 @@ impl Item {
         }
     }
 
-    const ALL: [Item; 7] =
-        [Item::Tasks, Item::Caret, Item::LineEnding, Item::Encoding, Item::Indent, Item::ReadOnly, Item::Branch];
+    const ALL: [Item; 8] = [
+        Item::Servers,
+        Item::Tasks,
+        Item::Caret,
+        Item::LineEnding,
+        Item::Encoding,
+        Item::Indent,
+        Item::ReadOnly,
+        Item::Branch,
+    ];
 
     fn name(self) -> &'static str {
         match self {
+            Item::Servers => "servers",
             Item::Tasks => "tasks",
             Item::Caret => "caret",
             Item::LineEnding => "line-ending",
@@ -111,6 +126,7 @@ struct Task {
     fraction: Option<f32>,
     done: bool,
     cancellable: bool,
+    shown: bool,
 }
 
 pub struct StatusBar {
@@ -121,6 +137,8 @@ pub struct StatusBar {
     branch: Entity<GitBar>,
     backend: Backend,
     tasks: Vec<Task>,
+    boms: HashMap<DocId, bool>,
+    search: Entity<InputState>,
     open: Option<Item>,
     more: bool,
     _subscription: Subscription,
@@ -138,6 +156,10 @@ impl StatusBar {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscription = cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, _, cx| {
+            if let BackendEvent::Ide(IdeEvent::DocEncoding { doc, has_bom, .. }) = event {
+                this.boms.insert(*doc, *has_bom);
+                cx.notify();
+            }
             if let BackendEvent::Ide(IdeEvent::Task { id, title, message, fraction, done, cancellable }) = event {
                 this.upsert(
                     Task {
@@ -147,12 +169,22 @@ impl StatusBar {
                         fraction: *fraction,
                         done: *done,
                         cancellable: *cancellable,
+                        shown: false,
                     },
                     cx,
                 );
             }
         });
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
+            boms: HashMap::new(),
+            search,
             workspace,
             editors,
             overlay,
@@ -170,11 +202,26 @@ impl StatusBar {
         let id = task.id;
         let done = task.done;
         match self.tasks.iter_mut().find(|t| t.id == id) {
-            Some(t) => *t = task,
-            None if !done => self.tasks.push(task),
+            Some(t) => *t = Task { shown: t.shown, ..task },
+            None if !done => {
+                self.tasks.push(task);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(SHOW_DELAY).await;
+                    this.update(cx, |this, cx| {
+                        if let Some(t) = this.tasks.iter_mut().find(|t| t.id == id && !t.done) {
+                            t.shown = true;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
             None => return,
         }
-        if done {
+        if done && !self.tasks.iter().any(|t| t.id == id && t.shown) {
+            self.tasks.retain(|t| t.id != id);
+        } else if done {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(DONE_LINGER).await;
                 this.update(cx, |this, cx| {
@@ -192,7 +239,7 @@ impl StatusBar {
     }
 
     pub fn tasks(&self) -> Vec<(String, bool)> {
-        self.tasks.iter().map(|t| (t.title.clone(), t.done)).collect()
+        self.tasks.iter().filter(|t| t.shown).map(|t| (t.title.clone(), t.done)).collect()
     }
 
     pub fn open_item(&self) -> Option<Item> {
@@ -201,6 +248,54 @@ impl StatusBar {
 
     pub fn toggle(&mut self, item: Item, cx: &mut Context<Self>) {
         self.open = if self.open == Some(item) { None } else { Some(item) };
+        if self.open == Some(Item::Encoding) {
+            self.fetch_bom(cx);
+        }
+        cx.notify();
+    }
+
+    /// The host sends the BOM only with the document, so the first look at the popup reads it.
+    fn fetch_bom(&mut self, cx: &mut Context<Self>) {
+        let Some(doc) = self.view(cx).map(|v| v.read(cx).doc).filter(|d| !self.boms.contains_key(d)) else { return };
+        let task = self.backend.call(cx, move |host, w| async move {
+            ide_host::ops::doc::doc_snapshot(&host, &w, doc).await.map(|i| i.has_bom)
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(bom) = task.await {
+                this.update(cx, |this, cx| {
+                    this.boms.entry(doc).or_insert(bom);
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Whether the active file has a UTF-8 BOM, as far as the host has told.
+    pub fn bom(&self, cx: &App) -> Option<bool> {
+        self.boms.get(&self.view(cx)?.read(cx).doc).copied()
+    }
+
+    fn set_bom(&mut self, has_bom: bool, cx: &mut Context<Self>) {
+        self.open = None;
+        let Some(doc) = self.view(cx).map(|v| v.read(cx).doc) else { return };
+        let task = self.backend.call(cx, move |host, w| async move {
+            ide_host::ops::doc::commands::doc_set_bom(&host, &w, doc, has_bom).await
+        });
+        let overlay = self.overlay.clone();
+        cx.spawn(async move |this, cx| match task.await {
+            Ok(enc) => {
+                this.update(cx, |this, cx| {
+                    this.boms.insert(doc, enc.has_bom);
+                    cx.notify();
+                })
+                .ok();
+            }
+            Err(e) => overlay
+                .update(cx, |o, cx| o.notify(Level::Error, format!("Cannot change the UTF-8 BOM: {}", e.message), cx)),
+        })
+        .detach();
         cx.notify();
     }
 
@@ -219,8 +314,8 @@ impl StatusBar {
         let v = view.as_ref().map(|v| v.read(cx));
         match item {
             Item::Tasks => {
-                let running: Vec<_> = self.tasks.iter().filter(|t| !t.done).collect();
-                let current = running.last().copied().or(self.tasks.last())?;
+                let running: Vec<_> = self.tasks.iter().filter(|t| t.shown && !t.done).collect();
+                let current = running.last().copied().or(self.tasks.iter().rfind(|t| t.shown))?;
                 let more = running.len().saturating_sub(1);
                 Some(if more > 0 { format!("{} +{more}", current.title) } else { current.title.clone() })
             }
@@ -234,21 +329,26 @@ impl StatusBar {
             }),
             Item::Encoding => v.map(|v| {
                 let lower = v.encoding.to_lowercase();
-                ENCODINGS.iter().find(|(k, _)| *k == lower).map_or_else(|| v.encoding.clone(), |(_, l)| (*l).to_owned())
+                let name = ENCODINGS
+                    .iter()
+                    .find(|(k, _)| *k == lower)
+                    .map_or_else(|| v.encoding.clone(), |(_, l)| (*l).to_owned());
+                if self.boms.get(&v.doc) == Some(&true) { format!("{name} BOM") } else { name }
             }),
             Item::Indent => {
                 v.map(|v| crate::outline::indent_label(v.indent.tab_size.min(255) as u8, v.indent.insert_spaces))
             }
             Item::ReadOnly => v.map(|_| String::new()),
+            Item::Servers => Some(String::new()),
             Item::Branch => (self.branch.read(cx).git().read(cx).repo == crate::git::RepoState::Repo).then(String::new),
         }
     }
 
-    fn width(&self, item: Item, label: &str) -> f32 {
+    fn width(&self, item: Item, label: &str, window: &Window) -> f32 {
         match item {
-            Item::ReadOnly => 30.,
+            Item::ReadOnly | Item::Servers => 30.,
             Item::Branch => 140.,
-            _ => label.chars().count() as f32 * 7. + 16.,
+            _ => text_width(window, label) + 16.,
         }
     }
 
@@ -401,11 +501,21 @@ impl StatusBar {
                 d.child(div().when(!read_only, |d| d.opacity(0.45)).child(icons::icon("lock", px(14.), cx)))
             })
             .when(item == Item::Tasks, |d| {
-                let current = self.tasks.iter().rev().find(|t| !t.done).or(self.tasks.last());
+                let current =
+                    self.tasks.iter().rev().find(|t| t.shown && !t.done).or(self.tasks.iter().rfind(|t| t.shown));
                 let fraction = current.map_or(0., |t| if t.done { 1. } else { t.fraction.unwrap_or(0.) });
                 d.child(div().child(label.clone())).child(progress(fraction, px(80.), &p))
             })
-            .when(!matches!(item, Item::ReadOnly | Item::Tasks), |d| d.child(label))
+            .when(item == Item::Servers, |d| {
+                let (errors, warnings) = crate::problems::counts(self.intel.read(cx));
+                let (name, tint) = match (errors, warnings) {
+                    (0, 0) => ("check", None),
+                    (0, _) => ("warning", Some(p.warning)),
+                    _ => ("error", Some(p.wave_error)),
+                };
+                d.child(icons::icon_tinted(name, px(14.), tint, cx))
+            })
+            .when(!matches!(item, Item::ReadOnly | Item::Tasks | Item::Servers), |d| d.child(label))
             .on_click(cx.listener(move |this, _, window, cx| match item {
                 Item::Caret => {
                     this.close(cx);
@@ -415,6 +525,13 @@ impl StatusBar {
                     });
                 }
                 Item::ReadOnly => this.toggle_read_only(window, cx),
+                Item::Encoding => {
+                    this.search.update(cx, |s, cx| {
+                        s.set_value("", window, cx);
+                        s.focus(window, cx);
+                    });
+                    this.toggle(item, cx)
+                }
                 _ => this.toggle(item, cx),
             }))
     }
@@ -434,6 +551,27 @@ impl StatusBar {
                 .debug_selector(move || sel.clone())
         };
         Some(match item {
+            Item::Servers => {
+                let (errors, warnings) = crate::problems::counts(self.intel.read(cx));
+                let servers = self.intel.read(cx).server_lines();
+                frame(260., cx)
+                    .child(
+                        row("servers-problems".into(), format!("{errors} errors, {warnings} warnings"), false, cx)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close(cx);
+                                this.intel.update(cx, |i, cx| i.show(ToolId::Problems, cx));
+                            })),
+                    )
+                    .children(servers.into_iter().enumerate().map(|(i, text)| {
+                        div()
+                            .id(("server", i))
+                            .debug_selector(move || format!("server-{i}"))
+                            .px(px(8.))
+                            .py(px(4.))
+                            .child(text)
+                    }))
+                    .into_any_element()
+            }
             Item::LineEnding => {
                 let current = v?.line_ending.clone();
                 let frame = frame(240., cx);
@@ -447,14 +585,29 @@ impl StatusBar {
             }
             Item::Encoding => {
                 let current = v?.encoding.to_lowercase();
+                let read_only = v?.read_only;
+                let query = self.search.read(cx).value().trim().to_lowercase();
+                let has_bom = self.boms.get(&v?.doc) == Some(&true);
                 let frame = frame(240., cx)
-                    .child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("Change File Encoding"));
+                    .child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("Change File Encoding"))
+                    .child(div().px(px(8.)).pb(px(4.)).child(Input::new(&self.search)));
                 frame
-                    .children(ENCODINGS.iter().map(|(value, text)| {
-                        let (value, text) = (*value, *text);
-                        row(format!("enc-{value}"), text.into(), current == value, cx).on_click(
-                            cx.listener(move |this, _, window, cx| this.choose_encoding(value, text, window, cx)),
+                    .children(ENCODINGS.iter().filter(|(_, text)| text.to_lowercase().contains(&query)).map(
+                        |(value, text)| {
+                            let (value, text) = (*value, *text);
+                            row(format!("enc-{value}"), text.into(), current == value, cx).on_click(
+                                cx.listener(move |this, _, window, cx| this.choose_encoding(value, text, window, cx)),
+                            )
+                        },
+                    ))
+                    .children((current == "utf-8" && !read_only).then(|| {
+                        row(
+                            "enc-bom".into(),
+                            if has_bom { "Remove UTF-8 BOM" } else { "Add UTF-8 BOM" }.into(),
+                            false,
+                            cx,
                         )
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_bom(!has_bom, cx)))
                     }))
                     .into_any_element()
             }
@@ -488,6 +641,7 @@ impl StatusBar {
                 let rows: Vec<_> = self
                     .tasks
                     .iter()
+                    .filter(|t| t.shown)
                     .map(|t| {
                         let id = t.id;
                         let fraction = if t.done { 1. } else { t.fraction.unwrap_or(0.) };
@@ -543,6 +697,20 @@ impl StatusBar {
     }
 }
 
+/// The width the text takes in the status bar font.
+pub fn text_width(window: &Window, text: &str) -> f32 {
+    let style = window.text_style();
+    let run = TextRun {
+        len: text.len(),
+        font: style.font(),
+        color: style.color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    f32::from(window.text_system().shape_line(text.to_owned().into(), metrics::FS_UI, &[run], None).width)
+}
+
 fn progress(fraction: f32, width: Pixels, p: &theme::Palette) -> Div {
     div()
         .w(width)
@@ -560,7 +728,7 @@ impl Render for StatusBar {
         let root = self.workspace.read_with(cx, |w, _| w.project().map(|p| p.root.clone())).ok().flatten();
         let restricted = self.workspace.read_with(cx, |w, _| w.project().is_some_and(|p| !p.trusted)).unwrap_or(false);
         let crumbs = view.as_ref().map(|v| crate::deco_ui::crumbs(v.read(cx), root.as_deref(), cx)).unwrap_or_default();
-        let crumb_width: f32 = crumbs.iter().map(|c| c.label.chars().count() as f32 * 7. + 36.).sum();
+        let crumb_width: f32 = crumbs.iter().map(|c| text_width(window, &c.label) + 36.).sum();
         let last = crumbs.len().saturating_sub(1);
         let crumb_row = div().flex().flex_row().items_center().flex_none().gap(px(2.)).children(
             crumbs.into_iter().enumerate().map(|(i, c)| {
@@ -611,7 +779,7 @@ impl Render for StatusBar {
             .on_click(cx.listener(|this, _, _, cx| this.overlay.update(cx, |o, cx| o.toggle_log(cx))));
         let labelled: Vec<(Item, String)> =
             Item::ALL.into_iter().filter_map(|i| Some((i, self.label(i, cx)?))).collect();
-        let widths: Vec<(Item, f32)> = labelled.iter().map(|(i, l)| (*i, self.width(*i, l))).collect();
+        let widths: Vec<(Item, f32)> = labelled.iter().map(|(i, l)| (*i, self.width(*i, l, window))).collect();
         let available = f32::from(window.viewport_size().width) - crumb_width - 140.;
         let hidden = overflowing(&widths, available, 4., 30.);
         let mut shown = Vec::new();
@@ -673,7 +841,6 @@ impl Render for StatusBar {
             .child(crumb_row)
             .child(div().flex_1().min_w_0())
             .children(restricted.then(|| div().px(px(4.)).flex_none().text_color(p.warning).child("Restricted mode")))
-            .child(div().min_w_0().overflow_hidden().px(px(4.)).child(lsp::status_item(&self.intel, cx)))
             .children(more)
             .children(shown)
             .child(bell)

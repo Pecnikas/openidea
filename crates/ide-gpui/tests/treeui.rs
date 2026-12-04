@@ -84,6 +84,7 @@ fn rig(cx: &mut TestAppContext) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
     std::fs::create_dir_all(project.join("sub")).unwrap();
+    std::fs::create_dir_all(project.join(".git")).unwrap();
     for name in ["a.txt", "b.txt", "bee.txt", "sub/c.txt"] {
         std::fs::write(project.join(name), name).unwrap();
     }
@@ -279,4 +280,37 @@ fn rows_and_the_name_editor_are_as_wide_as_the_tree(cx: &mut TestAppContext) {
     run_command(&mut rig, 0);
     let editor = rig.bounds("tree-inline");
     assert!(editor.size.width > px(120.), "the name editor has room for a name: {editor:?}");
+}
+
+#[gpui_kit::test]
+fn the_root_row_names_the_project_and_the_vcs_folder_is_hidden(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    assert!(!rig.visible().contains(&".git".to_owned()));
+    let (name, path) = rig.tree().read_with(&rig.cx, |t, _| t.root_label().expect("a root"));
+    assert_eq!(name, "project");
+    assert!(path.ends_with("project"));
+    rig.click("tree-root");
+    rig.until("collapsed", |r| r.visible().is_empty());
+    rig.click("tree-root");
+    rig.until("open again", |r| r.visible() == ["sub", "a.txt", "b.txt", "bee.txt"]);
+}
+
+#[gpui_kit::test]
+fn moving_a_python_file_updates_the_imports_of_the_files_that_use_it(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    std::fs::write(rig.project.join("zutil.py"), "x = 1\n").unwrap();
+    std::fs::write(rig.project.join("zmain.py"), "import zutil\nprint(zutil.x)\n").unwrap();
+    rig.until("the files", |r| r.visible().contains(&"zutil.py".to_owned()));
+    let row = rig.visible().iter().position(|n| n == "zutil.py").unwrap();
+    let selector: &'static str = Box::leak(format!("tree-row-{row}").into_boxed_str());
+    right_click(&mut rig, selector);
+    assert!(rig.cx.debug_bounds("tree-menu-26").is_some(), "Find Usages is in the menu of a file");
+    run_command(&mut rig, 16);
+    type_destination(&mut rig, "sub");
+    rig.answer("Refactor");
+    rig.until("the move", |r| r.project.join("sub/zutil.py").is_file() && !r.project.join("zutil.py").exists());
+    rig.until("the import", |r| {
+        std::fs::read_to_string(r.project.join("zmain.py"))
+            .is_ok_and(|t| t.contains("sub") && !t.contains("import zutil"))
+    });
 }

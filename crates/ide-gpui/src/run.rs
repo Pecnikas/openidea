@@ -927,6 +927,52 @@ pub enum Menu {
     More,
 }
 
+/// The icon of a configuration kind in the chooser (`configIcon` of the web version).
+pub fn config_icon(kind: &str, is_test: bool) -> &'static str {
+    if is_test {
+        return "check";
+    }
+    match kind {
+        "compound" => "gutter-run-all",
+        "program" | "jar-application" => "file-binary",
+        "spring-boot" => "spring-boot",
+        "tomcat" => "tomcat",
+        "npm" => "file-npm",
+        "bun" => "file-bun",
+        "deno" => "file-ts",
+        "cargo" => "file-cargo",
+        "gradle" => "file-gradle",
+        "maven" => "file-maven",
+        "dotnet" | "dotnet-test" => "file-csharp",
+        "go" => "file-go",
+        "rebar3" | "escript" => "file-erlang",
+        "mix" => "file-elixir",
+        "node" => "file-js",
+        "application" => "class",
+        "java-file" => "file-java",
+        "rustc" => "file-rust",
+        "cc" | "cmake-application" => "file-cpp",
+        "shell" => "file-shell",
+        "ruby" => "file-ruby",
+        "php" => "file-php",
+        "perl" => "file-perl",
+        "lua" => "file-lua",
+        "r" => "file-r",
+        "swift" | "swiftpm" => "file-swift",
+        "dart" => "file-dart",
+        "elixir" => "file-elixir",
+        "scala-cli" | "sbt" => "file-scala",
+        "kotlinc" => "file-kotlin",
+        "kotlin" => "file-kotlin-script",
+        "zig" | "zig-application" => "file-zig",
+        "native" => "file-binary",
+        "python" | "pytest" | "unittest" | "doctest" => "file-python",
+        "phpunit" | "composer" => "file-php",
+        "dart-command" => "file-dart",
+        _ => "toolwindow-terminal",
+    }
+}
+
 /// The title bar widget: configuration chooser, Run, Debug and Stop icon buttons, and the "more" menu.
 pub struct RunBar {
     run: Entity<Run>,
@@ -1011,7 +1057,12 @@ impl RunBar {
         let base = if blank { None } else { self.run.read(cx).selected_config().cloned() };
         let templates = self.run.read(cx).templates.clone();
         let all = self.run.read(cx).configs().to_vec();
-        let form = cx.new(|cx| ConfigForm::new(base, templates, all, window, cx));
+        let root = self.workspace.read_with(cx, |w, _| w.project().map(|p| p.root.clone())).ok().flatten();
+        let form = cx.new(|cx| {
+            let mut form = ConfigForm::new(base, templates, all, window, cx);
+            form.root = root;
+            form
+        });
         self.form = Some(form.clone());
         let run = self.run.clone();
         window.open_dialog(cx, move |dialog, _, _| {
@@ -1075,7 +1126,20 @@ impl Render for RunBar {
             .cursor_pointer()
             .when(self.menu == Some(Menu::Chooser), |d| d.bg(p.toolbar_hover))
             .hover(|d| d.bg(p.toolbar_hover))
-            .children(name.is_some().then(|| icons::icon("run", metrics::ICON, cx)))
+            .children(selected.as_ref().map(|c| {
+                div().relative().flex_none().child(icons::icon(config_icon(&c.kind, c.is_test), px(16.), cx)).children(
+                    running.then(|| {
+                        div()
+                            .debug_selector(|| "run-status-dot".into())
+                            .absolute()
+                            .top(px(-2.))
+                            .right(px(-2.))
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(p.success)
+                    }),
+                )
+            }))
             .child(div().truncate().child(name.clone().unwrap_or_else(|| "Select Configuration".into())))
             .child(icons::icon_tinted("chevron-down", px(14.), Some(p.fg_muted), cx))
             .tooltip(theme::tooltip("Run/Debug Configurations"))
@@ -1179,6 +1243,36 @@ impl Render for RunBar {
 const KINDS: [&str; 6] = ["shell", "program", "cargo", "npm", "python", "compound"];
 const LAUNCH_KINDS: [&str; 6] = ["build", "run", "command", "tool", "maven", "gradle"];
 
+/// The fields of the configuration dialog that have a Browse button.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Browse {
+    Cwd,
+    EnvFiles,
+    Stdin,
+}
+
+/// The checkboxes of the configuration dialog beyond the three always shown (the web's "Modify options").
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Flag {
+    ShowOnStdout,
+    ShowOnStderr,
+    OpenToolWindow,
+    FocusToolWindow,
+    IsTest,
+    Watch,
+    StoreAsProjectFile,
+}
+
+const FLAGS: [(Flag, &str, &str); 7] = [
+    (Flag::ShowOnStdout, "cfg-stdout", "Show console when a message is printed to stdout"),
+    (Flag::ShowOnStderr, "cfg-stderr", "Show console when a message is printed to stderr"),
+    (Flag::OpenToolWindow, "cfg-open-tool", "Open run/debug tool window when started"),
+    (Flag::FocusToolWindow, "cfg-focus-tool", "Focus run/debug tool window when started"),
+    (Flag::IsTest, "cfg-is-test", "Show results in the test runner"),
+    (Flag::Watch, "cfg-watch", "Watch for changes"),
+    (Flag::StoreAsProjectFile, "cfg-shared", "Store as project file"),
+];
+
 pub struct ConfigForm {
     base: Option<RunConfig>,
     kind: String,
@@ -1193,12 +1287,22 @@ pub struct ConfigForm {
     pub stdin_file: Entity<InputState>,
     pub output_file: Entity<InputState>,
     pub compound: Entity<InputState>,
+    pub debug_adapter: Entity<InputState>,
+    pub stop_command: Entity<InputState>,
     pub launch_target: Entity<InputState>,
     launch_kind: &'static str,
+    root: Option<PathBuf>,
     before_launch: Vec<ide_run::BeforeLaunchTask>,
     allow_parallel: bool,
     emulate_terminal: bool,
     include_system_env: bool,
+    show_on_stdout: bool,
+    show_on_stderr: bool,
+    open_tool_window: Option<bool>,
+    focus_tool_window: bool,
+    is_test: bool,
+    watch: bool,
+    local: bool,
 }
 
 impl ConfigForm {
@@ -1249,6 +1353,18 @@ impl ConfigForm {
             window,
             cx,
         );
+        let debug_adapter = text(
+            b.and_then(|c| c.debug_adapter.clone()).unwrap_or_default(),
+            "Debug adapter, e.g. codelldb, debugpy, js-debug",
+            window,
+            cx,
+        );
+        let stop_command = text(
+            x.and_then(|x| x.stop_command.clone()).unwrap_or_default(),
+            "Shell command run on Stop, e.g. docker stop app",
+            window,
+            cx,
+        );
         let launch_target = text(String::new(), "Target of the new step", window, cx);
         name.update(cx, |s, cx| s.focus(window, cx));
         Self {
@@ -1258,6 +1374,14 @@ impl ConfigForm {
             allow_parallel: b.is_some_and(|c| c.allow_parallel),
             emulate_terminal: x.is_some_and(|x| x.emulate_terminal),
             include_system_env: x.is_none_or(|x| x.include_system_env),
+            show_on_stdout: x.is_some_and(|x| x.show_on_stdout),
+            show_on_stderr: x.is_some_and(|x| x.show_on_stderr),
+            open_tool_window: x.and_then(|x| x.open_tool_window),
+            focus_tool_window: x.is_some_and(|x| x.focus_tool_window),
+            is_test: b.is_some_and(|c| c.is_test),
+            watch: x.is_some_and(|x| x.watch),
+            local: x.is_some_and(|x| x.local),
+            root: None,
             launch_kind: LAUNCH_KINDS[0],
             base,
             templates,
@@ -1270,8 +1394,40 @@ impl ConfigForm {
             stdin_file,
             output_file,
             compound,
+            debug_adapter,
+            stop_command,
             launch_target,
         }
+    }
+
+    pub fn flag(&self, flag: Flag) -> bool {
+        match flag {
+            Flag::ShowOnStdout => self.show_on_stdout,
+            Flag::ShowOnStderr => self.show_on_stderr,
+            Flag::OpenToolWindow => self.open_tool_window.unwrap_or(true),
+            Flag::FocusToolWindow => self.focus_tool_window,
+            Flag::IsTest => self.is_test,
+            Flag::Watch => self.watch,
+            Flag::StoreAsProjectFile => !self.local,
+        }
+    }
+
+    pub fn toggle(&mut self, flag: Flag, cx: &mut Context<Self>) {
+        let on = !self.flag(flag);
+        match flag {
+            Flag::ShowOnStdout => self.show_on_stdout = on,
+            Flag::ShowOnStderr => self.show_on_stderr = on,
+            Flag::OpenToolWindow => self.open_tool_window = Some(on),
+            Flag::FocusToolWindow => self.focus_tool_window = on,
+            Flag::IsTest => {
+                self.is_test = on;
+                self.emulate_terminal &= !on;
+                self.watch &= on;
+            }
+            Flag::Watch => self.watch = on,
+            Flag::StoreAsProjectFile => self.local = !on,
+        }
+        cx.notify();
     }
 
     pub fn kind(&self) -> &str {
@@ -1283,6 +1439,41 @@ impl ConfigForm {
     }
 
     /// Picks the configuration type of a new configuration; a stored template of that type fills the fields in.
+    /// A file or folder chosen with a Browse button, written project relative when it lies inside the project.
+    pub fn picked(&mut self, field: Browse, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = match self.root.as_deref().and_then(|r| path.strip_prefix(r).ok()) {
+            Some(rel) if rel.as_os_str().is_empty() => String::new(),
+            Some(rel) => rel.display().to_string(),
+            None => path.display().to_string(),
+        };
+        let (state, append) = match field {
+            Browse::Cwd => (&self.cwd, false),
+            Browse::EnvFiles => (&self.env_files, true),
+            Browse::Stdin => (&self.stdin_file, false),
+        };
+        let current = state.read(cx).value().to_string();
+        let value = if append && !current.trim().is_empty() { format!("{current}, {shown}") } else { shown };
+        state.update(cx, |s, cx| s.set_value(value, window, cx));
+    }
+
+    fn browse(&mut self, field: Browse, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: field != Browse::Cwd,
+            directories: field == Browse::Cwd,
+            multiple: field == Browse::EnvFiles,
+            prompt: Some("Select".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await {
+                this.update_in(cx, |this, window, cx| {
+                    paths.iter().for_each(|p| this.picked(field, p, window, cx));
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     pub fn set_kind(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.kind = kind.to_owned();
         if let Some(t) = self.templates.iter().find(|t| t.kind == kind).cloned() {
@@ -1420,6 +1611,15 @@ impl ConfigForm {
         x.before_launch = self.before_launch.clone();
         x.emulate_terminal = self.emulate_terminal;
         x.include_system_env = self.include_system_env;
+        x.show_on_stdout = self.show_on_stdout;
+        x.show_on_stderr = self.show_on_stderr;
+        x.open_tool_window = self.open_tool_window;
+        x.focus_tool_window = self.focus_tool_window;
+        x.watch = self.watch;
+        x.local = self.local;
+        x.stop_command = optional(&self.stop_command);
+        config.is_test = self.is_test;
+        config.debug_adapter = optional(&self.debug_adapter);
         config
     }
 }
@@ -1430,6 +1630,28 @@ impl Render for ConfigForm {
         let muted = cx.theme().muted_foreground;
         let errors = self.errors(cx);
         let danger = cx.theme().danger;
+        let browse_row = |label: &'static str, state: &Entity<InputState>, field: Browse, cx: &mut Context<Self>| {
+            let id = format!("cfg-browse-{field:?}");
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(div().w(px(130.)).flex_none().text_color(muted).child(label))
+                .child(div().flex_1().child(Input::new(state)))
+                .child(
+                    div()
+                        .id(SharedString::from(id.clone()))
+                        .debug_selector(move || id.clone())
+                        .cursor_pointer()
+                        .p(px(3.))
+                        .rounded(metrics::CONTROL_RADIUS)
+                        .hover(|d| d.bg(p.toolbar_hover))
+                        .child(icons::icon("folder", px(14.), cx))
+                        .tooltip(theme::tooltip("Browse\u{2026}"))
+                        .on_click(cx.listener(move |this, _, window, cx| this.browse(field, window, cx))),
+                )
+        };
         let row = |label: &'static str, state: &Entity<InputState>| {
             div()
                 .flex()
@@ -1467,6 +1689,9 @@ impl Render for ConfigForm {
             div().debug_selector(move || id.to_owned()).child(Checkbox::new(id).label(label).checked(on))
         };
         let compound = self.kind == "compound";
+        let cwd_row = browse_row("Working dir", &self.cwd, Browse::Cwd, cx);
+        let env_files_row = browse_row(".env files", &self.env_files, Browse::EnvFiles, cx);
+        let stdin_row = browse_row("Redirect input", &self.stdin_file, Browse::Stdin, cx);
         let kinds = KINDS.iter().map(|&k| {
             chip(format!("cfg-kind-{k}"), k, self.kind == k).when(self.base.is_none(), |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| this.set_kind(k, window, cx)))
@@ -1509,11 +1734,13 @@ impl Render for ConfigForm {
                 d.child(row(command_label, &self.command))
                     .children(error("command"))
                     .child(row(args_label, &self.args))
-                    .child(row("Working dir", &self.cwd))
+                    .child(cwd_row)
                     .child(row("Environment", &self.env))
-                    .child(row(".env files", &self.env_files))
-                    .child(row("Redirect input", &self.stdin_file))
+                    .child(env_files_row)
+                    .child(stdin_row)
                     .child(row("Save output to", &self.output_file))
+                    .child(row("Debug adapter", &self.debug_adapter))
+                    .child(row("Stop command", &self.stop_command))
             })
             .when(compound, |d| d.child(row("Configurations", &self.compound)).children(error("compound")))
             .child(
@@ -1543,6 +1770,14 @@ impl Render for ConfigForm {
                         }),
                     )),
             )
+            .child(div().flex().flex_row().flex_wrap().gap_x_3().children(FLAGS.iter().filter_map(
+                |&(flag, id, label)| {
+                    (!compound && (flag != Flag::Watch || self.is_test)).then(|| {
+                        check(id, label, self.flag(flag))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.toggle(flag, cx)))
+                    })
+                },
+            )))
             .child(div().text_color(muted).child("Before launch"))
             .children(steps)
             .children(error("beforeLaunch"))
@@ -1566,6 +1801,17 @@ impl Render for ConfigForm {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn every_kind_has_its_icon_in_the_table() {
+        for (kind, test) in
+            [("cargo", false), ("npm", false), ("pytest", false), ("shell", false), ("x", false), ("go", true)]
+        {
+            assert!(crate::icons::known(config_icon(kind, test)), "{kind}");
+        }
+        assert_eq!(config_icon("cargo", false), "file-cargo");
+        assert_eq!(config_icon("cargo", true), "check");
+    }
 
     #[test]
     fn arguments_and_environment_survive_the_form() {

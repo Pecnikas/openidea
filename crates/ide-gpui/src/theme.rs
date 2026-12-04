@@ -39,6 +39,8 @@ pub mod metrics {
 
     /// Title bar height.
     pub const TITLEBAR: Pixels = px(40.);
+    /// Change lane beside the diff viewer (`cm.ts` overview, 12 px).
+    pub const OVERVIEW_LANE: Pixels = px(12.);
     /// Dropdown widgets in the title bar.
     pub const TOOLBAR_WIDGET: Pixels = px(30.);
     /// Icon buttons of the title bar.
@@ -610,6 +612,12 @@ pub fn palette(cx: &App) -> &Palette {
 /// Whether the dark palette is in effect.
 pub fn is_dark(cx: &App) -> bool {
     cx.global::<Theme>().mode == ThemeMode::Dark
+}
+
+/// Background of the editor, the diff and the consoles (`--bg-island`), not the frame grey of the kit's `background`.
+pub fn code_background(cx: &App) -> Hsla {
+    let theme = gpui_kit::component::ActiveTheme::theme(cx);
+    theme.highlight_theme.style.editor_background.unwrap_or(theme.background)
 }
 
 /// The editor's highlight theme in effect (syntax colours, gutter and status colours).
