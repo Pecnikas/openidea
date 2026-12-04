@@ -12,7 +12,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::RopeExt as _;
 use gpui_kit::component::input::{
-    Input, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane,
+    BufferPoint, Input, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane,
     RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, Textarea, TextareaState,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -171,7 +171,8 @@ fn reveal_first(view: &mut DocView, cx: &mut Context<DocView>) {
     let Some(at) = next_index(&view.find.matches, &(caret..caret)) else { return };
     let start = view.find.matches[at].start;
     view.state.update(cx, |s, cx| {
-        let row = s.text().offset_to_position(start).line as usize;
+        let at = s.text().offset_to_position(start);
+        let row = s.display_map().buffer_pos_to_display_pos(BufferPoint::new(at.line as usize, at.character as usize)).row;
         let (Some(rows), Some(line)) = (s.visible_row_range(), s.line_height()) else { return };
         if !rows.contains(&row) {
             s.set_scroll_y_f64(-(row.saturating_sub(3) as f64) * f64::from(line), cx);
@@ -665,6 +666,26 @@ pub fn bar(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                     cx.stop_propagation();
                 }
             }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::IndentInline, window, cx| {
+                if this.find.query.read(cx).focus_handle(cx).is_focused(window) {
+                    if this.find.replace_open {
+                        let replace = this.find.replace.clone();
+                        replace.update(cx, |r, cx| r.focus(window, cx));
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::OutdentInline, window, cx| {
+                if this.find.query.read(cx).focus_handle(cx).is_focused(window) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::MoveUp, window, cx| {
+                line_step(this, false, window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::base::input::MoveDown, window, cx| {
+                line_step(this, true, window, cx);
+            }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let m = ev.keystroke.modifiers;
                 let handled = match ev.keystroke.key.as_str() {
@@ -680,8 +701,8 @@ pub fn bar(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                         step(this, !m.shift, cx);
                         true
                     }
-                    "up" | "down" if this.find.query.read(cx).focus_handle(cx).is_focused(window) => {
-                        recall(this, ev.keystroke.key == "up", window, cx);
+                    "down" if m.alt && this.find.query.read(cx).focus_handle(cx).is_focused(window) => {
+                        recall(this, true, window, cx);
                         true
                     }
                     "e" if m.alt => {
@@ -713,6 +734,15 @@ pub fn bar(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
             .children(second)
             .into_any_element(),
     )
+}
+
+/// Up and Down in a one-line query step through the matches; in a multi-line one they move the caret.
+fn line_step(view: &mut DocView, forward: bool, window: &mut Window, cx: &mut Context<DocView>) {
+    let query = view.find.query.read(cx);
+    if query.focus_handle(cx).is_focused(window) && !query.value().contains('\n') {
+        step(view, forward, cx);
+        cx.stop_propagation();
+    }
 }
 
 fn toggle_key(view: &mut DocView, flip: fn(&mut Options) -> &mut bool, cx: &mut Context<DocView>) -> bool {

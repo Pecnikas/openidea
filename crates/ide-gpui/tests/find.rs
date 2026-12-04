@@ -3,7 +3,9 @@
 mod common;
 
 use common::{Rig, rig_with};
-use gpui_kit::{Entity, TestAppContext};
+use gpui_kit::component::input::BufferPoint;
+use gpui_kit::component::input::RopeExt as _;
+use gpui_kit::{Entity, Focusable as _, TestAppContext};
 use ide_gpui::editor::DocView;
 
 fn open(rig: &mut Rig, name: &str) {
@@ -320,4 +322,78 @@ fn a_pasted_multiline_query_matches_and_typing_scrolls_to_the_first_result(cx: &
     rig.cx.run_until_parked();
     let top = v.read_with(&rig.cx, |v, cx| v.state.read(cx).scroll_y_f64());
     assert!(top < -1000., "the first result is scrolled into view, got {top}");
+}
+
+#[gpui_kit::test]
+fn tab_and_the_arrows_in_the_find_field_do_not_edit_the_query(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one two\nthree two\nfour\n")]);
+    open(&mut rig, "a.txt");
+    press(&mut rig, "cmd-r");
+    rig.cx.simulate_input("two");
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    press(&mut rig, "down");
+    assert_eq!(selected(&rig), 4..7, "Down steps to the next match");
+    press(&mut rig, "down");
+    assert_eq!(selected(&rig), 14..17);
+    press(&mut rig, "up");
+    assert_eq!(selected(&rig), 4..7, "Up steps back");
+    press(&mut rig, "tab");
+    let v = view(&rig);
+    let (query, replace_focused) = rig.cx.update(|window, cx| {
+        v.read_with(cx, |v, cx| {
+            (v.find.opts.search.clone(), v.find.replace_input().read(cx).focus_handle(cx).is_focused(window))
+        })
+    });
+    assert_eq!(query, "two", "Tab does not insert spaces into the query");
+    assert!(replace_focused, "Tab moves to the Replace field");
+}
+
+#[gpui_kit::test]
+fn the_first_result_scrolls_into_view_with_folded_blocks(cx: &mut TestAppContext) {
+    let mut body = String::new();
+    for i in 0..8 {
+        body.push_str(&format!("function f{i}() {{\n"));
+        for j in 0..40 {
+            body.push_str(&format!("  let v{j} = {j};\n"));
+        }
+        body.push_str("}\n");
+    }
+    for i in 0..8 {
+        body.push_str(&format!("let w{i} = {i};\n"));
+    }
+    body.push_str("let needle = 1;\n");
+    for i in 0..400 {
+        body.push_str(&format!("let z{i} = {i};\n"));
+    }
+    let mut rig = rig_with(cx, &[("a.ts", body.as_bytes())]);
+    rig.cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(400.)));
+    open(&mut rig, "a.ts");
+    rig.cx.run_until_parked();
+    let state = view(&rig).read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| {
+        state.update(cx, |s, cx| {
+            s.fold_all(cx);
+        });
+        window.refresh();
+    });
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let v = view(&rig);
+    rig.cx.update(|window, cx| {
+        v.update(cx, |v, cx| ide_gpui::find::open(v, false, window, cx));
+        v.update(cx, |v, cx| ide_gpui::find::set_search(v, "needle".into(), cx));
+        window.refresh();
+    });
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let (rows, display_row) = v.read_with(&rig.cx, |v, cx| {
+        let s = v.state.read(cx);
+        let at = s.text().offset_to_position(v.find.matches[0].start);
+        let point = BufferPoint::new(at.line as usize, at.character as usize);
+        (s.visible_row_range().expect("laid out"), s.display_map().buffer_pos_to_display_pos(point).row)
+    });
+    assert!(rows.contains(&display_row), "the match shows: visible {rows:?}, match row {display_row}");
 }
