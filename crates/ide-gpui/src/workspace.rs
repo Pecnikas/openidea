@@ -168,6 +168,10 @@ impl ToolId {
         }
     }
 
+    /// The tools whose stripe button shows from the start.
+    pub const PINNED: [ToolId; 6] =
+        [ToolId::Project, ToolId::Commit, ToolId::Structure, ToolId::Terminal, ToolId::Problems, ToolId::Git];
+
     fn shortcut(self) -> Option<&'static str> {
         match self {
             ToolId::Project => Some("\u{2318}1"),
@@ -227,6 +231,9 @@ pub struct Workspace {
     left: Option<ToolId>,
     left_low: Option<ToolId>,
     bottom: Option<ToolId>,
+    /// Tools whose stripe button stays; the others are under More Tool Windows until opened.
+    pinned: std::collections::HashSet<ToolId>,
+    more: Option<Point<Pixels>>,
     /// The project whose editor session is kept up to date; none while it loads.
     session_root: Option<PathBuf>,
     session_task: Option<Task<()>>,
@@ -465,6 +472,8 @@ impl Workspace {
             panels,
             left: Some(ToolId::Project),
             left_low: None,
+            pinned: ToolId::PINNED.into_iter().collect(),
+            more: None,
             bottom: None,
             session_root: None,
             session_task: None,
@@ -763,6 +772,7 @@ impl Workspace {
 
     pub fn show_tool(&mut self, tool: ToolId, cx: &mut Context<Self>) {
         *self.slot(tool) = Some(tool);
+        self.pinned.insert(tool);
         self.schedule_session_save(cx);
         cx.notify();
     }
@@ -770,6 +780,9 @@ impl Workspace {
     pub fn toggle_tool(&mut self, tool: ToolId, cx: &mut Context<Self>) {
         let slot = self.slot(tool);
         *slot = if *slot == Some(tool) { None } else { Some(tool) };
+        if *slot == Some(tool) {
+            self.pinned.insert(tool);
+        }
         self.schedule_session_save(cx);
         cx.notify();
     }
@@ -1557,8 +1570,64 @@ impl Render for Workspace {
                 ),
         );
         let strip = |buttons: Vec<_>| div().flex().flex_col().gap(px(10.)).children(buttons);
-        let top: Vec<_> = ToolId::ALL.into_iter().filter(|t| t.is_left()).map(|t| self.stripe_button(t, cx)).collect();
-        let low: Vec<_> = ToolId::ALL.into_iter().filter(|t| !t.is_left()).map(|t| self.stripe_button(t, cx)).collect();
+        let shown = |t: &ToolId| {
+            self.pinned.contains(t) || [self.left, self.left_low, self.bottom].contains(&Some(*t))
+        };
+        let more_tools: Vec<ToolId> = ToolId::ALL.into_iter().filter(|t| !shown(t)).collect();
+        let mut top: Vec<_> = ToolId::ALL
+            .into_iter()
+            .filter(|t| t.is_left() && shown(t))
+            .map(|t| self.stripe_button(t, cx))
+            .collect();
+        if !more_tools.is_empty() {
+            top.push(
+                self.title_button("stripe-more", "more", "More Tool Windows", cx)
+                    .size(metrics::STRIPE_BUTTON)
+                    .debug_selector(|| "stripe-more".into())
+                    .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                        this.more = Some(e.position());
+                        cx.notify();
+                    })),
+            );
+        }
+        let me = cx.entity();
+        let more_menu = self.more.map(|at| {
+            let rows: Vec<_> = more_tools
+                .iter()
+                .map(|t| {
+                    let at = ToolId::ALL.iter().position(|x| x == t).unwrap_or(0);
+                    crate::ctxpop::Row::item(at, t.label())
+                })
+                .collect();
+            let (pick, close) = (me.clone(), me.clone());
+            crate::ctxpop::menu(
+                "stripe-more-menu",
+                at,
+                &rows,
+                move |id| {
+                    let ws = pick.clone();
+                    Box::new(move |_, _, cx| {
+                        ws.update(cx, |w, cx| {
+                            w.more = None;
+                            w.show_tool(ToolId::ALL[id], cx);
+                        })
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |w, cx| {
+                        w.more = None;
+                        cx.notify();
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
+        let low: Vec<_> = ToolId::ALL
+            .into_iter()
+            .filter(|t| !t.is_left() && shown(t))
+            .map(|t| self.stripe_button(t, cx))
+            .collect();
         let left_strip = div()
             .flex_none()
             .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::ISLAND_GAP)
@@ -1648,6 +1717,7 @@ impl Render for Workspace {
                 ),
             )
             .child(self.status_bar.clone())
+            .children(more_menu)
             .child(self.quick.clone())
             .child(self.everywhere.clone())
             .child(self.find_popup.clone())
