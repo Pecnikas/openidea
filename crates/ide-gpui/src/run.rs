@@ -299,6 +299,9 @@ impl Run {
         let project_changed = self.key.as_ref().map(|k| &k.0) != key.as_ref().map(|k| &k.0);
         self.key = key;
         if project_changed {
+            self.configs.clear();
+            self.templates.clear();
+            self.selected = None;
             while !self.tabs.is_empty() {
                 self.close_tab(0, cx);
             }
@@ -317,9 +320,13 @@ impl Run {
         }
         self.message = None;
         let task = self.backend.call_trusted(cx, |host, w| async move { ops::run::run_configs(&host, &w).await });
+        let asked = self.key.clone();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
+                if this.key != asked {
+                    return;
+                }
                 match result {
                     Ok(configs) => {
                         let keep = this.selected.clone().filter(|id| configs.iter().any(|c| &c.id == id));
@@ -339,9 +346,15 @@ impl Run {
 
     fn load_templates(&mut self, cx: &mut Context<Self>) {
         let task = self.backend.call_trusted(cx, |host, w| async move { ops::run::run_templates(&host, &w).await });
+        let asked = self.key.clone();
         cx.spawn(async move |this, cx| {
             if let Ok(templates) = task.await {
-                this.update(cx, |this, _| this.templates = templates).ok();
+                this.update(cx, |this, _| {
+                    if this.key == asked {
+                        this.templates = templates
+                    }
+                })
+                .ok();
             }
         })
         .detach();

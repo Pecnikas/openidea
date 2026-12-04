@@ -816,3 +816,45 @@ fn saving_a_renamed_configuration_keeps_its_newlines_and_tabs(cx: &mut TestAppCo
     rename_and_save(&mut rig, &form, "Script 2");
     assert_eq!(run_toml(&rig), before.replace("name = \"Script\"", "name = \"Script 2\""));
 }
+
+#[gpui_kit::test]
+fn another_project_never_shows_or_saves_the_configurations_of_the_first(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let first = rig.project();
+    let other = rig.dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let ws = rig.ws.clone();
+    let open = |rig: &mut Rig, path: &std::path::Path| {
+        let path = path.to_path_buf();
+        let root = path.clone();
+        rig.cx.update(|window, cx| ws.update(cx, |w, cx| w.open_project(path, None, window, cx)));
+        let ws = ws.clone();
+        rig.until("the project", move |cx| {
+            ws.read_with(cx, |w, _| w.project().is_some_and(|p| p.root.ends_with(root.file_name().unwrap())))
+        });
+    };
+    open(&mut rig, &other);
+    rig.trust();
+    saved(&mut rig, sh("Beta", "true"));
+    for dir in 0..200 {
+        let dir = other.join(format!("slow{dir}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        (0..100).for_each(|file| std::fs::write(dir.join(format!("f{file}.txt")), "").unwrap());
+    }
+    open(&mut rig, &first);
+    saved(&mut rig, sh("Alpha", "true"));
+    let alpha = run_toml(&rig);
+    let run = run(&rig);
+    rig.cx.update(|window, cx| ws.update(cx, |w, cx| w.open_project(other.clone(), None, window, cx)));
+    let (r, w) = (run.clone(), ws.clone());
+    rig.until("the configurations of the other project", |cx| {
+        if !w.read_with(cx, |w, _| w.project().is_some_and(|p| p.root.ends_with("other"))) {
+            return false;
+        }
+        let names: Vec<String> = r.read_with(cx, |r, _| r.configs().iter().map(|c| c.name.clone()).collect());
+        assert!(!names.contains(&"Alpha".to_owned()), "{names:?}");
+        names.contains(&"Beta".to_owned())
+    });
+    assert_eq!(run_toml(&rig), alpha);
+}
