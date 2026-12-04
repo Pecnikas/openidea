@@ -230,7 +230,9 @@ fn a_file_of_the_open_project_opens_in_the_new_window_and_a_modified_tab_cannot_
     rig.click("tab-menu-22");
     rig.until("a second window", |r| r.cx.update(|_, cx| cx.windows().len()) >= 2);
     let other = rig.cx.update(|_, cx| Workspace::last_opened(cx)).expect("the new workspace");
-    rig.until("its tab", |r| r.cx.update(|_, cx| other.read_with(cx, |w, cx| w.editors().read(cx).tabs().len())).ok() == Some(1));
+    rig.until("its tab", |r| {
+        r.cx.update(|_, cx| other.read_with(cx, |w, cx| w.editors().read(cx).tabs().len())).ok() == Some(1)
+    });
     assert_eq!(rig.tabs(), 1, "the tab did not come back in the first window");
 
     let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();

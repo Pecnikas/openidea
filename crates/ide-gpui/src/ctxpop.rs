@@ -341,22 +341,27 @@ pub fn menu(
                 move |_, _, window, cx| {
                     let name = root.clone();
                     let away = key_close.clone();
-                    let guard = window.use_keyed_state(SharedString::from(format!("{root}-keys")), cx, move |window, cx| {
-                        let leave = away.clone();
-                        cx.observe_window_activation(window, move |_, window, cx| {
-                            if !window.is_window_active() {
-                                leave(window, cx);
-                            }
-                        })
-                        .detach();
-                        cx.on_release(move |_: &mut Guard, cx| {
-                            if cx.try_global::<Keys>().and_then(|k| k.active.as_ref()).is_some_and(|a| a.root == name) {
-                                release(cx);
-                            }
-                        })
-                        .detach();
-                        Guard
-                    });
+                    let guard =
+                        window.use_keyed_state(SharedString::from(format!("{root}-keys")), cx, move |window, cx| {
+                            let leave = away.clone();
+                            cx.observe_window_activation(window, move |_, window, cx| {
+                                if !window.is_window_active() {
+                                    leave(window, cx);
+                                }
+                            })
+                            .detach();
+                            cx.on_release(move |_: &mut Guard, cx| {
+                                if cx
+                                    .try_global::<Keys>()
+                                    .and_then(|k| k.active.as_ref())
+                                    .is_some_and(|a| a.root == name)
+                                {
+                                    release(cx);
+                                }
+                            })
+                            .detach();
+                            Guard
+                        });
                     let _ = guard;
                     let active = Active {
                         window: window.window_handle(),

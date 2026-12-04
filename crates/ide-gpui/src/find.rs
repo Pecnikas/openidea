@@ -12,8 +12,8 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::RopeExt as _;
 use gpui_kit::component::input::{
-    BufferPoint, Input, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane,
-    RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, Textarea, TextareaState,
+    BufferPoint, Input, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection,
+    OverviewRulerLane, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, Textarea, TextareaState,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -172,7 +172,8 @@ fn reveal_first(view: &mut DocView, cx: &mut Context<DocView>) {
     let start = view.find.matches[at].start;
     view.state.update(cx, |s, cx| {
         let at = s.text().offset_to_position(start);
-        let row = s.display_map().buffer_pos_to_display_pos(BufferPoint::new(at.line as usize, at.character as usize)).row;
+        let row =
+            s.display_map().buffer_pos_to_display_pos(BufferPoint::new(at.line as usize, at.character as usize)).row;
         let (Some(rows), Some(line)) = (s.visible_row_range(), s.line_height()) else { return };
         if !rows.contains(&row) {
             s.set_scroll_y_f64(-(row.saturating_sub(3) as f64) * f64::from(line), cx);
