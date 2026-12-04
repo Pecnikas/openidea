@@ -394,7 +394,12 @@ fn on_key(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     let Some(active) = keys.active.as_ref() else { return };
     let key = &event.keystroke;
     if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
-        return;
+        // The web's menu holds the focus: shortcuts of the app still run (the menu closes), edits of the text do not.
+        let close = active.close.clone();
+        if matches!(key.key.as_str(), "x" | "v" | "z" | "y" | "backspace" | "delete") {
+            cx.stop_propagation();
+        }
+        return close(window, cx);
     }
     let typed = key.key_char.as_deref().or(Some(key.key.as_str())).filter(|c| c.chars().count() == 1);
     let mut trail = if keys.root == active.root { keys.trail.clone() } else { Vec::new() };
@@ -404,8 +409,8 @@ fn on_key(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     }
     let (root, rows, picks, close) =
         (active.root.clone(), active.rows.clone(), active.picks.clone(), active.close.clone());
-    let Some(next) = step(&rows, &mut trail, &key.key, typed) else { return };
     cx.stop_propagation();
+    let Some(next) = step(&rows, &mut trail, &key.key, typed) else { return };
     match next {
         Move::Close => return close(window, cx),
         Move::Run(id) => {
