@@ -10,6 +10,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::IdeEvent;
+use ide_core::ignored::{DEFAULT_IGNORED_NAMES, IgnoredNames};
 use ide_host::ops;
 use ide_vcs::{ChangeKind, FileStatus};
 use ide_vfs::{EntryKind, FileEntry};
@@ -198,6 +199,7 @@ pub struct Tree {
     reveal: Option<PathBuf>,
     clip: Option<(Vec<PathBuf>, bool)>,
     rows: Vec<Row>,
+    ignored: IgnoredNames,
     status: HashMap<PathBuf, ChangeKind>,
     dirs: HashMap<PathBuf, ChangeKind>,
     roots: Vec<SourceFolder>,
@@ -252,6 +254,7 @@ impl Tree {
             reveal: None,
             clip: None,
             rows: Vec::new(),
+            ignored: IgnoredNames::new(&DEFAULT_IGNORED_NAMES.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>()),
             status: HashMap::new(),
             dirs: HashMap::new(),
             roots: Vec::new(),
@@ -279,6 +282,17 @@ impl Tree {
         }
         self.rebuild();
         cx.notify();
+    }
+
+    /// The name and the path (home as `~`) the root row shows.
+    pub fn root_label(&self) -> Option<(String, String)> {
+        let root = self.root.as_deref()?;
+        let name = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let path = match dirs::home_dir().and_then(|h| root.strip_prefix(h).ok().map(Path::to_path_buf)) {
+            Some(rest) => format!("~/{}", rest.display()),
+            None => root.display().to_string(),
+        };
+        Some((name, path))
     }
 
     pub fn selected(&self) -> Option<&Path> {
@@ -417,8 +431,8 @@ impl Tree {
 
     fn rebuild(&mut self) {
         let mut rows = Vec::new();
-        if let Some(root) = &self.root {
-            self.walk(root, 0, &mut rows);
+        if let Some(root) = self.root.as_ref().filter(|r| self.expanded.contains(*r)) {
+            self.walk(root, 1, &mut rows);
         }
         self.rows = rows;
         if let Some(path) = self.reveal.clone()
@@ -444,7 +458,8 @@ impl Tree {
                 new: true,
             });
         }
-        let mut entries: Vec<&FileEntry> = self.children.get(dir).into_iter().flatten().collect();
+        let mut entries: Vec<&FileEntry> =
+            self.children.get(dir).into_iter().flatten().filter(|e| !self.ignored.is_ignored_name(&e.name)).collect();
         let is_dir = |e: &FileEntry| e.kind == EntryKind::Dir || e.target_kind == Some(EntryKind::Dir);
         let extension = |e: &FileEntry| e.name.rsplit_once('.').map(|(_, x)| x.to_lowercase()).unwrap_or_default();
         entries.sort_by(|a, b| {
@@ -1230,6 +1245,33 @@ impl Render for Tree {
             .child(header_button("tree-options-button", "settings", cx).on_click(
                 cx.listener(|this, event: &ClickEvent, _, cx| this.open_menu(Pop::Options(event.position()), cx)),
             ));
+        let root = self.root_label().zip(self.root.clone()).map(|((name, path), root)| {
+            let open = self.expanded.contains(&root);
+            let selected = self.is_selected(&root);
+            div()
+                .id("tree-root")
+                .debug_selector(|| "tree-root".to_owned())
+                .mx(px(6.))
+                .h(metrics::ROW)
+                .pl(px(4.))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.))
+                .flex_none()
+                .cursor_pointer()
+                .text_color(p.fg_strong)
+                .when(selected, |d| d.bg(p.selected).rounded(metrics::CONTROL_RADIUS))
+                .when(!selected, |d| d.hover(|d| d.bg(p.hover).rounded(metrics::CONTROL_RADIUS)))
+                .child(icons::icon(if open { "chevron-down" } else { "chevron-right" }, metrics::ICON, cx))
+                .child(icons::folder_icon(icons::FolderKind::Plain, metrics::ICON, cx))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                .child(div().min_w_0().truncate().text_size(metrics::FS_SMALL).text_color(p.fg_subtle).child(path))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select(root.clone(), cx);
+                    this.toggle(root.clone(), window, cx);
+                }))
+        });
         let query = (!self.query.is_empty()).then(|| {
             div().px(px(12.)).h(px(22.)).text_size(metrics::FS_SMALL).text_color(p.fg_muted).child(self.query.clone())
         });
@@ -1386,6 +1428,7 @@ impl Render for Tree {
             .flex()
             .flex_col()
             .child(toolbar)
+            .children(root)
             .children(query)
             .child(list)
             .children(menu)
