@@ -1126,11 +1126,8 @@ impl Render for RunBar {
             .when(self.menu == Some(Menu::Chooser), |d| d.bg(p.toolbar_hover))
             .hover(|d| d.bg(p.toolbar_hover))
             .children(selected.as_ref().map(|c| {
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(icons::icon(config_icon(&c.kind, c.is_test), px(16.), cx))
-                    .children(running.then(|| {
+                div().relative().flex_none().child(icons::icon(config_icon(&c.kind, c.is_test), px(16.), cx)).children(
+                    running.then(|| {
                         div()
                             .debug_selector(|| "run-status-dot".into())
                             .absolute()
@@ -1139,7 +1136,8 @@ impl Render for RunBar {
                             .size(px(7.))
                             .rounded_full()
                             .bg(p.success)
-                    }))
+                    }),
+                )
             }))
             .child(div().truncate().child(name.clone().unwrap_or_else(|| "Select Configuration".into())))
             .child(icons::icon_tinted("chevron-down", px(14.), Some(p.fg_muted), cx))
@@ -1704,7 +1702,9 @@ mod tests {
 
     #[test]
     fn every_kind_has_its_icon_in_the_table() {
-        for (kind, test) in [("cargo", false), ("npm", false), ("pytest", false), ("shell", false), ("x", false), ("go", true)] {
+        for (kind, test) in
+            [("cargo", false), ("npm", false), ("pytest", false), ("shell", false), ("x", false), ("go", true)]
+        {
             assert!(crate::icons::known(config_icon(kind, test)), "{kind}");
         }
         assert_eq!(config_icon("cargo", false), "file-cargo");

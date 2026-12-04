@@ -1359,7 +1359,9 @@ impl LineDecorationProvider for Gutter {
         self.marks.for_rows(rows.clone(), |m| {
             let (icon, color) = match m.kind {
                 crate::decor::MarkKind::Run(_) => self.marks.run_look(m.row, cx),
-                crate::decor::MarkKind::Implemented(_) => (crate::icons::GUTTER_IMPLEMENTED, theme::palette(cx).fg_icon),
+                crate::decor::MarkKind::Implemented(_) => {
+                    (crate::icons::GUTTER_IMPLEMENTED, theme::palette(cx).fg_icon)
+                }
                 crate::decor::MarkKind::Overrides(_) => (crate::icons::GUTTER_OVERRIDING, theme::palette(cx).fg_icon),
             };
             put(&mut out, m.row as usize, icon, color);
@@ -1369,7 +1371,9 @@ impl LineDecorationProvider for Gutter {
         }
         for bp in breakpoints.in_file(&self.path).iter().filter(|b| rows.contains(&(b.line as usize))) {
             let (icon, color) = match &bp.state {
-                _ if !bp.enabled || breakpoints.is_muted() => (crate::icons::GUTTER_BP_DISABLED, theme.muted_foreground),
+                _ if !bp.enabled || breakpoints.is_muted() => {
+                    (crate::icons::GUTTER_BP_DISABLED, theme.muted_foreground)
+                }
                 Some(Verified { ok: false, .. }) if live => (crate::icons::GUTTER_BP_INVALID, theme.warning),
                 _ => (breakpoints::DOT, theme.danger),
             };

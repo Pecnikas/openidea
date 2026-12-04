@@ -14,9 +14,9 @@ use crate::theme::{self, metrics};
 use crate::titlebar::{popup_frame, popup_row, popup_rule};
 use crate::workspace::ToolId;
 use crate::workspace::Workspace;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
 use ide_core::{DocId, IdeEvent, TaskId};
 use ide_text::LineEnding;
 use std::collections::{HashMap, HashSet};
@@ -292,9 +292,8 @@ impl StatusBar {
                 })
                 .ok();
             }
-            Err(e) => overlay.update(cx, |o, cx| {
-                o.notify(Level::Error, format!("Cannot change the UTF-8 BOM: {}", e.message), cx)
-            }),
+            Err(e) => overlay
+                .update(cx, |o, cx| o.notify(Level::Error, format!("Cannot change the UTF-8 BOM: {}", e.message), cx)),
         })
         .detach();
         cx.notify();
@@ -330,8 +329,10 @@ impl StatusBar {
             }),
             Item::Encoding => v.map(|v| {
                 let lower = v.encoding.to_lowercase();
-                let name =
-                    ENCODINGS.iter().find(|(k, _)| *k == lower).map_or_else(|| v.encoding.clone(), |(_, l)| (*l).to_owned());
+                let name = ENCODINGS
+                    .iter()
+                    .find(|(k, _)| *k == lower)
+                    .map_or_else(|| v.encoding.clone(), |(_, l)| (*l).to_owned());
                 if self.boms.get(&v.doc) == Some(&true) { format!("{name} BOM") } else { name }
             }),
             Item::Indent => {
@@ -500,7 +501,8 @@ impl StatusBar {
                 d.child(div().when(!read_only, |d| d.opacity(0.45)).child(icons::icon("lock", px(14.), cx)))
             })
             .when(item == Item::Tasks, |d| {
-                let current = self.tasks.iter().rev().find(|t| t.shown && !t.done).or(self.tasks.iter().rfind(|t| t.shown));
+                let current =
+                    self.tasks.iter().rev().find(|t| t.shown && !t.done).or(self.tasks.iter().rfind(|t| t.shown));
                 let fraction = current.map_or(0., |t| if t.done { 1. } else { t.fraction.unwrap_or(0.) });
                 d.child(div().child(label.clone())).child(progress(fraction, px(80.), &p))
             })
@@ -590,12 +592,14 @@ impl StatusBar {
                     .child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("Change File Encoding"))
                     .child(div().px(px(8.)).pb(px(4.)).child(Input::new(&self.search)));
                 frame
-                    .children(ENCODINGS.iter().filter(|(_, text)| text.to_lowercase().contains(&query)).map(|(value, text)| {
-                        let (value, text) = (*value, *text);
-                        row(format!("enc-{value}"), text.into(), current == value, cx).on_click(
-                            cx.listener(move |this, _, window, cx| this.choose_encoding(value, text, window, cx)),
-                        )
-                    }))
+                    .children(ENCODINGS.iter().filter(|(_, text)| text.to_lowercase().contains(&query)).map(
+                        |(value, text)| {
+                            let (value, text) = (*value, *text);
+                            row(format!("enc-{value}"), text.into(), current == value, cx).on_click(
+                                cx.listener(move |this, _, window, cx| this.choose_encoding(value, text, window, cx)),
+                            )
+                        },
+                    ))
                     .children((current == "utf-8" && !read_only).then(|| {
                         row(
                             "enc-bom".into(),

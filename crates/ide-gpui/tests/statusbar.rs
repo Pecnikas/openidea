@@ -139,7 +139,8 @@ fn a_task_that_ends_within_the_delay_is_never_shown(cx: &mut TestAppContext) {
     let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
     let id = TaskId::next();
     for done in [false, true] {
-        let event = IdeEvent::Task { id, title: "Quick".into(), message: None, fraction: None, done, cancellable: false };
+        let event =
+            IdeEvent::Task { id, title: "Quick".into(), message: None, fraction: None, done, cancellable: false };
         rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
         rig.cx.run_until_parked();
     }

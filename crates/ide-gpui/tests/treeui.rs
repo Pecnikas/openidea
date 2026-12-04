@@ -310,6 +310,7 @@ fn moving_a_python_file_updates_the_imports_of_the_files_that_use_it(cx: &mut Te
     rig.answer("Refactor");
     rig.until("the move", |r| r.project.join("sub/zutil.py").is_file() && !r.project.join("zutil.py").exists());
     rig.until("the import", |r| {
-        std::fs::read_to_string(r.project.join("zmain.py")).is_ok_and(|t| t.contains("sub") && !t.contains("import zutil"))
+        std::fs::read_to_string(r.project.join("zmain.py"))
+            .is_ok_and(|t| t.contains("sub") && !t.contains("import zutil"))
     });
 }
