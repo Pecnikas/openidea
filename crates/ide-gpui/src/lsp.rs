@@ -39,7 +39,8 @@ actions!(
         ShowUsages,
         GotoSuperMethod,
         NextProblem,
-        PrevProblem
+        PrevProblem,
+        ApplyQuickFix
     ]
 );
 

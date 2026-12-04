@@ -14,8 +14,9 @@ use crate::hints::{self, Hints};
 use crate::icons;
 use crate::lens::{self, Lens};
 use crate::lsp::{
-    self, Diag, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, Intel,
-    IntelEvent, NextProblem, ParameterInfo, PrevProblem, Provider, QuickDocumentation, RenameSymbol, ShowUsages,
+    self, ApplyQuickFix, Diag, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod,
+    GotoTypeDeclaration, Intel, IntelEvent, NextProblem, ParameterInfo, PrevProblem, Provider, QuickDocumentation,
+    RenameSymbol, ShowUsages,
 };
 use crate::nav::{History, Place, Visit, Visits};
 use crate::prompt::{Choice, Level, Overlay, Prompt};
@@ -1182,6 +1183,26 @@ impl DocView {
         });
     }
 
+    /// alt-shift-enter: the first fix of the list alt-enter shows (quick fixes first, preferred first), without the list.
+    fn apply_quick_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        let range = state.read(cx).selected_range();
+        let Some(provider) = state.read(cx).lsp().code_action_providers.first().cloned() else { return };
+        let task = provider.code_actions(state.clone(), range, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let first = task.await.ok().and_then(|all| all.into_iter().next());
+            this.update_in(cx, |this, window, cx| match first {
+                Some(action) => {
+                    let item = gpui_kit::component::input::CodeActionItem { provider_id: provider.id(), action };
+                    this.state.update(cx, |s, cx| s.perform_code_action(&item, window, cx));
+                }
+                None => this.say(Level::Info, "No quick fixes available".into(), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// cmd-alt-T and cmd-alt-J: the surrounders of the language and the `$SELECTION$` templates around the selection,
     /// or around the line at the caret.
     fn surround_with(&mut self, templates_only: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1864,6 +1885,7 @@ impl Render for DocView {
             .on_action(cx.listener(|this, _: &GotoTypeDeclaration, window, cx| {
                 this.goto_kind(ide_lsp::types::GotoKind::TypeDefinition, "Type declarations", window, cx)
             }))
+            .on_action(cx.listener(|this, _: &ApplyQuickFix, w, cx| this.apply_quick_fix(w, cx)))
             .on_action(cx.listener(|this, _: &ParameterInfo, _, cx| {
                 if let Some(provider) = this.provider.clone() {
                     let state = this.state.clone();

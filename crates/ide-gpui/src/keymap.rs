@@ -10,8 +10,8 @@ use crate::debug::{
 };
 use crate::find::{FindInFile, ReplaceInFile};
 use crate::lsp::{
-    FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, NavBack, NavForward,
-    NextProblem, ParameterInfo, PrevProblem, QuickDocumentation, RenameSymbol, ShowUsages,
+    ApplyQuickFix, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, NavBack,
+    NavForward, NextProblem, ParameterInfo, PrevProblem, QuickDocumentation, RenameSymbol, ShowUsages,
 };
 use crate::menus::*;
 use crate::quick::{
@@ -62,6 +62,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("f1", QuickDocumentation, ed),
         KeyBinding::new("ctrl-j", QuickDocumentation, ed),
         KeyBinding::new("alt-enter", ToggleCodeActions, ed),
+        KeyBinding::new("alt-shift-enter", ApplyQuickFix, ed),
         // code.insertLiveTemplate, code.surroundWith, code.surroundWithLiveTemplate
         KeyBinding::new("cmd-j", crate::templates::InsertLiveTemplate, ed),
         KeyBinding::new("cmd-alt-t", crate::templates::SurroundWith, ed),

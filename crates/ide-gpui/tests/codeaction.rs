@@ -72,3 +72,19 @@ fn the_fix_list_is_as_wide_as_its_longest_bold_title(cx: &mut TestAppContext) {
     let row = rig.cx.debug_bounds("code-action-0").expect("the first row");
     assert!(row.size.width > gpui_kit::px(250.), "{:?}", row.size.width);
 }
+
+#[gpui_kit::test]
+fn alt_shift_enter_applies_the_preferred_fix_without_the_list(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"let value = 1;\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = rig.project().join("a.fk");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    rig.cx.simulate_keystrokes("alt-shift-enter");
+    rig.until("the fix", |cx| view.read_with(cx, |v, cx| v.text(cx)) == "_let value = 1;\n");
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    assert!(!state.read_with(&rig.cx, |s, _| s.code_action_menu_state().open));
+}
