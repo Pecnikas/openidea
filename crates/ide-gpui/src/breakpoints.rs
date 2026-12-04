@@ -12,17 +12,12 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-pub const DOT: &str = "icons/breakpoint.svg";
-const DOT_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" fill="currentColor"/></svg>"#;
 
-/// The kit's icons plus the filled dot the stock set lacks (every stock icon is an outline).
+/// The kit's own icons.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
-        if path == DOT {
-            return Ok(Some(Cow::Borrowed(DOT_SVG.as_bytes())));
-        }
         gpui_kit::assets::Assets.load(path)
     }
 

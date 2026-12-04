@@ -15,12 +15,28 @@ use std::collections::HashMap;
 #[folder = "assets/"]
 struct Embedded;
 
+/// The expui icon drawn where a widget of the vendored kit asks for its Lucide one.
+fn kit_replacement(path: &str) -> Option<&'static str> {
+    Some(match path {
+        "icons/chevron-right.svg" => "ui-icons/expui/general/chevronRight.svg",
+        "icons/chevron-down.svg" => "ui-icons/expui/general/chevronDown.svg",
+        "icons/chevron-up.svg" => "ui-icons/expui/general/chevronUp.svg",
+        "icons/chevron-left.svg" => "ui-icons/expui/general/chevronLeft.svg",
+        "icons/x.svg" | "icons/close.svg" => "ui-icons/expui/general/close.svg",
+        "icons/search.svg" => "ui-icons/expui/general/search.svg",
+        "icons/check.svg" => "ui-icons/expui/actions/checked.svg",
+        "icons/plus.svg" => "ui-icons/expui/general/add.svg",
+        "icons/minus.svg" => "ui-icons/expui/general/remove.svg",
+        _ => return None,
+    })
+}
+
 /// The app's assets (fonts, icons), then the breakpoint dot, then the kit's own icons.
 pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
-        match Embedded::get(path) {
+        match Embedded::get(path).or_else(|| Embedded::get(kit_replacement(path)?)) {
             Some(file) => Ok(Some(file.data)),
             None => crate::breakpoints::Assets.load(path),
         }
@@ -55,6 +71,7 @@ pub const GUTTER_RUN_PASSED: &str = "ui-icons/expui/gutter/runSuccess.svg";
 pub const GUTTER_RUN_FAILED: &str = "ui-icons/expui/gutter/runError.svg";
 pub const GUTTER_IMPLEMENTED: &str = "ui-icons/expui/gutter/implementedMethod.svg";
 pub const GUTTER_OVERRIDING: &str = "ui-icons/expui/gutter/overridingMethod.svg";
+pub const GUTTER_BREAKPOINT: &str = "ui-icons/expui/breakpoints/breakpoint.svg";
 pub const GUTTER_BULB: &str = "ui-icons/expui/codeInsight/intentionBulb.svg";
 pub const GUTTER_BP_DISABLED: &str = "ui-icons/expui/breakpoints/breakpointDisabled.svg";
 pub const GUTTER_BP_INVALID: &str = "ui-icons/expui/breakpoints/breakpointInvalid.svg";
@@ -303,6 +320,15 @@ mod tests {
         for path in [GUTTER_IMPLEMENTED, GUTTER_OVERRIDING, GUTTER_BULB, GUTTER_BP_DISABLED, GUTTER_BP_INVALID] {
             assert!(Embedded::get(path).is_some(), "{path}");
         }
+    }
+
+    #[test]
+    fn the_kit_widgets_get_expui_icons_and_the_breakpoint_dot_is_embedded() {
+        let chevron = Assets.load("icons/chevron-right.svg").unwrap().unwrap();
+        assert_eq!(chevron, Embedded::get("ui-icons/expui/general/chevronRight.svg").unwrap().data);
+        let close = Embedded::get("ui-icons/expui/general/close.svg").unwrap().data;
+        assert_eq!(Assets.load("icons/x.svg").unwrap().unwrap(), close);
+        assert!(Embedded::get(GUTTER_BREAKPOINT).is_some());
     }
 
     #[test]

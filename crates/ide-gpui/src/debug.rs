@@ -6,7 +6,7 @@
 //! no wiring of its own. Starting needs a trusted project; a failed start shows the host's message.
 
 use crate::backend::{Backend, BackendEvent};
-use crate::breakpoints::{self, Breakpoints, Verified};
+use crate::breakpoints::{Breakpoints, Verified};
 use crate::dbgdata::{self, Frame, Saved};
 use crate::exprfield::{ExprEvent, ExprField};
 use crate::icons;
@@ -1370,7 +1370,7 @@ impl LineDecorationProvider for Gutter {
                     (crate::icons::GUTTER_BP_DISABLED, theme.muted_foreground)
                 }
                 Some(Verified { ok: false, .. }) if live => (crate::icons::GUTTER_BP_INVALID, theme.warning),
-                _ => (breakpoints::DOT, theme.danger),
+                _ => (crate::icons::GUTTER_BREAKPOINT, theme.danger),
             };
             let mut decoration = LineDecoration::new(bp.line as usize).with_gutter_icon(icon, color).with_slot(area);
             if bp.enabled && !breakpoints.is_muted() && stopped != Some(bp.line as usize) {

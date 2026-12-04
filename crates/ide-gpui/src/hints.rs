@@ -32,7 +32,6 @@ impl Look {
     }
 }
 
-pub const BULB_ICON: &str = "icons/lightbulb.svg";
 const BULB_SIZE: f32 = 16.;
 const BULB_INSET: f32 = 4.;
 /// The bulb of a line whose text starts at the left edge sits in the gutter, this far before the text.
@@ -360,7 +359,7 @@ impl Hints {
                 let side = px(BULB_SIZE);
                 let x = b.origin.x + if in_gutter { -px(BULB_GUTTER) } else { px(BULB_INSET) };
                 let bounds = Bounds::new(point(x, b.origin.y + (b.size.height - side) / 2.), size(side, side));
-                if window.paint_svg(bounds, BULB_ICON.into(), None, TransformationMatrix::default(), color, cx).is_ok()
+                if window.paint_svg(bounds, crate::icons::GUTTER_BULB.into(), None, TransformationMatrix::default(), color, cx).is_ok()
                 {
                     at.set(Some(bounds));
                 }
