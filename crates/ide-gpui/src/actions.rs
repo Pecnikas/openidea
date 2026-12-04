@@ -654,8 +654,16 @@ pub fn smart_home(text: &str, sels: &[Sel], select: bool) -> Vec<Sel> {
 }
 
 fn home(view: &mut DocView, select: bool, window: &mut Window, cx: &mut Context<DocView>) -> bool {
-    let settings = ide_host::ops::project::settings_get(&view.backend.host, &view.backend.window);
-    if !view.focused(window, cx) || !settings.editor.smart_keys.smart_home {
+    if !view.focused(window, cx) {
+        return false;
+    }
+    let host = &view.backend.host;
+    let read = |s: &ide_core::settings::Settings| s.editor.smart_keys.smart_home;
+    let on = match host.project(&view.backend.window) {
+        Ok(project) => project.settings.read_effective(read),
+        Err(_) => host.global_settings.read_effective(read),
+    };
+    if !on {
         return false;
     }
     let state = view.state.clone();
