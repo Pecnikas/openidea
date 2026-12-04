@@ -270,3 +270,21 @@ fn surround_without_selection_wraps_the_whole_statement(cx: &mut TestAppContext)
     assert_eq!(text(&rig, &state).0, "fn f() {\n    if  {\n        foo(\n            1,\n        );\n    }\n}");
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn tab_with_the_list_open_takes_the_selected_template_row(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"")]);
+    let state = open(&mut rig);
+    rig.cx.simulate_keystrokes("p d");
+    let s = state.clone();
+    rig.until("the menu", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        s.read_with(cx, |s, _| s.completion_menu_state().open)
+    });
+    rig.cx.simulate_keystrokes("tab");
+    assert_eq!(text(&rig, &state), ("println!(\"{:?}\", );".into(), 17..17));
+    rig.cx.simulate_keystrokes("cmd-z");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state).0, "p d".replace(' ', ""), "one undo step");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}

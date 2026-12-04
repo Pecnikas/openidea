@@ -269,6 +269,14 @@ struct Listed {
 }
 
 impl Provider {
+    /// The end of the range Tab replaces for the listed item `item`, when the server gave one (`replaceRangeTab`).
+    pub fn tab_end(&self, item: &lsp_types::CompletionItem, caret: usize) -> Option<usize> {
+        let listed = self.listed.borrow();
+        let host = listed.items.get(item.data.as_ref()?.as_u64()? as usize)?;
+        let end = offset_of(listed.text.as_ref()?, host.replace_range_tab?.end);
+        Some(if end < listed.offset { end } else { end + caret.saturating_sub(listed.offset) })
+    }
+
     /// Code Completion > Insert parentheses automatically.
     fn parens(&self) -> bool {
         let host = &self.backend.host;
@@ -422,6 +430,16 @@ fn template_rows(
     } else {
         Vec::new()
     }
+}
+
+/// Where the identifier that continues behind `offset` ends.
+pub fn identifier_end(text: &Rope, offset: usize) -> usize {
+    offset
+        + text
+            .chars_at(offset)
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .map(char::len_utf8)
+            .sum::<usize>()
 }
 
 fn word_start(text: &Rope, offset: usize) -> usize {

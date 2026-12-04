@@ -194,3 +194,68 @@ fn the_import_of_the_accepted_item_is_added_not_of_its_namesake(cx: &mut TestApp
     assert_eq!(text(&rig, &state).0, "use mod_two::Button;\nButton");
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn tab_accepts_the_selected_item_as_one_undo_step(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let state = open(&mut rig);
+    accept(&mut rig, &state, "m", 2);
+    rig.cx.simulate_keystrokes("down");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("tab");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state), ("имя2".into(), 7..7), "no indent, the second item");
+    assert!(!state.read_with(&rig.cx, |s, _| s.completion_menu_state().open));
+    rig.cx.simulate_keystrokes("cmd-z");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state).0, "m", "one step takes the item back");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn tab_replaces_the_rest_of_the_word_behind_the_caret(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"rest_of_word + 1")]);
+    let state = open(&mut rig);
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.set_cursor_position(gpui_kit::component::input::Position::new(0, 0), window, cx)
+    });
+    accept(&mut rig, &state, "m", 2);
+    rig.cx.simulate_keystrokes("tab");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state), ("имя1 + 1".into(), 7..7));
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn the_list_comes_before_the_tab_stop_and_escape_keeps_the_stops(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let state = open(&mut rig);
+    accept(&mut rig, &state, "s", 1);
+    rig.cx.simulate_keystrokes("enter");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("tab");
+    assert_eq!(text(&rig, &state), ("a+a=b ".into(), 4..5));
+    accept(&mut rig, &state, "c", 2);
+    rig.cx.simulate_keystrokes("tab");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state).0, "a+a=call() ", "tab took the item, not the next stop");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn escape_closes_the_list_and_keeps_the_stops(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let state = open(&mut rig);
+    accept(&mut rig, &state, "s", 1);
+    rig.cx.simulate_keystrokes("enter");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("tab");
+    accept(&mut rig, &state, "c", 2);
+    rig.cx.simulate_keystrokes("escape");
+    rig.cx.run_until_parked();
+    assert!(!state.read_with(&rig.cx, |s, _| s.completion_menu_state().open), "closed");
+    rig.cx.simulate_keystrokes("tab");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state), ("a+a=c ".into(), 6..6), "tab walked on to the last stop");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}

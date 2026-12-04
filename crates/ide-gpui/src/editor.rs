@@ -100,6 +100,8 @@ pub struct DocView {
     provider: Option<Rc<Provider>>,
     /// The tab stops of the snippet just inserted, while the user walks them.
     snippet: Option<Session>,
+    /// Whether the completion list was open at the last frame: the kit closes it before the Escape key reaches us.
+    list_open: bool,
     /// Edits of the snippet's mirrors still to come back through `on_edits`.
     mirrored: usize,
     hints: Hints,
@@ -290,6 +292,7 @@ impl DocView {
             sync: DocSync::new(&info.text, info.version),
             provider,
             snippet: None,
+            list_open: false,
             mirrored: 0,
             hints,
             diags: Vec::new(),
@@ -1446,6 +1449,33 @@ impl DocView {
         });
     }
 
+    /// Tab with the completion list open accepts the selected item and replaces the rest of the word behind the caret.
+    fn accept_on_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let state = self.state.read(cx);
+        let menu = state.completion_menu_state();
+        let Some(mut item) = menu.items.get(menu.selected).filter(|_| menu.open && !self.read_only).cloned() else {
+            return false;
+        };
+        let (text, caret) = (state.text().clone(), state.selected_range().end);
+        let start = menu.trigger_start_offset.unwrap_or(caret).min(caret);
+        let mut range = start..caret;
+        if let Some(lsp_types::CompletionTextEdit::Edit(edit)) = &item.text_edit {
+            range = text.position_to_offset(&edit.range.start)..text.position_to_offset(&edit.range.end);
+        }
+        let end = range.end.max(caret);
+        let tab_end = self.provider.as_ref().and_then(|p| p.tab_end(&item, caret));
+        range.end = tab_end.map_or_else(|| lsp::identifier_end(&text, end), |t| t.max(end));
+        if let Some(lsp_types::CompletionTextEdit::Edit(edit)) = &mut item.text_edit {
+            edit.range =
+                lsp_types::Range::new(text.offset_to_position(range.start), text.offset_to_position(range.end));
+        }
+        self.state.update(cx, |s, cx| {
+            s.insert_completion(&item, range, window, cx);
+            s.route_overlay_action(Box::new(gpui_kit::component::input::Escape), window, cx);
+        });
+        true
+    }
+
     /// Tab and shift-tab while a snippet is being walked; false when there is none.
     fn snippet_step(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
         let Some(session) = &mut self.snippet else { return false };
@@ -1806,6 +1836,7 @@ impl DocView {
 
 impl Render for DocView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.list_open = self.state.read(cx).completion_menu_state().open;
         let theme = cx.theme();
         let bar = self.conflict.map(|deleted| {
             let text = if deleted { "This file was deleted on disk." } else { "This file changed on disk." };
@@ -1961,7 +1992,7 @@ impl Render for DocView {
                 }
                 if std::mem::take(&mut this.plain_tab) {
                     this.rename_key(true, w, cx);
-                } else if this.snippet_step(true, cx) || this.expand_template(w, cx) {
+                } else if this.accept_on_tab(w, cx) || this.snippet_step(true, cx) || this.expand_template(w, cx) {
                     cx.stop_propagation();
                 } else {
                     this.rename_key(true, w, cx);
@@ -1977,7 +2008,9 @@ impl Render for DocView {
             }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    this.snippet = None;
+                    if !this.list_open {
+                        this.snippet = None;
+                    }
                     if this.hints.close_signature() | this.quick.close_unpinned() {
                         cx.notify();
                     }
