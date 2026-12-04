@@ -650,7 +650,7 @@ fn the_form_browses_for_a_folder_and_files_and_writes_them_project_relative(cx: 
         });
         let f = form.read(cx);
         assert_eq!(f.cwd.read(cx).value().as_ref(), "sub");
-        assert_eq!(f.env_files.read(cx).value().as_ref(), "a.env, b.env");
+        assert_eq!(f.config(cx).extras.env_files, ["a.env", "b.env"]);
     });
 }
 

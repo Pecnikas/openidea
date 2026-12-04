@@ -1616,7 +1616,7 @@ impl ConfigForm {
             Browse::Stdin => (&self.stdin_file, false),
         };
         let current = state.read(cx).value().to_string();
-        let value = if append && !current.trim().is_empty() { format!("{current}, {shown}") } else { shown };
+        let value = if append && !current.trim().is_empty() { format!("{current};{shown}") } else { shown };
         state.update(cx, |s, cx| s.set_value(value, window, cx));
     }
 
