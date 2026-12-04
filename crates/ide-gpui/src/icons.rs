@@ -49,6 +49,16 @@ pub fn register_fonts(cx: &App) {
     }
 }
 
+/// Gutter icons are drawn as masks by the editor, so they are paths and not names.
+pub const GUTTER_RUN: &str = "ui-icons/expui/gutter/run.svg";
+pub const GUTTER_RUN_PASSED: &str = "ui-icons/expui/gutter/runSuccess.svg";
+pub const GUTTER_RUN_FAILED: &str = "ui-icons/expui/gutter/runError.svg";
+pub const GUTTER_IMPLEMENTED: &str = "ui-icons/expui/gutter/implementedMethod.svg";
+pub const GUTTER_OVERRIDING: &str = "ui-icons/expui/gutter/overridingMethod.svg";
+pub const GUTTER_BULB: &str = "ui-icons/expui/codeInsight/intentionBulb.svg";
+pub const GUTTER_BP_DISABLED: &str = "ui-icons/expui/breakpoints/breakpointDisabled.svg";
+pub const GUTTER_BP_INVALID: &str = "ui-icons/expui/breakpoints/breakpointInvalid.svg";
+
 const MONO_LIGHT: &str = "#6c707e";
 const MONO_DARK: &str = "#ced0d6";
 
@@ -271,6 +281,23 @@ mod tests {
     fn stripes_are_grey_masks_and_file_types_keep_colour() {
         assert!(entry("expui/toolwindows/project").unwrap().mono);
         assert!(!entry("expui/fileTypes/rust").unwrap().mono);
+    }
+
+    #[test]
+    fn no_kit_icon_path_is_left_in_the_sources() {
+        let skip = ["breakpoints.rs", "hints.rs", "icons.rs"];
+        for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            if !name.ends_with(".rs") || skip.contains(&name.as_str()) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(!text.contains("\"icons/"), "{name} uses a kit icon");
+        }
+        for path in [GUTTER_IMPLEMENTED, GUTTER_OVERRIDING, GUTTER_BULB, GUTTER_BP_DISABLED, GUTTER_BP_INVALID] {
+            assert!(Embedded::get(path).is_some(), "{path}");
+        }
     }
 
     #[test]

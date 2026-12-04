@@ -72,9 +72,9 @@ impl Marks {
     pub fn run_look(&self, row: u32, cx: &App) -> (&'static str, Hsla) {
         let p = theme::palette(cx);
         match self.run_state(row) {
-            Some(crate::testtree::Status::Passed) => ("ui-icons/expui/gutter/runSuccess.svg", p.success),
-            Some(crate::testtree::Status::Failed) => ("ui-icons/expui/gutter/runError.svg", p.danger),
-            _ => ("icons/play.svg", p.success),
+            Some(crate::testtree::Status::Passed) => (crate::icons::GUTTER_RUN_PASSED, p.success),
+            Some(crate::testtree::Status::Failed) => (crate::icons::GUTTER_RUN_FAILED, p.danger),
+            _ => (crate::icons::GUTTER_RUN, p.success),
         }
     }
 

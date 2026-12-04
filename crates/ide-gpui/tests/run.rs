@@ -460,7 +460,7 @@ fn a_finished_test_run_recolours_the_play_icons_of_open_files(cx: &mut TestAppCo
         view.read_with(cx, |v, _| v.decor.marks.nth(4, 0).is_some())
     });
     let look = |rig: &Rig, row| rig.cx.read(|cx| view.read(cx).decor.marks.run_look(row, cx).0);
-    assert_eq!(look(&rig, 4), "icons/play.svg");
+    assert_eq!(look(&rig, 4), ide_gpui::icons::GUTTER_RUN);
 
     let script = "echo 'test math::adds ... ok'; echo 'test math::fails ... FAILED'; \
         echo 'test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'; exit 101";
