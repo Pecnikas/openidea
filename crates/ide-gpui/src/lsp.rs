@@ -261,7 +261,10 @@ struct Listed {
 impl Provider {
     /// Code Completion > Insert parentheses automatically.
     fn parens(&self) -> bool {
-        ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window).editor.completion.insert_parentheses
+        ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window)
+            .editor
+            .completion
+            .insert_parentheses
     }
 
     /// Drops the last completion list (server data, a text snapshot) once its menu has been shown and is gone.
@@ -503,7 +506,13 @@ fn insertion(item: &CompletionItem, text: &Rope, offset: usize, parens: bool) ->
     (range, snippet)
 }
 
-fn lsp_item(item: &CompletionItem, text: &Rope, offset: usize, index: usize, parens: bool) -> lsp_types::CompletionItem {
+fn lsp_item(
+    item: &CompletionItem,
+    text: &Rope,
+    offset: usize,
+    index: usize,
+    parens: bool,
+) -> lsp_types::CompletionItem {
     let (range, snippet) = insertion(item, text, offset, parens);
     let range = lsp_types::Range::new(text.offset_to_position(range.start), text.offset_to_position(range.end));
     let new_text = snippet.text;

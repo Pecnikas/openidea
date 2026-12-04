@@ -8,9 +8,9 @@ use crate::icons;
 use crate::lsp;
 use crate::theme;
 use gpui_kit::component::Disableable as _;
-use gpui_kit::component::input::RopeExt as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::input::RopeExt as _;
 use gpui_kit::component::input::{
     Input, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane,
     RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, Textarea, TextareaState,
@@ -364,7 +364,9 @@ fn paint(view: &mut DocView, cx: &mut Context<DocView>) {
     // The pale light-theme fill alone hardly shows on the white page: an outline carries it.
     let frames = shown
         .iter()
-        .map(|m| RangeDecoration::new(m.clone()).with_style(RangeDecorationStyle::Frame).with_color(p.search_match_current))
+        .map(|m| {
+            RangeDecoration::new(m.clone()).with_style(RangeDecorationStyle::Frame).with_color(p.search_match_current)
+        })
         .collect();
     view.find.painted.set(marks, cx);
     view.find.framed.set(frames, cx);
