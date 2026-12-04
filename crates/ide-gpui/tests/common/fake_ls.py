@@ -101,6 +101,7 @@ def handle(req):
             "completionProvider": {"resolveProvider": True, "triggerCharacters": ["."]},
             "semanticTokensProvider": {"legend": {"tokenTypes": ["keyword"], "tokenModifiers": []}, "full": True},
             "hoverProvider": True,
+            "signatureHelpProvider": {"triggerCharacters": ["(", ","]},
             "definitionProvider": True,
             "referencesProvider": True,
             "documentSymbolProvider": True,
@@ -212,6 +213,8 @@ def handle(req):
         uri = params["textDocument"]["uri"]
         loc = {"uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
         reply(req, [loc] if method.endswith("definition") else [loc, loc])
+    elif method == "textDocument/signatureHelp":
+        reply(req, {"signatures": [{"label": "run(a, b)", "parameters": [{"label": "a"}, {"label": "b"}]}], "activeSignature": 0, "activeParameter": 0})
     elif method == "textDocument/prepareTypeHierarchy":
         uri = params["textDocument"]["uri"]
         n = params["position"]["line"]

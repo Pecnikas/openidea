@@ -68,7 +68,6 @@ const INLAY_MAX: usize = 50;
 const HOVER_DELAY: Duration = Duration::from_millis(500);
 const BULB_DELAY: Duration = Duration::from_millis(500);
 const SIGNATURE_DELAY: Duration = Duration::from_millis(120);
-const SIGNATURE_AUTO_DELAY: Duration = Duration::from_millis(1000);
 
 const TOKEN_TYPES: [&str; 11] = [
     "keyword",
@@ -419,7 +418,9 @@ impl Hints {
         if self.shown.is_some() {
             self.lookup_signature(provider, state, len, cursor, SIGNATURE_DELAY, cx);
         } else if typed && edited {
-            self.lookup_signature(provider, state, len, cursor, SIGNATURE_AUTO_DELAY, cx);
+            if let Some(delay) = provider.parameter_info_delay() {
+                self.lookup_signature(provider, state, len, cursor, delay, cx);
+            }
         }
     }
 
