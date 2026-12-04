@@ -16,6 +16,7 @@ pub mod docsync;
 pub mod editor;
 pub mod everywhere;
 pub mod exprfield;
+pub mod filecolor;
 pub mod find;
 pub mod find_popup;
 pub mod fuzzy;

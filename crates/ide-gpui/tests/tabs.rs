@@ -203,3 +203,19 @@ fn the_empty_editor_hints_run_their_actions_and_a_dropped_file_opens(cx: &mut Te
     rig.cx.run_until_parked();
     rig.until("the dropped file", |r| r.active_name().as_deref() == Some(&all[0]));
 }
+
+#[gpui_kit::test]
+fn the_tab_menu_opens_the_file_in_a_new_window_and_reopens_a_closed_tab(cx: &mut TestAppContext) {
+    let all = names(2);
+    let mut rig = rig(cx, &all);
+    rig.open(&all[0]);
+    rig.open(&all[1]);
+    rig.right_click("tab-1");
+    assert!(rig.cx.debug_bounds("tab-menu-30").is_none(), "File Color is a submenu");
+    rig.click("tab-menu-22");
+    assert_eq!(rig.tabs(), 1, "the tab left this window");
+    rig.until("a second window", |r| r.cx.update(|_, cx| cx.windows().len()) >= 2);
+    rig.right_click("tab-0");
+    rig.click("tab-menu-23");
+    rig.until("the closed tab is back", |r| r.tabs() == 2);
+}

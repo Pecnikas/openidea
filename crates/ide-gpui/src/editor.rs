@@ -1810,6 +1810,13 @@ mod cmd {
     pub const UNSPLIT_ALL: usize = 18;
     pub const PIN: usize = 19;
     pub const ALL_BUT_PINNED: usize = 20;
+    pub const READ_ONLY: usize = 21;
+    pub const NEW_WINDOW: usize = 22;
+    pub const REOPEN: usize = 23;
+    pub const REVEAL: usize = 24;
+    /// Rows of the File Color submenu: `COLOR + index`, then `CLEAR_COLOR`.
+    pub const COLOR: usize = 30;
+    pub const CLEAR_COLOR: usize = 37;
     /// Rows of the overflow list: `TAB + index`.
     pub const TAB: usize = 100;
 }
@@ -2784,6 +2791,7 @@ impl EditorArea {
         let at = g.tabs.iter().position(|t| t == view).unwrap_or(0);
         let split = self.groups.len() > 1;
         let inside = self.root.as_ref().is_some_and(|r| view.read(cx).path.starts_with(r));
+        let relative = self.root.as_ref().and_then(|r| view.read(cx).path.strip_prefix(r).ok()).map(|p| p.display().to_string());
         let mut rows = vec![
             Row::item(CLOSE, "Close").hint("\u{2318}W"),
             Row::item(OTHERS, "Close Other Tabs").when(g.tabs.len() > 1),
@@ -2793,7 +2801,29 @@ impl EditorArea {
                 .when(g.tabs.iter().any(|t| self.pinned.contains(&t.entity_id()))),
             Row::item(LEFT, "Close Tabs to the Left").when(at > 0),
             Row::item(RIGHT, "Close Tabs to the Right").when(at + 1 < g.tabs.len()),
-            Row::Sep,
+        ];
+        if g.tabs.iter().any(|t| t.read(cx).read_only && !self.pinned.contains(&t.entity_id())) {
+            rows.push(Row::item(READ_ONLY, "Close All Read-Only Tabs"));
+        }
+        rows.push(Row::Sep);
+        if let Some(rel) = relative.as_deref().filter(|r| crate::filecolor::pattern(r).is_some()) {
+            let settings = ide_host::ops::project::settings_get(&self.services.backend.host, &self.services.backend.window);
+            let current = crate::filecolor::own(&settings, rel);
+            let mut colours: Vec<Row> = crate::filecolor::NAMES
+                .iter()
+                .enumerate()
+                .map(|(i, (name, label))| {
+                    let row = Row::item(COLOR + i, *label).active(current.as_deref() == Some(*name));
+                    if current.as_deref() == Some(*name) { row.hint("\u{2713}") } else { row }
+                })
+                .collect();
+            if current.is_some() {
+                colours.push(Row::Sep);
+                colours.push(Row::item(CLEAR_COLOR, "Clear File Color"));
+            }
+            rows.extend([Row::Sub { label: "File Color".into(), rows: colours }, Row::Sep]);
+        }
+        rows.extend([
             Row::Sub {
                 label: "Copy Path/Reference\u{2026}".into(),
                 rows: [
@@ -2810,7 +2840,7 @@ impl EditorArea {
             Row::item(MOVE_RIGHT, "Split and Move Right"),
             Row::item(SPLIT_DOWN, "Split Down"),
             Row::item(MOVE_DOWN, "Split and Move Down"),
-        ];
+        ]);
         if split {
             rows.extend([
                 Row::item(MOVE_OPPOSITE, "Move to Opposite Group"),
@@ -2824,6 +2854,11 @@ impl EditorArea {
         rows.extend([
             Row::Sep,
             Row::item(PIN, if self.pinned.contains(&view.entity_id()) { "Unpin Tab" } else { "Pin Tab" }),
+            Row::item(NEW_WINDOW, "Open in New Window"),
+            Row::Sep,
+            Row::item(REOPEN, "Reopen Closed Tab").hint("\u{21E7}\u{2318}T").when(!self.closed.is_empty()),
+            Row::Sep,
+            Row::item(REVEAL, "Reveal in Finder"),
         ]);
         rows
     }
@@ -2887,6 +2922,18 @@ impl EditorArea {
             LEFT => close(self, tabs[..at].iter().filter(|t| !pinned(t)).cloned().collect(), window, cx),
             RIGHT => close(self, tabs[at + 1..].iter().filter(|t| !pinned(t)).cloned().collect(), window, cx),
             PIN => self.toggle_pin(gid, view),
+            READ_ONLY => {
+                close(self, tabs.iter().filter(|t| t.read(cx).read_only && !pinned(t)).cloned().collect(), window, cx)
+            }
+            NEW_WINDOW => {
+                self.close_in(view, Some(gid), window, cx);
+                window.defer(cx, move |_, cx| {
+                    crate::workspace::Workspace::open_new(Some(path), cx);
+                });
+            }
+            REOPEN => self.reopen_closed(window, cx),
+            REVEAL => cx.reveal_path(&path),
+            n @ COLOR..=CLEAR_COLOR => self.set_file_color(&path, crate::filecolor::NAMES.get(n - COLOR).map(|c| c.0), cx),
             COPY_ABSOLUTE => copy(path.display().to_string(), cx),
             COPY_NAME => copy(view.read(cx).name(), cx),
             COPY_RELATIVE => {
@@ -2925,6 +2972,24 @@ impl EditorArea {
             _ => {}
         }
         cx.notify();
+    }
+
+    fn set_file_color(&mut self, path: &Path, color: Option<&str>, cx: &mut Context<Self>) {
+        let Some(rel) = self.root.as_ref().and_then(|r| path.strip_prefix(r).ok()).map(|p| p.display().to_string()) else {
+            return;
+        };
+        let backend = self.services.backend.clone();
+        let settings = ide_host::ops::project::settings_get(&backend.host, &backend.window);
+        let Some((scopes, colors)) = crate::filecolor::with_own(&settings, &rel, color) else { return };
+        let (scopes, colors) = (serde_json::to_string(&scopes), serde_json::to_string(&colors));
+        let (Ok(scopes), Ok(colors)) = (scopes, colors) else { return };
+        backend
+            .call(cx, move |host, w| async move {
+                use ide_workspace::SettingsScope::Project;
+                ide_host::ops::project::settings_set(&host, &w, Project, "scopes".into(), scopes)?;
+                ide_host::ops::project::settings_set(&host, &w, Project, "fileColors".into(), colors)
+            })
+            .detach();
     }
 
     fn focus_tab(&mut self, gid: usize, view: &Entity<DocView>, cx: &mut Context<Self>) {
