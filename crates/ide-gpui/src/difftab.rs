@@ -6,7 +6,7 @@ use crate::git::Git;
 use crate::theme::{self, metrics};
 use crate::workspace::Workspace;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffFile, DiffInlineUnit, DiffMode, DiffState};
+use gpui_kit::component::diff::{Diff, DiffFile, DiffInlineUnit, DiffLinePosition, DiffMode, DiffSide, DiffState};
 use gpui_kit::component::{Selectable as _, Sizable as _};
 use gpui_kit::*;
 use similar::{Algorithm, DiffOp, capture_diff_slices, group_diff_ops};
@@ -71,6 +71,45 @@ pub fn patch(rel: &str, old: &str, new: &str, ignore_whitespace: bool) -> String
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkKind {
+    Added,
+    Removed,
+    Changed,
+}
+
+/// A change on the overview lane: where it is in the new text (one-based, `len` lines) and in the old text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub kind: MarkKind,
+    pub new_line: usize,
+    pub old_line: usize,
+    pub len: usize,
+    /// Lines of the new text, the height the lane is divided by.
+    pub total: usize,
+}
+
+/// The changes of the file as marks for the 12 px lane next to the viewer.
+pub fn lane_marks(old: &str, new: &str, ignore_whitespace: bool) -> Vec<Mark> {
+    let (a, b): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
+    let keys = |lines: &[&str]| lines.iter().map(|l| key(l, ignore_whitespace)).collect::<Vec<_>>();
+    let total = b.len().max(1);
+    capture_diff_slices(Algorithm::Myers, &keys(&a), &keys(&b))
+        .into_iter()
+        .filter_map(|op| {
+            let (kind, old_index, new_index, len) = match op {
+                DiffOp::Equal { .. } => return None,
+                DiffOp::Insert { old_index, new_index, new_len } => (MarkKind::Added, old_index, new_index, new_len),
+                DiffOp::Delete { old_index, new_index, .. } => (MarkKind::Removed, old_index, new_index, 1),
+                DiffOp::Replace { old_index, new_index, new_len, .. } => {
+                    (MarkKind::Changed, old_index, new_index, new_len)
+                }
+            };
+            Some(Mark { kind, new_line: new_index + 1, old_line: old_index + 1, len, total })
+        })
+        .collect()
+}
+
 pub struct DiffTab {
     git: Entity<Git>,
     workspace: WeakEntity<Workspace>,
@@ -86,6 +125,7 @@ pub struct DiffTab {
     generation: u64,
     loading: bool,
     changed: bool,
+    marks: Vec<Mark>,
     /// How often the next / previous change was asked.
     pub jumps: usize,
     error: Option<String>,
@@ -127,6 +167,7 @@ impl DiffTab {
             generation: 0,
             loading: false,
             changed: false,
+            marks: Vec::new(),
             jumps: 0,
             error: None,
             focus: cx.focus_handle(),
@@ -155,6 +196,18 @@ impl DiffTab {
 
     pub fn ignores_whitespace(&self) -> bool {
         self.ignore_whitespace
+    }
+
+    pub fn marks(&self) -> &[Mark] {
+        &self.marks
+    }
+
+    /// Scrolls the viewer to what a lane mark stands for.
+    pub fn show_mark(&mut self, mark: Mark, cx: &mut Context<Self>) {
+        let (side, line) =
+            if mark.kind == MarkKind::Removed { (DiffSide::Original, mark.old_line) } else { (DiffSide::Modified, mark.new_line) };
+        let position = DiffLinePosition::new(self.rel.clone(), side, line);
+        self.state.update(cx, |s, cx| s.scroll_to_line(position, cx));
     }
 
     pub fn has_changes(&self) -> bool {
@@ -201,10 +254,10 @@ impl DiffTab {
             let text = patch(&rel, &old, &new, ignore);
             let files =
                 if text.is_empty() { Ok(Vec::new()) } else { DiffFile::parse(&text).map_err(|e| e.to_string()) };
-            files
+            (files, lane_marks(&old, &new, ignore))
         });
         self.task = Some(cx.spawn(async move |this, cx| {
-            let files = work.await;
+            let (files, marks) = work.await;
             this.update(cx, |this, cx| {
                 if generation != this.generation {
                     return;
@@ -213,6 +266,7 @@ impl DiffTab {
                 match files {
                     Ok(files) => {
                         this.changed = !files.is_empty();
+                        this.marks = marks;
                         this.state.update(cx, |s, cx| s.set_files(files, cx));
                     }
                     Err(e) => this.error = Some(format!("Cannot show the diff: {e}")),
@@ -284,6 +338,41 @@ impl DiffTab {
         div().debug_selector(move || id.to_owned()).child(
             Button::new(id).ghost().small().label(label).on_click(cx.listener(move |this, _, _, cx| run(this, cx))),
         )
+    }
+
+    /// The overview lane: one mark per change, as long as the change is of the file, a click shows it.
+    fn lane(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let border = p.border;
+        div()
+            .id("diff-lane")
+            .debug_selector(|| "diff-lane".to_owned())
+            .relative()
+            .flex_none()
+            .w(metrics::OVERVIEW_LANE)
+            .h_full()
+            .border_l_1()
+            .border_color(border)
+            .children(self.marks.iter().copied().enumerate().map(|(i, m)| {
+                let color = match m.kind {
+                    MarkKind::Added => p.vcs_added,
+                    MarkKind::Removed => p.vcs_deleted,
+                    MarkKind::Changed => p.vcs_modified,
+                };
+                let top = (m.new_line - 1) as f32 / m.total as f32;
+                div()
+                    .id(("diff-lane-mark", i))
+                    .debug_selector(move || format!("diff-lane-mark-{i}"))
+                    .absolute()
+                    .top(relative(top))
+                    .left_0()
+                    .right_0()
+                    .h(relative(m.len as f32 / m.total as f32))
+                    .min_h(px(3.))
+                    .cursor_pointer()
+                    .bg(color)
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_mark(m, cx)))
+            }))
     }
 
     fn mode_button(
@@ -366,7 +455,16 @@ impl Render for DiffTab {
                 None => div()
                     .flex_1()
                     .min_h_0()
-                    .child(Diff::new(&self.state).bg(crate::theme::code_background(cx)))
+                    .flex()
+                    .flex_row()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(Diff::new(&self.state).bg(crate::theme::code_background(cx))),
+                    )
+                    .child(self.lane(cx))
                     .into_any_element(),
             })
     }
@@ -389,6 +487,21 @@ mod tests {
         assert!(!patch("f", "a  b\n", "a b\n", false).is_empty());
         let p = patch("f", "a  b\nc\n", "a b\nc\nd\n", true);
         assert!(p.contains("+d\n") && !p.contains("-a"), "{p}");
+    }
+
+    #[test]
+    fn the_lane_marks_each_change_where_it_is_in_the_new_text() {
+        let m = lane_marks("a\nb\nc\nd\n", "a\nB\nc\nd\ne\n", false);
+        assert_eq!(
+            m,
+            [
+                Mark { kind: MarkKind::Changed, new_line: 2, old_line: 2, len: 1, total: 5 },
+                Mark { kind: MarkKind::Added, new_line: 5, old_line: 5, len: 1, total: 5 },
+            ]
+        );
+        let gone = lane_marks("a\nb\n", "a\n", false);
+        assert_eq!(gone, [Mark { kind: MarkKind::Removed, new_line: 2, old_line: 2, len: 1, total: 1 }]);
+        assert!(lane_marks("a  b\n", "a b\n", true).is_empty());
     }
 
     #[test]

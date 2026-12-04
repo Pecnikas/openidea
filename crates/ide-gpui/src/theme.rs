@@ -20,6 +20,8 @@ pub mod metrics {
 
     /// Title bar height.
     pub const TITLEBAR: Pixels = px(40.);
+    /// Change lane beside the diff viewer (`cm.ts` overview, 12 px).
+    pub const OVERVIEW_LANE: Pixels = px(12.);
     /// Dropdown widgets in the title bar.
     pub const TOOLBAR_WIDGET: Pixels = px(30.);
     /// Icon buttons of the title bar.
