@@ -658,3 +658,21 @@ fn the_commit_toolbar_has_update_view_options_and_preview_diff(cx: &mut TestAppC
     rig.cx.simulate_click(at, Modifiers::none());
     assert!(panel.read_with(&rig.cx, |p, _| p.view_menu_open()));
 }
+
+#[gpui_kit::test]
+fn delete_in_the_change_menu_asks_and_removes_the_file(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, _panel) = changed(&mut rig);
+    let at = bounds(&mut rig, "commit-file-a.txt").center();
+    rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    rig.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    let at = bounds(&mut rig, "commit-menu-12").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    rig.cx.run_until_parked();
+    assert!(dir.join("a.txt").exists(), "nothing is deleted before the answer");
+    rig.cx.update(|window, cx| {
+        let overlay = rig.ws.read(cx).overlay().clone();
+        overlay.update(cx, |o, cx| o.choose("Delete", window, cx))
+    });
+    wait(&mut rig, &git, "the deletion", |_| !dir.join("a.txt").exists());
+}

@@ -17,6 +17,35 @@ impl Git {
         }
     }
 
+    /// Delete... of the change menu: asks, then moves the files to the Trash.
+    pub fn confirm_delete(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let name = match paths.as_slice() {
+            [one] => format!("'{}'", one.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+            many => format!("{} items", many.len()),
+        };
+        let git = cx.entity();
+        let prompt = Prompt {
+            title: format!("Delete {name}?"),
+            body: "Items are moved to the Trash.".into(),
+            input: None,
+            choices: vec![
+                Choice::new("Delete", move |_, _, cx| git.update(cx, |g, cx| g.delete_files(paths, cx))).danger(),
+                Choice::cancel(),
+            ],
+        };
+        self.ask(prompt, window, cx);
+    }
+
+    fn delete_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            for path in paths {
+                ide_host::ops::fs::fs_delete(&host, &w, path).await?;
+            }
+            Ok(())
+        });
+        self.exec("Deleting\u{2026}", task, cx, |_, (), _| {});
+    }
+
     fn operation(&mut self, label: &str, op: GitOperation, notice: String, cx: &mut Context<Self>) {
         let label = label.to_owned();
         self.after_saving(move |this, cx| this.run_operation(&label, op, notice, cx), cx);

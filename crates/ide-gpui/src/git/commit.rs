@@ -147,6 +147,7 @@ mod cmd {
     pub const RENAME: usize = 9;
     pub const SET_ACTIVE: usize = 10;
     pub const DELETE_LIST: usize = 11;
+    pub const DELETE: usize = 12;
     pub const MOVE: usize = 100;
 }
 
@@ -513,6 +514,8 @@ impl CommitPanel {
             MenuRow::item(cmd::JUMP, "Jump to Source").when(menu.files.len() == 1),
         ];
         common(&mut rows);
+        let on_disk = !menu.files.is_empty() && menu.files.iter().all(|f| f.exists());
+        rows.push(MenuRow::item(cmd::DELETE, "Delete\u{2026}").hint("\u{232B}").when(on_disk));
         rows.push(MenuRow::Sep);
         rows.push(MenuRow::item(cmd::COPY_PATH, "Copy Path"));
         rows.push(MenuRow::item(cmd::COPY_NAME, "Copy File Name"));
@@ -555,6 +558,7 @@ impl CommitPanel {
                 let files = paths(&|c| c.unstaged.is_some());
                 git.update(cx, |g, cx| g.confirm_rollback(files, window, cx));
             }
+            cmd::DELETE => git.update(cx, |g, cx| g.confirm_delete(menu.files.clone(), window, cx)),
             cmd::COPY_PATH | cmd::COPY_NAME => {
                 let text: Vec<String> = menu
                     .files
