@@ -15,7 +15,7 @@ use crate::icons;
 use crate::lens::{self, Lens};
 use crate::lsp::{
     self, Diag, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, Intel,
-    IntelEvent, NextProblem, ParameterInfo, PrevProblem, Provider, RenameSymbol, ShowUsages,
+    IntelEvent, NextProblem, ParameterInfo, PrevProblem, Provider, QuickDocumentation, RenameSymbol, ShowUsages,
 };
 use crate::nav::{History, Place};
 use crate::prompt::{Choice, Level, Overlay, Prompt};
@@ -113,6 +113,7 @@ pub struct DocView {
     host_undo: bool,
     /// F1 or ctrl-J asked for the hover: the diagnostic goes into it (the pointer gets the kit's popover instead).
     pub(crate) key_hover: bool,
+    pub(crate) quick: crate::quickdoc::QuickDoc,
     pub(crate) rename: Option<crate::rename::Session>,
     pub(crate) rename_old: Option<(String, usize)>,
     pub(crate) rename_marks: gpui_kit::component::input::RangeDecorationCollection,
@@ -292,6 +293,7 @@ impl DocView {
             refactor: None,
             host_undo: false,
             key_hover: false,
+            quick: Default::default(),
             rename: None,
             rename_old: None,
             rename_marks,
@@ -388,6 +390,11 @@ impl DocView {
         self.hints.lookup_inlay(&provider, &state, hints::INLAY_DELAY, hints::INLAY_RETRIES, cx);
         lens::later(self, lens::AFTER, cx);
         state.update(cx, |s, cx| s.refresh_semantic_tokens(window, cx));
+    }
+
+    /// The quick documentation window: whether it is pinned, and its text.
+    pub fn quick_doc(&self) -> Option<(bool, String)> {
+        self.quick.text()
     }
 
     pub fn hints_mut(&mut self) -> &mut Hints {
@@ -1520,6 +1527,9 @@ impl Render for DocView {
             self.hints.tick(&provider, &state, cx);
         }
         let signature = self.hints.signature_popup(self.state.read(cx), cx);
+        let at = (self.state.read(cx).text().len(), self.state.read(cx).cursor());
+        self.quick.tick(at);
+        let quick_doc = self.quick.view(&self.state.clone(), cx);
         if std::mem::take(&mut self.focus_pending) {
             let handle = self.state.read(cx).focus_handle(cx);
             if !self.overlay.update(cx, |o, _| o.keep_focus_for(handle.clone())) {
@@ -1567,7 +1577,17 @@ impl Render for DocView {
                     this.hints.show_signature(&provider, &state, cx);
                 }
             }))
-            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::ShowHover, _, _| this.key_hover = true))
+            .on_action(cx.listener(|this, _: &QuickDocumentation, window, cx| {
+                if this.quick.pin_open() {
+                    cx.notify();
+                } else if let Some(provider) = this.provider.clone() {
+                    let (state, view) = (this.state.clone(), cx.entity());
+                    this.key_hover = true;
+                    window.defer(cx, move |window, cx| {
+                        crate::quickdoc::QuickDoc::open(view, &provider, &state, window, cx)
+                    });
+                }
+            }))
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Enter, w, cx| {
                 if !this.focused(w, cx) {
                     return;
@@ -1616,7 +1636,7 @@ impl Render for DocView {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     this.snippet = None;
-                    if this.hints.close_signature() {
+                    if this.hints.close_signature() | this.quick.close_unpinned() {
                         cx.notify();
                     }
                 }
@@ -1644,6 +1664,7 @@ impl Render for DocView {
                         .child(lens::paint(self, cx))
                         .child(self.hints.paint_bulb(&self.state, cx))
                         .children(signature)
+                        .children(quick_doc)
                         .children(deco_ui::overlays(self, cx))
                         .children(crate::ctxmenu::menu_view(self, window, cx))
                         .child(self.blame.clone()),

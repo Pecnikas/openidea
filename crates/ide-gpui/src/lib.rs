@@ -37,6 +37,7 @@ pub mod outline;
 pub mod problems;
 pub mod prompt;
 pub mod quick;
+pub mod quickdoc;
 pub mod recovery;
 pub mod rename;
 pub mod run;

@@ -34,6 +34,7 @@ actions!(
         GotoImplementation,
         GotoTypeDeclaration,
         ParameterInfo,
+        QuickDocumentation,
         NavBack,
         NavForward,
         ShowUsages,

@@ -1,0 +1,58 @@
+//! F1 opens the quick documentation window; a second press pins it and it stays while the caret moves.
+
+mod common;
+
+use common::{Rig, rig_fake};
+use gpui_kit::TestAppContext;
+
+fn open(cx: &mut TestAppContext) -> (Rig, gpui_kit::Entity<ide_gpui::editor::DocView>) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"let value = 1;\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = rig.project().canonicalize().unwrap().join("a.fk");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", move |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let s = state.clone();
+    rig.until("the text", |cx| s.read_with(cx, |s, _| s.text().len() > 5));
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.set_selected_range(5..5, cx);
+        s.focus(window, cx);
+    });
+    rig.cx.run_until_parked();
+    (rig, view)
+}
+
+fn shown(rig: &mut Rig, view: &gpui_kit::Entity<ide_gpui::editor::DocView>) {
+    let v = view.clone();
+    rig.until("the window", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        v.read_with(cx, |v, _| v.quick_doc().is_some())
+    });
+}
+
+#[gpui_kit::test]
+fn an_unpinned_window_closes_when_the_caret_moves(cx: &mut TestAppContext) {
+    let (mut rig, view) = open(cx);
+    rig.cx.simulate_keystrokes("f1");
+    shown(&mut rig, &view);
+    assert_eq!(view.read_with(&rig.cx, |v, _| v.quick_doc()), Some((false, "hover text".to_owned())));
+    rig.cx.simulate_keystrokes("right");
+    rig.cx.run_until_parked();
+    assert!(view.read_with(&rig.cx, |v, _| v.quick_doc().is_none()));
+}
+
+#[gpui_kit::test]
+fn a_pinned_window_stays_while_the_caret_moves_and_the_text_changes(cx: &mut TestAppContext) {
+    let (mut rig, view) = open(cx);
+    rig.cx.simulate_keystrokes("f1");
+    shown(&mut rig, &view);
+    rig.cx.simulate_keystrokes("f1");
+    rig.cx.run_until_parked();
+    assert!(view.read_with(&rig.cx, |v, _| v.quick_doc().is_some_and(|(pinned, _)| pinned)));
+    rig.cx.simulate_keystrokes("right right");
+    rig.cx.simulate_input("x");
+    rig.cx.run_until_parked();
+    assert!(view.read_with(&rig.cx, |v, _| v.quick_doc().is_some_and(|(pinned, _)| pinned)));
+}

@@ -38,8 +38,9 @@ fn ctrl_j_shows_the_diagnostic_under_the_caret(cx: &mut TestAppContext) {
         s.focus(window, cx);
     });
     rig.cx.simulate_keystrokes("ctrl-j");
-    rig.until("the hover", |cx| {
-        state.read_with(cx, |s, _| s.hover_popover().is_some_and(|h| format!("{:?}", h.hover).contains("bad name")))
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    rig.until("the quick documentation", |cx| {
+        view.read_with(cx, |v, _| v.quick_doc().is_some_and(|(_, text)| text.contains("bad name")))
     });
 }
 

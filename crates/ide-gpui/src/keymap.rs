@@ -11,7 +11,7 @@ use crate::debug::{
 use crate::find::{FindInFile, ReplaceInFile};
 use crate::lsp::{
     FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, NavBack, NavForward,
-    NextProblem, ParameterInfo, PrevProblem, RenameSymbol, ShowUsages,
+    NextProblem, ParameterInfo, PrevProblem, QuickDocumentation, RenameSymbol, ShowUsages,
 };
 use crate::menus::*;
 use crate::quick::{GoToLine, OpenClass, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
@@ -20,7 +20,7 @@ use crate::tree;
 use crate::workspace::{
     CloseTab, NextSplitter, NextTab, OpenFolder, PrevSplitter, PrevTab, Quit, ReopenClosedTab, Save, SplitRight,
 };
-use gpui_kit::component::input::{GoToDefinition, ShowHover, ToggleCodeActions};
+use gpui_kit::component::input::{GoToDefinition, ToggleCodeActions};
 use gpui_kit::*;
 
 /// The editor text field, without the single-line fields of dialogs and search boxes.
@@ -52,8 +52,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-shift-b", GotoTypeDeclaration, ws),
         // code.parameterInfo, code.quickDocumentation, code.showIntentions
         KeyBinding::new("cmd-p", ParameterInfo, ed),
-        KeyBinding::new("f1", ShowHover, ed),
-        KeyBinding::new("ctrl-j", ShowHover, ed),
+        KeyBinding::new("f1", QuickDocumentation, ed),
+        KeyBinding::new("ctrl-j", QuickDocumentation, ed),
         KeyBinding::new("alt-enter", ToggleCodeActions, ed),
         // editor.nextTab / prevTab
         KeyBinding::new("cmd-shift-]", NextTab, ws),
