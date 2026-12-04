@@ -29,7 +29,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{
     Editor, EditorState, GutterColumn, IndentInline, InlayHint, InputEditsEvent, InputHitArea, OutdentInline, Position,
-    RopeExt as _, TabSize,
+    RopeExt as _, TabSize, ToggleCodeActions,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -225,15 +225,7 @@ impl DocView {
             state.update(cx, |state, cx| lens.install(state, cx));
         }
         state.update(cx, |state, cx| {
-            debug::install_gutter(
-                state,
-                path,
-                breakpoints.clone(),
-                debugger.clone(),
-                decor.marks.clone(),
-                hints.bulb_row(),
-                cx,
-            )
+            debug::install_gutter(state, path, breakpoints.clone(), debugger.clone(), decor.marks.clone(), cx)
         });
         let events = backend.events.clone();
         let subscriptions = vec![
@@ -749,6 +741,13 @@ impl DocView {
         if deco_ui::over_sticky(self, event.position, cx) {
             return;
         }
+        if event.button == MouseButton::Left && self.hints.on_bulb(event.position) {
+            cx.stop_propagation();
+            let handle = self.state.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+            window.dispatch_action(ToggleCodeActions.boxed_clone(), cx);
+            return;
+        }
         if event.button == MouseButton::Left && crate::lane::click(self, event.position, window, cx) {
             cx.stop_propagation();
             return;
@@ -795,8 +794,7 @@ impl DocView {
                     .is_some(),
                 Some(GutterColumn::Icons) => {
                     let slot = self.state.read(cx).gutter_icon_slot_at(event.position).unwrap_or(0);
-                    let area = self.decor.marks.most_per_row(self.hints.bulb_row().get()).max(1);
-                    slot < area && (decor::icon_click(self, row, slot, cx) || self.hints.bulb_row().get() == Some(row))
+                    slot < self.decor.marks.most_per_row().max(1) && decor::icon_click(self, row, slot, cx)
                 }
                 _ => false,
             };
@@ -848,6 +846,16 @@ impl DocView {
     /// Sends what waits for the siblings to be acknowledged: a save, a reload.
     pub(crate) fn poke(&mut self, cx: &mut Context<Self>) {
         self.pump(cx);
+    }
+
+    /// Where the quick-fix lightbulb was painted last.
+    pub fn bulb_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.hints.bulb_bounds()
+    }
+
+    /// The row the quick-fix lightbulb belongs to, once the language server has found actions for the caret.
+    pub fn bulb(&self) -> Option<usize> {
+        self.hints.bulb_row().get()
     }
 
     pub fn text(&self, cx: &App) -> String {
@@ -1628,6 +1636,7 @@ impl Render for DocView {
                                 .gutter_style(theme::gutter_style(theme::palette(cx))),
                         )
                         .child(lens::paint(self, cx))
+                        .child(self.hints.paint_bulb(&self.state, cx))
                         .children(signature)
                         .children(deco_ui::overlays(self, cx))
                         .children(crate::ctxmenu::menu_view(self, window, cx))

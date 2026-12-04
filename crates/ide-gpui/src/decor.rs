@@ -56,7 +56,7 @@ pub struct Marks {
     run: RefCell<Vec<Mark>>,
     implemented: RefCell<Vec<Mark>>,
     overrides: RefCell<Vec<Mark>>,
-    /// The answer of `most_per_row` without an extra row; cleared whenever a list changes.
+    /// The answer of `most_per_row`; cleared whenever a list changes.
     most: std::cell::Cell<Option<usize>>,
     /// The last test result of each play icon's row, read by the gutter every frame.
     states: RefCell<std::collections::HashMap<u32, crate::testtree::Status>>,
@@ -91,9 +91,9 @@ impl Marks {
         Self::in_rows(&self.overrides, &rows, &mut f);
     }
 
-    /// The most icons any row holds, `extra` being a row that has one more.
-    pub fn most_per_row(&self, extra: Option<usize>) -> usize {
-        let most = self.most.get().unwrap_or_else(|| {
+    /// The most icons any row holds.
+    pub fn most_per_row(&self) -> usize {
+        self.most.get().unwrap_or_else(|| {
             let mut rows = std::collections::BTreeMap::<usize, usize>::new();
             for list in [&self.run, &self.implemented, &self.overrides] {
                 for m in list.borrow().iter() {
@@ -103,11 +103,7 @@ impl Marks {
             let most = rows.into_values().max().unwrap_or(0);
             self.most.set(Some(most));
             most
-        });
-        let Some(row) = extra else { return most };
-        let mut held = 1;
-        self.for_rows(row..row + 1, |_| held += 1);
-        most.max(held)
+        })
     }
 
     /// The `n`th icon of `row`, in the order they are drawn.

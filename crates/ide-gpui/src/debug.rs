@@ -1328,15 +1328,13 @@ struct Gutter {
     path: PathBuf,
     breakpoints: Entity<Breakpoints>,
     debugger: Entity<Debugger>,
-    /// The row of the quick-fix lightbulb, when the caret line has actions.
-    bulb: Rc<std::cell::Cell<Option<usize>>>,
     marks: Rc<crate::decor::Marks>,
 }
 
 impl Gutter {
-    /// The icons of the most crowded row: run, inheritance and the bulb share one area, the breakpoint has its own slot.
+    /// The icons of the most crowded row: run and inheritance share one area, the breakpoint has its own slot.
     fn area_slots(&self) -> usize {
-        self.marks.most_per_row(self.bulb.get()).max(1)
+        self.marks.most_per_row().max(1)
     }
 }
 
@@ -1364,9 +1362,6 @@ impl LineDecorationProvider for Gutter {
             };
             put(&mut out, m.row as usize, icon, color);
         });
-        if let Some(row) = self.bulb.get().filter(|r| rows.contains(r)) {
-            put(&mut out, row, crate::hints::BULB_ICON, crate::hints::Look::of(cx).bulb);
-        }
         for bp in breakpoints.in_file(&self.path).iter().filter(|b| rows.contains(&(b.line as usize))) {
             let (icon, color) = match &bp.state {
                 _ if !bp.enabled || breakpoints.is_muted() => ("icons/circle.svg", theme.muted_foreground),
@@ -1401,10 +1396,9 @@ pub fn install_gutter(
     breakpoints: Entity<Breakpoints>,
     debugger: Entity<Debugger>,
     marks: Rc<crate::decor::Marks>,
-    bulb: Rc<std::cell::Cell<Option<usize>>>,
     cx: &mut Context<EditorState>,
 ) {
-    let provider = Rc::new(Gutter { path, breakpoints, debugger, marks, bulb });
+    let provider = Rc::new(Gutter { path, breakpoints, debugger, marks });
     state.create_line_decorations_collection(provider, cx);
 }
 

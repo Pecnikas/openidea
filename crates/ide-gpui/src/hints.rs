@@ -33,6 +33,29 @@ impl Look {
 }
 
 pub const BULB_ICON: &str = "icons/lightbulb.svg";
+const BULB_SIZE: f32 = 16.;
+const BULB_INSET: f32 = 4.;
+/// The bulb of a line whose text starts at the left edge sits in the gutter, this far before the text.
+const BULB_GUTTER: f32 = 20.;
+/// Leading columns a line needs to leave room for the bulb in front of its text.
+const BULB_COLUMNS: usize = 3;
+
+/// The line the bulb is drawn on and whether it hangs in the gutter: the caret line, the one below or the one above, whichever
+/// starts its text far enough in (or is blank); the gutter when none does (`bulbLine`, editor/lsp/intentions.ts).
+pub fn bulb_line(text: &Rope, row: usize) -> (usize, bool) {
+    let free = |n: usize| {
+        if n >= text.lines_len() {
+            return false;
+        }
+        let line = text.slice(text.line_start_offset(n)..text.line_end_offset(n)).to_string();
+        line.trim().is_empty() || line.chars().count() - line.trim_start().chars().count() >= BULB_COLUMNS
+    };
+    [Some(row), Some(row + 1), row.checked_sub(1)]
+        .into_iter()
+        .flatten()
+        .find(|&n| free(n))
+        .map_or((row, true), |n| (n, false))
+}
 
 /// Debounce of the semantic overlay on top of the kit's own 100 ms (web: 600 ms).
 const SEMANTIC_DELAY: Duration = Duration::from_millis(500);
@@ -253,6 +276,8 @@ struct Shown {
 pub struct Hints {
     seen: (usize, usize),
     bulb: Rc<Cell<Option<usize>>>,
+    /// Where the bulb was painted last, for the click.
+    bulb_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     bulb_slot: Slot,
     bulb_task: Option<Task<()>>,
     sig_slot: Slot,
@@ -287,6 +312,7 @@ impl Hints {
         Self {
             seen: (usize::MAX, usize::MAX),
             bulb: Rc::default(),
+            bulb_at: Rc::default(),
             bulb_slot: Slot::default(),
             bulb_task: None,
             sig_slot: Slot::default(),
@@ -301,6 +327,42 @@ impl Hints {
 
     pub fn bulb_row(&self) -> Rc<Cell<Option<usize>>> {
         self.bulb.clone()
+    }
+
+    pub fn bulb_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.bulb_at.get()
+    }
+
+    /// Whether `position` is on the painted bulb.
+    pub fn on_bulb(&self, position: Point<Pixels>) -> bool {
+        self.bulb_at.get().is_some_and(|b| b.contains(&position))
+    }
+
+    /// The bulb, painted over the editor: at the start of the text of the caret line, as the web does.
+    pub fn paint_bulb(&self, state: &Entity<EditorState>, cx: &App) -> impl IntoElement {
+        let (state, row, at) = (state.clone(), self.bulb.clone(), self.bulb_at.clone());
+        let color = Look::of(cx).bulb;
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, cx| {
+                at.set(None);
+                let Some(row) = row.get() else { return };
+                let s = state.read(cx);
+                let text = s.text();
+                let (line, in_gutter) = bulb_line(text, row);
+                let start = text.line_start_offset(line);
+                let Some(b) = s.range_to_bounds(&(start..start)) else { return };
+                let side = px(BULB_SIZE);
+                let x = b.origin.x + if in_gutter { -px(BULB_GUTTER) } else { px(BULB_INSET) };
+                let bounds = Bounds::new(point(x, b.origin.y + (b.size.height - side) / 2.), size(side, side));
+                if window.paint_svg(bounds, BULB_ICON.into(), None, TransformationMatrix::default(), color, cx).is_ok()
+                {
+                    at.set(Some(bounds));
+                }
+            },
+        )
+        .absolute()
+        .size_full()
     }
 
     pub fn install(provider: &Rc<Provider>, state: &mut EditorState) {
@@ -601,6 +663,17 @@ mod tests {
         let got = delta_tokens(&data, &types, &mods, lines("a b c"));
         let kinds: Vec<_> = got.iter().map(|t| TOKEN_TYPES[t.token_type as usize]).collect();
         assert_eq!(kinds, ["function", "function.call", "function.call"]);
+    }
+
+    #[test]
+    fn the_bulb_goes_where_the_text_leaves_room_or_into_the_gutter() {
+        let text = Rope::from("fn a() {\n    let x = 1;\n}");
+        assert_eq!(bulb_line(&text, 1), (1, false));
+        assert_eq!(bulb_line(&text, 0), (1, false), "the line below has room");
+        assert_eq!(bulb_line(&text, 2), (1, false), "or the line above");
+        assert_eq!(bulb_line(&Rope::from("a\nb\nc\n"), 1), (1, true), "text at the left edge: the gutter");
+        assert_eq!(bulb_line(&Rope::from("a\n\nc\n"), 0), (1, false), "a blank line is free");
+        assert_eq!(bulb_line(&Rope::from("a\n  b\nc\n"), 1), (1, true), "two columns are not enough");
     }
 
     #[test]
