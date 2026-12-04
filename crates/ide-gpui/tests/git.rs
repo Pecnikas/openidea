@@ -1369,7 +1369,40 @@ fn git_actions_that_rewrite_files_save_the_open_editors_first(cx: &mut TestAppCo
     rig.cx.run_until_parked();
     rig.cx.simulate_input("x");
     assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().starts_with("line 1"), "typing does not save");
-    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.revert_commit(id, cx)));
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.revert_commits(vec![id], cx)));
     wait(&mut rig, &git, "the revert", |_| !dir.join("b.txt").exists());
     assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().starts_with("xline 1"), "the buffer was saved first");
+}
+
+#[gpui_kit::test]
+fn cherry_pick_and_revert_take_the_whole_selection(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    git_cli(&dir, &["checkout", "-q", "-b", "side"]);
+    for name in ["c1", "c2", "c3"] {
+        std::fs::write(dir.join(format!("{name}.txt")), name).unwrap();
+        git_cli(&dir, &["add", "-A"]);
+        git_cli(&dir, &["commit", "-qm", name]);
+    }
+    git_cli(&dir, &["checkout", "-q", "-"]);
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "back on the base", |g| g.branch_name().is_some_and(|b| b != "side"));
+    let mut filter = git.read_with(&rig.cx, |g, _| g.filter.clone());
+    filter.branch = Some("side".into());
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.set_filter(filter, cx)));
+    wait(&mut rig, &git, "the side log", |g| g.log.len() == 4);
+    let ids = git.read_with(&rig.cx, |g, _| g.log.iter().take(3).map(|c| c.id.clone()).collect::<Vec<_>>());
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.log_panel());
+    rig.cx.update(|_, cx| {
+        panel.update(cx, |p, cx| p.pick(ids[0].clone(), false, false, cx));
+        panel.update(cx, |p, cx| p.pick(ids[2].clone(), true, false, cx));
+    });
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.run_commit(ids[0].clone(), 1, window, cx)));
+    wait(&mut rig, &git, "the cherry-picks", |_| dir.join("c3.txt").exists());
+    let subjects = git_cli(&dir, &["log", "--format=%s", "-3"]);
+    assert_eq!(subjects.lines().collect::<Vec<_>>(), ["c3", "c2", "c1"]);
+
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.run_commit(ids[0].clone(), 4, window, cx)));
+    wait(&mut rig, &git, "the reverts", |_| !dir.join("c1.txt").exists());
+    assert!(!dir.join("c2.txt").exists() && !dir.join("c3.txt").exists());
 }

@@ -33,18 +33,28 @@ impl Git {
         self.exec(label, task, cx, move |this, (), cx| this.done(notice, cx));
     }
 
-    pub fn cherry_pick(&mut self, id: String, cx: &mut Context<Self>) {
-        let op = GitOperation::CherryPick { commits: vec![id], record_origin: false, record_origin_for: Vec::new() };
+    /// The ids newest first, as the log shows them; one that is not in the log keeps its place at the end.
+    fn ordered(&mut self, ids: Vec<String>, cx: &mut Context<Self>) -> Option<Vec<String>> {
+        let at = |id: &String| self.log.iter().position(|c| &c.id == id).unwrap_or(usize::MAX);
+        let mut ids = ids;
+        ids.sort_by_key(at);
+        if self.log.iter().any(|c| c.parents.len() > 1 && ids.contains(&c.id)) {
+            self.fail("Merge commits require a mainline parent".into(), cx);
+            return None;
+        }
+        Some(ids)
+    }
+
+    pub fn cherry_pick(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let Some(mut commits) = self.ordered(ids, cx) else { return };
+        commits.reverse();
+        let op = GitOperation::CherryPick { commits, record_origin: false, record_origin_for: Vec::new() };
         self.operation("Cherry-picking\u{2026}", op, "Cherry-picked".into(), cx);
     }
 
-    pub fn revert_commit(&mut self, id: String, cx: &mut Context<Self>) {
-        self.operation(
-            "Reverting the commit\u{2026}",
-            GitOperation::Revert { commits: vec![id] },
-            "Reverted".into(),
-            cx,
-        );
+    pub fn revert_commits(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let Some(commits) = self.ordered(ids, cx) else { return };
+        self.operation("Reverting\u{2026}", GitOperation::Revert { commits }, "Reverted".into(), cx);
     }
 
     pub fn confirm_reset(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
