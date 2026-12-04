@@ -4927,6 +4927,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     color,
                 ));
             }
+            if let Some(border) = editor_style.editor_gutter_border {
+                let edge = gutter_bounds.origin.x + gutter_bounds.size.width - px(1.);
+                window.paint_quad(fill(
+                    Bounds::new(point(edge, gutter_bounds.origin.y), size(px(1.), gutter_bounds.size.height)),
+                    border,
+                ));
+            }
             let folding = self.state.read(cx).mode.is_folding();
 
             // Each item is the normal lines, numbered where its row is laid

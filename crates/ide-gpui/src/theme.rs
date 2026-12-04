@@ -4,6 +4,7 @@
 //! values because both palettes are installed into gpui-component's `Theme` (see [`config`]).
 
 use gpui_kit::component::highlighter::HighlightTheme;
+use gpui_kit::component::input::{GutterColumn, GutterStyle};
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
 use gpui_kit::{App, FontFeatures, Global, Hsla, Rgba, Styled as _, Window, rgb, rgba};
 use ide_core::settings::AppearanceSettings;
@@ -18,6 +19,18 @@ pub const CODE_FONT: &str = "JetBrains Mono";
 pub fn code_features(ligatures: bool) -> FontFeatures {
     let value = u32::from(ligatures);
     FontFeatures(std::sync::Arc::new(["liga", "clig", "calt"].map(|tag| (tag.to_owned(), value)).to_vec()))
+}
+
+/// Gutter columns from the text outward: fold chevrons, change lane, icons, then the numbers at the far left.
+pub const GUTTER_ORDER: [GutterColumn; 4] =
+    [GutterColumn::FoldIcons, GutterColumn::Decorations, GutterColumn::Icons, GutterColumn::LineNumbers];
+
+/// Line numbers one pixel smaller than the code, in `--fg-line-number` and `--fg-line-number-current`.
+pub fn gutter_style(p: &Palette) -> GutterStyle {
+    GutterStyle::default()
+        .with_line_number_color(p.line_number)
+        .with_active_line_number_color(p.line_number_current)
+        .with_line_number_font_size(metrics::FS_CODE - gpui_kit::px(1.))
 }
 
 /// Sizes of the default (non compact) density.
@@ -477,6 +490,7 @@ pub fn config(dark: bool) -> ThemeConfig {
         ("editor.active_line_number", c(p.line_number_current)),
         ("editor.invisible", c(p.line_number)),
         ("editor.gutter.background", c(p.island)),
+        ("editor.gutter.border", c(p.border_gutter)),
         ("error", c(p.danger)),
         ("error.background", c(p.feedback_error)),
         ("error.border", c(p.feedback_error_border)),
@@ -639,6 +653,19 @@ mod tests {
         let off = code_features(false);
         assert!(["liga", "clig", "calt"].iter().all(|tag| off.0.contains(&((*tag).to_owned(), 0))));
         assert!(code_features(true).0.iter().all(|(_, v)| *v == 1));
+    }
+
+    #[test]
+    fn gutter_has_the_web_colours_border_and_order() {
+        for dark in [true, false] {
+            let p = Palette::of(dark);
+            let style = gutter_style(&p);
+            assert_eq!(style.line_number_color(), Some(p.line_number));
+            assert_eq!(style.active_line_number_color(), Some(p.line_number_current));
+            assert_eq!(config(dark).highlight.expect("highlight").editor_gutter_border, Some(p.border_gutter));
+        }
+        assert_eq!(GUTTER_ORDER.last(), Some(&GutterColumn::LineNumbers));
+        assert_eq!(GUTTER_ORDER[2], GutterColumn::Icons);
     }
 
     #[test]

@@ -255,10 +255,13 @@ fn a_play_icon_opens_a_menu_and_the_breakpoint_beside_it_stays_clickable(cx: &mu
     let view = open(&mut rig, "src/main.rs");
     wait(&mut rig, "the run target", |cx| view.read_with(cx, |v, _| v.decor.marks.nth(13, 0).is_some()));
     let state = view.read_with(&rig.cx, |v, _| v.state.clone());
-    let (rb, ib, lh) =
-        state.read_with(&rig.cx, |s, _| (s.row_bounds(13).unwrap(), s.input_bounds(), s.line_height().unwrap()));
+    let (rb, ib, lh, icons) = state.read_with(&rig.cx, |s, _| {
+        let (x, width) = s.gutter_column_span(gpui_kit::component::input::GutterColumn::Icons).unwrap();
+        (s.row_bounds(13).unwrap(), s.input_bounds(), s.line_height().unwrap(), x + width)
+    });
     let y = rb.origin.y + rb.size.height / 2.;
-    let slot = |n: f32| point(ib.origin.x + px(6.) + lh * (0.8 * n), y);
+    // The icons sit next to the code, slot 0 at the column's right end.
+    let slot = |n: f32| point(icons - lh * (0.8 * n) - px(6.), y);
 
     rig.cx.simulate_mouse_down(slot(1.), MouseButton::Left, Modifiers::none());
     let bps = rig.ws.read_with(&rig.cx, |w, _| w.breakpoints().clone());

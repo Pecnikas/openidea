@@ -488,6 +488,9 @@ pub struct HighlightThemeStyle {
     /// Falls back to [`Self::editor_background`] when unset.
     #[serde(rename = "editor.gutter.background")]
     pub editor_gutter_background: Option<Hsla>,
+    /// OpenIDEA: 1 px line at the right edge of the gutter.
+    #[serde(rename = "editor.gutter.border")]
+    pub editor_gutter_border: Option<Hsla>,
     #[serde(flatten)]
     pub status: StatusColors,
     #[serde(rename = "syntax")]

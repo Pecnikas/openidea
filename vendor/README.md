@@ -12,6 +12,7 @@ marked with `OpenIDEA:` in the code and listed here, one line per purpose (file,
 | `src/input/popovers/completion_menu.rs` | row height from `CompletionMenuOptions::row_height`, 11 rows visible; the selected row is reported to the editor and resolved through `CompletionProvider::resolve_item` | completion popup: web row height, 11 rows, resolve of the selected item (B28) |
 | `src/native_menu/{mod,macos}.rs` | an item shows the key bound to its action (key equivalent and modifiers of the first binding in the focus path; single character keys) | editor context menu shows shortcuts (B39) |
 | `src/highlighter/registry.rs`, `languages/rust/highlights.scm` | highlight names `constant.builtin` (number colour), `function.call`, `function.macro`, `function.method` (default colour); Rust calls are captured as `function.call` | literals and calls coloured as the web (A2, B26) |
+| `src/highlighter/registry.rs`, `src/input/input.rs` | `HighlightThemeStyle::editor_gutter_border` (`editor.gutter.border`) | gutter border (B8) |
 
 ## gpui-base 0.12.0
 
@@ -36,3 +37,4 @@ marked with `OpenIDEA:` in the code and listed here, one line per purpose (file,
 | `gpui-base/src/input/editor/highlighting.rs`, `gpui-component/src/highlighter/input_adapter.rs`, `src/input/base/state.rs` | `InputHighlighter::{is_string_or_comment, tag_names_at}` (default no), `EditorState::{in_string_or_comment, tag_names_at}` read from the syntax tree | brackets in strings and comments do not pair, HTML / JSX tag names pair (B16) |
 | `src/input/base/state.rs` | `gutter_column_span(column)`: x and width of a gutter column as last painted | the 6 px triangle of deleted lines is painted at the change lane (B2) |
 | `src/input/base/{element,state}.rs` | a row with a decoration background gets no active-line fill (text and gutter); `active_fill_row()` | the line a debugger stands at keeps its band under the caret |
+| `src/input/editor/highlighting.rs`, `base/element.rs` | `InputEditorStyle::editor_gutter_border`: 1 px line at the gutter's right edge | gutter border (B8) |

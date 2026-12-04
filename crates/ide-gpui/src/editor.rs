@@ -181,12 +181,7 @@ impl DocView {
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .line_number(true)
-                .gutter_order([
-                    GutterColumn::FoldIcons,
-                    GutterColumn::Decorations,
-                    GutterColumn::LineNumbers,
-                    GutterColumn::Icons,
-                ])
+                .gutter_order(theme::GUTTER_ORDER)
                 .folding(!plain)
                 .searchable(false)
                 .default_value(info.text.clone());
@@ -1607,6 +1602,7 @@ impl Render for DocView {
                                 .h(relative(1.))
                                 .bordered(false)
                                 .line_height(metrics::LH_CODE)
+                                .gutter_style(theme::gutter_style(theme::palette(cx)))
                                 .context_menu(move |menu, _, cx| {
                                     let Some(state) = state.upgrade() else { return menu };
                                     let state = state.read(cx);
