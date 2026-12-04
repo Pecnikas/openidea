@@ -457,24 +457,6 @@ fn git_saves_unsaved_tabs_first_and_stops_when_that_fails(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn a_restricted_project_cannot_show_a_commit(cx: &mut TestAppContext) {
-    let mut rig = rig_with(cx, &files(&[("a.txt", "hello\n")]));
-    let dir = init_repo(&rig);
-    let git = git_model(&rig);
-    let g = git.clone();
-    rig.until("the repository", |cx| g.read_with(cx, |g, _| g.repo == ide_gpui::git::RepoState::Repo));
-    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.load_log(true, cx)));
-    let g = git.clone();
-    rig.until("the log", |cx| g.read_with(cx, |g, _| !g.log.is_empty()));
-    let id = git.read_with(&rig.cx, |g, _| g.log[0].id.clone());
-    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.show_commit(id, cx)));
-    let g = git.clone();
-    rig.until("the refusal", |cx| g.read_with(cx, |g, _| !g.output.is_empty()));
-    assert!(git.read_with(&rig.cx, |g, _| g.diff.is_none()));
-    drop(dir);
-}
-
-#[gpui_kit::test]
 fn a_click_outside_closes_quick_open(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &files(&[("a.txt", "hello\n")]));
     rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));

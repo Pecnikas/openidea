@@ -337,3 +337,16 @@ fn moving_two_python_files_together_both_arrive(cx: &mut TestAppContext) {
     rig.until("the move", |r| r.project.join("sub/zutil.py").is_file() && r.project.join("sub/zmain.py").is_file());
     assert!(!rig.project.join("zmain.py").exists() && !rig.project.join("zutil.py").exists());
 }
+
+#[gpui_kit::test]
+fn the_tool_buttons_stand_in_the_window_header_next_to_the_title_chevron(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let island = rig.cx.debug_bounds("island-Project").expect("the Project window");
+    let header = island.top()..island.top() + ide_gpui::theme::metrics::HEADER;
+    for id in ["tree-locate", "tree-expand", "tree-collapse", "tree-options-button"] {
+        let at = rig.cx.debug_bounds(id).unwrap_or_else(|| panic!("no {id}")).center();
+        assert!(header.contains(&at.y), "{id} stands in the header");
+    }
+    rig.click("tree-title");
+    assert!(rig.cx.debug_bounds("tree-options-20").is_some(), "the title chevron opens the options");
+}

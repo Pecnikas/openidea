@@ -10,14 +10,13 @@ use crate::workspace::Workspace;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_core::Pos;
 use ide_vcs::{Branch, ChangeKind, LogOrder};
 use std::collections::HashSet;
+use std::path::Path;
 use std::time::Duration;
 
 actions!(git_log, [FocusLogFilter]);
@@ -243,79 +242,6 @@ impl LogPanel {
         edit(&mut filter);
         self.git.update(cx, |g, cx| g.set_filter(filter, cx));
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-    }
-
-    fn diff_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let git = self.git.read(cx);
-        let Some(diff) = &git.diff else {
-            return div()
-                .flex_1()
-                .p_2()
-                .text_color(cx.theme().muted_foreground)
-                .child("Select a file or a commit")
-                .into_any_element();
-        };
-        let mode = git.mode;
-        let markers: Vec<_> = diff
-            .hunks
-            .iter()
-            .enumerate()
-            .map(|(i, h)| {
-                gpui_kit::component::diff::DiffGutterMarker::new(("hunk", i), h.marker.clone())
-                    .with_label(i.to_string())
-            })
-            .collect();
-        let stage = self.git.clone();
-        let (workspace, base) = (self.workspace.clone(), diff.base.clone());
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .child(div().flex_1().truncate().child(diff.title.clone()))
-                    .child(self.mode_button("git-unified", "Unified", DiffMode::Unified, mode == DiffMode::Unified))
-                    .child(self.mode_button("git-split", "Side by side", DiffMode::Split, mode == DiffMode::Split)),
-            )
-            .child(
-                div().flex_1().min_h_0().child(
-                    Diff::new(&diff.state)
-                        .bg(theme::code_background(cx))
-                        .gutter_markers(markers)
-                        .render_gutter_marker(move |marker, _, _| {
-                            let index: usize = marker.label().parse().unwrap_or(0);
-                            let git = stage.clone();
-                            Button::new(("stage-hunk", index))
-                                .ghost()
-                                .small()
-                                .label("+")
-                                .on_click(move |_, _, cx| git.update(cx, |g, cx| g.stage_hunk(index, cx)))
-                        })
-                        .on_line_click(move |pos, _, window, cx| {
-                            let path = base.join(pos.path().as_ref());
-                            let at = Pos { line: pos.line().saturating_sub(1) as u32, col: 0 };
-                            workspace.update(cx, |w, cx| w.open_file(path, Some(at), window, cx)).ok();
-                        }),
-                ),
-            )
-            .into_any_element()
-    }
-
-    fn mode_button(&self, id: &'static str, label: &'static str, mode: DiffMode, on: bool) -> impl IntoElement {
-        let git = self.git.clone();
-        Button::new(id)
-            .ghost()
-            .small()
-            .selected(on)
-            .label(label)
-            .on_click(move |_, _, cx| git.update(cx, |g, cx| g.set_mode(mode, cx)))
     }
 
     fn filter_options(&self, kind: FilterKind, cx: &App) -> Vec<String> {
@@ -1070,9 +996,23 @@ impl LogPanel {
                 range.map(|n| this.branch_row(n, &rows[n], &list, active.as_deref(), p, cx)).collect()
             }),
         )
-        .size_full();
+        .flex_1()
+        .min_h_0();
+        let (fetching, git) = (self.git.read(cx).busy.is_some(), self.git.clone());
+        let fetch = crate::find::icon_button(
+            "git-fetch",
+            "git-fetch",
+            if fetching { "Fetching\u{2026}" } else { "Fetch" }.into(),
+            false,
+            cx,
+        )
+        .debug_selector(|| "git-fetch".to_owned())
+        .when(fetching, |d| d.opacity(0.5))
+        .when(!fetching, |d| d.on_click(move |_, _, cx| git.update(cx, Git::fetch)));
         div()
             .id("git-branches")
+            .flex()
+            .flex_col()
             .w(relative(0.18))
             .min_w(px(120.))
             .flex_none()
@@ -1080,6 +1020,19 @@ impl LogPanel {
             .border_r_1()
             .border_color(p.border)
             .text_size(metrics::FS_UI)
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .px_1()
+                    .h(px(ROW))
+                    .border_b_1()
+                    .border_color(p.border)
+                    .child(fetch),
+            )
             .child(rows_list)
     }
 
@@ -1193,7 +1146,7 @@ impl LogPanel {
         let mut files = git.commit_files.clone();
         files.sort_by(|a, b| a.path.cmp(&b.path));
         let mut dir = String::new();
-        let mut file_rows: Vec<(String, Option<(String, ChangeKind)>)> = Vec::new();
+        let mut file_rows: Vec<(String, Option<(String, ChangeKind, String, Option<String>)>)> = Vec::new();
         for f in &files {
             let (parent, name) = f.path.rsplit_once('/').unwrap_or(("", &f.path));
             if parent != dir || file_rows.is_empty() && !parent.is_empty() {
@@ -1202,28 +1155,46 @@ impl LogPanel {
                     file_rows.push((format!("{parent}/"), None));
                 }
             }
-            file_rows
-                .push((if parent.is_empty() { String::new() } else { "  ".into() }, Some((name.to_owned(), f.kind))));
+            file_rows.push((
+                if parent.is_empty() { String::new() } else { "  ".into() },
+                Some((name.to_owned(), f.kind, f.path.clone(), f.old_path.clone())),
+            ));
         }
         let count = file_rows.len();
+        let commit_id = c.id.clone();
         let file_list = uniform_list(
             "git-details-files",
             count,
-            cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let root = this.git.read(cx).root().map(Path::to_path_buf);
                 range
                     .map(|n| {
                         let (lead, file) = &file_rows[n];
                         let row = div().w_full().h(px(20.)).flex().flex_row().items_center().gap(px(6.));
                         match file {
                             None => row.text_color(p.fg_secondary).child(lead.clone()).into_any_element(),
-                            Some((name, kind)) => {
+                            Some((name, kind, path, old)) => {
+                                let (path, old, id) = (path.clone(), old.clone(), commit_id.clone());
+                                let root = root.clone().unwrap_or_default();
                                 let color = match kind {
                                     ChangeKind::Added | ChangeKind::Untracked => p.vcs_added,
                                     ChangeKind::Deleted => p.vcs_deleted,
                                     ChangeKind::Conflicted => p.vcs_conflict,
                                     _ => p.vcs_modified,
                                 };
-                                row.pl(px(if lead.is_empty() { 0. } else { 14. }))
+                                row.id(("git-details-file", n))
+                                    .debug_selector(move || format!("git-details-file-{n}"))
+                                    .cursor_pointer()
+                                    .hover(|d| d.bg(p.hover))
+                                    .pl(px(if lead.is_empty() { 0. } else { 14. }))
+                                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                                        if e.click_count() == 2 {
+                                            let (new, old) = (root.join(&path), old.as_ref().map(|o| root.join(o)));
+                                            this.workspace
+                                                .update(cx, |w, cx| w.open_commit_diff(new, old, id.clone(), cx))
+                                                .ok();
+                                        }
+                                    }))
                                     .child(crate::icons::file_icon(name, px(14.), cx))
                                     .child(div().truncate().text_color(color).child(name.clone()))
                                     .into_any_element()
@@ -1406,25 +1377,6 @@ impl Render for LogPanel {
                 )
                 .into_any_element();
         }
-        let git = self.git.clone();
-        let fetch = Button::new("git-fetch")
-            .ghost()
-            .small()
-            .label("Fetch")
-            .disabled(busy)
-            .on_click(move |_, _, cx| git.update(cx, Git::fetch));
-        let dialog = |id: &'static str, label: &'static str, push: bool| {
-            let workspace = self.workspace.clone();
-            Button::new(id).ghost().small().label(label).disabled(busy).on_click(move |_, window, cx| {
-                workspace
-                    .update(cx, |w, cx| {
-                        w.sync_dialog()
-                            .update(cx, |d, cx| if push { d.open_push(window, cx) } else { d.open_update(window, cx) })
-                    })
-                    .ok();
-            })
-        };
-        let has_diff = self.git.read(cx).diff.is_some();
         let conflicts = super::ConflictsDialog::conflicted(self.git.read(cx)).len();
         let resolve = (conflicts > 0).then(|| {
             let workspace = self.workspace.clone();
@@ -1437,49 +1389,26 @@ impl Render for LogPanel {
                 })
         });
         let menu = self.open_menu(cx);
-        root.child(
+        root.children(resolve.map(|button| {
             div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap_1()
+                .justify_end()
                 .px_2()
                 .border_b_1()
                 .border_color(cx.theme().border)
-                .child(div().flex_1())
-                .children(resolve)
-                .child(fetch)
-                .child(dialog("git-pull", "Update", false))
-                .child(dialog("git-push", "Push", true)),
-        )
+                .child(button)
+        }))
         .child(
             div()
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_row()
-                        .child(self.branches(cx))
-                        .child(div().flex_1().min_w(relative(0.25)).h_full().child(self.commit_list(cx)))
-                        .child(self.details(cx)),
-                )
-                .when(has_diff, |d| {
-                    d.child(
-                        div()
-                            .h(relative(0.5))
-                            .flex_none()
-                            .w_full()
-                            .flex()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .child(self.diff_view(cx)),
-                    )
-                }),
+                .flex_row()
+                .child(self.branches(cx))
+                .child(div().flex_1().min_w(relative(0.25)).h_full().child(self.commit_list(cx)))
+                .child(self.details(cx)),
         )
         .children(menu)
         .into_any_element()

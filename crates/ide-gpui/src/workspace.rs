@@ -168,6 +168,10 @@ impl ToolId {
         }
     }
 
+    /// The tools whose stripe button shows from the start.
+    pub const PINNED: [ToolId; 6] =
+        [ToolId::Project, ToolId::Commit, ToolId::Structure, ToolId::Terminal, ToolId::Problems, ToolId::Git];
+
     fn shortcut(self) -> Option<&'static str> {
         match self {
             ToolId::Project => Some("\u{2318}1"),
@@ -175,6 +179,11 @@ impl ToolId {
             _ => None,
         }
     }
+}
+
+/// The tallest bottom panel: the title bar, the status bar and a few lines of editor always stay.
+pub fn bottom_max(window_height: Pixels) -> Pixels {
+    (window_height - metrics::TITLEBAR - px(28.) - px(160.)).clamp(px(80.), px(900.))
 }
 
 pub struct ProjectState {
@@ -227,6 +236,12 @@ pub struct Workspace {
     left: Option<ToolId>,
     left_low: Option<ToolId>,
     bottom: Option<ToolId>,
+    /// Tools whose stripe button stays; the others are under More Tool Windows until opened.
+    pinned: std::collections::HashSet<ToolId>,
+    more: Option<Point<Pixels>>,
+    stripe_menu: Option<(ToolId, Point<Pixels>)>,
+    /// x, y, width, height of the window while it is not zoomed or full screen.
+    window_place: Option<[f32; 4]>,
     /// The project whose editor session is kept up to date; none while it loads.
     session_root: Option<PathBuf>,
     session_task: Option<Task<()>>,
@@ -310,6 +325,13 @@ impl Workspace {
             ),
         ];
         let subscriptions = vec![
+            cx.observe_window_bounds(window, |this, window, cx| {
+                if let WindowBounds::Windowed(b) = window.window_bounds() {
+                    let f = |p: Pixels| f32::from(p);
+                    this.window_place = Some([f(b.origin.x), f(b.origin.y), f(b.size.width), f(b.size.height)]);
+                    this.schedule_session_save(cx);
+                }
+            }),
             cx.subscribe_in(&tree, window, |this, _, event: &TreeEvent, window, cx| match event {
                 TreeEvent::Open(path) => this.open_file(path.clone(), None, window, cx),
                 TreeEvent::Usages(title, places) => {
@@ -478,6 +500,10 @@ impl Workspace {
             panels,
             left: Some(ToolId::Project),
             left_low: None,
+            pinned: ToolId::PINNED.into_iter().collect(),
+            more: None,
+            stripe_menu: None,
+            window_place: None,
             bottom: None,
             session_root: None,
             session_task: None,
@@ -655,6 +681,13 @@ impl Workspace {
         self.editors.update(cx, |a, cx| a.open_diff(tab, cx));
     }
 
+    /// Opens the diff viewer of what commit `id` changed in `path` as a tab of the focused editor group.
+    pub fn open_commit_diff(&mut self, path: PathBuf, old: Option<PathBuf>, id: String, cx: &mut Context<Self>) {
+        let (git, weak) = (self.git(cx), cx.weak_entity());
+        let tab = cx.new(|cx| crate::difftab::DiffTab::at_commit(git, weak, path, old, id, cx));
+        self.editors.update(cx, |a, cx| a.open_diff(tab, cx));
+    }
+
     pub fn open_file(&mut self, path: PathBuf, pos: Option<Pos>, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.update(cx, |area, cx| area.open(path, pos, window, cx));
     }
@@ -754,6 +787,10 @@ impl Workspace {
                 bottom: self.bottom.map(|t| t.label().to_owned()),
                 left_size: sizes.0,
                 bottom_size: sizes.1,
+                window: self.window_place,
+                pinned: Some(
+                    ToolId::ALL.into_iter().filter(|t| self.pinned.contains(t)).map(|t| t.label().to_owned()).collect(),
+                ),
             });
             s
         });
@@ -770,19 +807,42 @@ impl Workspace {
             self.left = left.filter(|t| !t.is_left_low());
             self.left_low = find(&tools.left_low).or(left).filter(|t| t.is_left_low());
             self.bottom = find(&tools.bottom).filter(|t| !t.is_left());
+            if let Some(names) = &tools.pinned {
+                self.pinned = ToolId::ALL.into_iter().filter(|t| names.iter().any(|n| n == t.label())).collect();
+            }
         }
         self.editors.update(cx, |a, cx| a.restore(&session, window, cx));
     }
 
     pub fn show_tool(&mut self, tool: ToolId, cx: &mut Context<Self>) {
         *self.slot(tool) = Some(tool);
+        self.pinned.insert(tool);
         self.schedule_session_save(cx);
         cx.notify();
+    }
+
+    /// The stripe button menu's Hide: the button goes under More Tool Windows and the window closes.
+    pub fn hide_stripe_button(&mut self, tool: ToolId, cx: &mut Context<Self>) {
+        self.pinned.remove(&tool);
+        let slot = self.slot(tool);
+        if *slot == Some(tool) {
+            *slot = None;
+        }
+        self.stripe_menu = None;
+        self.schedule_session_save(cx);
+        cx.notify();
+    }
+
+    pub fn pinned(&self, tool: ToolId) -> bool {
+        self.pinned.contains(&tool)
     }
 
     pub fn toggle_tool(&mut self, tool: ToolId, cx: &mut Context<Self>) {
         let slot = self.slot(tool);
         *slot = if *slot == Some(tool) { None } else { Some(tool) };
+        if *slot == Some(tool) {
+            self.pinned.insert(tool);
+        }
         self.schedule_session_save(cx);
         cx.notify();
     }
@@ -1023,10 +1083,15 @@ impl Workspace {
         let windows = cx.default_global::<Windows>();
         let step = px(28. * (windows.opened % 8) as f32);
         windows.opened += 1;
-        let options = crate::titlebar::window_options(Bounds::new(
-            point(px(60.) + step, px(60.) + step),
-            size(px(1200.), px(800.)),
-        ));
+        let kept = start.as_ref().filter(|_| !share).and_then(|s| {
+            let root = resolve_start(s.clone()).0;
+            crate::session::window_of(&Backend::data_dir(cx), &root)
+        });
+        let bounds = match kept {
+            Some([x, y, w, h]) => Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
+            None => Bounds::new(point(px(60.) + step, px(60.) + step), size(px(1200.), px(800.))),
+        };
+        let options = crate::titlebar::window_options(bounds);
         gpui_kit::open_window(options, cx, |window, cx| {
             cx.new(|cx| {
                 let Some(shared) = start.clone().filter(|_| share) else { return Workspace::new(start, window, cx) };
@@ -1300,10 +1365,81 @@ impl Workspace {
             }))
             .tooltip(theme::tooltip(tip))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(tool, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.stripe_menu = Some((tool, e.position));
+                    cx.notify();
+                }),
+            )
     }
 
     fn header(&self, tool: ToolId, cx: &mut Context<Self>) -> Div {
         let p = *theme::palette(cx);
+        let button = |id: SharedString, icon: &'static str, tip: &'static str, cx: &App| {
+            div()
+                .id(id.clone())
+                .debug_selector(move || id.to_string())
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(metrics::CONTROL_RADIUS)
+                .cursor_pointer()
+                .hover(|d| d.bg(p.toolbar_hover))
+                .child(icons::icon(icon, metrics::ICON, cx))
+                .tooltip(theme::tooltip(tip))
+        };
+        let project = tool == ToolId::Project;
+        let (tree, autoscroll) = (self.tree.clone(), self.tree.read(cx).autoscroll());
+        let title = div()
+            .id("tree-title")
+            .debug_selector(|| "tree-title".into())
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .child(tool.label())
+            .when(project, |d| {
+                let tree = tree.clone();
+                d.cursor_pointer()
+                    .child(icons::icon_tinted("chevron-down", px(12.), Some(p.fg_muted), cx))
+                    .on_click(move |e, _, cx| tree.update(cx, |t, cx| t.open_options(e.position(), cx)))
+            });
+        let actions = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.))
+            .when(project, |d| {
+                let (locate, expand, collapse, options) = (tree.clone(), tree.clone(), tree.clone(), tree.clone());
+                d.when(!autoscroll, |d| {
+                    d.child(button("tree-locate".into(), "locate", "Select Opened File", cx).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            if let Some(path) = this.editors.read(cx).active().map(|v| v.read(cx).path.clone()) {
+                                locate.update(cx, |t, cx| t.select_opened(&path, window, cx));
+                            }
+                        },
+                    )))
+                })
+                .child(
+                    button("tree-expand".into(), "expand-all", "Expand Selected", cx)
+                        .on_click(move |_, window, cx| expand.update(cx, |t, cx| t.expand_selected(window, cx))),
+                )
+                .child(
+                    button("tree-collapse".into(), "collapse-all", "Collapse All", cx)
+                        .on_click(move |_, _, cx| collapse.update(cx, |t, cx| t.collapse_all(cx))),
+                )
+                .child(
+                    button("tree-options-button".into(), "settings", "Options", cx)
+                        .on_click(move |e, _, cx| options.update(cx, |t, cx| t.open_options(e.position(), cx))),
+                )
+            })
+            .child(
+                button(format!("hide-{}", tool.label()).into(), "hide", "Hide", cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(tool, cx))),
+            )
+            .when(project, |d| d.opacity(0.).group_hover("island", |s| s.opacity(1.)));
         div()
             .h(metrics::HEADER)
             .flex_none()
@@ -1316,27 +1452,15 @@ impl Workspace {
             .text_size(metrics::FS_UI)
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.fg_strong)
-            .child(tool.label())
-            .child(
-                div()
-                    .id(SharedString::from(format!("hide-{}", tool.label())))
-                    .size(px(24.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(metrics::CONTROL_RADIUS)
-                    .cursor_pointer()
-                    .hover(|d| d.bg(p.toolbar_hover))
-                    .child(icons::icon("hide", metrics::ICON, cx))
-                    .tooltip(theme::tooltip("Hide"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(tool, cx))),
-            )
+            .child(title)
+            .child(actions)
     }
 
     fn island(&self, tool: ToolId, cx: &mut Context<Self>) -> Div {
         let p = *theme::palette(cx);
         div()
             .debug_selector(move || format!("island-{}", tool.label()))
+            .group("island")
             .size_full()
             .flex()
             .flex_col()
@@ -1527,6 +1651,20 @@ impl Render for Workspace {
                 .child(self.project_widget.clone())
                 .child(self.git_bar.clone())
                 .child(div().flex_1())
+                .when(self.project.is_some(), |d| {
+                    let building = self.build.read(cx).is_running();
+                    d.child(
+                        self.title_button("title-build", "toolwindow-build", "Build Project", cx)
+                            .debug_selector(|| "title-build".into())
+                            .when(building, |b| b.opacity(0.4).cursor_default())
+                            .when(!building, |b| {
+                                b.on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_tool(ToolId::Build, cx);
+                                    this.build().update(cx, |b, cx| b.start(ide_build::compile::BuildKind::Build, cx));
+                                }))
+                            }),
+                    )
+                })
                 .child(self.run_bar.clone())
                 .child(
                     self.title_button("search-everywhere", "search", "Search Everywhere", cx)
@@ -1534,8 +1672,76 @@ impl Render for Workspace {
                 ),
         );
         let strip = |buttons: Vec<_>| div().flex().flex_col().gap(px(10.)).children(buttons);
-        let top: Vec<_> = ToolId::ALL.into_iter().filter(|t| t.is_left()).map(|t| self.stripe_button(t, cx)).collect();
-        let low: Vec<_> = ToolId::ALL.into_iter().filter(|t| !t.is_left()).map(|t| self.stripe_button(t, cx)).collect();
+        let shown = |t: &ToolId| self.pinned.contains(t) || [self.left, self.left_low, self.bottom].contains(&Some(*t));
+        let more_tools: Vec<ToolId> = ToolId::ALL.into_iter().filter(|t| !shown(t)).collect();
+        let mut top: Vec<_> =
+            ToolId::ALL.into_iter().filter(|t| t.is_left() && shown(t)).map(|t| self.stripe_button(t, cx)).collect();
+        if !more_tools.is_empty() {
+            top.push(
+                self.title_button("stripe-more", "more", "More Tool Windows", cx)
+                    .size(metrics::STRIPE_BUTTON)
+                    .debug_selector(|| "stripe-more".into())
+                    .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                        this.more = Some(e.position());
+                        cx.notify();
+                    })),
+            );
+        }
+        let me = cx.entity();
+        let more_menu = self.more.map(|at| {
+            let rows: Vec<_> = more_tools
+                .iter()
+                .map(|t| {
+                    let at = ToolId::ALL.iter().position(|x| x == t).unwrap_or(0);
+                    crate::ctxpop::Row::item(at, t.label())
+                })
+                .collect();
+            let (pick, close) = (me.clone(), me.clone());
+            crate::ctxpop::menu(
+                "stripe-more-menu",
+                at,
+                &rows,
+                move |id| {
+                    let ws = pick.clone();
+                    Box::new(move |_, _, cx| {
+                        ws.update(cx, |w, cx| {
+                            w.more = None;
+                            w.show_tool(ToolId::ALL[id], cx);
+                        })
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |w, cx| {
+                        w.more = None;
+                        cx.notify();
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
+        let stripe_menu = self.stripe_menu.map(|(tool, at)| {
+            let (pick, close) = (me.clone(), me.clone());
+            crate::ctxpop::menu(
+                "stripe-button-menu",
+                at,
+                &[crate::ctxpop::Row::item(0, "Hide")],
+                move |_| {
+                    let ws = pick.clone();
+                    Box::new(move |_, _, cx| ws.update(cx, |w, cx| w.hide_stripe_button(tool, cx)))
+                },
+                move |_, cx| {
+                    close.update(cx, |w, cx| {
+                        w.stripe_menu = None;
+                        cx.notify();
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
+        let low: Vec<_> =
+            ToolId::ALL.into_iter().filter(|t| !t.is_left() && shown(t)).map(|t| self.stripe_button(t, cx)).collect();
         let left_strip = div()
             .flex_none()
             .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::ISLAND_GAP)
@@ -1563,7 +1769,7 @@ impl Render for Workspace {
                 resizable_panel()
                     .visible(bottom.is_some())
                     .size(px(220.))
-                    .size_range(px(80.)..px(900.))
+                    .size_range(px(80.)..bottom_max(window.viewport_size().height))
                     .fixed()
                     .children(bottom),
             );
@@ -1625,11 +1831,26 @@ impl Render for Workspace {
                 ),
             )
             .child(self.status_bar.clone())
+            .children(more_menu)
+            .children(stripe_menu)
             .child(self.quick.clone())
             .child(self.everywhere.clone())
             .child(self.find_popup.clone())
             .child(self.sync_dialog.clone())
             .child(self.conflicts.clone())
             .child(self.overlay.clone())
+    }
+}
+
+#[cfg(test)]
+mod bottom_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_bottom_panel_leaves_room_for_the_title_status_bar_and_editor() {
+        assert_eq!(bottom_max(px(1200.)), px(900.));
+        assert_eq!(bottom_max(px(500.)), px(500.) - metrics::TITLEBAR - px(188.));
+        assert_eq!(bottom_max(px(100.)), px(80.));
     }
 }

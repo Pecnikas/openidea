@@ -243,3 +243,17 @@ fn a_file_of_the_open_project_opens_in_the_new_window_and_a_modified_tab_cannot_
     assert!(rig.cx.debug_bounds("tab-menu-0").is_some(), "the tab menu is open");
     assert!(rig.cx.debug_bounds("tab-menu-22").is_none(), "a modified tab has no Open in New Window");
 }
+
+#[gpui_kit::test]
+fn the_empty_editor_hints_find_their_shortcuts_with_nothing_focused(cx: &mut TestAppContext) {
+    let all = names(1);
+    let mut rig = rig(cx, &all);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.run_until_parked();
+    let label = |rig: &mut Rig, action: &dyn gpui_kit::Action| {
+        rig.cx.update(|window, _| ide_gpui::ctxmenu::shortcut(window, action, None))
+    };
+    assert_eq!(label(&mut rig, &ide_gpui::quick::RecentFiles).as_deref(), Some("\u{2318}E"));
+    assert_eq!(label(&mut rig, &ide_gpui::quick::NavigationBar).as_deref(), Some("\u{2318}\u{2191}"));
+    assert_eq!(label(&mut rig, &ide_gpui::quick::OpenFile).as_deref(), Some("\u{21E7}\u{2318}O"));
+}

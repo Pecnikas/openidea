@@ -104,10 +104,14 @@ pub fn keystroke_label(key: &Keystroke) -> String {
 }
 
 pub fn shortcut(window: &Window, action: &dyn Action, focus: Option<&FocusHandle>) -> Option<String> {
-    let bindings = match focus {
+    let mut bindings = match focus {
         Some(focus) => window.bindings_for_action_in(action, focus),
         None => window.bindings_for_action(action),
     };
+    if bindings.is_empty() {
+        // Nothing focused: the keys of the workspace still work, as the next key press shows.
+        bindings = window.bindings_for_action_in_context(action, KeyContext::parse("Workspace").ok()?);
+    }
     let binding = bindings.into_iter().next()?;
     Some(binding.keystrokes().iter().map(|k| keystroke_label(k.inner())).collect::<Vec<_>>().join(" "))
 }

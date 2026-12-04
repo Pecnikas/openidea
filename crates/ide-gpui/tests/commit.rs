@@ -94,12 +94,17 @@ fn the_tree_has_groups_folders_and_ticks_that_choose_the_commit(cx: &mut TestApp
     assert!(keys.iter().any(|(k, d, _)| k.starts_with("dir:list:unversioned:sub") && *d == 1), "{keys:?}");
     assert!(keys.iter().any(|(k, d, _)| k.ends_with("sub/c.txt") && *d == 2), "{keys:?}");
     assert_eq!(ticked(&rig, &panel, "b.txt"), Some(true), "a staged file starts ticked");
-    assert_eq!(ticked(&rig, &panel, "a.txt"), Some(false));
+    assert_eq!(ticked(&rig, &panel, "a.txt"), Some(true), "a changed tracked file starts ticked");
+    assert_eq!(ticked(&rig, &panel, "n.txt"), Some(false), "an unversioned file is opt-in");
+    assert_eq!(ticked(&rig, &panel, "sub/c.txt"), Some(false));
 
-    let at = bounds(&mut rig, "commit-file-a.txt-check").center();
+    let at = bounds(&mut rig, "commit-collapse-all").center();
     rig.cx.simulate_click(at, Modifiers::none());
     rig.cx.run_until_parked();
-    assert_eq!(ticked(&rig, &panel, "a.txt"), Some(true));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.visible().len()), 2, "only the two group rows are left");
+    let at = bounds(&mut rig, "commit-expand-all").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    rig.cx.run_until_parked();
     let at = bounds(&mut rig, "commit-file-b.txt-check").center();
     rig.cx.simulate_click(at, Modifiers::none());
     rig.cx.run_until_parked();
@@ -579,4 +584,77 @@ fn a_protected_branch_is_never_force_pushed(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     overlay.read_with(&rig.cx, |o, _| assert_eq!(o.title(), None, "no force confirmation for a protected branch"));
     wait(&mut rig, &git, "the push", |_| git_cli(&bare, &["branch", "--list", "main"]).contains("main"));
+}
+
+#[gpui_kit::test]
+fn the_branch_widget_shows_ahead_as_an_arrow_icon_and_not_as_text(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let bare = rig.dir.path().join("remote.git");
+    git_cli(rig.dir.path(), &["init", "--bare", bare.to_str().unwrap()]);
+    git_cli(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git_cli(&dir, &["push", "-q", "-u", "origin", "HEAD"]);
+    commit_file(&dir, "c1.txt", "1\n", "second");
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(&mut rig, &git, "one commit ahead", |g| g.info.as_ref().is_some_and(|i| i.ahead == 1));
+    let at = bounds(&mut rig, "git-outgoing").center();
+    assert!(rig.cx.debug_bounds("git-incoming").is_none());
+    rig.cx.simulate_click(at, Modifiers::none());
+    wait(&mut rig, &git, "the outgoing commits", |g| g.log.len() == 1 && g.log[0].summary == "second");
+    assert!(!rig.ws.read_with(&rig.cx, |w, cx| w.git_bar().read(cx).is_open()), "the marker does not open the popup");
+}
+
+#[gpui_kit::test]
+fn the_branch_popup_starts_with_the_actions_of_the_web_widget(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, _dir) = repo(&mut rig);
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.git_bar().update(cx, |b, cx| b.toggle(cx))));
+    rig.cx.run_until_parked();
+    let (update, push) = (bounds(&mut rig, "git-act-update"), bounds(&mut rig, "git-act-push"));
+    for id in ["git-act-commit", "git-act-sync", "git-act-new"] {
+        bounds(&mut rig, id);
+    }
+    assert!(update.top() < push.top());
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.sync_dialog().clone());
+    rig.cx.simulate_click(push.center(), Modifiers::none());
+    rig.until("the push dialog", |cx| dialog.read_with(cx, |d, _| d.mode().is_some()));
+    drop(git);
+}
+
+#[gpui_kit::test]
+fn the_diff_tab_opens_side_by_side_with_icon_buttons(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::DiffMode;
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(&mut rig, &git, "the change", |g| g.changes.len() == 1);
+    let path = dir.join("a.txt");
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.open_diff(path, cx)));
+    let tab = diff_tab(&rig);
+    rig.cx.run_until_parked();
+    assert_eq!(tab.read_with(&rig.cx, |t, cx| t.state().read(cx).mode()), DiffMode::Split);
+    let unified = bounds(&mut rig, "diff-unified");
+    assert!(unified.size.width <= gpui_kit::px(26.), "an icon button, not a text one: {unified:?}");
+}
+
+#[gpui_kit::test]
+fn the_commit_toolbar_has_update_view_options_and_preview_diff(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (_git, _dir, panel) = changed(&mut rig);
+    let at = bounds(&mut rig, "commit-update").center();
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.sync_dialog().clone());
+    rig.cx.simulate_click(at, Modifiers::none());
+    rig.until("the update dialog", |cx| dialog.read_with(cx, |d, _| d.mode().is_some()));
+    dialog.update(&mut rig.cx, |d, cx| d.close(cx));
+    let at = bounds(&mut rig, "commit-preview").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    assert!(panel.read_with(&rig.cx, |p, _| p.preview()));
+    let at = bounds(&mut rig, "commit-file-a.txt").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    let ws = rig.ws.clone();
+    rig.until("the preview", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).diff_tab().is_some()));
+    let at = bounds(&mut rig, "commit-view-options").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    assert!(panel.read_with(&rig.cx, |p, _| p.view_menu_open()));
 }

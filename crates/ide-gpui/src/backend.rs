@@ -150,6 +150,11 @@ pub struct Backend {
 
 impl Backend {
     /// Builds the host and installs the shared part. No plugin host is attached.
+    /// The folder of the sessions and the other data of the app.
+    pub fn data_dir(cx: &App) -> std::path::PathBuf {
+        cx.global::<Shared>().dirs.data.clone()
+    }
+
     pub fn init(cx: &mut App, dirs: Dirs) -> IdeResult<()> {
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()

@@ -32,7 +32,7 @@ use gpui_kit::component::diff::{DiffFile, DiffLinePosition, DiffMode, DiffSide, 
 use gpui_kit::*;
 use ide_core::error::ErrorKind;
 use ide_core::{IdeEvent, IdeResult, RequestId};
-use ide_host::ops::vcs::commands::{self as vcs, PatchSource, RemoteOp};
+use ide_host::ops::vcs::commands::{self as vcs, RemoteOp};
 use ide_host::ops::{self, Channel};
 use ide_vcs::{
     Branch, BranchInfo, ChangeKind, ChangelistState, CheckoutOutcome, Commit, CommitOptions, FileStatus, LineHunk,
@@ -59,7 +59,6 @@ impl EventEmitter<GitEvent> for Git {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Shown {
     File { path: PathBuf, staged: bool },
-    Commit(String),
 }
 
 /// A hunk of the shown patch: where its stage button sits and the backend hunks it covers.
@@ -166,7 +165,7 @@ impl Git {
             branches: Vec::new(),
             diff: None,
             shown: None,
-            mode: DiffMode::Unified,
+            mode: DiffMode::Split,
             log: Vec::new(),
             log_more: false,
             filter: LogFilter::default(),
@@ -739,6 +738,22 @@ impl Git {
         cx.notify();
     }
 
+    /// The text of `path` before and after commit `id` (`old` is the earlier path of a rename).
+    pub fn read_commit_sides(
+        &self,
+        path: PathBuf,
+        old: Option<PathBuf>,
+        id: String,
+        cx: &App,
+    ) -> Task<IdeResult<(String, String)>> {
+        self.backend.call(cx, move |host, w| async move {
+            let old_path = old.unwrap_or_else(|| path.clone());
+            let before = vcs::vcs_file_at(&host, &w, old_path, Some(format!("{id}^"))).await.ok().flatten();
+            let after = vcs::vcs_file_at(&host, &w, path, Some(id)).await?;
+            Ok((before.unwrap_or_default(), after.unwrap_or_default()))
+        })
+    }
+
     /// The committed text and the working tree text of `path`, read off the UI thread.
     pub fn read_sides(&self, path: PathBuf, cx: &App) -> Task<IdeResult<(String, String)>> {
         let is_new = self.changes.iter().any(|c| {
@@ -966,7 +981,6 @@ impl Git {
     }
 
     pub fn show_commit(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(base) = self.key.clone() else { return };
         self.selected = Some(id.clone());
         self.commit_files.clear();
         let files = self.backend.call(cx, {
@@ -981,28 +995,6 @@ impl Git {
                     this.commit_files = files;
                     cx.notify();
                 }
-            })
-            .ok();
-        })
-        .detach();
-        let shown = Shown::Commit(id.clone());
-        self.shown = Some(shown.clone());
-        let title = self.log.iter().find(|c| c.id == id).map_or_else(|| id.clone(), |c| c.summary.clone());
-        let task = self.backend.call_trusted(cx, move |host, w| async move {
-            let source = PatchSource::Commits { commits: vec![id], reverse: false };
-            vcs::vcs_create_patch(&host, &w, None, source, None).await
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                if this.shown.as_ref() != Some(&shown) {
-                    return;
-                }
-                match result {
-                    Ok(patch) => this.set_diff(title, strip_mail_header(&patch), base, None, &[], cx),
-                    Err(e) => this.fail(e.message, cx),
-                }
-                cx.notify();
             })
             .ok();
         })
@@ -1187,14 +1179,6 @@ fn save_history(backend: &Backend, root: Option<&Path>, history: &[String]) {
     }
 }
 
-/// `format-patch` style output starts with mail headers the diff parser does not know.
-fn strip_mail_header(patch: &str) -> &str {
-    if patch.starts_with("diff --git") {
-        return patch;
-    }
-    patch.find("\ndiff --git").map_or("", |i| &patch[i + 1..])
-}
-
 /// `-a,b +c,d` of a hunk header: the first old line and the new range.
 fn parse_header(header: &str) -> Option<(usize, usize, usize)> {
     let mut parts = header.split_whitespace();
@@ -1368,12 +1352,6 @@ mod tests {
         assert_eq!(hunks.len(), 2);
         assert_eq!(hunks[0].indices, vec![0, 1]);
         assert_eq!(hunks[1].indices, vec![2]);
-    }
-
-    #[test]
-    fn mail_headers_are_cut_off() {
-        assert_eq!(strip_mail_header("From abc\nSubject: x\n\ndiff --git a/f b/f\n"), "diff --git a/f b/f\n");
-        assert_eq!(strip_mail_header("diff --git a/f b/f\n"), "diff --git a/f b/f\n");
     }
 
     #[test]

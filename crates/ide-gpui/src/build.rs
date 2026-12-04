@@ -125,6 +125,10 @@ impl BuildPanel {
         self.groups.iter().map(|g| (g.path.as_path(), g.errors, g.warnings)).collect()
     }
 
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
     pub fn status(&self) -> Option<&str> {
         self.status.as_deref()
     }

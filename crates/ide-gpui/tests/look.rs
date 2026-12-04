@@ -124,3 +124,51 @@ fn structure_stands_below_project_and_both_stay_open(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     assert_eq!(rig.ws.read_with(&rig.cx, |w, _| (w.open_tools().0, w.open_left_low())), (Some(ToolId::Project), None));
 }
+
+#[gpui_kit::test]
+fn the_stripe_starts_with_six_tools_and_the_rest_waits_under_more_tool_windows(cx: &mut TestAppContext) {
+    let mut rig = common::rig(cx);
+    rig.cx.run_until_parked();
+    for shown in
+        ["stripe-Project", "stripe-Commit", "stripe-Structure", "stripe-Terminal", "stripe-Problems", "stripe-Git"]
+    {
+        assert!(rig.cx.debug_bounds(shown).is_some(), "{shown}");
+    }
+    for hidden in ["stripe-Find", "stripe-Build", "stripe-Run", "stripe-Debug"] {
+        assert!(rig.cx.debug_bounds(hidden).is_none(), "{hidden}");
+    }
+    let more = rig.cx.debug_bounds("stripe-more").expect("the More Tool Windows button");
+    rig.cx.simulate_click(more.center(), gpui_kit::Modifiers::default());
+    rig.cx.run_until_parked();
+    let run = rig.cx.debug_bounds("stripe-more-menu-5").expect("Run in the menu");
+    rig.cx.simulate_click(run.center(), gpui_kit::Modifiers::default());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("stripe-Run").is_some(), "opening a tool adds its button");
+}
+
+#[gpui_kit::test]
+fn the_context_menu_of_a_stripe_button_hides_it_under_more_tool_windows(cx: &mut TestAppContext) {
+    use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent};
+    let mut rig = common::rig(cx);
+    rig.cx.run_until_parked();
+    let at = rig.cx.debug_bounds("stripe-Terminal").expect("the Terminal button").center();
+    rig.cx.simulate_event(MouseDownEvent {
+        position: at,
+        button: MouseButton::Right,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    rig.cx.simulate_event(MouseUpEvent {
+        position: at,
+        button: MouseButton::Right,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+    });
+    rig.cx.run_until_parked();
+    let hide = rig.cx.debug_bounds("stripe-button-menu-0").expect("Hide in the menu");
+    rig.cx.simulate_click(hide.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("stripe-Terminal").is_none());
+    assert!(!rig.ws.read_with(&rig.cx, |w, _| w.pinned(ToolId::Terminal)));
+}
