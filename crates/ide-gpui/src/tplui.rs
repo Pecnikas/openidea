@@ -13,6 +13,8 @@ pub struct Surround {
     pub range: Range<usize>,
     pub selection: String,
     pub indent: String,
+    /// The expansions of the "Expressions" chooser, one per entry; empty for Surround With.
+    pub postfix: Vec<crate::templates::Row>,
 }
 
 pub fn view(popup: &Surround, me: &Entity<DocView>, cx: &App) -> AnyElement {

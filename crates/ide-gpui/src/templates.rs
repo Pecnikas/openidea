@@ -1029,6 +1029,7 @@ pub fn is_compound(expr: &str) -> bool {
     false
 }
 
+#[derive(Clone)]
 pub struct Target {
     /// The key typed after the dot.
     pub key: String,
@@ -1070,6 +1071,66 @@ pub fn postfix_target(before: &str, language: &str) -> Option<Target> {
     let head: String = window[..start].iter().rev().take_while(|c| **c != '\n').collect();
     let statement = head.trim().is_empty();
     Some(Target { whole: expr.len() + 1 + key.len(), key, expr, statement })
+}
+
+/// The web's widening through the syntax tree: `ranges` (bytes of `before`, from the host's selection ranges around
+/// the expression's last character) that start earlier and end between the dot and the caret give wider expressions
+/// after the innermost one. shortcut: no node names, so the web's STOP_NODE filter becomes the text rules alone.
+pub fn widen(before: &str, target: &Target, ranges: &[Range<usize>]) -> Vec<Target> {
+    let dot = before.len() - target.key.len() - 1;
+    let inner = dot - target.expr.len();
+    let mut out = vec![target.clone()];
+    for r in ranges {
+        if r.start >= inner || r.end < dot || r.end > before.len() || !before.is_char_boundary(r.start) {
+            continue;
+        }
+        let text = before[r.start..dot].trim();
+        let bare = strip_strings(text);
+        let keyword = [
+            "return", "let", "const", "var", "val", "throw", "yield", "else", "case", "await", "async", "if", "for",
+            "while", "in", "of",
+        ]
+        .iter()
+        .any(|k| text.strip_prefix(k).is_some_and(|rest| !rest.starts_with(ident)));
+        if text.is_empty() || keyword || text.ends_with('.') || bare.contains([';', '{', '}']) {
+            continue;
+        }
+        if out.iter().any(|t| t.expr == text) {
+            continue;
+        }
+        let statement = line_of(&before[..r.start]).trim().is_empty();
+        out.push(Target {
+            key: target.key.clone(),
+            whole: dot - r.start + 1 + target.key.len(),
+            expr: text.to_owned(),
+            statement,
+        });
+    }
+    out
+}
+
+fn strip_strings(s: &str) -> String {
+    let (mut out, mut quote) = (String::new(), None);
+    for c in s.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if matches!(c, '"' | '\'' | '`') => quote = Some(c),
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// The rows Tab can expand for a postfix key: one per wider expression (the "Expressions" chooser when several).
+pub fn tab_postfix(site: &Site, user: &User, ranges: &[Range<usize>]) -> Vec<(String, Row)> {
+    let Some(target) = postfix_target(site.before, site.language) else { return Vec::new() };
+    let Some(t) = postfix_for(user, site.language).into_iter().find(|t| t.key == target.key) else { return Vec::new() };
+    widen(site.before, &target, ranges)
+        .iter()
+        .filter(|c| c.statement || !t.statement)
+        .map(|c| (c.expr.split_whitespace().collect::<Vec<_>>().join(" "), postfix_row(t, c, site)))
+        .collect()
 }
 
 pub fn postfix_rows(site: &Site, user: &User) -> Vec<Row> {
@@ -1132,6 +1193,27 @@ pub fn spans(row: &Row, offset: usize) -> Range<usize> {
 
 // ---------------------------------------------------------------------------
 // Surround With (live/surrounders.ts, editor.ts `surroundWith`)
+
+/// The web's `multiLineStatement`: the whole lines of the statement (or member) when it spans several lines and shares
+/// them with no other code; Surround With without a selection wraps this instead of the caret line.
+pub fn multi_line_statement(
+    text: &str,
+    stmt: Option<Range<usize>>,
+    decl: Option<Range<usize>>,
+) -> Option<Range<usize>> {
+    let s = match (stmt, decl) {
+        (Some(s), Some(d)) if !(d.start <= s.start && s.end <= d.end) => d,
+        (Some(s), _) => s,
+        (None, d) => d?,
+    };
+    if s.end > text.len() || !text[s.clone()].contains('\n') {
+        return None;
+    }
+    let first = text[..s.start].rfind('\n').map_or(0, |i| i + 1);
+    let last = text[s.end..].find('\n').map_or(text.len(), |i| s.end + i);
+    let tail = text[s.end..last].trim();
+    (text[first..s.start].trim().is_empty() && (tail.is_empty() || tail == ";")).then_some(first..last)
+}
 
 pub struct Entry {
     pub id: String,
@@ -1274,6 +1356,29 @@ mod tests {
         let mut off = User::default();
         off.postfix.disabled.push("rust.if".into());
         assert!(tab_row(&site("    a.if", "rust"), &off).is_none());
+    }
+
+    #[test]
+    fn wider_expressions_come_from_syntax_ranges() {
+        let before = "    x = a + b.par";
+        let t = postfix_target(before, "rust").unwrap();
+        let ranges = [8..9, 4..13, 8..13, 4..8, 0..13];
+        let rows = tab_postfix(&site(before, "rust"), &User::default(), &ranges);
+        let labels: Vec<&str> = rows.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!((t.expr.as_str(), labels), ("b", vec!["b", "x = a + b", "a + b"]));
+        assert_eq!(snippet::parse(&rows[2].1.snippet).text, "(a + b)");
+        assert_eq!(rows[2].1.from, "a + b.par".len());
+    }
+
+    #[test]
+    fn surround_target_is_the_multi_line_statement() {
+        let text = "fn f() {\n    if a {\n        b();\n    }\n    c(); d();\n}";
+        let stmt = 13..38;
+        assert_eq!(multi_line_statement(text, Some(stmt.clone()), None), Some(9..38));
+        assert_eq!(multi_line_statement(text, Some(43..47), None), None, "one line");
+        let shared = "x; if a {\n b();\n}";
+        assert_eq!(multi_line_statement(shared, Some(3..shared.len()), None), None, "code before it");
+        assert_eq!(multi_line_statement(text, None, None), None);
     }
 
     #[test]

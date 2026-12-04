@@ -1184,19 +1184,62 @@ impl DocView {
 
     /// cmd-alt-T and cmd-alt-J: the surrounders of the language and the `$SELECTION$` templates around the selection,
     /// or around the line at the caret.
-    fn surround_with(&mut self, templates_only: bool, _: &mut Window, cx: &mut Context<Self>) {
+    fn surround_with(&mut self, templates_only: bool, window: &mut Window, cx: &mut Context<Self>) {
         use crate::templates as t;
         if self.read_only {
             return;
         }
+        let state = self.state.read(cx);
+        let caret = state.selected_range();
+        if !caret.is_empty() || self.provider.is_none() || crate::actions::selections(state).len() > 1 {
+            return self.surround_show(templates_only, None, cx);
+        }
+        let text = state.text().clone();
+        let line = lsp::pos_at(&text, text.line_start_offset(text.offset_to_point(caret.start).row));
+        let (provider, rev) = (self.provider.clone().unwrap(), self.decor.rev);
+        let task = provider.ask(&provider.action, text.len(), cx, move |host, w, id, doc| async move {
+            ide_host::ops::syntax::syntax_structural_ranges(&host, &w, doc, line, Some(id)).await
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            // A refused or late call leaves the caret line as the target.
+            let found = task.await.ok();
+            this.update(cx, |this, cx| {
+                if this.decor.rev != rev || this.state.read(cx).selected_range() != caret {
+                    return;
+                }
+                let text = this.state.read(cx).text().clone();
+                macro_rules! span {
+                    ($n:expr) => {
+                        $n.filter(|n| !n.error)
+                            .map(|n| lsp::offset_of(&text, n.range.start)..lsp::offset_of(&text, n.range.end))
+                    };
+                }
+                let target = found
+                    .and_then(|r| t::multi_line_statement(&text.to_string(), span!(r.statement), span!(r.declaration)));
+                this.surround_show(
+                    templates_only,
+                    target.filter(|r| r.start <= caret.start && caret.start <= r.end),
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn surround_show(&mut self, templates_only: bool, target: Option<std::ops::Range<usize>>, cx: &mut Context<Self>) {
+        use crate::templates as t;
         let state = self.state.read(cx);
         let text = state.text().to_string();
         let sel = state.selected_range();
         let selected = !sel.is_empty();
         let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
         let line_end = |at: usize| text[at..].find('\n').map_or(text.len(), |i| at + i);
-        let (mut from, mut to) =
-            if selected { (sel.start, sel.end) } else { (line_start(sel.start), line_end(sel.start)) };
+        let (mut from, mut to) = if selected {
+            (sel.start, sel.end)
+        } else {
+            target.map_or((line_start(sel.start), line_end(sel.start)), |r| (r.start, r.end))
+        };
         let first = line_start(from);
         let indent: String = text[first..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
         if from - first <= indent.len() {
@@ -1221,6 +1264,7 @@ impl DocView {
             range: from..to,
             selection,
             indent,
+            postfix: Vec::new(),
         });
         cx.notify();
     }
@@ -1229,6 +1273,11 @@ impl DocView {
         use crate::templates as t;
         let Some(pop) = self.surround.take() else { return };
         cx.notify();
+        if let Some(row) = pop.postfix.get(id) {
+            self.apply_row(row, pop.range.start, window, cx);
+            self.state.update(cx, |s, cx| s.focus(window, cx));
+            return;
+        }
         let (Some(provider), Some(entry)) = (self.provider.clone(), pop.entries.get(id)) else { return };
         let state = self.state.read(cx);
         let text = state.text().clone();
@@ -1270,14 +1319,86 @@ impl DocView {
         let user = t::User::load(&self.backend.dirs.config);
         let site = t::Site { before: &before, language: &self.language, path: &path, in_code, unit: &unit };
         let Some(row) = t::tab_row(&site, &user) else { return false };
-        let at = t::spans(&row, range.start);
-        let snippet = t::snippet_of(&row);
+        if !row.postfix {
+            self.apply_row(&row, range.start, window, cx);
+            return true;
+        }
+        let dot = range.start - row.typed.len() - 1;
+        let last = before[..before.len() - row.typed.len() - 1].chars().next_back().map_or(1, char::len_utf8);
+        let offset = text.offset_to_offset_utf16(dot - last) as u32;
+        let (language, unit) = (self.language.clone(), unit);
+        let rev = self.decor.rev;
+        let len = text.len();
+        let task = provider.ask(&provider.action, len, cx, move |host, w, _, doc| async move {
+            ide_host::ops::doc::doc_selection_ranges(&host, &w, doc, offset).await
+        });
+        let done = move |this: &mut Self, ranges: Vec<ide_core::Range>, window: &mut Window, cx: &mut Context<Self>| {
+            if this.decor.rev != rev || this.state.read(cx).selected_range() != range {
+                return;
+            }
+            let rope = this.state.read(cx).text().clone();
+            let before = lsp::text_before(&rope, range.start);
+            let base = range.start - before.len();
+            let spans: Vec<_> = ranges
+                .iter()
+                .map(|x| lsp::offset_of(&rope, x.start)..lsp::offset_of(&rope, x.end))
+                .filter(|x| x.start >= base)
+                .map(|x| x.start - base..x.end.saturating_sub(base))
+                .collect();
+            let path = this.path.to_string_lossy().into_owned();
+            let user = t::User::load(&this.backend.dirs.config);
+            let site = t::Site { before: &before, language: &language, path: &path, in_code: true, unit: &unit };
+            let mut rows = t::tab_postfix(&site, &user, &spans);
+            match rows.len() {
+                0 => {}
+                1 => this.apply_row(&rows[0].1, range.start, window, cx),
+                _ => {
+                    let at = this.state.read(cx).range_to_bounds(&(range.start..range.start)).unwrap_or_default();
+                    let entries = rows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (label, _))| t::Entry {
+                            id: i.to_string(),
+                            label: label.clone(),
+                            description: String::new(),
+                            body: String::new(),
+                            variables: Vec::new(),
+                            mnemonic: None,
+                            template: false,
+                        })
+                        .collect();
+                    this.surround = Some(crate::tplui::Surround {
+                        at: point(at.origin.x, at.origin.y + at.size.height),
+                        entries,
+                        range: range.clone(),
+                        selection: String::new(),
+                        indent: String::new(),
+                        postfix: rows.drain(..).map(|r| r.1).collect(),
+                    });
+                    cx.notify();
+                }
+            }
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            // Restricted mode refuses the host call: the innermost expression still expands.
+            let ranges = task.await.unwrap_or_default();
+            this.update_in(cx, |this, window, cx| done(this, ranges, window, cx)).ok();
+        })
+        .detach();
+        true
+    }
+
+    fn apply_row(&mut self, row: &crate::templates::Row, caret: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::templates as t;
+        let Some(provider) = self.provider.clone() else { return };
+        let text = self.state.read(cx).text().clone();
+        let at = t::spans(row, caret);
+        let snippet = t::snippet_of(row);
         provider.extras.expect(at.start, snippet.clone());
         self.state.update(cx, |s, cx| {
             let units = |b: usize| text.offset_to_offset_utf16(b);
             s.replace_text_in_range_silent(Some(units(at.start)..units(at.end)), &snippet.text, window, cx);
         });
-        true
     }
 
     /// Tab and shift-tab while a snippet is being walked; false when there is none.
