@@ -59,6 +59,7 @@ impl Global for Keys {}
 
 /// What the keyboard needs of the menu that painted last.
 struct Active {
+    window: gpui::AnyWindowHandle,
     root: String,
     rows: Vec<Row>,
     picks: std::rc::Rc<Vec<(usize, Pick)>>,
@@ -339,7 +340,15 @@ pub fn menu(
                 |_, _, _| (),
                 move |_, _, window, cx| {
                     let name = root.clone();
-                    let guard = window.use_keyed_state(SharedString::from(format!("{root}-keys")), cx, move |_, cx| {
+                    let away = key_close.clone();
+                    let guard = window.use_keyed_state(SharedString::from(format!("{root}-keys")), cx, move |window, cx| {
+                        let leave = away.clone();
+                        cx.observe_window_activation(window, move |_, window, cx| {
+                            if !window.is_window_active() {
+                                leave(window, cx);
+                            }
+                        })
+                        .detach();
                         cx.on_release(move |_: &mut Guard, cx| {
                             if cx.try_global::<Keys>().and_then(|k| k.active.as_ref()).is_some_and(|a| a.root == name) {
                                 release(cx);
@@ -350,6 +359,7 @@ pub fn menu(
                     });
                     let _ = guard;
                     let active = Active {
+                        window: window.window_handle(),
                         root: root.clone(),
                         rows: rows_now.clone(),
                         picks: picks.clone(),
@@ -392,6 +402,9 @@ fn listen(active: Active, cx: &mut App) {
 fn on_key(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
     let Some(keys) = cx.try_global::<Keys>() else { return };
     let Some(active) = keys.active.as_ref() else { return };
+    if active.window != window.window_handle() {
+        return;
+    }
     let key = &event.keystroke;
     if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
         // The web's menu holds the focus: shortcuts of the app still run (the menu closes), edits of the text do not.

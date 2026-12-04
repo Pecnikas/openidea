@@ -569,3 +569,21 @@ fn a_window_closed_while_its_project_loads_leaves_nothing_open_in_the_host(cx: &
     }
     assert!(backend.host.project(&backend.window).is_err(), "the host still has a project for a closed window");
 }
+
+#[gpui_kit::test]
+fn a_menu_of_one_window_does_not_take_the_keys_of_another(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton};
+    let mut t = two(cx);
+    t.b.open("same.txt");
+    t.a.cx.run_until_parked();
+    t.a.cx.update(|window, _| window.refresh());
+    t.a.cx.run_until_parked();
+    let at = t.a.cx.debug_bounds("tree-row-1").expect("the listing").center();
+    t.a.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    t.a.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    t.a.cx.run_until_parked();
+    assert!(t.a.cx.debug_bounds("tree-menu-10").is_some(), "the menu is open in window A");
+    t.b.cx.simulate_keystrokes("z");
+    t.b.cx.run_until_parked();
+    assert!(t.b.text().starts_with('z'), "a letter typed in window B reaches its editor: {:?}", t.b.text());
+}
