@@ -1186,7 +1186,7 @@ impl Workspace {
     /// The count on a stripe button: errors on Problems, changed files on Git.
     pub fn badge(&self, tool: ToolId, cx: &App) -> Option<String> {
         let n = match tool {
-            ToolId::Problems => self.intel.read(cx).counts().0,
+            ToolId::Problems => crate::problems::counts(self.intel.read(cx)).0,
             ToolId::Commit => {
                 let git = self.git_bar.read(cx).git().read(cx);
                 if git.repo == crate::git::RepoState::Repo { git.changes.len() } else { 0 }

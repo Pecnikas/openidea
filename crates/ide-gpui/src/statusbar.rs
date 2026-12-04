@@ -419,7 +419,7 @@ impl StatusBar {
                 d.child(div().child(label.clone())).child(progress(fraction, px(80.), &p))
             })
             .when(item == Item::Servers, |d| {
-                let (errors, warnings) = self.intel.read(cx).counts();
+                let (errors, warnings) = crate::problems::counts(self.intel.read(cx));
                 let (name, tint) = match (errors, warnings) {
                     (0, 0) => ("check", None),
                     (0, _) => ("warning", Some(p.warning)),
@@ -457,7 +457,7 @@ impl StatusBar {
         };
         Some(match item {
             Item::Servers => {
-                let (errors, warnings) = self.intel.read(cx).counts();
+                let (errors, warnings) = crate::problems::counts(self.intel.read(cx));
                 let servers = self.intel.read(cx).server_lines();
                 frame(260., cx)
                     .child(
