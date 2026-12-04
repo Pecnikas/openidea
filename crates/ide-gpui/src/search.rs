@@ -104,6 +104,7 @@ struct Results {
     matches: u32,
     limit_hit: bool,
     title: Option<String>,
+    origin: Option<(PathBuf, Pos)>,
     listed: Option<SearchQuery>,
     selected: usize,
     excluded: HashSet<(usize, usize)>,
@@ -146,6 +147,7 @@ pub struct SearchPanel {
     limit_hit: bool,
     running: bool,
     title: Option<String>,
+    origin: Option<(PathBuf, Pos)>,
     excluded: HashSet<(usize, usize)>,
     tabs: Vec<Tab>,
     live: usize,
@@ -213,8 +215,8 @@ impl SearchPanel {
                 }
             }),
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| match event {
-                IntelEvent::References(title, locations) => {
-                    this.show_references(title.clone(), locations.clone(), window, cx)
+                IntelEvent::References(title, locations, origin) => {
+                    this.show_references(title.clone(), locations.clone(), origin.clone(), window, cx)
                 }
                 _ => {}
             }),
@@ -238,6 +240,7 @@ impl SearchPanel {
             limit_hit: false,
             running: false,
             title: None,
+            origin: None,
             excluded: HashSet::new(),
             tabs: Vec::new(),
             live: 0,
@@ -397,6 +400,7 @@ impl SearchPanel {
             matches: std::mem::take(&mut self.matches),
             limit_hit: std::mem::take(&mut self.limit_hit),
             title: self.title.take(),
+            origin: self.origin.take(),
             listed: self.listed.take(),
             selected: std::mem::take(&mut self.selected),
             excluded: std::mem::take(&mut self.excluded),
@@ -405,7 +409,8 @@ impl SearchPanel {
 
     fn put_results(&mut self, r: Results) {
         (self.groups, self.rows, self.matches, self.limit_hit) = (r.groups, r.rows, r.matches, r.limit_hit);
-        (self.title, self.listed, self.selected, self.excluded) = (r.title, r.listed, r.selected, r.excluded);
+        (self.title, self.origin) = (r.title, r.origin);
+        (self.listed, self.selected, self.excluded) = (r.listed, r.selected, r.excluded);
         self.preview = None;
     }
 
@@ -471,6 +476,16 @@ impl SearchPanel {
         cx.notify();
     }
 
+    /// The caret the listed usages were asked from.
+    pub fn origin(&self) -> Option<&(PathBuf, Pos)> {
+        self.origin.as_ref()
+    }
+
+    /// The result tabs kept next to the live one.
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
     pub fn status(&self) -> String {
         let more = if self.limit_hit {
             format!("; only the first {MAX_MATCHES} are listed, narrow the search")
@@ -531,6 +546,7 @@ impl SearchPanel {
         self.limit_hit = false;
         self.selected = 0;
         self.title = None;
+        self.origin = None;
         self.listed = None;
         self.excluded.clear();
         self.preview = None;
@@ -632,14 +648,17 @@ impl SearchPanel {
         &mut self,
         title: String,
         locations: Vec<(PathBuf, ide_core::Range)>,
+        origin: Option<(PathBuf, Pos)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.cancel();
-        if !self.groups.is_empty() {
+        let again = origin.is_some() && self.origin == origin;
+        if !self.groups.is_empty() && !again {
             self.open_tab();
         }
         self.reset();
+        self.origin = origin;
         let root = self.backend.host.project(&self.backend.window).map(|p| p.root.clone()).unwrap_or_default();
         let read = cx.background_spawn(async move { references_in(&root, locations) });
         self.title = Some(title);
@@ -901,6 +920,28 @@ fn references_in(root: &std::path::Path, mut locations: Vec<(PathBuf, ide_core::
 }
 
 impl SearchPanel {
+    /// The head of a list of usages: no search form, only what it lists and, from a caret, a way to ask again.
+    fn usages_header(&mut self, cx: &mut Context<Self>) -> Div {
+        let border = cx.theme().border;
+        let rerun = self.origin.clone().map(|(path, at)| {
+            Button::new("rerun-usages").small().label("Rerun").on_click(cx.listener(move |this, _, _, cx| {
+                this.intel.update(cx, |i, cx| i.rerun_usages(path.clone(), at, cx));
+            }))
+        });
+        div()
+            .debug_selector(|| "usages-header".to_owned())
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .p_1()
+            .border_b_1()
+            .border_color(border)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(self.title.clone().unwrap_or_default()))
+            .children(rerun)
+    }
+
     fn controls(&mut self, cx: &mut Context<Self>) -> Div {
         let toggles = [
             Self::toggle("Aa", self.case, cx, |t| &mut t.case),
@@ -1087,7 +1128,7 @@ impl Render for SearchPanel {
         if std::mem::take(&mut self.focus_query) {
             self.query.update(cx, |q, cx| q.focus(window, cx));
         }
-        let top = self.controls(cx);
+        let top = if self.title.is_some() { self.usages_header(cx).into_any_element() } else { self.controls(cx).into_any_element() };
         let tabs = self.tab_strip(cx);
         let preview = self.preview_pane(cx);
         let marking = self.replacing || !self.popup;

@@ -206,3 +206,33 @@ fn the_usages_list_filters_groups_by_file_and_previews_the_unsaved_text(cx: &mut
     });
     assert_eq!(quick.read_with(&rig.cx, |q, _| q.items().len()), 1);
 }
+
+#[gpui_kit::test]
+fn references_open_without_the_find_form_and_rerun_in_place(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"class Base\n  fn run()\nclass Derived < Base\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    open(&mut rig, "a.fk");
+    let state =
+        rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap().read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.search_panel().clone());
+    rig.cx.simulate_keystrokes("alt-f7");
+    rig.until("the usages", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        panel.read_with(cx, |p, _| !p.groups().is_empty())
+    });
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("usages-header").is_some(), "the usages have a header");
+    assert!(rig.cx.debug_bounds("search-context").is_none(), "and no Find in Files form");
+    let (path, at) = panel.read_with(&rig.cx, |p, _| p.origin().cloned()).expect("the caret the usages came from");
+    let intel = rig.ws.read_with(&rig.cx, |w, _| w.intel().clone());
+    rig.cx.update(|_, cx| intel.update(cx, |i, cx| i.rerun_usages(path, at, cx)));
+    rig.until("the rerun", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        panel.read_with(cx, |p, _| !p.groups().is_empty())
+    });
+    rig.cx.run_until_parked();
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.tab_count()), 0, "the result is replaced, no tab is added");
+}

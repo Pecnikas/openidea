@@ -885,7 +885,9 @@ pub enum IntelEvent {
     PickItems(String, Vec<crate::quick::Item>),
     Diagnostics(PathBuf),
     /// Where a symbol is used: shown in the Search window.
-    References(String, Vec<(PathBuf, ide_core::Range)>),
+    References(String, Vec<(PathBuf, ide_core::Range)>, Option<(PathBuf, Pos)>),
+    /// Asks the editor of the file to list the usages at the place again.
+    Usages(PathBuf, Pos),
     Changed,
     /// A language server became ready: answers asked while it started may have been empty.
     Ready,
@@ -1006,12 +1008,27 @@ impl Intel {
         cx.emit(IntelEvent::Open(path, pos));
     }
 
+    pub fn rerun_usages(&mut self, path: PathBuf, at: Pos, cx: &mut Context<Self>) {
+        cx.emit(IntelEvent::Usages(path, at));
+    }
+
     pub fn show(&mut self, tool: ToolId, cx: &mut Context<Self>) {
         cx.emit(IntelEvent::Show(tool));
     }
 
     pub fn references(&mut self, title: String, locations: Vec<(PathBuf, ide_core::Range)>, cx: &mut Context<Self>) {
-        cx.emit(IntelEvent::References(title, locations));
+        self.references_from(title, locations, None, cx)
+    }
+
+    /// As `references`, from the caret at `origin`, which the result can be asked for again.
+    pub fn references_from(
+        &mut self,
+        title: String,
+        locations: Vec<(PathBuf, ide_core::Range)>,
+        origin: Option<(PathBuf, Pos)>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(IntelEvent::References(title, locations, origin));
         cx.emit(IntelEvent::Show(ToolId::Search));
     }
 

@@ -549,6 +549,7 @@ impl DocView {
     fn find_references(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let intel = self.intel.clone();
         let word = self.word(cx);
+        let origin = (self.path.clone(), lsp::pos_at(self.state.read(cx).text(), self.state.read(cx).cursor()));
         self.ask(
             |host, w, id, doc, pos| async move {
                 let sink = ide_host::ops::Channel::new(|_| {});
@@ -559,7 +560,7 @@ impl DocView {
                     return this.say(Level::Info, format!("No references to {word}"), cx);
                 }
                 let locations = found.locations.iter().map(|l| (l.path.to_path_buf(), l.range)).collect();
-                intel.update(cx, |i, cx| i.references(format!("References to {word}"), locations, cx));
+                intel.update(cx, |i, cx| i.references_from(format!("References to {word}"), locations, Some(origin), cx));
             },
             window,
             cx,

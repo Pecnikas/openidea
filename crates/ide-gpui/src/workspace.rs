@@ -396,6 +396,13 @@ impl Workspace {
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| match event {
                 IntelEvent::Open(path, pos) => this.open_file(path.clone(), *pos, window, cx),
                 IntelEvent::Show(tool) => this.show_tool(*tool, cx),
+                IntelEvent::Usages(path, at) => {
+                    let view = this.editors.read(cx).tabs().iter().find(|t| t.read(cx).path == *path).cloned();
+                    match view {
+                        Some(view) => view.update(cx, |v, cx| v.show_usages(*at, window, cx)),
+                        None => this.open_file(path.clone(), Some(*at), window, cx),
+                    }
+                }
                 IntelEvent::Pick(title, items) => {
                     let items = items.iter().map(|(label, path, pos)| lsp::pick_item(label, path, *pos)).collect();
                     this.quick.update(cx, |q, cx| q.pick(title.clone(), items, window, cx));
