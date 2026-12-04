@@ -817,3 +817,18 @@ fn the_evaluate_field_shows_its_result_in_the_variables_tree(cx: &mut TestAppCon
     rig.cx.run_until_parked();
     assert!(rig.cx.debug_bounds("dbg-eval-0").is_some(), "the result is a row of the tree");
 }
+
+#[gpui_kit::test]
+fn the_more_button_opens_the_menu_of_force_and_smart_steps(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Debug, cx)));
+    rig.cx.run_until_parked();
+    let more = rig.cx.debug_bounds("dbg-more").expect("more button").center();
+    rig.cx.simulate_click(more, Modifiers::default());
+    rig.cx.run_until_parked();
+    for id in [1, 2, 3, 5, 7, 8, 9] {
+        let key: &'static str = Box::leak(format!("dbg-menu-{id}").into_boxed_str());
+        assert!(rig.cx.debug_bounds(key).is_some(), "row {id}");
+    }
+}
