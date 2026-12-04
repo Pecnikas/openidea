@@ -36,3 +36,21 @@ fn the_run_chooser_and_more_menu_open_as_popups(cx: &mut TestAppContext) {
     rig.cx.simulate_click(more.center(), Modifiers::default());
     assert!(bar.read_with(&rig.cx, |b, _| b.menu_open()));
 }
+
+#[gpui_kit::test]
+fn the_window_has_one_transparent_bar_that_leaves_room_for_the_traffic_lights(cx: &mut TestAppContext) {
+    let options = ide_gpui::titlebar::window_options(gpui_kit::Bounds::default());
+    let bar = options.titlebar.expect("title bar options");
+    assert!(bar.appears_transparent && bar.traffic_light_position.is_some());
+    assert!(options.app_owns_titlebar_drag);
+
+    let mut rig = rig(cx);
+    rig.cx.run_until_parked();
+    let widget = rig.cx.debug_bounds("project-widget").expect("the project widget");
+    let lights = cfg!(target_os = "macos");
+    assert_eq!(widget.origin.x >= gpui_kit::px(80.), lights, "{:?}", widget.origin);
+    rig.cx.update(|window, _| window.toggle_fullscreen());
+    rig.cx.run_until_parked();
+    let widget = rig.cx.debug_bounds("project-widget").expect("the project widget");
+    assert!(widget.origin.x < gpui_kit::px(80.), "no gap for the lights in full screen: {:?}", widget.origin);
+}

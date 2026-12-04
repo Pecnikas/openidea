@@ -22,6 +22,23 @@ const COLORS: [(u32, u32); 9] = [
     (0x5fad65, 0x3d968b),
 ];
 const RECENT_SHOWN: usize = 8;
+/// Room for the traffic lights that the transparent title bar leaves to the system.
+const LIGHTS: Pixels = px(80.);
+
+pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: None,
+        ..gpui_kit::component::TitleBar::window_options()
+    }
+}
+
+/// The one bar of a window: draggable, zooms on double click, and leaves room for the traffic lights
+/// except in full screen, where there are none.
+pub fn bar(window: &Window, cx: &App) -> gpui_kit::component::TitleBar {
+    let lights = if cfg!(target_os = "macos") && !window.is_fullscreen() { LIGHTS } else { px(0.) };
+    gpui_kit::component::TitleBar::new().h(metrics::TITLEBAR).pl(lights).pr(px(0.)).border_b_0().bg(theme::palette(cx).frame)
+}
 
 /// IDEA's avatar initials (`projectInitials` of the web version).
 pub fn initials(name: &str) -> String {

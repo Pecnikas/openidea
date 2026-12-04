@@ -959,13 +959,8 @@ impl Workspace {
         let windows = cx.default_global::<Windows>();
         let step = px(28. * (windows.opened % 8) as f32);
         windows.opened += 1;
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                point(px(60.) + step, px(60.) + step),
-                size(px(1200.), px(800.)),
-            ))),
-            ..WindowOptions::default()
-        };
+        let options =
+            crate::titlebar::window_options(Bounds::new(point(px(60.) + step, px(60.) + step), size(px(1200.), px(800.))));
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(start, window, cx))).ok()?;
         Workspace::last_opened(cx)
     }
@@ -1397,7 +1392,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.request_quit(window, cx)));
         let root = crate::menus::attach(root, self, cx);
         let Some(project) = &self.project else {
-            return root.child(self.welcome.clone()).child(self.overlay.clone());
+            return root
+                .child(crate::titlebar::bar(window, cx))
+                .child(div().flex_1().min_h_0().child(self.welcome.clone()))
+                .child(self.overlay.clone());
         };
         let banner =
             (!project.trusted && !project.banner_dismissed).then(|| {
@@ -1431,22 +1429,23 @@ impl Render for Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.stay_restricted(cx))),
                     )
             });
-        let title = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_none()
-            .gap(px(4.))
-            .h(metrics::TITLEBAR)
-            .px(px(10.))
-            .child(self.project_widget.clone())
-            .child(self.git_bar.clone())
-            .child(div().flex_1())
-            .child(self.run_bar.clone())
-            .child(
-                self.title_button("search-everywhere", "search", "Search Everywhere", cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.quick_open(Mode::Files, window, cx))),
-            );
+        let title = crate::titlebar::bar(window, cx).child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .size_full()
+                .gap(px(4.))
+                .px(px(10.))
+                .child(self.project_widget.clone())
+                .child(self.git_bar.clone())
+                .child(div().flex_1())
+                .child(self.run_bar.clone())
+                .child(
+                    self.title_button("search-everywhere", "search", "Search Everywhere", cx)
+                        .on_click(cx.listener(|this, _, window, cx| this.quick_open(Mode::Files, window, cx))),
+                ),
+        );
         let strip = |buttons: Vec<_>| div().flex().flex_col().gap(px(10.)).children(buttons);
         let top: Vec<_> = ToolId::ALL.into_iter().filter(|t| t.is_left()).map(|t| self.stripe_button(t, cx)).collect();
         let low: Vec<_> = ToolId::ALL.into_iter().filter(|t| !t.is_left()).map(|t| self.stripe_button(t, cx)).collect();
