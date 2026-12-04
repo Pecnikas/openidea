@@ -5,7 +5,9 @@
 use super::{Git, RepoState};
 use crate::theme::{self, metrics};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, GutterColumn, InputEditsEvent};
+use gpui_kit::component::input::{
+    Editor, EditorState, GutterColumn, InputEditsEvent, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
+};
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -13,7 +15,8 @@ use ide_host::ops::doc;
 use ide_host::ops::vcs::commands as vcs;
 use ide_vcs::{ChangeKind, ConflictSide, MergeVersions};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
@@ -119,6 +122,8 @@ struct Loaded {
     result: Entity<EditorState>,
     theirs: Entity<EditorState>,
     start: String,
+    tint: RangeDecorationCollection,
+    tinted: Vec<Range<usize>>,
     _edits: Subscription,
 }
 
@@ -134,9 +139,21 @@ pub struct ConflictsDialog {
     kept: HashMap<PathBuf, String>,
 }
 
-fn editor(text: &str, readonly: bool, window: &mut Window, cx: &mut Context<ConflictsDialog>) -> Entity<EditorState> {
+/// The language of the file, which the kit takes from its extension.
+fn language_of(path: &Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn editor(
+    text: &str,
+    lang: &str,
+    readonly: bool,
+    window: &mut Window,
+    cx: &mut Context<ConflictsDialog>,
+) -> Entity<EditorState> {
     cx.new(|cx| {
         let mut state = EditorState::new(window, cx)
+            .language(lang.to_owned())
             .line_number(true)
             .gutter_order([GutterColumn::LineNumbers])
             .searchable(false)
@@ -174,6 +191,11 @@ impl ConflictsDialog {
 
     pub fn result(&self) -> Option<&Entity<EditorState>> {
         self.loaded.as_ref().map(|l| &l.result)
+    }
+
+    /// The ranges of the result that hold a conflict, tinted the way the web marks a conflict block.
+    pub fn tinted(&self) -> &[Range<usize>] {
+        self.loaded.as_ref().map_or(&[], |l| &l.tinted)
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -256,11 +278,23 @@ impl ConflictsDialog {
                                 versions.ours.clone().or_else(|| versions.theirs.clone()).unwrap_or_default()
                             }
                         };
-                        let yours = editor(versions.ours.as_deref().unwrap_or(""), true, window, cx);
-                        let theirs = editor(versions.theirs.as_deref().unwrap_or(""), true, window, cx);
-                        let result = editor(&start, false, window, cx);
+                        let lang = language_of(&path);
+                        let yours = editor(versions.ours.as_deref().unwrap_or(""), &lang, true, window, cx);
+                        let theirs = editor(versions.theirs.as_deref().unwrap_or(""), &lang, true, window, cx);
+                        let result = editor(&start, &lang, false, window, cx);
+                        let tint = result.update(cx, |r, cx| r.create_range_decorations_collection(Vec::new(), cx));
                         let edits = cx.subscribe(&result, |_, _, _: &InputEditsEvent, cx| cx.notify());
-                        this.loaded = Some(Loaded { path, versions, yours, result, theirs, start, _edits: edits });
+                        this.loaded = Some(Loaded {
+                            path,
+                            versions,
+                            yours,
+                            result,
+                            theirs,
+                            start,
+                            tint,
+                            tinted: Vec::new(),
+                            _edits: edits,
+                        });
                     }
                     Err(e) => this.error = Some(e.message),
                 }
@@ -392,6 +426,16 @@ impl Render for ConflictsDialog {
         };
         let text = self.text(cx);
         let blocks = parse(&text);
+        let ranges: Vec<_> = blocks.iter().map(|b| b.from..b.to).collect();
+        if let Some(l) = self.loaded.as_mut().filter(|l| l.tinted != ranges) {
+            let color = p.vcs_conflict.opacity(0.2);
+            let marks = ranges
+                .iter()
+                .map(|r| RangeDecoration::new(r.clone()).with_style(RangeDecorationStyle::Fill).with_color(color))
+                .collect();
+            l.tint.set(marks, cx);
+            l.tinted = ranges;
+        }
         let right = match &self.loaded {
             Some(l) if l.versions.binary => div().p_3().child("Binary file: accept one side as a whole."),
             Some(l) => {
@@ -558,7 +602,7 @@ impl Render for ConflictsDialog {
 
 #[cfg(test)]
 mod tests {
-    use super::{How, parse, resolve_all, resolve_block};
+    use super::{How, language_of, parse, resolve_all, resolve_block};
 
     const TEXT: &str = "top\n<<<<<<< ours\nmine\n||||||| base\norig\n=======\ntheirs\n>>>>>>> other\nmiddle\n<<<<<<< ours\na\n=======\nb\n>>>>>>> other\nend\n";
 
@@ -571,6 +615,12 @@ mod tests {
             ("mine\n", Some("orig\n"), "theirs\n")
         );
         assert_eq!(blocks[1].base, None);
+    }
+
+    #[test]
+    fn the_language_comes_from_the_extension() {
+        assert_eq!(language_of(std::path::Path::new("src/main.rs")), "rs");
+        assert_eq!(language_of(std::path::Path::new("Makefile")), "");
     }
 
     #[test]

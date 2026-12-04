@@ -459,6 +459,10 @@ fn the_resolver_lists_conflicts_resolves_a_block_and_apply_marks_it_resolved(cx:
     rig.until("the three panes", |cx| dialog.read_with(cx, |d, _| d.result().is_some()));
     let result = dialog.read_with(&rig.cx, |d, cx| d.result().unwrap().read(cx).value().to_string());
     assert!(result.contains("<<<<<<<") && result.contains("from side") && result.contains("from main"), "{result}");
+    rig.cx.run_until_parked();
+    let tinted = dialog.read_with(&rig.cx, |d, _| d.tinted().to_vec());
+    assert_eq!(tinted.len(), 1, "the conflict block is tinted");
+    assert!(result[tinted[0].clone()].starts_with("<<<<<<<") && result[tinted[0].clone()].contains(">>>>>>>"), "{tinted:?}");
 
     rig.cx.update(|_window, cx| dialog.update(cx, |d, cx| d.apply(cx)));
     rig.cx.run_until_parked();
