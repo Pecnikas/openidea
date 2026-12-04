@@ -101,12 +101,40 @@ enum Menu {
     Commit(String, Point<Pixels>),
     Sort(Point<Pixels>),
     View(Point<Pixels>),
+    Column(Col, Point<Pixels>),
 }
 
-#[derive(Clone, Copy)]
-enum Col {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Col {
     Author,
     Date,
+    Hash,
+}
+
+impl Col {
+    fn title(self) -> &'static str {
+        match self {
+            Col::Author => "Author",
+            Col::Date => "Date",
+            Col::Hash => "Hash",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Col::Author => "git-resize-author",
+            Col::Date => "git-resize-date",
+            Col::Hash => "git-resize-hash",
+        }
+    }
+
+    fn default_width(self) -> f32 {
+        match self {
+            Col::Author => 130.,
+            Col::Date => 140.,
+            Col::Hash => 72.,
+        }
+    }
 }
 
 struct ColDrag(Col);
@@ -139,6 +167,10 @@ pub struct LogPanel {
     menu: Option<Menu>,
     author_width: f32,
     date_width: f32,
+    hash_width: f32,
+    show_hash: bool,
+    /// The order of the columns right of the subject; hidden ones keep their place.
+    order: Vec<Col>,
     resize: Option<(f32, f32)>,
     debounce: Option<Task<()>>,
     users_asked: bool,
@@ -213,6 +245,9 @@ impl LogPanel {
             cherry_serial: 0,
             author_width: 130.,
             date_width: 140.,
+            hash_width: 72.,
+            show_hash: false,
+            order: vec![Col::Author, Col::Date, Col::Hash],
             resize: None,
             debounce: None,
             users_asked: false,
@@ -544,7 +579,7 @@ impl LogPanel {
         let cell = self.graph_cell(git.graph.get(i).cloned(), head, graph_width, cx);
         let chips = self.chips(&c.refs, remotes, cx);
         let (id, id_right) = (c.id.clone(), c.id.clone());
-        let (summary, author, when) = (c.summary.clone(), c.author.clone(), date(c.time_ms));
+        let (summary, author, when, short) = (c.summary.clone(), c.author.clone(), date(c.time_ms), c.short_id.clone());
         Some(
             div()
                 .id(("git-row", i))
@@ -581,12 +616,14 @@ impl LogPanel {
                                 .child(summary),
                         ),
                 )
-                .when(self.show_author, |d| {
-                    d.child(div().w(px(self.author_width)).flex_none().truncate().child(author))
-                })
-                .when(self.show_date, |d| {
-                    d.child(div().w(px(self.date_width)).flex_none().truncate().text_color(p.fg_muted).child(when))
-                })
+                .children(self.shown().into_iter().map(|col| {
+                    let (text, color) = match col {
+                        Col::Author => (author.clone(), p.fg),
+                        Col::Date => (when.clone(), p.fg_muted),
+                        Col::Hash => (short.clone(), p.fg_muted),
+                    };
+                    div().w(px(self.width(col))).flex_none().truncate().text_color(color).child(text)
+                }))
                 .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                     let m = e.modifiers();
                     this.pick(id.clone(), m.shift, m.platform || m.control, cx)
@@ -602,16 +639,55 @@ impl LogPanel {
         )
     }
 
-    fn handle(&self, col: Col, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = match col {
+    fn width(&self, col: Col) -> f32 {
+        match col {
             Col::Author => self.author_width,
             Col::Date => self.date_width,
+            Col::Hash => self.hash_width,
+        }
+    }
+
+    fn set_width(&mut self, col: Col, width: f32) {
+        match col {
+            Col::Author => self.author_width = width,
+            Col::Date => self.date_width = width,
+            Col::Hash => self.hash_width = width,
+        }
+    }
+
+    fn is_shown(&self, col: Col) -> bool {
+        match col {
+            Col::Author => self.show_author,
+            Col::Date => self.show_date,
+            Col::Hash => self.show_hash,
+        }
+    }
+
+    fn shown(&self) -> Vec<Col> {
+        self.order.iter().copied().filter(|c| self.is_shown(*c)).collect()
+    }
+
+    /// The titles of the columns shown, left to right.
+    pub fn columns(&self) -> Vec<&'static str> {
+        self.shown().into_iter().map(Col::title).collect()
+    }
+
+    fn move_column(&mut self, col: Col, right: bool) {
+        let shown = self.shown();
+        let Some(at) = shown.iter().position(|c| *c == col) else { return };
+        let Some(over) = (if right { at.checked_add(1) } else { at.checked_sub(1) }).and_then(|i| shown.get(i)) else {
+            return;
         };
+        let (a, b) = (self.order.iter().position(|c| *c == col), self.order.iter().position(|c| c == over));
+        if let Some((a, b)) = a.zip(b) {
+            self.order.swap(a, b);
+        }
+    }
+
+    fn handle(&self, col: Col, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = self.width(col);
         div()
-            .id(match col {
-                Col::Author => "git-resize-author",
-                Col::Date => "git-resize-date",
-            })
+            .id(col.id())
             .absolute()
             .left(px(-6.))
             .top_0()
@@ -643,29 +719,29 @@ impl LogPanel {
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ColDrag>, _, cx| {
                 let Some((start_x, start_w)) = this.resize else { return };
                 let width = (start_w + start_x - f32::from(e.event.position.x)).clamp(60., 400.);
-                match e.drag(cx).0 {
-                    Col::Author => this.author_width = width,
-                    Col::Date => this.date_width = width,
-                }
+                let col = e.drag(cx).0;
+                this.set_width(col, width);
                 cx.notify();
             }))
             .child(div().w(px(graph_width)).flex_none())
             .child(div().flex_1().child("Commit"))
-            .when(self.show_author, |d| {
-                d.child(
-                    div()
-                        .relative()
-                        .w(px(self.author_width))
-                        .flex_none()
-                        .child("Author")
-                        .child(self.handle(Col::Author, cx)),
-                )
-            })
-            .when(self.show_date, |d| {
-                d.child(
-                    div().relative().w(px(self.date_width)).flex_none().child("Date").child(self.handle(Col::Date, cx)),
-                )
-            })
+            .children(self.shown().into_iter().map(|col| {
+                div()
+                    .id(col.id().replace("resize", "col"))
+                    .debug_selector(move || col.id().replace("resize", "col"))
+                    .relative()
+                    .w(px(self.width(col)))
+                    .flex_none()
+                    .child(col.title())
+                    .child(self.handle(col, cx))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            this.menu = Some(Menu::Column(col, e.position));
+                            cx.notify();
+                        }),
+                    )
+            }))
     }
 
     fn filter_button(
@@ -854,7 +930,22 @@ impl LogPanel {
         match id {
             0 => self.show_author = !self.show_author,
             1 => self.show_date = !self.show_date,
+            3 => self.show_hash = !self.show_hash,
             _ => self.set_cherry(!self.cherry_on, cx),
+        }
+        cx.notify();
+    }
+
+    fn pick_column(&mut self, col: Col, id: usize, cx: &mut Context<Self>) {
+        self.menu = None;
+        match id {
+            0 | 1 => self.move_column(col, id == 1),
+            2 => self.set_width(col, col.default_width()),
+            _ => match col {
+                Col::Author => self.show_author = false,
+                Col::Date => self.show_date = false,
+                Col::Hash => self.show_hash = false,
+            },
         }
         cx.notify();
     }
@@ -1314,6 +1405,7 @@ impl LogPanel {
                 let rows = vec![
                     Row::item(0, "Author").active(self.show_author),
                     Row::item(1, "Date").active(self.show_date),
+                    Row::item(3, "Hash").active(self.show_hash),
                     Row::Sep,
                     Row::item(2, "Not Cherry-Picked Commits").active(self.cherry_on),
                 ];
@@ -1324,6 +1416,24 @@ impl LogPanel {
                     })
                 };
                 Some(ctxpop::menu("git-view-menu", *at, &rows, pick, close, cx).into_any_element())
+            }
+            Menu::Column(col, at) => {
+                let col = *col;
+                let shown = self.shown();
+                let rows = vec![
+                    Row::item(0, "Move Left").when(shown.first() != Some(&col)),
+                    Row::item(1, "Move Right").when(shown.last() != Some(&col)),
+                    Row::item(2, "Reset Width"),
+                    Row::Sep,
+                    Row::item(3, "Hide Column"),
+                ];
+                let pick = move |id| -> ctxpop::Pick {
+                    let me = me.clone();
+                    Box::new(move |_, _, cx| {
+                        me.update(cx, |t, cx| t.pick_column(col, id, cx)).ok();
+                    })
+                };
+                Some(ctxpop::menu("git-column-menu", *at, &rows, pick, close, cx).into_any_element())
             }
             Menu::Commit(commit, at) => {
                 let rows = self.commit_rows(commit, cx);

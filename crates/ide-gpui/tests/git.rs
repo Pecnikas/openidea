@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Rig, rig};
-use gpui_kit::{Entity, Focusable as _, TestAppContext};
+use gpui_kit::{Entity, Focusable as _, Modifiers, MouseButton, TestAppContext};
 use ide_gpui::git::{Git, RepoState};
 use std::path::Path;
 use std::process::Command;
@@ -1533,4 +1533,34 @@ fn the_message_takes_the_free_width_and_fetch_is_an_icon_in_the_branches_pane(cx
     assert!(summary.right() + fixed >= column.right() - gpui_kit::px(2.), "{column:?} {summary:?}");
     let fetch = rig.cx.debug_bounds("git-fetch").expect("the fetch icon");
     assert!(fetch.right() <= column.left(), "in the branches pane: {fetch:?} {column:?}");
+}
+
+#[gpui_kit::test]
+fn the_hash_column_and_the_column_menu_of_the_log_header(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, _dir) = repo(&mut rig);
+    let panel = open_log(&mut rig, &git);
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.columns()), ["Author", "Date"], "Hash is off by default");
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_view(3, cx)));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.columns()), ["Author", "Date", "Hash"]);
+    let right_click = |rig: &mut Rig, selector: &'static str| {
+        rig.cx.run_until_parked();
+        rig.cx.update(|window, _| window.refresh());
+        rig.cx.run_until_parked();
+        let at = rig.cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}")).center();
+        rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        rig.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        rig.cx.run_until_parked();
+    };
+    let click = |rig: &mut Rig, selector: &'static str| {
+        let at = rig.cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}")).center();
+        rig.cx.simulate_click(at, Modifiers::none());
+        rig.cx.run_until_parked();
+    };
+    right_click(&mut rig, "git-col-hash");
+    click(&mut rig, "git-column-menu-0");
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.columns()), ["Author", "Hash", "Date"], "Move Left");
+    right_click(&mut rig, "git-col-hash");
+    click(&mut rig, "git-column-menu-3");
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.columns()), ["Author", "Date"], "Hide Column");
 }
