@@ -109,12 +109,7 @@ impl Render for GitBar {
         }
         let info = git.info.clone().unwrap_or_default();
         let mut label = info.head.clone().unwrap_or_else(|| "detached HEAD".into());
-        if info.ahead > 0 {
-            label.push_str(&format!(" \u{2191}{}", info.ahead));
-        }
-        if info.behind > 0 {
-            label.push_str(&format!(" \u{2193}{}", info.behind));
-        }
+        let (ahead, behind) = (info.ahead, info.behind);
         let needle = self.search.read(cx).value().to_lowercase();
         let shown: Vec<(usize, &Branch)> = if self.open {
             let mut all: Vec<_> =
@@ -213,6 +208,12 @@ impl Render for GitBar {
                     .hover(|d| d.bg(p.toolbar_hover))
                     .child(crate::icons::icon("branch", crate::theme::metrics::ICON, cx))
                     .child(div().child(label))
+                    .when(behind > 0, |d| {
+                        d.child(sync_mark("git-incoming", "vcs-incoming", p.accent, behind, "incoming", cx))
+                    })
+                    .when(ahead > 0, |d| {
+                        d.child(sync_mark("git-outgoing", "vcs-outgoing", p.success, ahead, "outgoing", cx))
+                    })
                     .child(crate::icons::icon_tinted("chevron-down", px(12.), Some(p.fg_muted), cx))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
             )
@@ -247,4 +248,13 @@ impl Render for GitBar {
             })
             .into_any_element()
     }
+}
+
+fn sync_mark(id: &'static str, icon: &str, tint: Hsla, n: u32, word: &str, cx: &App) -> impl IntoElement {
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .flex_none()
+        .tooltip(crate::theme::tooltip(format!("{n} {word} commits")))
+        .child(crate::icons::icon_tinted(icon, px(12.), Some(tint), cx))
 }

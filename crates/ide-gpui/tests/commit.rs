@@ -585,3 +585,18 @@ fn a_protected_branch_is_never_force_pushed(cx: &mut TestAppContext) {
     overlay.read_with(&rig.cx, |o, _| assert_eq!(o.title(), None, "no force confirmation for a protected branch"));
     wait(&mut rig, &git, "the push", |_| git_cli(&bare, &["branch", "--list", "main"]).contains("main"));
 }
+
+#[gpui_kit::test]
+fn the_branch_widget_shows_ahead_as_an_arrow_icon_and_not_as_text(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let bare = rig.dir.path().join("remote.git");
+    git_cli(rig.dir.path(), &["init", "--bare", bare.to_str().unwrap()]);
+    git_cli(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git_cli(&dir, &["push", "-q", "-u", "origin", "HEAD"]);
+    commit_file(&dir, "c1.txt", "1\n", "second");
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(&mut rig, &git, "one commit ahead", |g| g.info.as_ref().is_some_and(|i| i.ahead == 1));
+    bounds(&mut rig, "git-outgoing");
+    assert!(rig.cx.debug_bounds("git-incoming").is_none());
+}

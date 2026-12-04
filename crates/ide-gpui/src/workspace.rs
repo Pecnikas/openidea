@@ -1493,6 +1493,20 @@ impl Render for Workspace {
                 .child(self.project_widget.clone())
                 .child(self.git_bar.clone())
                 .child(div().flex_1())
+                .when(self.project.is_some(), |d| {
+                    let building = self.build.read(cx).is_running();
+                    d.child(
+                        self.title_button("title-build", "toolwindow-build", "Build Project", cx)
+                            .debug_selector(|| "title-build".into())
+                            .when(building, |b| b.opacity(0.4).cursor_default())
+                            .when(!building, |b| {
+                                b.on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_tool(ToolId::Build, cx);
+                                    this.build().update(cx, |b, cx| b.start(ide_build::compile::BuildKind::Build, cx));
+                                }))
+                            }),
+                    )
+                })
                 .child(self.run_bar.clone())
                 .child(
                     self.title_button("search-everywhere", "search", "Search Everywhere", cx)

@@ -54,3 +54,14 @@ fn the_window_has_one_transparent_bar_that_leaves_room_for_the_traffic_lights(cx
     let widget = rig.cx.debug_bounds("project-widget").expect("the project widget");
     assert!(widget.origin.x < gpui_kit::px(80.), "no gap for the lights in full screen: {:?}", widget.origin);
 }
+
+#[gpui_kit::test]
+fn the_build_button_left_of_the_run_widget_starts_a_build(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.run_until_parked();
+    let build = rig.ws.read_with(&rig.cx, |w, _| w.build().clone());
+    let button = rig.cx.debug_bounds("title-build").expect("the build button");
+    assert!(button.center().x < rig.cx.debug_bounds("run-chooser").expect("the chooser").center().x);
+    rig.cx.simulate_click(button.center(), Modifiers::default());
+    rig.until("the build to start", |cx| build.read_with(cx, |b, _| b.is_running() || b.status().is_some()));
+}
