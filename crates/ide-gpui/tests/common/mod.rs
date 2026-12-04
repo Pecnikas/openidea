@@ -70,7 +70,7 @@ fn rig_in(cx: &mut TestAppContext, files: &[(&str, &[u8])], fake: bool) -> Rig {
     rig_prepared(cx, files, fake, |_| {})
 }
 
-fn rig_prepared(
+pub fn rig_prepared(
     cx: &mut TestAppContext,
     files: &[(&str, &[u8])],
     fake: bool,
