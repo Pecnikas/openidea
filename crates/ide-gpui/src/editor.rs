@@ -1825,6 +1825,9 @@ pub struct EditorArea {
     focus: usize,
     next_group: usize,
     maximized: bool,
+    /// Whether the Project tool window is hidden: only then the empty editor offers it.
+    pub project_hidden: bool,
+    hint_keys: Vec<Option<String>>,
     /// The file the user asked for last: a slower earlier open must not take the focus from it.
     wanted: Option<PathBuf>,
     overlay: Entity<Overlay>,
@@ -1864,6 +1867,8 @@ impl EditorArea {
             focus: 0,
             next_group: 1,
             maximized: false,
+            project_hidden: false,
+            hint_keys: Vec::new(),
             wanted: None,
             overlay,
             docs: Serial::new(services.backend.clone(), cx, |host, w, op| async move {
@@ -3277,15 +3282,9 @@ impl EditorArea {
                     .into_any_element()
             }
             None => {
-                let hints: [(&str, Option<&str>, Option<Box<dyn Fn() -> Box<dyn Action>>>); 6] = [
-                    ("Search Everywhere", Some("Double \u{21E7}"), Some(Box::new(|| Box::new(SearchEverywhere)))),
-                    ("Project", Some("\u{2318}1"), None),
-                    ("Go to File", Some("\u{21E7}\u{2318}O"), Some(Box::new(|| Box::new(OpenFile)))),
-                    ("Recent Files", Some("\u{2318}E"), None),
-                    ("Navigation Bar", Some("\u{2325}Home"), None),
-                    ("Drop files here to open them", None, None),
-                ];
+                let (hints, hidden) = (self.hint_keys.clone(), self.project_hidden);
                 div()
+                    .id(("empty", id))
                     .size_full()
                     .flex()
                     .flex_col()
@@ -3294,29 +3293,38 @@ impl EditorArea {
                     .text_size(metrics::FS_UI + px(3.))
                     .line_height(relative(1.8))
                     .text_color(p.fg_muted)
-                    .child(div().flex().flex_col().children(hints.into_iter().enumerate().map(
-                        |(i, (label, keys, action))| {
-                            let last = i == 5;
-                            let name = div().text_color(if last { p.fg_subtle } else { p.fg_muted }).child(label);
-                            div()
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                        for path in paths.paths().iter().filter(|p| p.is_file()) {
+                            this.open(path.clone(), None, window, cx);
+                        }
+                    }))
+                    .child(div().flex().flex_col().children(EMPTY_HINTS.iter().enumerate().filter_map(
+                        |(i, (label, action))| {
+                            if i == 1 && !hidden {
+                                return None;
+                            }
+                            let name = div().text_color(if action.is_none() { p.fg_subtle } else { p.fg_muted }).child(*label);
+                            let keys = hints.get(i).cloned().flatten();
+                            let row = div()
                                 .id(("empty-hint", i))
                                 .debug_selector(move || format!("empty-hint-{i}"))
                                 .flex()
                                 .flex_row()
                                 .gap(px(8.))
-                                .child(match action {
-                                    Some(make) => name
-                                        .cursor_pointer()
-                                        .hover(|d| d.text_color(p.fg_secondary))
-                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                            window.dispatch_action(make(), cx)
-                                        })
-                                        .into_any_element(),
-                                    None => name.into_any_element(),
-                                })
+                                .child(name)
                                 .children(
                                     keys.map(|k| div().font_family(theme::CODE_FONT).text_color(p.fg_strong).child(k)),
-                                )
+                                );
+                            Some(match action {
+                                Some(make) => row
+                                    .cursor_pointer()
+                                    .hover(|d| d.text_color(p.fg_secondary))
+                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                        window.dispatch_action(make(), cx)
+                                    })
+                                    .into_any_element(),
+                                None => row.into_any_element(),
+                            })
                         },
                     )))
                     .into_any_element()
@@ -3397,8 +3405,29 @@ impl EditorArea {
     }
 }
 
+type HintAction = fn() -> Box<dyn Action>;
+
+/// The empty editor's hints: label and the action a click runs.
+const EMPTY_HINTS: [(&str, Option<HintAction>); 6] = [
+    ("Search Everywhere", Some(|| Box::new(SearchEverywhere))),
+    ("Project", Some(|| Box::new(crate::menus::ViewProject))),
+    ("Go to File", Some(|| Box::new(OpenFile))),
+    ("Recent Files", Some(|| Box::new(crate::quick::RecentFiles))),
+    ("Navigation Bar", Some(|| Box::new(crate::quick::NavigationBar))),
+    ("Drop files here to open them", None),
+];
+
+const HINT_FALLBACKS: [Option<&str>; 5] = [Some("Double \u{21E7}"), None, None, None, Some("\u{2325}Home")];
+
 impl Render for EditorArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.hint_keys = EMPTY_HINTS
+            .iter()
+            .zip(HINT_FALLBACKS)
+            .map(|((_, make), fallback)| {
+                make.and_then(|m| crate::ctxmenu::shortcut(window, m().as_ref())).or(fallback.map(str::to_owned))
+            })
+            .collect();
         self.sync_mirrors(window, cx);
         self.nav_tick(cx);
         let mut live = HashMap::new();

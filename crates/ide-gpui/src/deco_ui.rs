@@ -537,6 +537,14 @@ pub fn overlays(view: &mut DocView, cx: &mut Context<DocView>) -> Vec<AnyElement
     out
 }
 
+impl DocView {
+    pub fn open_navigation_bar(&mut self, cx: &mut Context<Self>) {
+        let row = self.cursor(cx).line;
+        self.decor.crumb_popup = self.decor.outline.chain(row).last().copied();
+        cx.notify();
+    }
+}
+
 /// The scope path at the caret, under the editor.
 pub fn breadcrumbs(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
     let row = view.cursor(cx).line;

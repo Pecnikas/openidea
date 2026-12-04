@@ -84,6 +84,7 @@ pub fn keystroke_label(key: &Keystroke) -> String {
         "delete" => "\u{2326}",
         "escape" => "\u{238B}",
         "tab" => "\u{21E5}",
+        "home" => "Home",
         "up" => "\u{2191}",
         "down" => "\u{2193}",
         "left" => "\u{2190}",
@@ -94,7 +95,7 @@ pub fn keystroke_label(key: &Keystroke) -> String {
     out
 }
 
-fn shortcut(window: &Window, action: &dyn Action) -> Option<String> {
+pub(crate) fn shortcut(window: &Window, action: &dyn Action) -> Option<String> {
     let binding = window.bindings_for_action(action).into_iter().next()?;
     Some(binding.keystrokes().iter().map(|k| keystroke_label(k.inner())).collect::<Vec<_>>().join(" "))
 }

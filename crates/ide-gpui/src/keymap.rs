@@ -14,7 +14,7 @@ use crate::lsp::{
     NextProblem, ParameterInfo, PrevProblem, QuickDocumentation, RenameSymbol, ShowUsages,
 };
 use crate::menus::*;
-use crate::quick::{GoToLine, OpenClass, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp};
+use crate::quick::{GoToLine, NavigationBar, OpenClass, OpenFile, RecentFiles, OpenSymbol, QuickClose, QuickDown, QuickUp};
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
 use crate::tree;
 use crate::workspace::{
@@ -43,6 +43,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-o", OpenClass, ws),
         KeyBinding::new("cmd-shift-o", OpenFile, ws),
         KeyBinding::new("cmd-alt-o", OpenSymbol, ws),
+        KeyBinding::new("cmd-e", RecentFiles, ws),
+        KeyBinding::new("alt-home", NavigationBar, ws),
         KeyBinding::new("cmd-l", GoToLine, ws),
         // navigate.declaration
         KeyBinding::new("cmd-b", GoToDefinition, ws),

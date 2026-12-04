@@ -172,10 +172,11 @@ fn typing_in_the_tab_list_jumps_to_a_tab_and_enter_opens_it(cx: &mut TestAppCont
 fn the_empty_editor_lists_six_hints_and_the_strip_has_split_and_menu_buttons(cx: &mut TestAppContext) {
     let all = names(1);
     let mut rig = rig(cx, &all);
-    for i in 0..6 {
+    for i in [0, 2, 3, 4, 5] {
         let selector: &'static str = Box::leak(format!("empty-hint-{i}").into_boxed_str());
         assert!(rig.cx.debug_bounds(selector).is_some(), "hint {i}");
     }
+    assert!(rig.cx.debug_bounds("empty-hint-1").is_none(), "the Project window is shown");
     assert!(rig.cx.debug_bounds("tab-split-0").is_none(), "no tab, no buttons");
     rig.open(&all[0]);
     rig.click("tab-actions-0");
@@ -183,4 +184,22 @@ fn the_empty_editor_lists_six_hints_and_the_strip_has_split_and_menu_buttons(cx:
     rig.cx.simulate_keystrokes("escape");
     rig.click("tab-split-0");
     assert_eq!(rig.groups(), 2);
+}
+
+#[gpui_kit::test]
+fn the_empty_editor_hints_run_their_actions_and_a_dropped_file_opens(cx: &mut TestAppContext) {
+    let all = names(1);
+    let mut rig = rig(cx, &all);
+    rig.click("empty-hint-3");
+    assert!(rig.ws.read_with(&rig.cx, |w, cx| w.quick().read(cx).is_open()), "Recent Files");
+    rig.cx.simulate_keystrokes("escape");
+    rig.ws.update(&mut rig.cx, |w, cx| w.toggle_tool(ide_gpui::workspace::ToolId::Project, cx));
+    rig.click("empty-hint-1");
+    assert!(rig.cx.debug_bounds("empty-hint-1").is_none(), "Project opened its window and left the list");
+    let at = rig.bounds("empty-hint-0").center();
+    let paths = gpui_kit::ExternalPaths(std::iter::once(rig.project.join(&all[0])).collect());
+    rig.cx.simulate_event(gpui_kit::FileDropEvent::Entered { position: at, paths });
+    rig.cx.simulate_event(gpui_kit::FileDropEvent::Submit { position: at });
+    rig.cx.run_until_parked();
+    rig.until("the dropped file", |r| r.active_name().as_deref() == Some(&all[0]));
 }

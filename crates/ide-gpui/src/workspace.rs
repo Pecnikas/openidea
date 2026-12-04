@@ -14,7 +14,7 @@ use crate::icons;
 use crate::lsp::{self, Intel, IntelEvent};
 use crate::problems::ProblemsPanel;
 use crate::prompt::{Choice, Level, Overlay, Prompt};
-use crate::quick::{GoToLine, Mode, OpenFile, OpenSymbol, QuickOpen};
+use crate::quick::{GoToLine, Mode, NavigationBar, OpenFile, RecentFiles, OpenSymbol, QuickOpen};
 use crate::recovery::{Found, Recovery};
 use crate::run::{Run, RunBar};
 use crate::search::{FindInFiles, SearchPanel};
@@ -1338,6 +1338,8 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.gfx.drawn(window, cx);
+        let hidden = *self.slot(ToolId::Project) != Some(ToolId::Project);
+        self.editors.update(cx, |a, _| a.project_hidden = hidden);
         let p = *theme::palette(cx);
         let root = div()
             .key_context("Workspace")
@@ -1415,6 +1417,12 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.quick_open(Mode::Files, window, cx)))
+            .on_action(cx.listener(|this, _: &RecentFiles, window, cx| this.quick_open(Mode::Files, window, cx)))
+            .on_action(cx.listener(|this, _: &NavigationBar, _, cx| {
+                if let Some(view) = this.editors.read(cx).active().cloned() {
+                    view.update(cx, |v, cx| v.open_navigation_bar(cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenSymbol, window, cx| this.quick_open(Mode::Symbols, window, cx)))
             .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.quick_open(Mode::Line, window, cx)))
             .on_action(cx.listener(|this, _: &crate::actions::FileStructure, window, cx| {
