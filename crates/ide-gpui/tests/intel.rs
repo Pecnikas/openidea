@@ -119,9 +119,13 @@ fn opening_and_switching_tabs_focus_the_editor(cx: &mut TestAppContext) {
 }
 
 fn fake_diagnostic(rig: &mut Rig, path: &Path, start: Pos, end: Pos) {
+    fake_from(rig, path, start, end, "test", Severity::Error);
+}
+
+fn fake_from(rig: &mut Rig, path: &Path, start: Pos, end: Pos, source: &str, severity: Severity) {
     let item = Diagnostic {
         range: Range::new(start, end),
-        severity: Severity::Error,
+        severity,
         message: "bad".into(),
         source: None,
         code: None,
@@ -130,7 +134,7 @@ fn fake_diagnostic(rig: &mut Rig, path: &Path, start: Pos, end: Pos) {
         server: None,
     };
     let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
-    let event = IdeEvent::Diagnostics { path: path.to_path_buf().into(), source: "test".into(), items: vec![item] };
+    let event = IdeEvent::Diagnostics { path: path.to_path_buf().into(), source: source.into(), items: vec![item] };
     rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
     rig.cx.run_until_parked();
 }
@@ -157,6 +161,20 @@ fn diagnostics_reach_the_editor_and_follow_edits(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     assert_eq!(range(&rig), Some(13..16));
     assert_eq!(state.read_with(&rig.cx, |s, _| s.text().to_string()), "\u{1F600} let x = bad;\n");
+}
+
+#[gpui_kit::test]
+fn the_same_warning_from_the_build_and_the_server_counts_once(cx: &mut TestAppContext) {
+    let mut rig = rig(cx, &[("a.txt", "let x = bad;\n")]);
+    let file = rig.project().join("a.txt");
+    for source in ["build", "rust-analyzer"] {
+        fake_from(&mut rig, &file, Pos::new(0, 8), Pos::new(0, 11), source, Severity::Warning);
+    }
+    let (intel, shown) = rig.ws.read_with(&rig.cx, |w, cx| {
+        let i = w.intel().read(cx);
+        (i.counts(), i.diagnostics_for(&file).len())
+    });
+    assert_eq!((intel, shown), ((0, 1), 1));
 }
 
 #[gpui_kit::test]

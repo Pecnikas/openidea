@@ -833,7 +833,9 @@ impl Intel {
     }
 
     pub fn diagnostics_for(&self, path: &Path) -> Vec<ide_core::Diagnostic> {
-        self.diagnostics.get(path).map(|by| by.values().flatten().cloned().collect()).unwrap_or_default()
+        let mut seen = std::collections::HashSet::new();
+        let all = self.diagnostics.get(path).into_iter().flat_map(|by| by.values().flatten());
+        all.filter(|d| seen.insert((d.range, d.severity, d.message.as_str()))).cloned().collect()
     }
 
     pub fn has_errors(&self, path: &Path) -> bool {
@@ -846,7 +848,7 @@ impl Intel {
     }
 
     pub fn counts(&self) -> (usize, usize) {
-        let all = self.diagnostics.values().flat_map(|by| by.values().flatten());
+        let all = self.diagnostics.keys().flat_map(|p| self.diagnostics_for(p));
         all.fold((0, 0), |(e, w), d| match d.severity {
             Severity::Error => (e + 1, w),
             Severity::Warning => (e, w + 1),
