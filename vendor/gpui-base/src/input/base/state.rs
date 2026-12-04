@@ -1823,12 +1823,12 @@ impl<M: InputModeKind> InputBaseState<M> {
     fn adjust_inlay_hints(&mut self, range: &Range<usize>, new_len: usize) {
         let old_end = range.end;
         let new_end = range.start + new_len;
+        // A hint inside the replaced text has no place in the new text: the next answer brings it back.
+        self.inlay_hints.retain(|h| h.offset <= range.start || h.offset >= old_end);
         for hint in &mut self.inlay_hints {
-            hint.offset = match hint.offset {
-                p if p <= range.start => p,
-                p if p >= old_end => p - old_end + new_end,
-                _ => range.start,
-            };
+            if hint.offset >= old_end && hint.offset > range.start {
+                hint.offset = hint.offset - old_end + new_end;
+            }
         }
     }
 
