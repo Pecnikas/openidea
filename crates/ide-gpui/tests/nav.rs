@@ -169,3 +169,40 @@ fn find_usages_of_a_file_lists_the_files_that_import_it(cx: &mut TestAppContext)
     });
     assert_eq!(found, [("main.fkt".to_owned(), 0)], "the import line of the importing file, not the other files");
 }
+
+#[gpui_kit::test]
+fn the_usages_list_filters_groups_by_file_and_previews_the_unsaved_text(cx: &mut TestAppContext) {
+    use ide_gpui::quick::Item;
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"one\ntwo\n"), ("b.fk", b"red\nblue\n")]);
+    open(&mut rig, "a.fk");
+    let state =
+        rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap().read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
+    rig.cx.simulate_input("Z");
+    let quick = rig.ws.read_with(&rig.cx, |w, _| w.quick().clone());
+    let item = |name: &str, line: u32| Item {
+        label: format!("{name} {line}"),
+        detail: String::new(),
+        path: rig.project().join(name),
+        pos: Some(ide_core::Pos::new(line, 0)),
+        find: None,
+    };
+    let items = vec![item("a.fk", 0), item("a.fk", 1), item("b.fk", 1)];
+    rig.cx.update(|window, cx| quick.update(cx, |q, cx| q.pick("Usages".into(), items, window, cx)));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("quick-group-0").is_some() && rig.cx.debug_bounds("quick-group-2").is_some());
+    assert!(rig.cx.debug_bounds("quick-group-1").is_none(), "one header per file");
+    let q = quick.clone();
+    rig.cx.update(|_, cx| q.update(cx, |q, cx| q.toggle_preview(cx)));
+    rig.until("the preview", |cx| quick.read_with(cx, |q, _| q.preview().is_some()));
+    let (lines, at) = quick.read_with(&rig.cx, |q, _| q.preview().cloned()).unwrap();
+    assert_eq!(lines[at].1, "Zone", "the open buffer, not the file on disk");
+    let input = quick.read_with(&rig.cx, |q, _| q.input().clone());
+    rig.cx.update(|window, cx| {
+        input.update(cx, |s, cx| s.set_value("b.fk", window, cx));
+        quick.update(cx, |q, cx| q.refresh(window, cx));
+    });
+    assert_eq!(quick.read_with(&rig.cx, |q, _| q.items().len()), 1);
+}

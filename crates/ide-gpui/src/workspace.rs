@@ -264,6 +264,12 @@ impl Workspace {
         let build = cx.new(|cx| crate::build::BuildPanel::new(weak.clone(), backend.clone(), cx));
         let run_bar = cx.new(|cx| RunBar::new(run.clone(), weak.clone(), debugger.clone(), window, cx));
         let quick = cx.new(|cx| QuickOpen::new(backend.clone(), intel.clone(), window, cx));
+        quick.update(cx, |q, _| {
+            let editors = editors.clone();
+            q.set_open_text(move |path, cx| {
+                editors.read(cx).tabs().iter().find(|t| t.read(cx).path == path).map(|t| t.read(cx).text(cx))
+            });
+        });
         let everywhere = cx.new(|cx| crate::everywhere::Everywhere::new(backend.clone(), intel.clone(), window, cx));
         let git = cx.new(|cx| Git::new(weak.clone(), backend.clone(), cx));
         let sync_dialog = cx.new(|cx| SyncDialog::new(git.clone(), window, cx));

@@ -9,7 +9,7 @@ use gpui_kit::*;
 use ide_core::{IdeEvent, Pos};
 use ide_host::ops;
 use ide_index::SymbolFilter;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 actions!(
     quick,
@@ -82,6 +82,8 @@ pub struct QuickOpen {
     all: Vec<(Item, &'static str)>,
     selected: usize,
     preview: Option<(Vec<(usize, String)>, usize)>,
+    preview_task: Option<Task<()>>,
+    open_text: Option<Box<dyn Fn(&Path, &App) -> Option<String>>>,
     active: Option<PathBuf>,
     generation: u64,
     task: Option<Task<()>>,
@@ -119,6 +121,8 @@ impl QuickOpen {
             all: Vec::new(),
             selected: 0,
             preview: None,
+            preview_task: None,
+            open_text: None,
             active: None,
             generation: 0,
             task: None,
@@ -150,18 +154,45 @@ impl QuickOpen {
         cx.notify();
     }
 
+    /// Where an open document's text comes from, so the preview shows unsaved lines.
+    pub fn set_open_text(&mut self, f: impl Fn(&Path, &App) -> Option<String> + 'static) {
+        self.open_text = Some(Box::new(f));
+    }
+
     fn load_preview(&mut self, cx: &mut Context<Self>) {
         self.preview = None;
+        self.preview_task = None;
         if self.mode != Mode::List || !cx.default_global::<PreviewOn>().0 {
             return;
         }
         let Some(item) = self.items.get(self.selected).filter(|i| i.find.is_none()) else { return };
         let Some(pos) = item.pos else { return };
-        let small = std::fs::metadata(&item.path).is_ok_and(|m| m.len() < 2_000_000);
-        self.preview = small
-            .then(|| std::fs::read_to_string(&item.path).ok())
-            .flatten()
-            .map(|text| preview_lines(&text, pos.line as usize));
+        let (path, line) = (item.path.clone(), pos.line as usize);
+        let open = self.open_text.as_ref().and_then(|f| f(&path, cx));
+        let (generation, selected) = (self.generation, self.selected);
+        self.preview_task = Some(cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move {
+                    let text = match open {
+                        Some(text) => text,
+                        None => {
+                            if std::fs::metadata(&path).is_ok_and(|m| m.len() >= 2_000_000) {
+                                return None;
+                            }
+                            std::fs::read_to_string(&path).ok()?
+                        }
+                    };
+                    Some(preview_lines(&text, line))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.generation == generation && this.selected == selected {
+                    this.preview = found;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     pub fn generation(&self) -> u64 {
@@ -185,6 +216,8 @@ impl QuickOpen {
         }
         .into();
         self.mode = mode;
+        self.preview = None;
+        self.preview_task = None;
         self.active = active;
         self.open = true;
         self.focus_pending = true;
@@ -196,6 +229,7 @@ impl QuickOpen {
     pub fn pick(&mut self, title: String, items: Vec<Item>, window: &mut Window, cx: &mut Context<Self>) {
         self.show(Mode::List, None, window, cx);
         self.title = title;
+        self.all = items.iter().cloned().map(|i| (i, "")).collect();
         self.items = items;
         self.load_preview(cx);
         cx.notify();
@@ -220,6 +254,14 @@ impl QuickOpen {
         self.generation += 1;
         self.selected = 0;
         let query = self.input.read(cx).value().to_string();
+        if self.mode == Mode::List {
+            let q = query.trim().to_lowercase();
+            let file = |i: &Item| i.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+            self.items =
+                self.all.iter().map(|(i, _)| i).filter(|i| i.find.is_some() || i.label.to_lowercase().contains(&q) || file(i).contains(&q)).cloned().collect();
+            self.load_preview(cx);
+            return cx.notify();
+        }
         if self.mode == Mode::Structure {
             let q = query.to_lowercase();
             (self.items, self.icons) =
@@ -336,7 +378,29 @@ impl Render for QuickOpen {
         }
         let p = *theme::palette(cx);
         let preview_on = cx.default_global::<PreviewOn>().0;
-        let rows = self.items.iter().enumerate().take(12).map(|(i, item)| {
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let grouped = self.mode == Mode::List;
+        for (i, item) in self.items.iter().enumerate().take(12) {
+            let first = i == 0 || self.items[i - 1].path != item.path;
+            if grouped && item.pos.is_some() && first {
+                let name = item.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                rows.push(
+                    div()
+                        .id(("quick-group", i))
+                        .debug_selector(move || format!("quick-group-{i}"))
+                        .px_2()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .items_center()
+                        .text_size(metrics::FS_SMALL)
+                        .text_color(p.fg_secondary)
+                        .child(crate::icons::file_icon(&name, metrics::ICON, cx))
+                        .child(name)
+                        .into_any_element(),
+                );
+            }
+            rows.push(
             div()
                 .id(("quick", i))
                 .px_2()
@@ -354,7 +418,9 @@ impl Render for QuickOpen {
                 .child(item.label.clone())
                 .child(div().text_size(metrics::FS_SMALL).text_color(p.fg_secondary).child(item.detail.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(i, window, cx)))
-        });
+                .into_any_element(),
+            );
+        }
         div()
             .key_context("QuickOpen")
             .on_action(cx.listener(|this, _: &QuickUp, _, cx| this.step(-1, cx)))
