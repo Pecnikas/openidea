@@ -12,7 +12,6 @@ use ide_core::{DocId, OutlineItem, Pos, SymbolKind, Visibility};
 use ide_lsp::types::HierarchyDirection;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 const MAX_ROWS: usize = 3000;
 

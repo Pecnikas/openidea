@@ -4,7 +4,7 @@ use gpui::{
     Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
     Half as _, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, RenderOnce,
     Styled, StyledText, Subscription, WeakEntity, Window, deferred, div, prelude::FluentBuilder,
-    px, relative,
+    px,
 };
 use gpui_base::TestSupportExt as _;
 pub(crate) use gpui_base::input::CodeActionItem;

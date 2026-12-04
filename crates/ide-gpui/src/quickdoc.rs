@@ -120,7 +120,7 @@ impl QuickDoc {
         let weak = view.downgrade();
         let task = cx.spawn(async move |cx| {
             let answer = task.await.ok().flatten();
-            weak.update(cx, |this, cx| {
+            let _ = weak.update(cx, |this, cx| {
                 let now = state.read(cx);
                 if (now.text().len(), now.cursor()) != at {
                     return;
