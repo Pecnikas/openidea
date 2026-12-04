@@ -203,13 +203,15 @@ impl DocView {
         });
         let settings = ide_host::ops::project::settings_get(&backend.host, &backend.window);
         let features = theme::code_features(settings.editor.ligatures);
+        let known = crate::indent::convention(&backend.host, &language);
         let indent = crate::indent::effective(
             &settings,
             &language,
+            known,
             info.editorconfig.as_ref(),
             crate::indent::detect(&info.text),
         );
-        let format_indent = crate::indent::effective(&settings, &language, info.editorconfig.as_ref(), None);
+        let format_indent = crate::indent::effective(&settings, &language, known, info.editorconfig.as_ref(), None);
         state.update(cx, |state, cx| {
             state.set_tab_size(TabSize { tab_size: indent.width(), hard_tabs: !indent.insert_spaces }, cx);
         });

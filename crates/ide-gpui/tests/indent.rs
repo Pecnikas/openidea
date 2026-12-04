@@ -73,3 +73,15 @@ fn a_file_keeps_its_own_indent_for_tab_and_enter(cx: &mut TestAppContext) {
     press(&mut rig, "tab");
     assert!(view.read_with(&rig.cx, |v, cx| v.text(cx)).starts_with("\tfn a()"));
 }
+
+#[gpui_kit::test]
+fn the_indent_of_a_new_tsx_and_go_file_comes_from_the_language_definitions(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.tsx", b"const a = {"), ("b.go", b"func f() {")]);
+    for (name, tabs, indent) in [("a.tsx", 1, "  "), ("b.go", 2, "\t")] {
+        let view = open(&mut rig, name, tabs);
+        caret_at_end(&mut rig, &view);
+        press(&mut rig, "enter");
+        let text = view.read_with(&rig.cx, |v, cx| v.text(cx));
+        assert!(text.ends_with(&format!("{{\n{indent}")), "{name}: {text:?}");
+    }
+}

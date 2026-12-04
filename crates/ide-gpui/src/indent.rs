@@ -73,29 +73,22 @@ pub fn detect(text: &str) -> Option<Detected> {
     Some(Detected { insert_spaces: true, size: size.map(|(d, _)| d) })
 }
 
-/// The step and style a language uses by convention when neither Code Style nor the file says otherwise.
-fn convention(language: &str) -> Option<(usize, bool)> {
-    match language {
-        "go" | "makefile" => Some((8, false)),
-        "javascript" | "typescript" | "tsx" | "jsx" | "json" | "jsonc" | "yaml" | "html" | "css" | "scss" | "ruby"
-        | "dart" | "vue" | "svelte" | "xml" | "toml" => Some((2, true)),
-        "python" | "rust" | "java" | "kotlin" | "c" | "cpp" | "csharp" | "swift" | "php" | "lua" | "bash" => {
-            Some((4, true))
-        }
-        _ => None,
-    }
+/// The step and style a language definition (`languages/*.toml`) gives.
+pub fn convention(host: &ide_host::Host, language: &str) -> Option<(usize, bool)> {
+    let config = host.languages.get(&ide_core::LanguageId::new(language))?;
+    config.indent.map(|i| (i.tab_size as usize, i.insert_spaces))
 }
 
 pub fn effective(
     settings: &Settings,
     language: &str,
+    known: Option<(usize, bool)>,
     editorconfig: Option<&EditorConfigProps>,
     detected: Option<Detected>,
 ) -> Indent {
     let editor = &settings.editor;
     let style = &editor.code_style;
     let lang = style.languages.get(language);
-    let known = convention(language).filter(|_| lang.is_none_or(|l| l.tab_size.is_none() && l.use_tab.is_none()));
     let mut base = Indent {
         tab_size: lang.and_then(|l| l.tab_size).map_or(known.map_or(editor.tab_size as usize, |k| k.0), |t| t as usize),
         insert_spaces: lang.and_then(|l| l.use_tab).map_or(known.map_or(editor.insert_spaces, |k| k.1), |tab| !tab),
@@ -130,12 +123,18 @@ mod tests {
     #[test]
     fn a_language_without_code_style_uses_its_convention() {
         let settings = Settings::default();
+        let known = |l: &str| match l {
+            "go" => Some((4, false)),
+            "yaml" => Some((2, true)),
+            "rust" => Some((4, true)),
+            _ => None,
+        };
         let got = |l: &str| {
-            let i = effective(&settings, l, None, None);
+            let i = effective(&settings, l, known(l), None, None);
             (i.tab_size, i.insert_spaces)
         };
         assert_eq!(got("yaml"), (2, true));
-        assert_eq!(got("go"), (8, false));
+        assert_eq!(got("go"), (4, false));
         assert_eq!(got("rust"), (4, true));
         assert_eq!(got("unknown"), (settings.editor.tab_size as usize, settings.editor.insert_spaces));
     }
@@ -153,10 +152,10 @@ mod tests {
     fn editorconfig_wins_over_detected_and_code_style() {
         let settings = Settings::default();
         let detected = Some(Detected { insert_spaces: true, size: Some(2) });
-        assert_eq!(effective(&settings, "rust", None, None).tab_size, 4);
-        assert_eq!(effective(&settings, "rust", None, detected).tab_size, 2);
+        assert_eq!(effective(&settings, "rust", None, None, None).tab_size, 4);
+        assert_eq!(effective(&settings, "rust", None, None, detected).tab_size, 2);
         let ec = EditorConfigProps { indent_style: Some(IndentStyle::Tab), indent_size: Some(8), ..Default::default() };
-        let got = effective(&settings, "rust", Some(&ec), detected);
+        let got = effective(&settings, "rust", None, Some(&ec), detected);
         assert_eq!((got.tab_size, got.insert_spaces, got.unit().as_str()), (8, false, "\t"));
     }
 }
