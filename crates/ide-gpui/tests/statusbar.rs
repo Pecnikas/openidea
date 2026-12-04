@@ -146,7 +146,9 @@ fn a_task_that_ends_within_the_delay_is_never_shown(cx: &mut TestAppContext) {
     }
     rig.cx.executor().advance_clock(Duration::from_secs(1));
     rig.cx.run_until_parked();
-    assert!(bar.read_with(&rig.cx, |b, _| b.tasks().is_empty()));
+    // The host's own tasks (indexing) arrive at any time; only ours must stay hidden.
+    let shown = bar.read_with(&rig.cx, |b, _| b.tasks());
+    assert!(!shown.iter().any(|(title, _)| title == "Quick"), "{shown:?}");
 }
 
 #[gpui_kit::test]

@@ -68,6 +68,13 @@ fn postfix_tab_wraps_a_call_chain(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("a.rs", b"")]);
     let state = open(&mut rig);
     rig.cx.simulate_keystrokes("i t e m s . i t e r ( ) . i f");
+    // The list opens when the host answers, at any time; Tab belongs to the template only once it is closed.
+    let s = state.clone();
+    rig.until("the menu", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        s.read_with(cx, |s, _| s.completion_menu_state().open)
+    });
+    rig.cx.simulate_keystrokes("escape");
     rig.cx.simulate_keystrokes("tab");
     let s = state.clone();
     rig.until("the expansion", move |cx| {
