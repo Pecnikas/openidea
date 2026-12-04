@@ -603,8 +603,10 @@ fn a_cargo_build_groups_its_error_by_file_and_a_click_jumps_to_it(cx: &mut TestA
     });
     rig.until("the build to end", |cx| panel.read_with(cx, |p, _| p.status().is_some_and(|s| s.contains("failed"))));
     rig.cx.run_until_parked();
-    assert!(rig.cx.debug_bounds("build-row-0").is_some(), "the file row");
-    click(&mut rig, "build-row-1");
+    assert!(rig.cx.debug_bounds("build-row-0").is_some(), "the root row");
+    assert!(rig.cx.debug_bounds("build-row-1").is_some(), "the file row");
+    assert!(panel.read_with(&rig.cx, |p, _| p.outcome().is_some_and(|o| o.contains("error"))));
+    click(&mut rig, "build-row-2");
     let ws = rig.ws.clone();
     rig.until("the file", |cx| {
         ws.read_with(cx, |w, cx| {
@@ -1149,4 +1151,23 @@ fn the_confirm_rerun_setting_off_restarts_without_a_question(cx: &mut TestAppCon
     rig.until("the second run", |cx| r.read_with(cx, |r, _| r.run_id(0).is_some_and(|id| Some(id) != first)));
     let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
     assert!(overlay.read_with(&rig.cx, |o, _| o.title().is_none()), "no question");
+}
+
+#[gpui_kit::test]
+fn the_stop_button_cancels_a_running_build(cx: &mut TestAppContext) {
+    let manifest = b"[package]\nname = \"slow\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n";
+    let slow = b"fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }\n";
+    let mut rig = common::rig_with(
+        cx,
+        &[("Cargo.toml", manifest), ("build.rs", slow), ("src/main.rs", b"fn main() {}\n")],
+    );
+    rig.trust();
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ToolId::Build, cx)));
+    rig.cx.run_until_parked();
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.build().clone());
+    click(&mut rig, "build-run");
+    rig.until("the build to start", |cx| panel.read_with(cx, |p, _| p.title().is_some()));
+    click(&mut rig, "build-stop");
+    rig.until("the build to end", |cx| panel.read_with(cx, |p, _| !p.is_running()));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.outcome()).as_deref(), Some("cancelled"));
 }
