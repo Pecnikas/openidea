@@ -58,10 +58,6 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
         forward!(
             Undo,
             Redo,
-            Cut,
-            Copy,
-            Paste,
-            SelectAll,
             FindInFile,
             ReplaceInFile,
             FormatDocument,
