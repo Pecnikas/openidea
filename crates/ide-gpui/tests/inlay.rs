@@ -121,9 +121,8 @@ fn a_line_with_hints_wraps_by_the_width_it_is_drawn(cx: &mut TestAppContext) {
         })
     };
     assert!(rows(&mut rig) < 0.5, "the plain line fits one row");
-    let hints = (0..13)
-        .map(|i| gpui_kit::component::input::InlayHint { offset: 6 * i, label: "parameter:".into() })
-        .collect();
+    let hints =
+        (0..13).map(|i| gpui_kit::component::input::InlayHint { offset: 6 * i, label: "parameter:".into() }).collect();
     state.update(&mut rig.cx, |s, cx| s.set_inlay_hints(hints, cx));
     assert!(rows(&mut rig) > 0.5, "the hints push the end of the line to a second row");
 }
