@@ -858,3 +858,49 @@ fn another_project_never_shows_or_saves_the_configurations_of_the_first(cx: &mut
     });
     assert_eq!(run_toml(&rig), alpha);
 }
+
+fn java(kind: &str, args: &[&str], params: &[(&str, &str)]) -> RunConfig {
+    let mut config = sh("Jvm", "");
+    config.kind = kind.into();
+    config.command = "/jdk17/bin/java".into();
+    config.args = args.iter().map(|a| (*a).to_owned()).collect();
+    config.extras.params = params.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+    config
+}
+
+#[gpui_kit::test]
+fn a_jvm_configuration_keeps_its_jre_when_saved(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let args = ["-cp", "${classpath}", "a.B"];
+    saved(&mut rig, java("application", &args, &[("mainClass", "a.B"), ("classpath", "${classpath}"), ("jre", "/jdk17")]));
+    let before = run_toml(&rig);
+    let form = open_form(&mut rig, false);
+    rename_and_save(&mut rig, &form, "Jvm 2");
+    assert_eq!(run_toml(&rig), before.replace("name = \"Jvm\"", "name = \"Jvm 2\""));
+    let mut jar = java("jar-application", &["-jar", "x.jar"], &[("jarPath", "x.jar"), ("jre", "/jdk17/bin/java")]);
+    jar.id = "test:jar".into();
+    jar.name = "Jar".into();
+    saved(&mut rig, jar);
+    let before = run_toml(&rig);
+    let form = open_form(&mut rig, false);
+    rename_and_save(&mut rig, &form, "Jar 2");
+    assert_eq!(run_toml(&rig), before.replace("name = \"Jar\"", "name = \"Jar 2\""));
+}
+
+#[gpui_kit::test]
+fn a_new_main_class_forgets_the_module_unless_one_is_chosen(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let args = ["-cp", "${classpath}", "a.B"];
+    let mut config = java("application", &args, &[("mainClass", "a.B"), ("classpath", "${classpath}")]);
+    config.extras.module = Some("svc".into());
+    saved(&mut rig, config);
+    let form = open_form(&mut rig, false);
+    rig.cx.update(|window, cx| form.update(cx, |f, cx| f.set_param("mainClass", "c.D", window, cx)));
+    assert_eq!(form.read_with(&rig.cx, |f, cx| f.config(cx).extras.module), None);
+    rig.cx.update(|window, cx| form.update(cx, |f, cx| f.set_param("module", "app", window, cx)));
+    assert_eq!(form.read_with(&rig.cx, |f, cx| f.config(cx).extras.module).as_deref(), Some("app"));
+    rig.cx.update(|window, cx| form.update(cx, |f, cx| f.set_param("module", ".", window, cx)));
+    assert_eq!(form.read_with(&rig.cx, |f, cx| f.config(cx).extras.module).as_deref(), Some(""));
+}

@@ -68,6 +68,21 @@ fn words(params: &Params, key: &str) -> Vec<String> {
 fn line(command: impl Into<String>, args: Vec<String>) -> Line {
     Line { command: command.into(), args, cwd: None }
 }
+/// The JRE's `java` when one is chosen, else the stored executable (`jreJava` in `jvmTypes.ts`).
+fn java(params: &Params) -> String {
+    let (home, executable) = (p(params, "jre"), p(params, "executable"));
+    if home.is_empty() {
+        return if executable.is_empty() { "java".to_owned() } else { executable.to_owned() };
+    }
+    let name = if cfg!(windows) { "java.exe" } else { "java" };
+    let slashed = home.to_ascii_lowercase().replace('\\', "/");
+    let named = slashed.strip_suffix(".exe").unwrap_or(&slashed).ends_with("/bin/java");
+    if named { home.to_owned() } else { format!("{}/bin/{name}", home.trim_end_matches(['/', '\\'])) }
+}
+fn main_class(args: &[String]) -> Option<&String> {
+    let cp = args.iter().position(|a| a == "-cp" || a == "-classpath" || a == "--class-path")?;
+    args.get(cp + 2)
+}
 fn cwd_of(params: &Params, key: &str) -> Option<String> {
     Some(p(params, key).trim().to_owned()).filter(|d| !d.is_empty())
 }
@@ -533,7 +548,7 @@ static APPLICATION: Type = Type {
             words(q, "programArgs"),
         ]
         .concat();
-        line(if p(q, "executable").is_empty() { "java" } else { p(q, "executable") }, args)
+        line(java(q), args)
     },
     from: |c| {
         if name_of(&c.command) != "java" {
@@ -554,6 +569,9 @@ static APPLICATION: Type = Type {
         if c.command != "java" {
             q.insert("executable".into(), c.command.clone());
         }
+        if let Some(module) = &c.extras.module {
+            q.insert("module".into(), if module.is_empty() { ".".into() } else { module.clone() });
+        }
         Some(q)
     },
 };
@@ -571,7 +589,7 @@ static JAR: Type = Type {
             words(q, "programArgs"),
         ]
         .concat();
-        line(if p(q, "executable").is_empty() { "java" } else { p(q, "executable") }, args)
+        line(java(q), args)
     },
     from: |c| {
         if name_of(&c.command) != "java" {
@@ -622,6 +640,15 @@ impl Type {
     /// `config` with `params` and the command line they produce.
     pub fn apply(&self, mut config: RunConfig, params: Params) -> RunConfig {
         let line = (self.line)(&params);
+        let new_main = (self.id == "application").then(|| main_class(&line.args).cloned());
+        if let Some(main) = new_main {
+            config.extras.module = match p(&params, "module") {
+                "" if main_class(&config.args) != main.as_ref() => None,
+                "" => config.extras.module,
+                "." => Some(String::new()),
+                module => Some(module.to_owned()),
+            };
+        }
         config.command = line.command;
         config.args = line.args;
         if self.owns_cwd {
