@@ -152,6 +152,29 @@ enum Pop {
     Options(Point<Pixels>),
 }
 
+/// What a drag in the tree carries: the rows being moved.
+struct TreeDrag {
+    paths: Vec<PathBuf>,
+    label: String,
+}
+
+impl Render for TreeDrag {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        div()
+            .px_2()
+            .h(metrics::ROW)
+            .flex()
+            .items_center()
+            .rounded(metrics::CONTROL_RADIUS)
+            .bg(p.popup)
+            .border_1()
+            .border_color(p.border_popup)
+            .text_color(p.fg)
+            .child(self.label.clone())
+    }
+}
+
 struct Inline {
     dir: PathBuf,
     folder: bool,
@@ -1341,6 +1364,18 @@ impl Tree {
         .detach();
     }
 
+    /// A drop on row `i`: the dragged rows move into that folder (into the parent folder of a file); alt copies.
+    fn drop_on(&mut self, i: usize, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(i).filter(|r| !r.new) else { return };
+        let dir = if row.dir { Some(row.path.clone()) } else { row.path.parent().map(Path::to_path_buf) };
+        let Some(dir) = dir else { return };
+        let paths: Vec<PathBuf> =
+            paths.into_iter().filter(|p| Some(p) != self.root.as_ref() && p.parent() != Some(dir.as_path())).collect();
+        if !paths.is_empty() {
+            self.transfer(paths, dir, !window.modifiers().alt, window, cx);
+        }
+    }
+
     fn transfer(&mut self, paths: Vec<PathBuf>, dir: PathBuf, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         if cut && paths.iter().any(|p| self.blocked_by_unsaved(p, cx)) {
             return;
@@ -1544,6 +1579,19 @@ impl Render for Tree {
                                 icons::file_icon(&row.name, metrics::ICON, cx)
                             })
                             .child(name)
+                            .on_drag(
+                                TreeDrag {
+                                    paths: if selected { this.selection() } else { vec![row.path.clone()] },
+                                    label: row.name.clone(),
+                                },
+                                |drag, _, _, cx| {
+                                    cx.new(|_| TreeDrag { paths: drag.paths.clone(), label: drag.label.clone() })
+                                },
+                            )
+                            .drag_over::<TreeDrag>(move |d, _, _, cx| d.bg(theme::palette(cx).hover))
+                            .on_drop(cx.listener(move |this, drag: &TreeDrag, window, cx| {
+                                this.drop_on(i, drag.paths.clone(), window, cx)
+                            }))
                             .when_some(details, |d, text| {
                                 d.child(
                                     div().flex_none().text_size(metrics::FS_SMALL).text_color(p.fg_subtle).child(text),

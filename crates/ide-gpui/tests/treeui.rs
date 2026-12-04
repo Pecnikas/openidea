@@ -387,3 +387,17 @@ fn the_options_are_kept_and_autoscroll_to_source_opens_the_selected_file(cx: &mu
         ws.read_with(&r.cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("a.txt")))
     });
 }
+
+#[gpui_kit::test]
+fn a_row_dragged_onto_a_folder_moves_into_it(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let from = rig.bounds("tree-row-1").center();
+    let to = rig.bounds("tree-row-0").center();
+    rig.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    for step in 1..=4 {
+        let at = point(from.x, from.y + (to.y - from.y) * (step as f32 / 4.));
+        rig.cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+    }
+    rig.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    rig.until("the file inside sub", |r| r.project.join("sub/a.txt").is_file() && !r.project.join("a.txt").exists());
+}
