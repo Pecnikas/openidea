@@ -806,9 +806,13 @@ impl LogPanel {
             .when(self.range_open, |d| {
                 d.child(div().w(px(120.)).child(Input::new(&self.from)))
                     .child(div().w(px(120.)).child(Input::new(&self.to)))
-                    .child(Button::new("git-filter-range-ok").ghost().small().label("OK").on_click(cx.listener(
-                        |this, _, _, cx| this.apply_range(cx),
-                    )))
+                    .child(
+                        Button::new("git-filter-range-ok")
+                            .ghost()
+                            .small()
+                            .label("OK")
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_range(cx))),
+                    )
                     .when_some(self.range_error, |d, e| {
                         d.child(div().text_color(p.danger).debug_selector(|| "git-range-error".to_owned()).child(e))
                     })

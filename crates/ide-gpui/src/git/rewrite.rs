@@ -7,9 +7,9 @@ use super::Git;
 use crate::prompt::{Choice, Prompt};
 use gpui_kit::*;
 use ide_core::{IdeError, IdeResult, RequestId};
+use ide_host::Host;
 use ide_host::ops::Channel;
 use ide_host::ops::vcs::commands::{self as vcs, GitOperation, PatchSource};
-use ide_host::Host;
 use ide_vcs::{BranchInfo, Commit, LogQuery, RebaseAction, RebaseEntry};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -44,7 +44,8 @@ pub fn drop_plan(range: &Range, ids: &HashSet<String>) -> Vec<RebaseEntry> {
 pub fn squash_plan(range: &Range, ids: &HashSet<String>, message: &str) -> Vec<RebaseEntry> {
     let first = range.commits.iter().position(|c| ids.contains(&c.id)).unwrap_or(0);
     let selected: Vec<&Commit> = range.commits.iter().filter(|c| ids.contains(&c.id)).collect();
-    let mut plan: Vec<RebaseEntry> = range.commits[..first].iter().map(|c| entry(c, RebaseAction::Pick, None)).collect();
+    let mut plan: Vec<RebaseEntry> =
+        range.commits[..first].iter().map(|c| entry(c, RebaseAction::Pick, None)).collect();
     for (i, c) in selected.iter().enumerate() {
         let last = i == selected.len() - 1 && i > 0;
         plan.push(entry(
@@ -53,7 +54,9 @@ pub fn squash_plan(range: &Range, ids: &HashSet<String>, message: &str) -> Vec<R
             last.then(|| message.trim().to_owned()),
         ));
     }
-    plan.extend(range.commits[first + 1..].iter().filter(|c| !ids.contains(&c.id)).map(|c| entry(c, RebaseAction::Pick, None)));
+    plan.extend(
+        range.commits[first + 1..].iter().filter(|c| !ids.contains(&c.id)).map(|c| entry(c, RebaseAction::Pick, None)),
+    );
     plan
 }
 
@@ -249,7 +252,8 @@ async fn recheck(host: &Host, w: &str, prep: &Prepared) -> IdeResult<()> {
 
 impl Git {
     fn refuse(&self, title: &str, body: String, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = Prompt { title: title.to_owned(), body, input: None, choices: vec![Choice::new("OK", |_, _, _| {})] };
+        let prompt =
+            Prompt { title: title.to_owned(), body, input: None, choices: vec![Choice::new("OK", |_, _, _| {})] };
         self.ask(prompt, window, cx);
     }
 
@@ -325,8 +329,10 @@ impl Git {
                     body,
                     input: None,
                     choices: vec![
-                        Choice::new("Drop", move |_, _, cx| git.update(cx, |g, cx| g.run_rewrite(prep, verb, None, cx)))
-                            .danger(),
+                        Choice::new("Drop", move |_, _, cx| {
+                            git.update(cx, |g, cx| g.run_rewrite(prep, verb, None, cx))
+                        })
+                        .danger(),
                         Choice::cancel(),
                     ],
                 };
@@ -364,7 +370,11 @@ impl Git {
             Verb::Drop => (
                 drop_plan(&prep.range, &prep.ids),
                 "Dropping\u{2026}",
-                if prep.ids.len() == 1 { "Dropped commit".to_owned() } else { format!("Dropped {} commits", prep.ids.len()) },
+                if prep.ids.len() == 1 {
+                    "Dropped commit".to_owned()
+                } else {
+                    format!("Dropped {} commits", prep.ids.len())
+                },
             ),
             Verb::Squash => (
                 squash_plan(&prep.range, &prep.ids, message.as_deref().unwrap_or_default()),
@@ -431,8 +441,9 @@ impl Git {
         let ids: Vec<String> = commits.into_iter().map(|c| c.id).collect();
         let target = file.clone();
         let task = self.backend.call_trusted(cx, move |host, w| async move {
-            let patch = vcs::vcs_create_patch(&host, &w, None, PatchSource::Commits { commits: ids, reverse: false }, None)
-                .await?;
+            let patch =
+                vcs::vcs_create_patch(&host, &w, None, PatchSource::Commits { commits: ids, reverse: false }, None)
+                    .await?;
             if patch.is_empty() {
                 return Err(IdeError::invalid("There are no changes to put in a patch"));
             }
@@ -443,7 +454,10 @@ impl Git {
         });
         self.exec("Creating the patch\u{2026}", task, cx, move |this, patch, cx| match file {
             Some(path) => this.done(
-                format!("Patch saved to {}", path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())),
+                format!(
+                    "Patch saved to {}",
+                    path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                ),
                 cx,
             ),
             None => {
@@ -509,7 +523,8 @@ mod tests {
     }
 
     fn range() -> Range {
-        let history = [commit("d", &["c"], "d"), commit("c", &["b"], "c"), commit("b", &["a"], "b"), commit("a", &[], "a")];
+        let history =
+            [commit("d", &["c"], "d"), commit("c", &["b"], "c"), commit("b", &["a"], "b"), commit("a", &[], "a")];
         rebase_range(&history[2], &history).unwrap()
     }
 

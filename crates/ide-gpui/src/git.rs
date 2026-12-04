@@ -685,7 +685,9 @@ impl Git {
             // The incoming commits only: up to the upstream, not to the local commits a rebase rewrites.
             let info = vcs::vcs_branch_info(&host, &w, None).await?;
             let tip = match &info.upstream {
-                Some(up) => vcs::vcs_branches(&host, &w, None).await?.into_iter().find(|b| &b.name == up).map(|b| b.commit),
+                Some(up) => {
+                    vcs::vcs_branches(&host, &w, None).await?.into_iter().find(|b| &b.name == up).map(|b| b.commit)
+                }
                 None => None,
             };
             let Some(to) = tip.filter(|t| !t.is_empty()).or(info.head_commit) else { return Ok(None) };
@@ -1267,7 +1269,8 @@ pub fn parse_day(text: &str) -> Option<f64> {
 
 /// The range of the date dialog: `after` inclusive, `before` the day after the chosen "To" date.
 pub fn day_range(from: &str, to: &str) -> Result<(Option<f64>, Option<f64>), &'static str> {
-    let day = |text: &str| if text.trim().is_empty() { Ok(None) } else { parse_day(text).map(Some).ok_or("Use YYYY-MM-DD") };
+    let day =
+        |text: &str| if text.trim().is_empty() { Ok(None) } else { parse_day(text).map(Some).ok_or("Use YYYY-MM-DD") };
     let (after, before) = (day(from)?, day(to)?.map(|t| t + DAY_MS));
     match (after, before) {
         (None, None) => Err("Choose a start or end date"),

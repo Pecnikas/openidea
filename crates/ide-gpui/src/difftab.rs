@@ -204,8 +204,11 @@ impl DiffTab {
 
     /// Scrolls the viewer to what a lane mark stands for.
     pub fn show_mark(&mut self, mark: Mark, cx: &mut Context<Self>) {
-        let (side, line) =
-            if mark.kind == MarkKind::Removed { (DiffSide::Original, mark.old_line) } else { (DiffSide::Modified, mark.new_line) };
+        let (side, line) = if mark.kind == MarkKind::Removed {
+            (DiffSide::Original, mark.old_line)
+        } else {
+            (DiffSide::Modified, mark.new_line)
+        };
         let position = DiffLinePosition::new(self.rel.clone(), side, line);
         self.state.update(cx, |s, cx| s.scroll_to_line(position, cx));
     }

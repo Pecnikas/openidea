@@ -1001,7 +1001,9 @@ fn commits_on_a_protected_remote_branch_are_not_rewritten_and_pushed_ones_ask(cx
     git_cli(&dir, &["push", "-q", "-u", "origin", "work"]);
     git_cli(&dir, &["fetch", "-q", "--prune"]);
     refresh(&mut rig, &git);
-    wait(&mut rig, &git, "work tracks origin/work", |g| g.info.as_ref().is_some_and(|i| i.upstream.as_deref() == Some("origin/work")));
+    wait(&mut rig, &git, "work tracks origin/work", |g| {
+        g.info.as_ref().is_some_and(|i| i.upstream.as_deref() == Some("origin/work"))
+    });
     menu(&mut rig, &panel, &c, 11);
     let (_, labels) = asked(&mut rig);
     assert_eq!(labels, ["Continue", "Cancel"], "{labels:?}");
@@ -1084,7 +1086,9 @@ fn the_branch_menu_updates_compares_and_keeps_favorites(cx: &mut TestAppContext)
     // a second clone moves the remote ahead; Update fast-forwards the checked out branch
     let other = remote.parent().unwrap().join(format!("other-{}", std::process::id()));
     git_cli(&dir, &["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()]);
-    for args in [["config", "user.name", "O"], ["config", "user.email", "o@example.com"], ["config", "commit.gpgsign", "false"]] {
+    for args in
+        [["config", "user.name", "O"], ["config", "user.email", "o@example.com"], ["config", "commit.gpgsign", "false"]]
+    {
         git_cli(&other, &args);
     }
     std::fs::write(other.join("e.txt"), "e\n").unwrap();
@@ -1102,10 +1106,15 @@ fn the_branch_menu_updates_compares_and_keeps_favorites(cx: &mut TestAppContext)
     // compare: the log shows exactly what git says for each side
     rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(topic.clone(), 8, window, cx)));
     let incoming = git_cli(&dir, &["log", "--format=%s", &format!("{base}..topic")]);
-    wait(&mut rig, &git, "the incoming side", |g| g.log.iter().map(|c| c.summary.clone()).collect::<Vec<_>>() == incoming.lines().collect::<Vec<_>>() && !g.log.is_empty());
+    wait(&mut rig, &git, "the incoming side", |g| {
+        g.log.iter().map(|c| c.summary.clone()).collect::<Vec<_>>() == incoming.lines().collect::<Vec<_>>()
+            && !g.log.is_empty()
+    });
     rig.cx.update(|_, cx| git.update(cx, |g, cx| g.compare_side(false, cx)));
     let outgoing = git_cli(&dir, &["log", "--format=%s", &format!("topic..{base}")]);
-    wait(&mut rig, &git, "the outgoing side", |g| g.log.iter().map(|c| c.summary.clone()).collect::<Vec<_>>() == outgoing.lines().collect::<Vec<_>>());
+    wait(&mut rig, &git, "the outgoing side", |g| {
+        g.log.iter().map(|c| c.summary.clone()).collect::<Vec<_>>() == outgoing.lines().collect::<Vec<_>>()
+    });
     rig.cx.update(|_, cx| git.update(cx, |g, cx| g.end_compare(cx)));
     wait(&mut rig, &git, "the whole log", |g| g.log.len() > outgoing.lines().count() && g.compare.is_none());
 
@@ -1126,7 +1135,9 @@ fn an_update_keeps_the_commits_it_received_for_the_update_info_log(cx: &mut Test
     git_cli(&dir, &["push", "-q", "-u", "origin", &base]);
     let other = remote.parent().unwrap().join(format!("other2-{}", std::process::id()));
     git_cli(&dir, &["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()]);
-    for args in [["config", "user.name", "O"], ["config", "user.email", "o@example.com"], ["config", "commit.gpgsign", "false"]] {
+    for args in
+        [["config", "user.name", "O"], ["config", "user.email", "o@example.com"], ["config", "commit.gpgsign", "false"]]
+    {
         git_cli(&other, &args);
     }
     for name in ["e1", "e2"] {

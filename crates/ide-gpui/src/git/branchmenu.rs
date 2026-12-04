@@ -60,9 +60,10 @@ impl Git {
 
     pub fn toggle_favorite(&mut self, b: &Branch, cx: &mut Context<Self>) {
         let on = !self.is_favorite(b);
-        let mut list = self.favorites.clone().unwrap_or_else(|| {
-            self.branches.iter().filter(|x| self.is_favorite(x)).map(|x| x.name.clone()).collect()
-        });
+        let mut list = self
+            .favorites
+            .clone()
+            .unwrap_or_else(|| self.branches.iter().filter(|x| self.is_favorite(x)).map(|x| x.name.clone()).collect());
         list.retain(|n| *n != b.name);
         if on {
             list.push(b.name.clone());
@@ -100,7 +101,9 @@ impl Git {
                     this.fail(format!("{name} has diverged from its upstream and was left as it is."), cx)
                 }
                 BranchUpdateStatus::NoUpstream => this.fail(format!("{name} has no upstream."), cx),
-                BranchUpdateStatus::Failed => this.fail(r.message.unwrap_or_else(|| format!("Updating {name} failed")), cx),
+                BranchUpdateStatus::Failed => {
+                    this.fail(r.message.unwrap_or_else(|| format!("Updating {name} failed")), cx)
+                }
             }
         });
     }
