@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Rig, rig};
-use gpui_kit::{Entity, TestAppContext};
+use gpui_kit::{Entity, Focusable as _, TestAppContext};
 use ide_gpui::git::{Git, RepoState};
 use std::path::Path;
 use std::process::Command;
@@ -1161,4 +1161,102 @@ fn an_update_keeps_the_commits_it_received_for_the_update_info_log(cx: &mut Test
     rig.cx.update(|_, cx| git.update(cx, |g, cx| g.end_update_info(cx)));
     rig.cx.update(|_, cx| git.update(cx, |g, cx| g.pull_with(false, cx)));
     wait(&mut rig, &git, "a second update brings nothing", |g| g.update_info.is_none() && g.log.len() == 6);
+}
+
+fn open_log(rig: &mut Rig, git: &Entity<Git>) -> Entity<ide_gpui::git::LogPanel> {
+    rig.cx.update(|_, cx| {
+        rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Git, cx));
+        git.update(cx, |g, cx| g.load_log(true, cx));
+    });
+    rig.cx.run_until_parked();
+    rig.ws.read_with(&rig.cx, |w, _| w.log_panel())
+}
+
+fn log_subjects(rig: &Rig, git: &Entity<Git>) -> Vec<String> {
+    git.read_with(&rig.cx, |g, _| g.log.iter().map(|c| c.summary.clone()).collect())
+}
+
+#[gpui_kit::test]
+fn the_sort_menu_options_change_the_log_and_refresh_reads_it_again(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    git_cli(&dir, &["checkout", "-q", "-b", "side"]);
+    std::fs::write(dir.join("s.txt"), "s\n").unwrap();
+    git_cli(&dir, &["add", "s.txt"]);
+    git_cli(&dir, &["commit", "-qm", "on side"]);
+    git_cli(&dir, &["checkout", "-q", "-"]);
+    std::fs::write(dir.join("m.txt"), "m\n").unwrap();
+    git_cli(&dir, &["add", "m.txt"]);
+    git_cli(&dir, &["commit", "-qm", "on main"]);
+    git_cli(&dir, &["merge", "-q", "--no-ff", "-m", "merge side", "side"]);
+    git_cli(&dir, &["branch", "-q", "-d", "side"]);
+    let panel = open_log(&mut rig, &git);
+    wait(&mut rig, &git, "the merged log", |g| g.log.iter().any(|c| c.summary == "merge side"));
+    assert!(log_subjects(&rig, &git).contains(&"on side".to_owned()));
+
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_sort(3, cx)));
+    wait(&mut rig, &git, "the first-parent log", |g| {
+        g.filter.first_parent && !g.log.iter().any(|c| c.summary == "on side")
+    });
+    assert!(log_subjects(&rig, &git).contains(&"merge side".to_owned()));
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_sort(3, cx)));
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_sort(4, cx)));
+    wait(&mut rig, &git, "the log without merges", |g| {
+        g.filter.no_merges && !g.log.iter().any(|c| c.summary == "merge side")
+    });
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_sort(4, cx)));
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_sort(0, cx)));
+    wait(&mut rig, &git, "the date order", |g| g.filter.order == ide_vcs::LogOrder::Date && g.log.len() == 4);
+
+    std::fs::write(dir.join("m.txt"), "m2\n").unwrap();
+    git_cli(&dir, &["commit", "-qam", "added later"]);
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.refresh(cx)));
+    wait(&mut rig, &git, "the refreshed log", |g| g.log.first().is_some_and(|c| c.summary == "added later"));
+}
+
+#[gpui_kit::test]
+fn the_view_menu_dims_the_commits_that_were_cherry_picked_already(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    git_cli(&dir, &["checkout", "-q", "-b", "side"]);
+    let mut ids = Vec::new();
+    for name in ["s1", "s2"] {
+        std::fs::write(dir.join(format!("{name}.txt")), name).unwrap();
+        git_cli(&dir, &["add", "-A"]);
+        git_cli(&dir, &["commit", "-qm", name]);
+        ids.push(git_cli(&dir, &["rev-parse", "HEAD"]).trim().to_owned());
+    }
+    git_cli(&dir, &["checkout", "-q", "-"]);
+    git_cli(&dir, &["cherry-pick", &ids[0]]);
+    let panel = open_log(&mut rig, &git);
+    let mut filter = git.read_with(&rig.cx, |g, _| g.filter.clone());
+    filter.branch = Some("side".into());
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.set_filter(filter, cx)));
+    wait(&mut rig, &git, "the side log", |g| g.log.iter().any(|c| c.summary == "s2"));
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_view(2, cx)));
+    let p = panel.clone();
+    rig.until("the answer of the host", |cx| p.read_with(cx, |p, _| p.cherry_unpicked().is_some()));
+    let unpicked = panel.read_with(&rig.cx, |p, _| p.cherry_unpicked().cloned().unwrap());
+    assert_eq!(unpicked.into_iter().collect::<Vec<_>>(), [ids[1].clone()], "s1 is on the current branch");
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_view(2, cx)));
+    assert!(panel.read_with(&rig.cx, |p, _| p.cherry_unpicked().is_none()));
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_view(0, cx)));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.show_columns()), (false, true));
+}
+
+#[gpui_kit::test]
+fn ctrl_l_in_the_log_focuses_the_text_filter(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, _dir) = repo(&mut rig);
+    show_log(&mut rig, &git, false);
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.log_panel());
+    let at = rig.cx.debug_bounds("git-filter-paths").expect("the filter bar");
+    rig.cx.simulate_click(at.center(), gpui_kit::Modifiers::default());
+    rig.cx.run_until_parked();
+    let text = panel.read_with(&rig.cx, |p, _| p.text_input().clone());
+    let focused = |rig: &mut Rig| rig.cx.update(|window, cx| text.read(cx).focus_handle(cx).is_focused(window));
+    assert!(!focused(&mut rig));
+    rig.cx.simulate_keystrokes("ctrl-l");
+    rig.cx.run_until_parked();
+    assert!(focused(&mut rig));
 }

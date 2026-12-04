@@ -1021,6 +1021,10 @@ pub struct LogFilter {
     pub path: Option<String>,
     /// A revision range such as `main..topic` (branch comparison).
     pub range: Option<String>,
+    /// The Sort menu of the log: topological, by commit date or incoming commits first.
+    pub order: ide_vcs::LogOrder,
+    pub first_parent: bool,
+    pub no_merges: bool,
 }
 
 impl LogFilter {
@@ -1038,6 +1042,9 @@ impl LogFilter {
             until_ms: self.until_ms,
             range: self.range.clone(),
             paths: self.path.iter().map(|p| ide_core::IpcPath(PathBuf::from(p))).collect(),
+            order: self.order,
+            first_parent: self.first_parent,
+            no_merges: self.no_merges,
             ..Default::default()
         }
     }
