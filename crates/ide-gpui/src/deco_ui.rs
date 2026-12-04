@@ -415,8 +415,12 @@ fn popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
             .when(!old.is_empty(), |d| {
                 d.child(
                     div()
+                        .id("hunk-old")
+                        .debug_selector(|| "hunk-old".into())
                         .max_h(px(180.))
-                        .overflow_hidden()
+                        .min_w_0()
+                        .flex()
+                        .overflow_x_scroll()
                         .px_2()
                         .py_1()
                         .rounded(metrics::CONTROL_RADIUS)
@@ -424,7 +428,7 @@ fn popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                         .font_family(theme.mono_font_family.clone())
                         .text_size(metrics::FS_CODE)
                         .whitespace_nowrap()
-                        .child(old),
+                        .child(div().debug_selector(|| "hunk-old-text".into()).flex_none().child(old)),
                 )
             })
             .child(

@@ -18,8 +18,8 @@ use crate::lsp::{
     IntelEvent, NextProblem, ParameterInfo, PrevProblem, Provider, RenameSymbol, ShowUsages,
 };
 use crate::nav::{History, Place};
-use crate::quick::OpenFile;
 use crate::prompt::{Choice, Level, Overlay, Prompt};
+use crate::quick::OpenFile;
 use crate::recovery::{self, BUSY, Found, QUIET, Recovery};
 use crate::serial::Serial;
 use crate::snippet::{self, Session};
@@ -3167,19 +3167,22 @@ impl EditorArea {
                     .child(icons::icon(if name == "tab-split" { "split" } else { "more" }, px(14.), cx))
             };
             let menu_view = view.clone();
-            div().flex().flex_row().flex_none().gap(px(2.)).child(button("tab-split", "Split Right").on_click(
-                cx.listener(move |this, _, _, cx| {
+            div()
+                .flex()
+                .flex_row()
+                .flex_none()
+                .gap(px(2.))
+                .child(button("tab-split", "Split Right").on_click(cx.listener(move |this, _, _, cx| {
                     this.focus = id;
                     this.split(Dir::Row, false, cx)
-                }),
-            ))
-            .child(button("tab-actions", "Tab Actions").on_click(cx.listener(
-                move |this, event: &ClickEvent, window, cx| {
-                    this.menu = Some(Pop::Tab { at: event.position(), gid: id, view: menu_view.clone() });
-                    this.menu_focus.focus(window, cx);
-                    cx.notify();
-                },
-            )))
+                })))
+                .child(button("tab-actions", "Tab Actions").on_click(cx.listener(
+                    move |this, event: &ClickEvent, window, cx| {
+                        this.menu = Some(Pop::Tab { at: event.position(), gid: id, view: menu_view.clone() });
+                        this.menu_focus.focus(window, cx);
+                        cx.notify();
+                    },
+                )))
         });
         let diff_body = self.groups[gi].diff.clone().filter(|_| self.groups[gi].diff_front);
         let body = match views.get(self.groups[gi].active) {
@@ -3219,27 +3222,31 @@ impl EditorArea {
                     .text_size(metrics::FS_UI + px(3.))
                     .line_height(relative(1.8))
                     .text_color(p.fg_muted)
-                    .child(div().flex().flex_col().children(hints.into_iter().enumerate().map(|(i, (label, keys, action))| {
-                        let last = i == 5;
-                        let name = div().text_color(if last { p.fg_subtle } else { p.fg_muted }).child(label);
-                        div()
-                            .id(("empty-hint", i))
-                            .debug_selector(move || format!("empty-hint-{i}"))
-                            .flex()
-                            .flex_row()
-                            .gap(px(8.))
-                            .child(match action {
-                                Some(make) => name
-                                    .cursor_pointer()
-                                    .hover(|d| d.text_color(p.fg_secondary))
-                                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                                        window.dispatch_action(make(), cx)
-                                    })
-                                    .into_any_element(),
-                                None => name.into_any_element(),
-                            })
-                            .children(keys.map(|k| div().font_family(theme::CODE_FONT).text_color(p.fg_strong).child(k)))
-                    })))
+                    .child(div().flex().flex_col().children(hints.into_iter().enumerate().map(
+                        |(i, (label, keys, action))| {
+                            let last = i == 5;
+                            let name = div().text_color(if last { p.fg_subtle } else { p.fg_muted }).child(label);
+                            div()
+                                .id(("empty-hint", i))
+                                .debug_selector(move || format!("empty-hint-{i}"))
+                                .flex()
+                                .flex_row()
+                                .gap(px(8.))
+                                .child(match action {
+                                    Some(make) => name
+                                        .cursor_pointer()
+                                        .hover(|d| d.text_color(p.fg_secondary))
+                                        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                                            window.dispatch_action(make(), cx)
+                                        })
+                                        .into_any_element(),
+                                    None => name.into_any_element(),
+                                })
+                                .children(
+                                    keys.map(|k| div().font_family(theme::CODE_FONT).text_color(p.fg_strong).child(k)),
+                                )
+                        },
+                    )))
                     .into_any_element()
             }
         };

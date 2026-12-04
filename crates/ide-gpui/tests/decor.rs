@@ -336,3 +336,38 @@ fn f2_and_shift_f2_walk_the_problems(cx: &mut TestAppContext) {
     rig.cx.simulate_keystrokes("shift-f2");
     assert_eq!(line(&rig), 1);
 }
+
+#[gpui_kit::test]
+fn the_old_text_of_a_hunk_scrolls_sideways(cx: &mut TestAppContext) {
+    let long = format!("{}\n", "word ".repeat(80));
+    let mut rig = rig_with(cx, &[("a.txt", long.as_bytes())]);
+    let dir = rig.project();
+    git_cli(&dir, &["init", "-q"]);
+    for args in
+        [["config", "user.name", "T"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]]
+    {
+        git_cli(&dir, &args);
+    }
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-q", "-m", "first"]);
+    let view = open(&mut rig, "a.txt");
+    edit(&mut rig, &view, Position::new(0, 0), "x");
+    wait(&mut rig, "a hunk", |cx| view.read_with(cx, |v, _| v.decor.hunks.len() == 1));
+    rig.cx.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.decor.popup = Some(0);
+            cx.notify();
+        })
+    });
+    redraw(&mut rig);
+    let before = rig.cx.debug_bounds("hunk-old-text").expect("old text").origin.x;
+    let at = rig.cx.debug_bounds("hunk-old").expect("old text box").center();
+    rig.cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        position: at,
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(-120.), gpui_kit::px(0.))),
+        ..Default::default()
+    });
+    redraw(&mut rig);
+    let after = rig.cx.debug_bounds("hunk-old-text").expect("old text").origin.x;
+    assert!(after < before, "the text moved left: {before:?} -> {after:?}");
+}
