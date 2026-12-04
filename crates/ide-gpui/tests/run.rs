@@ -944,3 +944,105 @@ fn closing_a_tab_left_of_the_active_one_keeps_the_active_run(cx: &mut TestAppCon
     assert_eq!(run.read_with(&rig.cx, |r, _| r.active_tab()), 0);
     assert_eq!(run.read_with(&rig.cx, |r, _| r.tab_name(0).map(str::to_owned)).as_deref(), Some("two"));
 }
+
+fn wait_notice(rig: &mut Rig, needle: &str) {
+    let ws = rig.ws.clone();
+    rig.until(needle, |cx| {
+        ws.read_with(cx, |w, cx| w.overlay().read(cx).notice().is_some_and(|n| n.1.contains(needle)))
+    });
+}
+
+fn tabs(rig: &Rig) -> usize {
+    run(rig).read_with(&rig.cx, |r, _| r.tab_count())
+}
+
+#[gpui_kit::test]
+fn a_run_saves_the_open_editors_first(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("a.txt", b"hello\n")]);
+    rig.trust();
+    let file = rig.project().join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.active_editor(cx).is_some()));
+    let state = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx).unwrap().read(cx).state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.insert("X".to_owned(), window, cx)));
+    rig.cx.run_until_parked();
+    let run = run(&rig);
+    start(&mut rig, sh("cat", "cat a.txt"));
+    wait_text(&mut rig, &run, 0, "Xhello");
+}
+
+#[gpui_kit::test]
+fn a_second_run_asks_before_it_stops_the_first_unless_parallel_runs_are_allowed(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    start(&mut rig, sh("srv", "sleep 30"));
+    let first = run.read_with(&rig.cx, |r, _| r.run_id(0));
+    rig.until("the first run", |cx| run.read_with(cx, |r, _| r.run_id(0).is_some()));
+    let first = first.or_else(|| run.read_with(&rig.cx, |r, _| r.run_id(0)));
+    start(&mut rig, sh("srv", "sleep 30"));
+    rig.cx.run_until_parked();
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    assert!(overlay.read_with(&rig.cx, |o, _| o.title().is_some_and(|t| t.contains("srv"))));
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Stop and Rerun", window, cx)));
+    let r = run.clone();
+    rig.until("the second run", |cx| r.read_with(cx, |r, _| r.run_id(0).is_some_and(|id| Some(id) != first)));
+    assert_eq!(tabs(&rig), 1);
+    let mut parallel = sh("par", "sleep 30");
+    parallel.allow_parallel = true;
+    start(&mut rig, parallel.clone());
+    start(&mut rig, parallel);
+    assert_eq!(tabs(&rig), 3);
+}
+
+#[gpui_kit::test]
+fn a_compound_starts_its_members(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    saved(&mut rig, sh("one", "true"));
+    saved(&mut rig, sh("two", "true"));
+    let mut all = sh("all", "");
+    all.kind = "compound".into();
+    all.command = String::new();
+    all.args = vec![];
+    all.extras.compound = vec!["test:one".into(), "test:two".into()];
+    saved(&mut rig, all.clone());
+    start(&mut rig, all);
+    assert_eq!(tabs(&rig), 2);
+}
+
+#[gpui_kit::test]
+fn before_launch_commands_run_first_and_a_failing_one_stops_the_run(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let step = |target: &str| ide_run::BeforeLaunchTask {
+        kind: "command".into(),
+        target: target.into(),
+        project_dir: None,
+    };
+    let mut bad = sh("bad", "true");
+    bad.extras.before_launch = vec![step("exit 3")];
+    start(&mut rig, bad);
+    wait_notice(&mut rig, "exit 3");
+    assert_eq!(tabs(&rig), 0);
+    let mut good = sh("good", "true");
+    good.extras.before_launch = vec![step("touch ran.marker")];
+    start(&mut rig, good);
+    let r = run(&rig);
+    rig.until("the run", |cx| r.read_with(cx, |r, _| r.tab_count() == 1));
+    assert!(rig.project().join("ran.marker").exists());
+    let mut other = sh("other", "true");
+    other.extras.before_launch = vec![ide_run::BeforeLaunchTask { kind: "build".into(), target: String::new(), project_dir: None }];
+    start(&mut rig, other);
+    wait_notice(&mut rig, "before launch");
+}
+
+#[gpui_kit::test]
+fn a_module_classpath_is_refused_with_a_message(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    start(&mut rig, java("application", &["-cp", "${classpath}", "a.B"], &[]));
+    wait_notice(&mut rig, "classpath");
+    assert_eq!(tabs(&rig), 0);
+}

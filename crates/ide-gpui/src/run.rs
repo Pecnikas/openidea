@@ -57,6 +57,7 @@ pub struct Run {
     serial: usize,
     /// Exits that arrived before `run_start` returned the id.
     early: Vec<(RunId, Option<i32>)>,
+    restarting: Vec<RunConfig>,
     key: Option<(PathBuf, bool)>,
     templates: Vec<RunConfig>,
     soft_wrap: bool,
@@ -108,6 +109,7 @@ impl Run {
             active: 0,
             serial: 0,
             early: Vec::new(),
+            restarting: Vec::new(),
             key: None,
             templates: Vec::new(),
             soft_wrap: false,
@@ -435,6 +437,9 @@ impl Run {
         }
     }
 
+    /// What the web does before a process starts (`startRun`): saves the editors, runs the before launch
+    /// steps, starts the members of a compound and asks before stopping a running instance. What this window
+    /// cannot do yet is refused with a message.
     pub fn start(&mut self, config: RunConfig, cx: &mut Context<Self>) {
         if !self.trusted(cx) {
             self.message = Some(RESTRICTED.into());
@@ -442,6 +447,114 @@ impl Run {
             cx.notify();
             return;
         }
+        if let Err(why) = self.supported(&config, 0) {
+            self.tell(why, cx);
+            return;
+        }
+        let editors = self.workspace.read_with(cx, |w, _| w.editors().clone()).ok();
+        let Some(editors) = editors.filter(|e| !e.read(cx).dirty(cx).is_empty()) else {
+            return self.prepared(config, cx);
+        };
+        let run = cx.entity();
+        editors.update(cx, |e, cx| {
+            e.save_all_then(move |_, cx| run.update(cx, |r, cx| r.prepared(config, cx)), cx)
+        });
+    }
+
+    fn supported(&self, config: &RunConfig, depth: usize) -> Result<(), String> {
+        let name = &config.name;
+        if depth > 8 {
+            return Err(format!("The compound '{name}' includes itself."));
+        }
+        if let Some(step) = config.extras.before_launch.iter().find(|t| t.kind != "command") {
+            return Err(format!(
+                "The before launch step '{}' of '{name}' is not supported here yet; it was not started.",
+                step.kind
+            ));
+        }
+        if config.args.iter().any(|a| a == runtypes::CLASSPATH || a == runtypes::TEST_CLASSPATH) {
+            return Err(format!(
+                "'{name}' needs the module classpath (${{classpath}}), which this window cannot resolve yet; it was not started."
+            ));
+        }
+        if config.kind == "compound" {
+            for id in &config.extras.compound {
+                let member = self.configs.iter().find(|c| &c.id == id);
+                member
+                    .ok_or_else(|| format!("A configuration of '{name}' no longer exists."))
+                    .and_then(|m| self.supported(m, depth + 1))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn prepared(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+        let steps: Vec<String> = config.extras.before_launch.iter().map(|t| t.target.clone()).collect();
+        let root = self.key.as_ref().map(|k| k.0.clone()).unwrap_or_default();
+        if steps.is_empty() {
+            return self.proceed(config, cx);
+        }
+        let task = cx.background_spawn(async move { before_launch(&root, &steps) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(()) => this.proceed(config, cx),
+                Err(why) => this.tell(why, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn proceed(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+        if config.kind == "compound" {
+            let members: Vec<RunConfig> =
+                config.extras.compound.iter().filter_map(|id| self.configs.iter().find(|c| &c.id == id)).cloned().collect();
+            return members.into_iter().for_each(|m| self.start(m, cx));
+        }
+        if !config.allow_parallel && self.is_running(&config.id) {
+            return self.ask_rerun(config, cx);
+        }
+        self.launch(config, cx);
+    }
+
+    fn ask_rerun(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+        let (Some(handle), Ok(overlay)) =
+            (self.window.get(), self.workspace.read_with(cx, |w, _| w.overlay().clone()))
+        else {
+            return self.restart(config, cx);
+        };
+        let run = cx.entity();
+        let prompt = Prompt {
+            title: format!("\"{}\" is running", config.name),
+            body: "Stop it and run it again?".into(),
+            input: None,
+            choices: vec![
+                Choice::new("Stop and Rerun", move |_, _, cx| run.update(cx, |r, cx| r.restart(config, cx))).primary(),
+                Choice::cancel(),
+            ],
+        };
+        cx.spawn(async move |_, cx| {
+            handle.update(cx, |_, window, cx| overlay.update(cx, |o, cx| o.ask(prompt, window, cx))).ok();
+        })
+        .detach();
+    }
+
+    /// Stops the running instances and starts again once they are gone (they may hold a port or a lock).
+    fn restart(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+        for i in 0..self.tabs.len() {
+            if self.tabs[i].config.id == config.id {
+                self.stop(i, cx);
+            }
+        }
+        if self.is_running(&config.id) {
+            self.restarting.push(config);
+        } else {
+            self.launch(config, cx);
+        }
+    }
+
+    fn launch(&mut self, config: RunConfig, cx: &mut Context<Self>) {
         let pty = config.extras.emulate_terminal;
         let id = Rc::new(Cell::new(None::<RunId>));
         let (sink, feed) = pipe();
@@ -580,6 +693,11 @@ impl Run {
         if let Some((feed, ..)) = &tab.tests {
             feed.lock().unwrap().finish(code);
         }
+        let id = tab.config.id.clone();
+        if let Some(at) = self.restarting.iter().position(|c| c.id == id).filter(|_| !self.is_running(&id)) {
+            let config = self.restarting.remove(at);
+            self.launch(config, cx);
+        }
         cx.emit(());
         cx.notify();
     }
@@ -614,6 +732,19 @@ impl Run {
 
 fn one_line(text: &str) -> String {
     text.replace(['\n', '\r', '\t'], "")
+}
+
+fn before_launch(root: &Path, steps: &[String]) -> Result<(), String> {
+    for step in steps {
+        let mut shell = if cfg!(windows) { std::process::Command::new("cmd") } else { std::process::Command::new("sh") };
+        shell.arg(if cfg!(windows) { "/C" } else { "-c" }).arg(step).current_dir(root);
+        let out = shell.output().map_err(|e| format!("Cannot run the before launch step '{step}': {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("The before launch step '{step}' failed ({}): {}", out.status, err.trim()));
+        }
+    }
+    Ok(())
 }
 
 /// One word of a command line, quoted when splitting it again would not give it back.
@@ -1181,7 +1312,8 @@ impl RunBar {
 }
 
 impl Render for RunBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.run.read(cx).window.set(Some(window.window_handle()));
         self.run.update(cx, |run, cx| run.sync(cx));
         self.debugger.update(cx, |d, cx| d.sync(cx));
         let p = *theme::palette(cx);
