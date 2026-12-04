@@ -143,7 +143,7 @@ pub fn diags_in(text: &Rope, items: &[ide_core::Diagnostic]) -> Vec<Diag> {
             let start = offset_of(text, d.range.start);
             let mut end = offset_of(text, d.range.end).max(start);
             if end == start && start < text.len() {
-                end = text.slice(start..text.len()).to_string().chars().next().map_or(start, |c| start + c.len_utf8());
+                end = text.char_at(start).map_or(start, |c| start + c.len_utf8());
             }
             let typo = d.server.as_deref().or(d.source.as_deref()) == Some("spelling");
             Diag {
@@ -267,10 +267,12 @@ struct Listed {
 impl Provider {
     /// Code Completion > Insert parentheses automatically.
     fn parens(&self) -> bool {
-        ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window)
-            .editor
-            .completion
-            .insert_parentheses
+        let host = &self.backend.host;
+        let read = |s: &ide_core::settings::Settings| s.editor.completion.insert_parentheses;
+        match host.project(&self.backend.window) {
+            Ok(project) => project.settings.read_effective(read),
+            Err(_) => host.global_settings.read_effective(read),
+        }
     }
 
     /// Drops the last completion list (server data, a text snapshot) once its menu has been shown and is gone.
