@@ -205,6 +205,8 @@ impl Git {
         self.history = key_history(&self.backend, self.key.as_deref());
         self.favorites = self.key.as_deref().and_then(|r| load_json(&keyed_file(&self.backend, r, "branch-favorites")));
         self.compare = None;
+        self.update_info = None;
+        (self.filter.range, self.filter.branch, self.filter.author, self.filter.path) = (None, None, None, None);
         self.info = None;
         self.branches.clear();
         self.diff = None;

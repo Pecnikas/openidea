@@ -1456,3 +1456,25 @@ fn updating_the_checked_out_branch_pulls_when_it_has_diverged(cx: &mut TestAppCo
     wait(&mut rig, &git, "the update", |_| dir.join("e.txt").exists());
     assert!(dir.join("l.txt").exists());
 }
+
+#[gpui_kit::test]
+fn a_new_project_does_not_keep_the_log_range_of_the_old_one(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, _dir) = repo(&mut rig);
+    let mut filter = git.read_with(&rig.cx, |g, _| g.filter.clone());
+    filter.range = Some("HEAD~0..HEAD".into());
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.set_filter(filter, cx)));
+    let other = rig.dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_project(other, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the other project", |cx| {
+        cx.update(|window, _| window.refresh());
+        ws.read_with(cx, |w, _| w.project().is_some_and(|p| p.root.ends_with("other")))
+    });
+    rig.until("the model follows", |cx| {
+        cx.update(|window, _| window.refresh());
+        git.read_with(cx, |g, _| g.root().is_some_and(|r| r.ends_with("other")))
+    });
+    assert_eq!(git.read_with(&rig.cx, |g, _| g.filter.range.clone()), None);
+}
