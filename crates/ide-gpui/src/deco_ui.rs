@@ -144,7 +144,7 @@ pub fn pinned(view: &mut DocView, cx: &App) -> Vec<Pinned> {
     nodes
         .into_iter()
         .map(|i| {
-            let row = view.decor.outline.node(i).start;
+            let row = view.decor.outline.header_row(i);
             let start = text.line_start_offset(row as usize);
             let end = text.line_end_offset(row as usize);
             let runs = s

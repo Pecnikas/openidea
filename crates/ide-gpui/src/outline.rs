@@ -124,6 +124,11 @@ impl Outline {
         &self.nodes[i]
     }
 
+    /// The row a pinned line shows: the one with the name, not the attributes or comments the symbol's range starts with.
+    pub fn header_row(&self, i: usize) -> u32 {
+        self.nodes[i].at.0
+    }
+
     /// Moves the rows with an edit until the next outline arrives; the order of the nodes stays.
     pub fn shift(&mut self, e: RowEdit) {
         if e.start.0 == e.old_end.0 && e.start.0 == e.new_end.0 {
@@ -267,6 +272,13 @@ mod tests {
         // Two rows are pinned, so the first row left in view is 16 and `inner` (14..20) is a header too.
         assert_eq!(names(&o, o.sticky(15, 5)), ["Shop", "close", "inner"]);
         assert_eq!(names(&o, o.sticky(15, 2)), ["Shop", "close"]);
+    }
+
+    #[test]
+    fn a_pinned_line_is_the_one_with_the_name_not_its_attributes() {
+        let mut attributed = item("tests", SymbolKind::Module, 0, 9, vec![]);
+        attributed.selection_range = Range { start: Pos::new(2, 4), end: Pos::new(2, 9) };
+        assert_eq!(Outline::new(&[attributed]).header_row(0), 2);
     }
 
     #[test]
