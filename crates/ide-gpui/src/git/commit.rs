@@ -269,8 +269,11 @@ impl CommitPanel {
     }
 
     pub fn set_all_folded(&mut self, closed: bool, cx: &mut Context<Self>) {
-        self.collapsed =
-            if closed { self.rows.iter().filter(|r| !matches!(r.item, Item::File { .. })).map(|r| r.key.clone()).collect() } else { HashSet::new() };
+        self.collapsed = if closed {
+            self.rows.iter().filter(|r| !matches!(r.item, Item::File { .. })).map(|r| r.key.clone()).collect()
+        } else {
+            HashSet::new()
+        };
         cx.notify();
     }
 
@@ -621,9 +624,7 @@ impl CommitPanel {
                 let text = format!("{name}{}", if *active { " (active)" } else { "" });
                 (text, file_count(row.files.len()), p.fg_strong, format!("commit-group-{name}"))
             }
-            Item::Dir { name } => {
-                (name.clone(), file_count(row.files.len()), p.fg, format!("commit-dir-{name}"))
-            }
+            Item::Dir { name } => (name.clone(), file_count(row.files.len()), p.fg, format!("commit-dir-{name}")),
             Item::File { path, rel } => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let dir = Path::new(rel).parent().filter(|d| !self.by_dir && !d.as_os_str().is_empty());
@@ -913,9 +914,10 @@ impl Render for CommitPanel {
                     .items_center()
                     .gap_1()
                     .px_2()
-                    .child(tool("commit-refresh", "refresh", "Refresh", false, cx).on_click(cx.listener(
-                        |this, _, _, cx| this.git.update(cx, |g, cx| g.refresh(cx)),
-                    )))
+                    .child(
+                        tool("commit-refresh", "refresh", "Refresh", false, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.refresh(cx)))),
+                    )
                     .child(tool("commit-rollback", "revert", "Rollback", false, cx).on_click(cx.listener(
                         |this, _, window, cx| {
                             let files = this.rollback_files(cx);
@@ -923,18 +925,23 @@ impl Render for CommitPanel {
                         },
                     )))
                     .child(tool("commit-new-list", "changelist", "New Changelist", false, cx).on_click(cx.listener(
-                        |this, _, window, cx| this.ask_list("New Changelist", String::new(), None, Vec::new(), window, cx),
+                        |this, _, window, cx| {
+                            this.ask_list("New Changelist", String::new(), None, Vec::new(), window, cx)
+                        },
                     )))
-                    .child(tool("commit-group-by-dir", "folder", "Group by Directory", self.by_dir, cx).on_click(
-                        cx.listener(|this, _, _, cx| this.set_by_dir(!this.by_dir, cx)),
-                    ))
+                    .child(
+                        tool("commit-group-by-dir", "folder", "Group by Directory", self.by_dir, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.set_by_dir(!this.by_dir, cx))),
+                    )
                     .child(div().flex_1())
-                    .child(tool("commit-expand-all", "expand-all", "Expand All", false, cx).on_click(cx.listener(
-                        |this, _, _, cx| this.set_all_folded(false, cx),
-                    )))
-                    .child(tool("commit-collapse-all", "collapse-all", "Collapse All", false, cx).on_click(
-                        cx.listener(|this, _, _, cx| this.set_all_folded(true, cx)),
-                    )),
+                    .child(
+                        tool("commit-expand-all", "expand-all", "Expand All", false, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.set_all_folded(false, cx))),
+                    )
+                    .child(
+                        tool("commit-collapse-all", "collapse-all", "Collapse All", false, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.set_all_folded(true, cx))),
+                    ),
             )
             .child(
                 div()

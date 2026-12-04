@@ -181,6 +181,11 @@ impl ToolId {
     }
 }
 
+/// The tallest bottom panel: the title bar, the status bar and a few lines of editor always stay.
+pub fn bottom_max(window_height: Pixels) -> Pixels {
+    (window_height - metrics::TITLEBAR - px(28.) - px(160.)).clamp(px(80.), px(900.))
+}
+
 pub struct ProjectState {
     pub root: PathBuf,
     pub name: String,
@@ -1299,12 +1304,20 @@ impl Workspace {
         };
         let project = tool == ToolId::Project;
         let (tree, autoscroll) = (self.tree.clone(), self.tree.read(cx).autoscroll());
-        let title = div().id("tree-title").debug_selector(|| "tree-title".into()).flex().flex_row().items_center().gap(px(4.)).child(tool.label()).when(project, |d| {
-            let tree = tree.clone();
-            d.cursor_pointer()
-                .child(icons::icon_tinted("chevron-down", px(12.), Some(p.fg_muted), cx))
-                .on_click(move |e, _, cx| tree.update(cx, |t, cx| t.open_options(e.position(), cx)))
-        });
+        let title = div()
+            .id("tree-title")
+            .debug_selector(|| "tree-title".into())
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(4.))
+            .child(tool.label())
+            .when(project, |d| {
+                let tree = tree.clone();
+                d.cursor_pointer()
+                    .child(icons::icon_tinted("chevron-down", px(12.), Some(p.fg_muted), cx))
+                    .on_click(move |e, _, cx| tree.update(cx, |t, cx| t.open_options(e.position(), cx)))
+            });
         let actions = div()
             .flex()
             .flex_row()
@@ -1329,9 +1342,10 @@ impl Workspace {
                     button("tree-collapse".into(), "collapse-all", "Collapse All", cx)
                         .on_click(move |_, _, cx| collapse.update(cx, |t, cx| t.collapse_all(cx))),
                 )
-                .child(button("tree-options-button".into(), "settings", "Options", cx).on_click(
-                    move |e, _, cx| options.update(cx, |t, cx| t.open_options(e.position(), cx)),
-                ))
+                .child(
+                    button("tree-options-button".into(), "settings", "Options", cx)
+                        .on_click(move |e, _, cx| options.update(cx, |t, cx| t.open_options(e.position(), cx))),
+                )
             })
             .child(
                 button(format!("hide-{}", tool.label()).into(), "hide", "Hide", cx)
@@ -1570,15 +1584,10 @@ impl Render for Workspace {
                 ),
         );
         let strip = |buttons: Vec<_>| div().flex().flex_col().gap(px(10.)).children(buttons);
-        let shown = |t: &ToolId| {
-            self.pinned.contains(t) || [self.left, self.left_low, self.bottom].contains(&Some(*t))
-        };
+        let shown = |t: &ToolId| self.pinned.contains(t) || [self.left, self.left_low, self.bottom].contains(&Some(*t));
         let more_tools: Vec<ToolId> = ToolId::ALL.into_iter().filter(|t| !shown(t)).collect();
-        let mut top: Vec<_> = ToolId::ALL
-            .into_iter()
-            .filter(|t| t.is_left() && shown(t))
-            .map(|t| self.stripe_button(t, cx))
-            .collect();
+        let mut top: Vec<_> =
+            ToolId::ALL.into_iter().filter(|t| t.is_left() && shown(t)).map(|t| self.stripe_button(t, cx)).collect();
         if !more_tools.is_empty() {
             top.push(
                 self.title_button("stripe-more", "more", "More Tool Windows", cx)
@@ -1623,11 +1632,8 @@ impl Render for Workspace {
             )
             .into_any_element()
         });
-        let low: Vec<_> = ToolId::ALL
-            .into_iter()
-            .filter(|t| !t.is_left() && shown(t))
-            .map(|t| self.stripe_button(t, cx))
-            .collect();
+        let low: Vec<_> =
+            ToolId::ALL.into_iter().filter(|t| !t.is_left() && shown(t)).map(|t| self.stripe_button(t, cx)).collect();
         let left_strip = div()
             .flex_none()
             .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::ISLAND_GAP)
@@ -1655,7 +1661,7 @@ impl Render for Workspace {
                 resizable_panel()
                     .visible(bottom.is_some())
                     .size(px(220.))
-                    .size_range(px(80.)..px(900.))
+                    .size_range(px(80.)..bottom_max(window.viewport_size().height))
                     .fixed()
                     .children(bottom),
             );
@@ -1724,5 +1730,18 @@ impl Render for Workspace {
             .child(self.sync_dialog.clone())
             .child(self.conflicts.clone())
             .child(self.overlay.clone())
+    }
+}
+
+#[cfg(test)]
+mod bottom_tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_bottom_panel_leaves_room_for_the_title_status_bar_and_editor() {
+        assert_eq!(bottom_max(px(1200.)), px(900.));
+        assert_eq!(bottom_max(px(500.)), px(500.) - metrics::TITLEBAR - px(188.));
+        assert_eq!(bottom_max(px(100.)), px(80.));
     }
 }

@@ -129,7 +129,9 @@ fn structure_stands_below_project_and_both_stay_open(cx: &mut TestAppContext) {
 fn the_stripe_starts_with_six_tools_and_the_rest_waits_under_more_tool_windows(cx: &mut TestAppContext) {
     let mut rig = common::rig(cx);
     rig.cx.run_until_parked();
-    for shown in ["stripe-Project", "stripe-Commit", "stripe-Structure", "stripe-Terminal", "stripe-Problems", "stripe-Git"] {
+    for shown in
+        ["stripe-Project", "stripe-Commit", "stripe-Structure", "stripe-Terminal", "stripe-Problems", "stripe-Git"]
+    {
         assert!(rig.cx.debug_bounds(shown).is_some(), "{shown}");
     }
     for hidden in ["stripe-Find", "stripe-Build", "stripe-Run", "stripe-Debug"] {
