@@ -53,6 +53,7 @@ fn cmd_f_opens_the_bar_and_typing_finds_matches(cx: &mut TestAppContext) {
     assert_eq!(matches(&rig), vec![0..3, 8..11, 12..15]);
     let (painted, ticks) = view(&rig).read_with(&rig.cx, |v, cx| (v.find.painted_ranges(cx), v.find.ruler_ranges(cx)));
     assert_eq!(painted.len(), 3);
+    assert_eq!(view(&rig).read_with(&rig.cx, |v, cx| v.find.framed_ranges(cx)).len(), 3, "each match has an outline");
     assert_eq!(ticks.len(), 3, "one mark per match in the overview ruler");
     press(&mut rig, "enter");
     assert_eq!(selected(&rig), 0..3);
@@ -294,4 +295,29 @@ fn a_tab_opened_under_a_prompt_does_not_take_its_keys(cx: &mut TestAppContext) {
     assert_eq!(text(&rig), "bar\n");
     rig.cx.simulate_input("x");
     assert_eq!(text(&rig), "xbar\n", "after the prompt the editor has the focus");
+}
+
+#[gpui_kit::test]
+fn a_pasted_multiline_query_matches_and_typing_scrolls_to_the_first_result(cx: &mut TestAppContext) {
+    let mut body = String::from("ab\nab\n");
+    for i in 0..200 {
+        body.push_str(&format!("line {i}\n"));
+    }
+    body.push_str("needle\n");
+    let mut rig = rig_with(cx, &[("a.txt", body.as_bytes())]);
+    open(&mut rig, "a.txt");
+    press(&mut rig, "cmd-f");
+    rig.cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("b\na".into()));
+    press(&mut rig, "cmd-v");
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    assert_eq!(matches(&rig), vec![1..4]);
+    let v = view(&rig);
+    rig.cx.update(|window, cx| {
+        v.update(cx, |v, cx| ide_gpui::find::set_search(v, "needle".into(), cx));
+        window.refresh();
+    });
+    rig.cx.run_until_parked();
+    let top = v.read_with(&rig.cx, |v, cx| v.state.read(cx).scroll_y_f64());
+    assert!(top < -1000., "the first result is scrolled into view, got {top}");
 }

@@ -8,11 +8,12 @@ use crate::icons;
 use crate::lsp;
 use crate::theme;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::input::RopeExt as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{
     Input, InputEvent, InputState, OverviewRulerDecoration, OverviewRulerDecorationCollection, OverviewRulerLane,
-    RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
+    RangeDecoration, RangeDecorationCollection, RangeDecorationStyle, Textarea, TextareaState,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -51,7 +52,7 @@ impl Global for Last {}
 pub struct Find {
     pub open: bool,
     pub replace_open: bool,
-    query: Entity<InputState>,
+    query: Entity<TextareaState>,
     replace: Entity<InputState>,
     pub opts: Options,
     pub matches: Vec<Range<usize>>,
@@ -65,6 +66,7 @@ pub struct Find {
     painted_at: (usize, Option<usize>),
     recalled: Option<usize>,
     painted: RangeDecorationCollection,
+    framed: RangeDecorationCollection,
     ruler: OverviewRulerDecorationCollection,
     _subscriptions: Vec<Subscription>,
 }
@@ -75,10 +77,11 @@ impl Find {
         window: &mut Window,
         cx: &mut Context<DocView>,
     ) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
+        let query = cx.new(|cx| TextareaState::new(window, cx).placeholder("Find"));
         let replace = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
-        let (painted, ruler) = state.update(cx, |s, cx| {
+        let (painted, framed, ruler) = state.update(cx, |s, cx| {
             (
+                s.create_range_decorations_collection(Vec::new(), cx),
                 s.create_range_decorations_collection(Vec::new(), cx),
                 s.create_overview_ruler_decorations_collection(Vec::new(), cx),
             )
@@ -114,12 +117,13 @@ impl Find {
             painted_at: (0, None),
             recalled: None,
             painted,
+            framed,
             ruler,
             _subscriptions: subscriptions,
         }
     }
 
-    pub fn query_input(&self) -> &Entity<InputState> {
+    pub fn query_input(&self) -> &Entity<TextareaState> {
         &self.query
     }
 
@@ -129,6 +133,10 @@ impl Find {
 
     pub fn painted_ranges(&self, cx: &App) -> Vec<Range<usize>> {
         self.painted.get_ranges(cx)
+    }
+
+    pub fn framed_ranges(&self, cx: &App) -> Vec<Range<usize>> {
+        self.framed.get_ranges(cx)
     }
 
     pub fn ruler_ranges(&self, cx: &App) -> Vec<Range<usize>> {
@@ -154,6 +162,21 @@ pub fn set_search(view: &mut DocView, text: String, cx: &mut Context<DocView>) {
     view.find.opts.search = text;
     remember(view, cx);
     recompute(view, cx);
+    reveal_first(view, cx);
+}
+
+/// Scrolls the first match at or after the caret into view while the user types; the caret stays.
+fn reveal_first(view: &mut DocView, cx: &mut Context<DocView>) {
+    let caret = view.state.read(cx).selected_range().start;
+    let Some(at) = next_index(&view.find.matches, &(caret..caret)) else { return };
+    let start = view.find.matches[at].start;
+    view.state.update(cx, |s, cx| {
+        let row = s.text().offset_to_position(start).line as usize;
+        let (Some(rows), Some(line)) = (s.visible_row_range(), s.line_height()) else { return };
+        if !rows.contains(&row) {
+            s.set_scroll_y_f64(-(row.saturating_sub(3) as f64) * f64::from(line), cx);
+        }
+    });
 }
 
 fn push_history(search: &str, cx: &mut App) {
@@ -326,21 +349,25 @@ fn paint(view: &mut DocView, cx: &mut Context<DocView>) {
     let sel = view.state.read(cx).selected_range();
     view.find.painted_at = window(&view.find, &sel);
     let f = &view.find;
-    let marks: Vec<_> = if f.open {
-        let at = f.painted_at.0;
-        f.matches[at..]
-            .iter()
-            .take(MAX_PAINTED)
-            .filter(|m| !f.excluded.contains(m))
-            .map(|m| {
-                let color = if *m == sel { p.search_match_current } else { p.search_match };
-                RangeDecoration::new(m.clone()).with_style(RangeDecorationStyle::Fill).with_color(color)
-            })
-            .collect()
+    let shown: Vec<_> = if f.open {
+        f.matches[f.painted_at.0..].iter().take(MAX_PAINTED).filter(|m| !f.excluded.contains(m)).cloned().collect()
     } else {
         Vec::new()
     };
+    let marks = shown
+        .iter()
+        .map(|m| {
+            let color = if *m == sel { p.search_match_current } else { p.search_match };
+            RangeDecoration::new(m.clone()).with_style(RangeDecorationStyle::Fill).with_color(color)
+        })
+        .collect();
+    // The pale light-theme fill alone hardly shows on the white page: an outline carries it.
+    let frames = shown
+        .iter()
+        .map(|m| RangeDecoration::new(m.clone()).with_style(RangeDecorationStyle::Frame).with_color(p.search_match_current))
+        .collect();
     view.find.painted.set(marks, cx);
+    view.find.framed.set(frames, cx);
 }
 
 /// Called each frame the editor renders: recomputes only when the text, the options or the bar changed.
@@ -519,6 +546,7 @@ pub fn bar(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
     let o = view.find.opts.clone();
     let excluded = at.is_some_and(|i| view.find.excluded.contains(&view.find.matches[i]));
     let replace_open = view.find.replace_open;
+    let lines = o.search.lines().count().max(1);
     let toggles = div()
         .flex()
         .items_center()
@@ -562,8 +590,9 @@ pub fn bar(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                 .w(px(300.))
                 .min_w(px(160.))
                 .when(none, |d| d.border_1().border_color(p.danger).rounded(px(4.)))
-                .child(Input::new(&view.find.query).small().suffix(toggles)),
+                .child(Textarea::new(&view.find.query).small().h(px(24. + 16. * (lines.min(3) - 1) as f32))),
         )
+        .child(toggles)
         .child(
             div()
                 .min_w(px(48.))
@@ -628,6 +657,12 @@ pub fn bar(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
             .bg(p.elev)
             .border_b_1()
             .border_color(p.border)
+            .capture_action(cx.listener(|this, e: &gpui_kit::base::input::Enter, window, cx| {
+                if this.find.query.read(cx).focus_handle(cx).is_focused(window) {
+                    step(this, !e.shift, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let m = ev.keystroke.modifiers;
                 let handled = match ev.keystroke.key.as_str() {
