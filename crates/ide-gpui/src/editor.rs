@@ -17,7 +17,7 @@ use crate::lsp::{
     self, Diag, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, Intel,
     IntelEvent, NextProblem, ParameterInfo, PrevProblem, Provider, QuickDocumentation, RenameSymbol, ShowUsages,
 };
-use crate::nav::{History, Place};
+use crate::nav::{History, Place, Visit, Visits};
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use crate::quick::OpenFile;
 use crate::recovery::{self, BUSY, Found, QUIET, Recovery};
@@ -2011,6 +2011,9 @@ pub struct EditorArea {
     /// Recovered text waiting for its tab to open.
     recovered: HashMap<PathBuf, Found>,
     nav: History,
+    visits: Visits,
+    /// The last version of each open document that Recent Locations saw: a change is an edit.
+    seen_versions: HashMap<PathBuf, u32>,
     /// The file Back or Forward is opening: the history waits until it is shown.
     nav_target: Option<PathBuf>,
     restoring: Restoring,
@@ -2057,6 +2060,8 @@ impl EditorArea {
             when_clean: None,
             recovered: HashMap::new(),
             nav: History::default(),
+            visits: Visits::default(),
+            seen_versions: HashMap::new(),
             nav_target: None,
             restoring: Restoring::default(),
             mirrors: HashMap::new(),
@@ -2308,11 +2313,19 @@ impl EditorArea {
     /// or a switch of file leaves the place it came from behind.
     fn nav_tick(&mut self, cx: &mut Context<Self>) {
         let Some(view) = self.active().cloned() else { return };
-        let (place, jumped) = view.update(cx, |v, cx| {
+        let (place, jumped, text, version) = view.update(cx, |v, cx| {
             let state = v.state.read(cx);
             let pos = lsp::pos_at(state.text(), state.cursor());
-            (Place { path: v.path.clone(), line: pos.line, col: pos.col }, std::mem::take(&mut v.jumped))
+            let (from, to) = (state.text().line_start_offset(pos.line as usize), state.text().line_end_offset(pos.line as usize));
+            let text: String = state.text().slice(from..to).to_string().trim().chars().take(300).collect();
+            let place = Place { path: v.path.clone(), line: pos.line, col: pos.col };
+            (place, std::mem::take(&mut v.jumped), text, v.sync_version())
         });
+        let changed = self.seen_versions.insert(place.path.clone(), version).is_some_and(|old| old != version);
+        let latest = self.visits.list().first();
+        if changed || latest.is_none_or(|l| l.place != place || l.text != text) {
+            self.visits.record(Visit { place: place.clone(), text, changed, at: std::time::SystemTime::now() });
+        }
         if let Some(target) = &self.nav_target {
             if *target != place.path {
                 return;
@@ -2320,6 +2333,31 @@ impl EditorArea {
             self.nav_target = None;
         }
         self.nav.update(place, jumped);
+    }
+
+    /// Recent Locations: the places of the caret and of edits, newest first, as a list to pick from.
+    pub fn recent_locations(&mut self, cx: &mut Context<Self>) {
+        self.nav_tick(cx);
+        let now = std::time::SystemTime::now();
+        let items = self
+            .visits
+            .list()
+            .iter()
+            .filter(|v| v.place.path.exists())
+            .map(|v| {
+                let secs = now.duration_since(v.at).map_or(0, |d| d.as_secs());
+                let name = v.place.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let changed = if v.changed { " \u{b7} changed" } else { "" };
+                crate::quick::Item {
+                    label: if v.text.is_empty() { format!("{name}:{}", v.place.line + 1) } else { v.text.clone() },
+                    detail: format!("{} \u{b7} {}{changed}", v.place.line + 1, crate::nav::ago(secs)),
+                    path: v.place.path.clone(),
+                    pos: Some(Pos::new(v.place.line, v.place.col)),
+                    find: None,
+                }
+            })
+            .collect();
+        self.services.intel.update(cx, |i, cx| i.pick_items("Recent Locations", items, cx));
     }
 
     /// Back (`forward` false) or Forward in the history, across files and tabs.
@@ -3691,6 +3729,7 @@ impl Render for EditorArea {
             .size_full()
             .track_focus(&self.menu_focus)
             .on_key_down(cx.listener(Self::tabs_menu_key))
+            .on_action(cx.listener(|this, _: &crate::lsp::RecentLocations, _, cx| this.recent_locations(cx)))
             .child(self.render_node(&layout, &live, cx))
             .children(menu)
     }

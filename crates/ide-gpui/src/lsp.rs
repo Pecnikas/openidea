@@ -35,6 +35,7 @@ actions!(
         QuickDocumentation,
         NavBack,
         NavForward,
+        RecentLocations,
         ShowUsages,
         GotoSuperMethod,
         NextProblem,

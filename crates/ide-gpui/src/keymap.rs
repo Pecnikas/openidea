@@ -47,6 +47,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-o", OpenFile, ws),
         KeyBinding::new("cmd-alt-o", OpenSymbol, ws),
         KeyBinding::new("cmd-e", RecentFiles, ws),
+        KeyBinding::new("cmd-shift-e", crate::lsp::RecentLocations, ws),
         KeyBinding::new("cmd-up", NavigationBar, ws),
         KeyBinding::new("alt-home", NavigationBar, ws),
         KeyBinding::new("cmd-l", GoToLine, ws),

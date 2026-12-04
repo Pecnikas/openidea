@@ -18,6 +18,52 @@ fn same_place(a: &Place, b: &Place) -> bool {
     a.path == b.path && a.line.abs_diff(b.line) < MERGE_LINES
 }
 
+pub const MERGE_VISIT_LINES: u32 = 5;
+const MAX_VISITS: usize = 60;
+
+/// A place of the caret for Recent Locations: the line's text, whether an edit was made there, when.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Visit {
+    pub place: Place,
+    pub text: String,
+    pub changed: bool,
+    pub at: std::time::SystemTime,
+}
+
+/// Recent Locations as the web records them: most recent first, visits within `MERGE_VISIT_LINES` lines merge
+/// and keep the changed flag.
+#[derive(Default)]
+pub struct Visits(Vec<Visit>);
+
+impl Visits {
+    pub fn record(&mut self, visit: Visit) {
+        let near = |v: &Visit| v.place.path == visit.place.path && v.place.line.abs_diff(visit.place.line) <= MERGE_VISIT_LINES;
+        let changed = visit.changed || self.0.iter().find(|v| near(v)).is_some_and(|v| v.changed);
+        self.0.retain(|v| !near(v));
+        self.0.insert(0, Visit { changed, ..visit });
+        self.0.truncate(MAX_VISITS);
+    }
+
+    pub fn list(&self) -> &[Visit] {
+        &self.0
+    }
+
+    pub fn remove_path(&mut self, path: &std::path::Path) {
+        self.0.retain(|v| v.place.path != path);
+    }
+}
+
+/// "Just now", "14 minutes ago", "3 hours ago", "2 days ago".
+pub fn ago(secs: u64) -> String {
+    let plural = |n: u64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
+    match secs {
+        0..60 => "Just now".into(),
+        60..3600 => plural(secs / 60, "minute"),
+        3600..86400 => plural(secs / 3600, "hour"),
+        _ => plural(secs / 86400, "day"),
+    }
+}
+
 #[derive(Default)]
 pub struct History {
     entries: Vec<Place>,
@@ -100,7 +146,25 @@ impl History {
 
 #[cfg(test)]
 mod tests {
-    use super::{History, Place};
+    use super::{History, Place, Visit, Visits, ago};
+    use std::time::SystemTime;
+
+    fn visit(path: &str, line: u32, changed: bool) -> Visit {
+        Visit { place: Place { path: path.into(), line, col: 0 }, text: String::new(), changed, at: SystemTime::now() }
+    }
+
+    #[test]
+    fn visits_merge_by_line_and_keep_the_changed_flag() {
+        let mut v = Visits::default();
+        v.record(visit("a", 10, true));
+        v.record(visit("b", 1, false));
+        v.record(visit("a", 14, false));
+        let list: Vec<_> = v.list().iter().map(|v| (v.place.path.to_str().unwrap(), v.place.line, v.changed)).collect();
+        assert_eq!(list, [("a", 14, true), ("b", 1, false)]);
+        v.record(visit("a", 40, false));
+        assert_eq!(v.list().len(), 3);
+        assert_eq!((ago(5), ago(61), ago(7200), ago(86400 * 3)), ("Just now".into(), "1 minute ago".into(), "2 hours ago".into(), "3 days ago".into()));
+    }
 
     fn at(path: &str, line: u32) -> Place {
         Place { path: path.into(), line, col: 0 }
