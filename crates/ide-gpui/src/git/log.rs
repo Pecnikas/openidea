@@ -235,6 +235,7 @@ impl LogPanel {
             .child(
                 div().flex_1().min_h_0().child(
                     Diff::new(&diff.state)
+                        .bg(theme::code_background(cx))
                         .gutter_markers(markers)
                         .render_gutter_marker(move |marker, _, _| {
                             let index: usize = marker.label().parse().unwrap_or(0);

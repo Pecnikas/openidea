@@ -628,7 +628,7 @@ impl Render for TermView {
             .track_focus(&self.focus)
             .size_full()
             .overflow_hidden()
-            .bg(theme.background)
+            .bg(crate::theme::code_background(cx))
             .on_key_down(cx.listener(|this, event, _, cx| this.on_key(event, cx)))
             .on_action(cx.listener(|this, _: &Tab, _, cx| this.write("\t".into(), cx)))
             .on_action(cx.listener(|this, _: &BackTab, _, cx| this.write("\x1b[Z".into(), cx)))
@@ -669,7 +669,7 @@ impl TermView {
         window.handle_input(&self.focus, ElementInputHandler::new(bounds, cx.entity()), cx);
         let theme = cx.theme();
         let (family, size) = (theme.mono_font_family.clone(), theme.mono_font_size);
-        let (background, foreground) = (theme.background, theme.foreground);
+        let (background, foreground) = (crate::theme::code_background(cx), theme.foreground);
         let selection_bg = theme.selection;
         let content = self.term.renderable_content();
         let offset = content.display_offset as i32;
@@ -965,7 +965,7 @@ fn default_color(index: usize, cx: &App) -> Hsla {
             let v = 8 + (index as u32 - 232) * 10;
             gpui_kit::rgb(v << 16 | v << 8 | v).into()
         }
-        257 => theme.background,
+        257 => crate::theme::code_background(cx),
         259..=266 => default_color(index - 259, cx).opacity(0.66),
         268 => theme.foreground.opacity(0.66),
         _ => theme.foreground,

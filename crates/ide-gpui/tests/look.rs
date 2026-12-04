@@ -94,3 +94,16 @@ fn a_prompt_stands_in_the_middle_of_the_window(cx: &mut TestAppContext) {
     assert!((card.center().x - window.width / 2.).abs() < gpui_kit::px(2.), "{card:?} in {window:?}");
     assert!((card.center().y - window.height / 2.).abs() < gpui_kit::px(2.), "{card:?} in {window:?}");
 }
+
+#[gpui_kit::test]
+fn the_diff_and_the_consoles_wear_the_editor_background_in_both_themes(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    for dark in [false, true] {
+        let setting = Setting { theme: if dark { "dark" } else { "light" }.into(), ..Setting::default() };
+        rig.cx.update(|_, cx| theme::set_setting(setting, false, cx));
+        rig.cx.read(|cx| {
+            assert_eq!(theme::code_background(cx), Palette::of(dark).island);
+            assert_ne!(theme::code_background(cx), cx.theme().background, "not the frame grey");
+        });
+    }
+}
