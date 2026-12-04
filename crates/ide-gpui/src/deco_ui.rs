@@ -247,15 +247,22 @@ pub fn over_sticky(view: &DocView, position: Point<Pixels>, cx: &App) -> bool {
         && position.y < ib.top() + metrics::LH_CODE * n as f32
 }
 
+/// Errors, warnings, weak warnings and typos of the widget. A greyed-out unused symbol still counts at its
+/// severity, as in the Problems list and the status bar; hints never count.
+pub fn inspection_counts(diags: &[crate::lsp::Diag]) -> [usize; 4] {
+    let count = |f: fn(&crate::lsp::Diag) -> bool| diags.iter().filter(|d| f(d)).count();
+    [
+        count(|d| !d.typo && d.severity == Severity::Error),
+        count(|d| !d.typo && d.severity == Severity::Warning),
+        count(|d| !d.typo && d.severity == Severity::Info),
+        count(|d| d.typo),
+    ]
+}
+
 fn inspection(view: &DocView, cx: &mut Context<DocView>) -> AnyElement {
     let p = *theme::palette(cx);
-    let count = |f: fn(&crate::lsp::Diag) -> bool| view.diags.iter().filter(|d| !d.unnecessary && f(d)).count();
-    let counts = [
-        (count(|d| !d.typo && d.severity == Severity::Error), p.danger),
-        (count(|d| !d.typo && d.severity == Severity::Warning), p.warning),
-        (count(|d| !d.typo && d.severity == Severity::Info), p.fg_subtle),
-        (count(|d| d.typo), p.success),
-    ];
+    let [errors, warnings, weak, typos] = inspection_counts(&view.diags);
+    let counts = [(errors, p.danger), (warnings, p.warning), (weak, p.fg_subtle), (typos, p.success)];
     let arrow = |id: &'static str, name: &'static str, forward: bool, cx: &mut Context<DocView>| {
         div()
             .id(id)
@@ -610,11 +617,29 @@ pub fn crumbs(view: &DocView, root: Option<&Path>, cx: &App) -> Vec<Crumb> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lsp::Diag;
     use core::prelude::v1::test;
 
     #[test]
     fn the_margin_sits_120_columns_in_and_hides_when_the_text_area_is_narrower() {
         assert_eq!(margin_x(px(40.), px(8.), px(1200.), 120), Some(px(1000.)));
         assert_eq!(margin_x(px(40.), px(8.), px(900.), 120), None);
+    }
+
+    fn diag(severity: Severity, unnecessary: bool, typo: bool) -> Diag {
+        Diag { range: 0..1, severity, message: String::new(), typo, unnecessary }
+    }
+
+    #[test]
+    fn the_widget_counts_unused_warnings_too() {
+        let diags = [
+            diag(Severity::Error, false, false),
+            diag(Severity::Warning, true, false),
+            diag(Severity::Warning, false, false),
+            diag(Severity::Info, true, false),
+            diag(Severity::Hint, true, false),
+            diag(Severity::Info, false, true),
+        ];
+        assert_eq!(inspection_counts(&diags), [1, 2, 1, 1]);
     }
 }
