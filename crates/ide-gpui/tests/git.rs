@@ -1406,3 +1406,24 @@ fn cherry_pick_and_revert_take_the_whole_selection(cx: &mut TestAppContext) {
     wait(&mut rig, &git, "the reverts", |_| !dir.join("c1.txt").exists());
     assert!(!dir.join("c2.txt").exists() && !dir.join("c3.txt").exists());
 }
+
+#[gpui_kit::test]
+fn a_dropped_commit_comes_back_with_the_undo_of_its_notice(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, panel) = linear(&mut rig);
+    let (c, head) = (id_of(&dir, "c"), id_of(&dir, "d"));
+    menu(&mut rig, &panel, &c, 11);
+    asked(&mut rig);
+    choose(&mut rig, "Drop");
+    wait(&mut rig, &git, "the drop", |_| subjects(&dir).len() == 3);
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    let undo = overlay
+        .read_with(&rig.cx, |o, _| {
+            o.log().iter().flat_map(|e| e.actions.iter()).find(|a| a.0 == "Undo").map(|a| a.1.clone())
+        })
+        .expect("the notice offers Undo");
+    rig.cx.update(|window, cx| undo(window, cx));
+    wait(&mut rig, &git, "the undo", |_| subjects(&dir).len() == 4);
+    assert_eq!(git_cli(&dir, &["rev-parse", "HEAD"]).trim(), head);
+    assert!(dir.join("c.txt").exists());
+}

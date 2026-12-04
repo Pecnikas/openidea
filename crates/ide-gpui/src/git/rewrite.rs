@@ -4,7 +4,7 @@
 //! upstream, and asks before it drops.
 
 use super::Git;
-use crate::prompt::{Choice, Prompt};
+use crate::prompt::{Choice, Level, Prompt};
 use gpui_kit::*;
 use ide_core::{IdeError, IdeResult, RequestId};
 use ide_host::Host;
@@ -157,6 +157,11 @@ async fn protected_problem(host: &Host, w: &str, revision: &str) -> IdeResult<Op
         .into_iter()
         .find(|name| details.containing_branches.contains(name))
         .map(|name| format!("The commit has already been pushed to protected branch '{name}'.")))
+}
+
+async fn head_of(host: &Host, w: &str) -> IdeResult<Option<String>> {
+    let query = LogQuery { limit: 1, ..Default::default() };
+    Ok(vcs::vcs_log(host, w, None, query).await?.into_iter().next().map(|c| c.id))
 }
 
 async fn history(host: &Host, w: &str, tip: &str, base: Option<&str>) -> IdeResult<Vec<Commit>> {
@@ -389,11 +394,37 @@ impl Git {
         let base = prep.range.base.clone();
         let task = self.backend.call_trusted(cx, move |host, w| async move {
             recheck(&host, &w, &prep).await?;
+            let before = head_of(&host, &w).await?;
             let sink = Channel::new(|_: String| {});
             let op = GitOperation::InteractiveRebase { base, entries: plan };
-            vcs::vcs_operation(&host, &w, None, RequestId::next(), op, sink).await.map(|_| ())
+            vcs::vcs_operation(&host, &w, None, RequestId::next(), op, sink).await?;
+            Ok((before, head_of(&host, &w).await?))
         });
-        self.exec(label, task, cx, move |this, (), cx| this.done(notice, cx));
+        self.exec(label, task, cx, move |this, (before, after), cx| this.done_with_undo(notice, before, after, cx));
+    }
+
+    /// The web's balloon of a rewrite: Undo goes back to the old HEAD while HEAD is still the new one.
+    fn done_with_undo(&self, text: String, before: Option<String>, after: Option<String>, cx: &mut Context<Self>) {
+        let (Some(before), Some(after), Ok(overlay)) =
+            (before, after, self.workspace.read_with(cx, |w, _| w.overlay().clone()))
+        else {
+            return self.done(text, cx);
+        };
+        let git = cx.entity();
+        let undo = std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+            git.update(cx, |g, cx| g.restore_head(before.clone(), after.clone(), cx))
+        });
+        overlay.update(cx, |o, cx| o.notify_with(Level::Info, text, vec![("Undo", undo)], cx));
+    }
+
+    fn restore_head(&mut self, before: String, after: String, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            vcs::vcs_restore_head(&host, &w, None, before, after, None, None).await
+        });
+        self.exec("Undoing\u{2026}", task, cx, |this, (), cx| this.done("Undone".into(), cx));
     }
 
     /// Create Patch: the web's dialog reduced to the destination (a file or the clipboard).
