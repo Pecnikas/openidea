@@ -376,7 +376,7 @@ fn syntax(dark: bool) -> serde_json::Value {
         "link_text": link,
         "link_uri": link,
         "number": number,
-        "operator": keyword,
+        "operator": plain,
         "predictive": style(p(0x868a91, 0x73767c)),
         "preproc": keyword,
         "primary": plain,
@@ -682,7 +682,7 @@ mod tests {
             let syntax = config(dark).highlight.expect("highlight").syntax;
             let color = |name: &str| syntax.style(name).and_then(|s| s.color);
             assert_eq!(color("constant.builtin"), Some(h(number)), "literals are numbers");
-            for call in ["function.call", "function.macro", "function.method"] {
+            for call in ["function.call", "function.macro", "function.method", "operator"] {
                 assert_eq!(color(call), Some(h(plain)), "{call} has the default colour");
             }
         }
