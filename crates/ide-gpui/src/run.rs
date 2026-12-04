@@ -614,7 +614,14 @@ impl Run {
             return job.finish(self, true, cx);
         }
         if job.done.is_none() && !config.allow_parallel && self.is_running(&config.id) {
-            return self.ask_rerun(config, cx);
+            let confirm =
+                self.backend.call(cx, |host, _| async move { Ok(ops::project::settings_get_global(&host).run.confirm_rerun) });
+            cx.spawn(async move |this, cx| {
+                let confirm = confirm.await.unwrap_or(true);
+                this.update(cx, |this, cx| if confirm { this.ask_rerun(config, cx) } else { this.restart(config, cx) }).ok();
+            })
+            .detach();
+            return;
         }
         self.launch(config, job, cx);
     }

@@ -985,9 +985,8 @@ fn a_second_run_asks_before_it_stops_the_first_unless_parallel_runs_are_allowed(
     rig.until("the first run", |cx| run.read_with(cx, |r, _| r.run_id(0).is_some()));
     let first = first.or_else(|| run.read_with(&rig.cx, |r, _| r.run_id(0)));
     start(&mut rig, sh("srv", "sleep 30"));
-    rig.cx.run_until_parked();
     let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
-    assert!(overlay.read_with(&rig.cx, |o, _| o.title().is_some_and(|t| t.contains("srv"))));
+    rig.until("the question", |cx| overlay.read_with(cx, |o, _| o.title().is_some_and(|t| t.contains("srv"))));
     rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Stop and Rerun", window, cx)));
     let r = run.clone();
     rig.until("the second run", |cx| r.read_with(cx, |r, _| r.run_id(0).is_some_and(|id| Some(id) != first)));
@@ -1121,4 +1120,28 @@ fn the_dialog_lists_the_configurations_and_adds_copies_and_removes(cx: &mut Test
     let run = run(&rig);
     rig.until("one left", |cx| run.read_with(cx, |r, _| r.configs().len() == 1));
     assert!(rig.cx.debug_bounds("cfg-sysenv").is_some());
+}
+
+#[gpui_kit::test]
+fn the_confirm_rerun_setting_off_restarts_without_a_question(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
+    ide_host::ops::project::settings_set(
+        &backend.host,
+        &backend.window,
+        ide_workspace::settings::SettingsScope::Global,
+        "run.confirmRerun".into(),
+        "false".into(),
+    )
+    .unwrap();
+    let run = run(&rig);
+    start(&mut rig, sh("srv", "sleep 30"));
+    rig.until("the first run", |cx| run.read_with(cx, |r, _| r.run_id(0).is_some()));
+    let first = run.read_with(&rig.cx, |r, _| r.run_id(0));
+    start(&mut rig, sh("srv", "sleep 30"));
+    let r = run.clone();
+    rig.until("the second run", |cx| r.read_with(cx, |r, _| r.run_id(0).is_some_and(|id| Some(id) != first)));
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    assert!(overlay.read_with(&rig.cx, |o, _| o.title().is_none()), "no question");
 }

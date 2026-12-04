@@ -532,6 +532,7 @@ static APPLICATION: Type = Type {
         req("mainClass", "Main class"),
         f("vmOptions", "VM options"),
         f("programArgs", "Program arguments"),
+        f("jre", "JRE (JDK home, empty: the module's JDK)"),
         sel(
             "classpath",
             "Classpath",
