@@ -108,6 +108,7 @@ struct Tab {
 struct Preview {
     first: u32,
     lines: Vec<String>,
+    styles: Vec<crate::syntax::LineStyles>,
     hit: u32,
 }
 
@@ -681,6 +682,7 @@ impl SearchPanel {
     fn load_preview(&mut self, cx: &mut Context<Self>) {
         let Some(Row::Hit(g, h)) = self.rows.get(self.selected).copied() else { return };
         let (path, line) = (self.groups[g].path.clone(), self.groups[g].hits[h].line);
+        let path_ext = path.extension().map(|e| e.to_string_lossy().into_owned());
         let first = line.saturating_sub(PREVIEW_BEFORE);
         let read = cx.background_spawn(async move {
             let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -691,11 +693,13 @@ impl SearchPanel {
                 .collect::<Vec<_>>()
         });
         let selected = self.selected;
+        let lang = path_ext.unwrap_or_default();
         self.preview_task = Some(cx.spawn(async move |this, cx| {
             let lines = read.await;
             this.update(cx, |this, cx| {
                 if this.selected == selected {
-                    this.preview = Some(Preview { first, lines, hit: line });
+                    let styles = crate::syntax::line_styles(&lang, &lines, cx);
+                    this.preview = Some(Preview { first, lines, styles, hit: line });
                     cx.notify();
                 }
             })
@@ -1012,10 +1016,19 @@ impl SearchPanel {
         )
     }
 
+    /// The match colour of the web (`--bg-search-match`).
+    pub fn hit_color(cx: &App) -> Hsla {
+        crate::theme::palette(cx).search_match
+    }
+
+    pub fn preview_styles(&self) -> Vec<crate::syntax::LineStyles> {
+        self.preview.as_ref().map(|p| p.styles.clone()).unwrap_or_default()
+    }
+
     fn preview_pane(&self, cx: &App) -> Option<Div> {
         let p = self.preview.as_ref()?;
         let theme = cx.theme();
-        let lines = p.lines.iter().enumerate().map(|(n, text)| {
+        let lines = p.lines.iter().zip(&p.styles).enumerate().map(|(n, (text, styles))| {
             let line = p.first + n as u32;
             div()
                 .flex()
@@ -1023,11 +1036,11 @@ impl SearchPanel {
                 .gap_2()
                 .px_2()
                 .h(px(18.))
-                .when(line == p.hit, |d| d.bg(theme.warning.opacity(0.25)))
+                .when(line == p.hit, |d| d.bg(Self::hit_color(cx)))
                 .child(div().w(px(36.)).text_color(theme.muted_foreground).child(format!("{}", line + 1)))
-                .child(text.clone())
+                .child(StyledText::new(text.clone()).with_highlights(styles.clone()))
         });
-        Some(div().h(px(160.)).flex_none().overflow_hidden().border_t_1().border_color(theme.border).children(lines))
+        Some(div().h(px(160.)).flex_none().font_family(theme.mono_font_family.clone()).overflow_hidden().border_t_1().border_color(theme.border).children(lines))
     }
 }
 
@@ -1084,7 +1097,7 @@ impl Render for SearchPanel {
                                     let (a, b) = (lsp::utf16_to_byte(&hit.text, a), lsp::utf16_to_byte(&hit.text, b));
                                     (a >= cut && b > a).then(|| {
                                         let style = HighlightStyle {
-                                            background_color: Some(theme.warning.opacity(0.4)),
+                                            background_color: Some(Self::hit_color(cx)),
                                             ..Default::default()
                                         };
                                         (a - cut..b - cut, style)

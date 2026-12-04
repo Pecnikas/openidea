@@ -92,3 +92,20 @@ fn open_in_find_window_and_usages_make_tabs_and_excluded_rows_stay(cx: &mut Test
     rig.until("a second tab", |cx| main.read_with(cx, |p, _| p.tab_labels().len() == 2));
     assert_eq!(main.read_with(&rig.cx, |p, _| p.tab_labels()[0].clone()), "Find");
 }
+
+#[gpui_kit::test]
+fn the_preview_has_syntax_colours_and_the_web_match_colour(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"fn needle() {}\n")]);
+    let panel = popup_panel(&mut rig, false);
+    rig.cx.simulate_input("needle");
+    rig.cx.executor().advance_clock(DEBOUNCE);
+    let p = panel.clone();
+    rig.until("the hit", move |cx| p.read_with(cx, |p, _| p.groups().len() == 1 && !p.is_running()));
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.select(1, cx)));
+    let p = panel.clone();
+    rig.until("the preview", move |cx| p.read_with(cx, |p, _| !p.preview_lines().is_empty()));
+    let styles = panel.read_with(&rig.cx, |p, _| p.preview_styles());
+    assert!(styles[0].iter().any(|(_, s)| s.color.is_some()), "{styles:?}");
+    let expected = rig.cx.update(|_, cx| ide_gpui::theme::palette(cx).search_match);
+    assert_eq!(rig.cx.update(|_, cx| SearchPanel::hit_color(cx)), expected);
+}

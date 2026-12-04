@@ -47,6 +47,7 @@ pub mod signals;
 pub mod snippet;
 pub mod statusbar;
 pub mod structure;
+pub mod syntax;
 pub mod targets;
 pub mod term;
 pub mod testtree;
