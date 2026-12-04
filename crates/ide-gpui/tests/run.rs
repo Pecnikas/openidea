@@ -1046,3 +1046,18 @@ fn a_module_classpath_is_refused_with_a_message(cx: &mut TestAppContext) {
     wait_notice(&mut rig, "classpath");
     assert_eq!(tabs(&rig), 0);
 }
+
+#[gpui_kit::test]
+fn cmd_f9_in_the_editor_builds_the_project(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("a.txt", b"hello\n")]);
+    rig.trust();
+    let file = rig.project().join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.active_editor(cx).is_some()));
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("cmd-f9");
+    let build = rig.ws.read_with(&rig.cx, |w, _| w.build().clone());
+    rig.until("the build", |cx| build.read_with(cx, |b, _| b.status().is_some()));
+}
