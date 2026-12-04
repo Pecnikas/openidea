@@ -236,7 +236,7 @@ fn push_goes_to_a_local_bare_repository_and_only_on_request(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn the_log_pages_and_a_commit_shows_its_diff(cx: &mut TestAppContext) {
+fn the_log_pages_and_a_commit_lists_its_files(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     let (git, dir) = repo(&mut rig);
     std::fs::write(dir.join("n.txt"), "start\n").unwrap();
@@ -252,12 +252,7 @@ fn the_log_pages_and_a_commit_shows_its_diff(cx: &mut TestAppContext) {
     let (id, subject) = git.read_with(&rig.cx, |g, _| (g.log[0].id.clone(), g.log[0].summary.clone()));
     assert_eq!(subject, "c54");
     rig.cx.update(|_, cx| git.update(cx, |g, cx| g.show_commit(id, cx)));
-    wait(&mut rig, &git, "the commit diff", |g| g.diff.is_some());
-    git.read_with(&rig.cx, |g, cx| {
-        let diff = g.diff.as_ref().unwrap();
-        assert_eq!(diff.title, "c54");
-        assert_eq!(diff.state.read(cx).files().len(), 1);
-    });
+    wait(&mut rig, &git, "the commit files", |g| g.commit_files.len() == 1);
 }
 
 #[gpui_kit::test]
@@ -277,7 +272,7 @@ fn a_long_commit_message_scrolls_inside_the_details_pane(cx: &mut TestAppContext
     wait(&mut rig, &git, "the log", |g| !g.log.is_empty());
     let id = git.read_with(&rig.cx, |g, _| g.log[0].id.clone());
     rig.cx.update(|_, cx| git.update(cx, |g, cx| g.show_commit(id, cx)));
-    wait(&mut rig, &git, "the diff", |g| g.diff.is_some());
+    wait(&mut rig, &git, "the files", |g| !g.commit_files.is_empty());
     rig.cx.run_until_parked();
     let bounds = rig.cx.debug_bounds("git-details-message").expect("the message is shown");
     assert!(bounds.size.height <= gpui_kit::px(160.), "a scrolled box, not 80 lines: {:?}", bounds.size);
@@ -824,7 +819,7 @@ fn show_log(rig: &mut Rig, git: &Entity<Git>, select: bool) {
     if select {
         let id = git.read_with(&rig.cx, |g, _| g.log[0].id.clone());
         rig.cx.update(|_, cx| git.update(cx, |g, cx| g.show_commit(id, cx)));
-        wait(rig, git, "the diff", |g| g.diff.is_some());
+        wait(rig, git, "the files", |g| !g.commit_files.is_empty());
     }
     rig.cx.run_until_parked();
 }
@@ -1477,4 +1472,66 @@ fn a_new_project_does_not_keep_the_log_range_of_the_old_one(cx: &mut TestAppCont
         git.read_with(cx, |g, _| g.root().is_some_and(|r| r.ends_with("other")))
     });
     assert_eq!(git.read_with(&rig.cx, |g, _| g.filter.range.clone()), None);
+}
+
+fn double_click(rig: &mut Rig, at: gpui_kit::Point<gpui_kit::Pixels>) {
+    use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    for click_count in [1, 2] {
+        rig.cx.simulate_event(MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        rig.cx.simulate_event(MouseUpEvent {
+            position: at,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn a_double_click_on_a_file_of_a_commit_opens_its_diff_in_a_tab_and_no_pane_stays_under_the_log(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    git_cli(&dir, &["commit", "-qam", "second"]);
+    show_log(&mut rig, &git, true);
+    let at = rig.cx.debug_bounds("git-details-file-0").expect("the file of the commit").center();
+    double_click(&mut rig, at);
+    let ws = rig.ws.clone();
+    rig.until("the diff tab", |cx| {
+        ws.read_with(cx, |w, cx| {
+            w.editors().read(cx).diff_tab().is_some_and(|(t, front)| {
+                let t = t.read(cx);
+                front && !t.is_loading() && t.title() == "a.txt" && t.state().read(cx).files().len() == 1
+            })
+        })
+    });
+    let (additions, deletions) = ws.read_with(&rig.cx, |w, cx| {
+        let tab = w.editors().read(cx).diff_tab().unwrap().0;
+        let f = &tab.read(cx).state().read(cx).files()[0];
+        (f.additions(), f.deletions())
+    });
+    assert_eq!((additions, deletions), (1, 40), "what the commit changed, not the working tree");
+    assert!(git.read_with(&rig.cx, |g, _| g.diff.is_none()), "the log keeps no diff of its own");
+}
+
+#[gpui_kit::test]
+fn the_message_takes_the_free_width_and_fetch_is_an_icon_in_the_branches_pane(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, _dir) = repo(&mut rig);
+    show_log(&mut rig, &git, false);
+    let column = rig.cx.debug_bounds("git-log-column").expect("the table");
+    let summary = rig.cx.debug_bounds("git-row-summary-0").expect("the message");
+    let fixed = gpui_kit::px(130. + 140. + 3. * 8. + 8.);
+    eprintln!("{column:?} {summary:?}");
+    assert!(summary.right() + fixed >= column.right() - gpui_kit::px(2.), "{column:?} {summary:?}");
+    let fetch = rig.cx.debug_bounds("git-fetch").expect("the fetch icon");
+    assert!(fetch.right() <= column.left(), "in the branches pane: {fetch:?} {column:?}");
 }

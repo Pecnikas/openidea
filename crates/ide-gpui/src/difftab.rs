@@ -114,6 +114,8 @@ pub struct DiffTab {
     git: Entity<Git>,
     workspace: WeakEntity<Workspace>,
     pub path: PathBuf,
+    /// The commit whose change of `path` is shown, with the earlier path of a rename.
+    commit: Option<(String, Option<PathBuf>)>,
     rel: String,
     state: Entity<DiffState>,
     mode: DiffMode,
@@ -136,6 +138,27 @@ pub struct DiffTab {
 
 impl DiffTab {
     pub fn new(git: Entity<Git>, workspace: WeakEntity<Workspace>, path: PathBuf, cx: &mut Context<Self>) -> Self {
+        Self::build(git, workspace, path, None, cx)
+    }
+
+    pub fn at_commit(
+        git: Entity<Git>,
+        workspace: WeakEntity<Workspace>,
+        path: PathBuf,
+        old: Option<PathBuf>,
+        id: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::build(git, workspace, path, Some((id, old)), cx)
+    }
+
+    fn build(
+        git: Entity<Git>,
+        workspace: WeakEntity<Workspace>,
+        path: PathBuf,
+        commit: Option<(String, Option<PathBuf>)>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mode = git.read(cx).mode;
         let rel = git.read(cx).changes.iter().find(|c| c.path.0 == path).map_or_else(
             || path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
@@ -148,7 +171,7 @@ impl DiffTab {
                 .with_inline_unit(Some(DiffInlineUnit::Word))
         });
         let subscriptions = vec![cx.observe(&git, |this, git, cx| {
-            if git.read(cx).revision != this.loaded {
+            if this.commit.is_none() && git.read(cx).revision != this.loaded {
                 this.load(cx);
             }
         })];
@@ -156,6 +179,7 @@ impl DiffTab {
             git,
             workspace,
             path,
+            commit,
             rel,
             state,
             mode,
@@ -223,7 +247,11 @@ impl DiffTab {
         let generation = self.generation;
         self.loading = true;
         let revision = self.git.read(cx).revision;
-        let read = self.git.read(cx).read_sides(self.path.clone(), cx);
+        let git = self.git.read(cx);
+        let read = match &self.commit {
+            Some((id, old)) => git.read_commit_sides(self.path.clone(), old.clone(), id.clone(), cx),
+            None => git.read_sides(self.path.clone(), cx),
+        };
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
             this.update(cx, |this, cx| {

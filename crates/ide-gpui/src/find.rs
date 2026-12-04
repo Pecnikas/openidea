@@ -513,7 +513,7 @@ fn toggle(view: &mut DocView, flip: fn(&mut Options) -> &mut bool, cx: &mut Cont
     remember(view, cx);
 }
 
-fn icon_button(id: &'static str, name: &'static str, tip: String, pressed: bool, cx: &App) -> Stateful<Div> {
+pub(crate) fn icon_button(id: &'static str, name: &'static str, tip: String, pressed: bool, cx: &App) -> Stateful<Div> {
     let p = *theme::palette(cx);
     div()
         .id(id)
