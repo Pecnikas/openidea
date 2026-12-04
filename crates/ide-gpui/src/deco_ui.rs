@@ -242,10 +242,10 @@ pub fn over_sticky(view: &DocView, position: Point<Pixels>, cx: &App) -> bool {
         && position.y < ib.top() + metrics::LH_CODE * n as f32
 }
 
-/// Errors, warnings, weak warnings and typos of the widget. A greyed-out unused symbol still counts at its
-/// severity, as in the Problems list and the status bar; hints never count.
+/// Errors, warnings, weak warnings and typos of the widget. A greyed-out unused symbol and hints never count, as in
+/// the web (`inspectionWidget.ts`).
 pub fn inspection_counts(diags: &[crate::lsp::Diag]) -> [usize; 4] {
-    let count = |f: fn(&crate::lsp::Diag) -> bool| diags.iter().filter(|d| f(d)).count();
+    let count = |f: fn(&crate::lsp::Diag) -> bool| diags.iter().filter(|d| !d.unnecessary && f(d)).count();
     [
         count(|d| !d.typo && d.severity == Severity::Error),
         count(|d| !d.typo && d.severity == Severity::Warning),
@@ -647,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn the_widget_counts_unused_warnings_too() {
+    fn the_widget_does_not_count_unused_symbols() {
         let diags = [
             diag(Severity::Error, false, false),
             diag(Severity::Warning, true, false),
@@ -656,6 +656,6 @@ mod tests {
             diag(Severity::Hint, true, false),
             diag(Severity::Info, false, true),
         ];
-        assert_eq!(inspection_counts(&diags), [1, 2, 1, 1]);
+        assert_eq!(inspection_counts(&diags), [1, 1, 0, 1]);
     }
 }
