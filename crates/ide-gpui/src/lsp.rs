@@ -186,6 +186,11 @@ impl Extras {
         Some(Taken { edits: e.edits, snippet: e.snippet })
     }
 
+    /// A snippet about to replace text at `start` that no completion item carries (Tab on an abbreviation).
+    pub fn expect(&self, start: usize, snippet: Snippet) {
+        self.0.borrow_mut().push(Extra { index: usize::MAX, start, snippet, edits: Vec::new() });
+    }
+
     /// The edits a resolve brought for item number `index` of the list (a late import).
     fn resolved(&self, index: usize, edits: Vec<ide_core::TextEdit>) {
         if let Some(e) = self.0.borrow_mut().iter_mut().find(|e| e.index == index) {
@@ -380,7 +385,7 @@ fn template_rows(
 ) -> Vec<crate::templates::Row> {
     use crate::templates as t;
     let Ok((language, path, unit, in_code)) = view.read_with(cx, |v, cx| {
-        (v.language.clone(), v.path.to_string_lossy().into_owned(), v.indent.unit(), !v.state.read(cx).in_string_or_comment(offset))
+        (v.language.clone(), v.path.to_string_lossy().into_owned(), v.indent.unit(), in_code(v.state.read(cx), offset))
     }) else {
         return Vec::new();
     };
@@ -464,6 +469,14 @@ fn template_item(row: &crate::templates::Row, text: &Rope, offset: usize) -> Com
         command: None,
         server: ide_core::ServerId(0),
     }
+}
+
+/// Whether the caret at `offset` is outside strings and comments, as the web's `inCommentOrString` tells: the byte
+/// after the caret is not inside one, nor the byte before unless that is the closing quote of a string.
+pub fn in_code(state: &gpui_kit::component::input::EditorState, offset: usize) -> bool {
+    let Some(prev) = state.text().chars_at(offset).reversed().next() else { return true };
+    let before = state.in_string_or_comment(offset - prev.len_utf8());
+    !(before && (state.in_string_or_comment(offset) || !matches!(prev, '"' | '\'' | '`')))
 }
 
 /// The text of up to 300 lines before `offset`: what the templates read (class and function names are scanned back from it).

@@ -1141,6 +1141,34 @@ impl DocView {
         }
     }
 
+    /// Tab on a live template abbreviation or a postfix key: the word (and expression) before the caret becomes the
+    /// expanded template, as one edit; false when there is nothing to expand.
+    fn expand_template(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use crate::templates as t;
+        let (Some(provider), false) = (self.provider.clone(), self.read_only) else { return false };
+        let state = self.state.read(cx);
+        let range = state.selected_range();
+        if !range.is_empty() || state.completion_menu_state().open || self.snippet.is_some() {
+            return false;
+        }
+        let text = state.text().clone();
+        let in_code = lsp::in_code(state, range.start);
+        let before = lsp::text_before(&text, range.start);
+        let unit = self.indent.unit();
+        let path = self.path.to_string_lossy().into_owned();
+        let user = t::User::load(&self.backend.dirs.config);
+        let site = t::Site { before: &before, language: &self.language, path: &path, in_code, unit: &unit };
+        let Some(row) = t::tab_row(&site, &user) else { return false };
+        let at = t::spans(&row, range.start);
+        let snippet = t::snippet_of(&row);
+        provider.extras.expect(at.start, snippet.clone());
+        self.state.update(cx, |s, cx| {
+            let units = |b: usize| text.offset_to_offset_utf16(b);
+            s.replace_text_in_range_silent(Some(units(at.start)..units(at.end)), &snippet.text, window, cx);
+        });
+        true
+    }
+
     /// Tab and shift-tab while a snippet is being walked; false when there is none.
     fn snippet_step(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
         let Some(session) = &mut self.snippet else { return false };
@@ -1632,7 +1660,7 @@ impl Render for DocView {
                 if !this.focused(w, cx) {
                     return;
                 }
-                if this.snippet_step(true, cx) {
+                if this.snippet_step(true, cx) || this.expand_template(w, cx) {
                     cx.stop_propagation();
                 } else {
                     this.rename_key(true, w, cx);

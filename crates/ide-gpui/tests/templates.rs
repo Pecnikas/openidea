@@ -1,0 +1,99 @@
+//! Live and postfix templates through real keys: Tab on an abbreviation, the completion list, comments, undo.
+
+mod common;
+
+use common::{Rig, rig_with};
+use gpui_kit::component::input::EditorState;
+use gpui_kit::{Entity, TestAppContext};
+use std::time::Duration;
+
+fn open(rig: &mut Rig) -> Entity<EditorState> {
+    let file = rig.project().join("a.rs");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", move |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| s.focus(window, cx));
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    state
+}
+
+fn text(rig: &Rig, state: &Entity<EditorState>) -> (String, std::ops::Range<usize>) {
+    state.read_with(&rig.cx, |s, _| (s.text().to_string(), s.selected_range()))
+}
+
+#[gpui_kit::test]
+fn tab_expands_an_abbreviation_with_two_stops_and_undo_is_one_step(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"")]);
+    let state = open(&mut rig);
+    rig.cx.simulate_keystrokes("f n");
+    rig.cx.simulate_keystrokes("tab");
+    assert_eq!(text(&rig, &state), ("fn () {\n    \n}".into(), 3..3));
+    rig.cx.simulate_keystrokes("f o o");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("tab");
+    assert_eq!(text(&rig, &state), ("fn foo() {\n    \n}".into(), 7..7));
+    rig.cx.simulate_keystrokes("tab");
+    assert_eq!(text(&rig, &state).1, 15..15, "the last stop is $END$");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn undo_takes_the_whole_expansion_back(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"")]);
+    let state = open(&mut rig);
+    rig.cx.simulate_keystrokes("l o o p");
+    rig.cx.simulate_keystrokes("tab");
+    assert_eq!(text(&rig, &state).0, "loop {\n    \n}");
+    rig.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(text(&rig, &state).0, "loop");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn a_comment_keeps_its_abbreviation(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"// loop")]);
+    let state = open(&mut rig);
+    state.update_in(&mut rig.cx, |s, window, cx| s.set_cursor_position(gpui_kit::component::input::Position::new(0, 7), window, cx));
+    rig.cx.simulate_keystrokes("tab");
+    assert!(!text(&rig, &state).0.contains("{\n"), "{:?}", text(&rig, &state));
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn postfix_tab_wraps_a_call_chain(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"")]);
+    let state = open(&mut rig);
+    rig.cx.simulate_keystrokes("i t e m s . i t e r ( ) . i f");
+    rig.cx.simulate_keystrokes("tab");
+    assert_eq!(text(&rig, &state), ("if items.iter() {\n    \n}".into(), 22..22));
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn the_completion_list_offers_templates_and_postfix_rows(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"")]);
+    let state = open(&mut rig);
+    rig.cx.simulate_keystrokes("p d");
+    let s = state.clone();
+    rig.until("the menu", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        s.read_with(cx, |s, _| s.completion_menu_state().open)
+    });
+    let labels: Vec<String> = state.read_with(&rig.cx, |s, _| s.completion_menu_state().items.iter().map(|i| i.label.clone()).collect());
+    assert_eq!(labels.first().map(String::as_str), Some("pd"), "{labels:?}");
+    rig.cx.simulate_keystrokes("enter");
+    assert_eq!(text(&rig, &state), ("println!(\"{:?}\", );".into(), 17..17));
+
+    rig.cx.simulate_keystrokes("enter v . m a");
+    let s = state.clone();
+    rig.until("the postfix menu", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        s.read_with(cx, |s, _| s.completion_menu_state().open && s.completion_menu_state().items.iter().any(|i| i.label == "match"))
+    });
+    rig.cx.simulate_keystrokes("enter");
+    let (t, _) = text(&rig, &state);
+    assert!(t.ends_with("match v {\n    \n}") || t.contains("match v {"), "{t:?}");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
