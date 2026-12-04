@@ -84,6 +84,10 @@ impl Git {
 
     /// Fast-forwards the local branch to its upstream (one fetch); a diverged branch is left as it is.
     pub fn update_branch(&mut self, name: String, cx: &mut Context<Self>) {
+        self.after_saving(move |this, cx| this.run_update_branch(name, cx), cx);
+    }
+
+    fn run_update_branch(&mut self, name: String, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }

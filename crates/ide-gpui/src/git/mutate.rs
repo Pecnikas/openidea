@@ -18,6 +18,11 @@ impl Git {
     }
 
     fn operation(&mut self, label: &str, op: GitOperation, notice: String, cx: &mut Context<Self>) {
+        let label = label.to_owned();
+        self.after_saving(move |this, cx| this.run_operation(&label, op, notice, cx), cx);
+    }
+
+    fn run_operation(&mut self, label: &str, op: GitOperation, notice: String, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
@@ -89,6 +94,10 @@ impl Git {
     }
 
     fn rebase_onto(&mut self, onto: String, cx: &mut Context<Self>) {
+        self.after_saving(move |this, cx| this.run_rebase_onto(onto, cx), cx);
+    }
+
+    fn run_rebase_onto(&mut self, onto: String, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
@@ -117,6 +126,10 @@ impl Git {
     }
 
     pub fn create_branch_from(&mut self, name: String, start: Option<String>, cx: &mut Context<Self>) {
+        self.after_saving(move |this, cx| this.run_create_branch_from(name, start, cx), cx);
+    }
+
+    fn run_create_branch_from(&mut self, name: String, start: Option<String>, cx: &mut Context<Self>) {
         let name = name.trim().to_owned();
         if self.busy.is_some() || name.is_empty() {
             return;
@@ -133,6 +146,10 @@ impl Git {
     }
 
     pub fn merge_branch(&mut self, branch: String, cx: &mut Context<Self>) {
+        self.after_saving(move |this, cx| this.run_merge_branch(branch, cx), cx);
+    }
+
+    fn run_merge_branch(&mut self, branch: String, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
@@ -213,6 +230,10 @@ impl Git {
     }
 
     pub fn accept_side(&mut self, paths: Vec<PathBuf>, side: ConflictSide, cx: &mut Context<Self>) {
+        self.after_saving(move |this, cx| this.run_accept_side(paths, side, cx), cx);
+    }
+
+    fn run_accept_side(&mut self, paths: Vec<PathBuf>, side: ConflictSide, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }

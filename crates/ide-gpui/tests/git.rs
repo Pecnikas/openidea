@@ -1351,3 +1351,25 @@ fn show_repository_at_revision_browses_the_tree_of_the_commit_read_only(cx: &mut
     let b = browser.clone();
     rig.until("the search", |cx| b.read_with(cx, |b, cx| b.rows(cx) == [("src/lib.rs".to_owned(), 0)]));
 }
+
+#[gpui_kit::test]
+fn git_actions_that_rewrite_files_save_the_open_editors_first(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-qm", "add b"]);
+    let id = git_cli(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "a clean tree", |g| g.changes.is_empty());
+    let file = dir.join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    rig.cx.simulate_input("x");
+    assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().starts_with("line 1"), "typing does not save");
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.revert_commit(id, cx)));
+    wait(&mut rig, &git, "the revert", |_| !dir.join("b.txt").exists());
+    assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap().starts_with("xline 1"), "the buffer was saved first");
+}

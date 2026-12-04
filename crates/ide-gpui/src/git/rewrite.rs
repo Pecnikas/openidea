@@ -363,6 +363,10 @@ impl Git {
     }
 
     fn run_rewrite(&mut self, prep: Prepared, verb: Verb, message: Option<String>, cx: &mut Context<Self>) {
+        self.after_saving(move |this, cx| this.rewrite_now(prep, verb, message, cx), cx);
+    }
+
+    fn rewrite_now(&mut self, prep: Prepared, verb: Verb, message: Option<String>, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
