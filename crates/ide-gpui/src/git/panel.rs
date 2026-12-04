@@ -105,6 +105,7 @@ impl Render for GitBar {
                 action("git-act-push", "git-push", "Push\u{2026}", cx),
                 action("git-act-sync", "history", "Incoming and Outgoing Commits\u{2026}", cx),
                 action("git-act-new", "plus", "New Branch\u{2026}", cx),
+                action("git-act-rev", "branch", "Checkout Tag or Revision\u{2026}", cx),
             ]
         } else {
             Vec::new()

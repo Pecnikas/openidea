@@ -146,7 +146,7 @@ impl Git {
         self.compare_side(incoming, cx);
     }
 
-    /// The entries at the top of the branch popup; New Worktree and Checkout Tag or Revision have no host operation.
+    /// The entries at the top of the branch popup; New Worktree has no host operation.
     pub fn popup_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = self.workspace.clone();
         match id {
@@ -169,6 +169,7 @@ impl Git {
             }
             "git-act-sync" => self.show_sync(true, window, cx),
             "git-act-new" => self.ask_new_branch(None, window, cx),
+            "git-act-rev" => self.ask_checkout_revision(window, cx),
             _ => {}
         }
     }

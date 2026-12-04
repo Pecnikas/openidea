@@ -1570,3 +1570,21 @@ fn the_hash_column_and_the_column_menu_of_the_log_header(cx: &mut TestAppContext
     click(&mut rig, "git-column-menu-3");
     assert_eq!(panel.read_with(&rig.cx, |p, _| p.columns()), ["Author", "Date"], "Hide Column");
 }
+
+#[gpui_kit::test]
+fn checkout_tag_or_revision_detaches_head_and_reports_an_unknown_revision(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().map(str::to_owned));
+    git_cli(&dir, &["tag", "v1"]);
+    std::fs::write(dir.join("later.txt"), "x\n").unwrap();
+    git_cli(&dir, &["add", "later.txt"]);
+    git_cli(&dir, &["commit", "-qm", "later"]);
+    refresh(&mut rig, &git);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.checkout_revision("nope".into(), cx)));
+    wait(&mut rig, &git, "the error", |g| g.output.contains("Revision was not found"));
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.checkout_revision("v1".into(), cx)));
+    wait(&mut rig, &git, "a detached HEAD", |g| g.branch_name() != base.as_deref());
+    assert_eq!(git_cli(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(), "HEAD");
+    assert!(!dir.join("later.txt").exists());
+}

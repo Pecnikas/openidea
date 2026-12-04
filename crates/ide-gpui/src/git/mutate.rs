@@ -164,6 +164,46 @@ impl Git {
         self.ask(prompt, window, cx);
     }
 
+    pub fn ask_checkout_revision(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let git = cx.entity();
+        let prompt = Prompt {
+            title: "Checkout Tag or Revision".into(),
+            body: "A tag, a branch or a commit; HEAD is detached.".into(),
+            input: Some(String::new()),
+            choices: vec![
+                Choice::new("Checkout", move |rev, _, cx| {
+                    git.update(cx, |g, cx| g.checkout_revision(rev.unwrap_or_default(), cx));
+                })
+                .primary(),
+                Choice::cancel(),
+            ],
+        };
+        self.ask(prompt, window, cx);
+    }
+
+    pub fn checkout_revision(&mut self, revision: String, cx: &mut Context<Self>) {
+        let revision = revision.trim().to_owned();
+        if self.busy.is_some() || revision.is_empty() {
+            return;
+        }
+        self.after_saving(move |this, cx| this.run_checkout_revision(revision, cx), cx);
+    }
+
+    fn run_checkout_revision(&mut self, revision: String, cx: &mut Context<Self>) {
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            if !vcs::vcs_has_commit(&host, &w, None, revision.clone()).await? {
+                return Ok(None);
+            }
+            vcs::vcs_checkout(&host, &w, None, format!("{revision}^{{commit}}"), false, None, None).await.map(Some)
+        });
+        self.exec("Checking out\u{2026}", task, cx, |this, outcome, cx| {
+            let text = outcome.as_ref().map_or_else(|| "Revision was not found.".to_owned(), blocked);
+            if !text.is_empty() {
+                this.fail(text, cx);
+            }
+        });
+    }
+
     pub fn create_branch_from(&mut self, name: String, start: Option<String>, cx: &mut Context<Self>) {
         self.after_saving(move |this, cx| this.run_create_branch_from(name, start, cx), cx);
     }
