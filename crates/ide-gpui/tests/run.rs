@@ -782,3 +782,37 @@ fn a_template_fills_a_new_configuration_of_its_type(cx: &mut TestAppContext) {
     assert_eq!(fresh.read_with(&rig.cx, |f, cx| f.param("packageManager", cx)), "yarn");
     assert_eq!(fresh.read_with(&rig.cx, |f, cx| f.config(cx).env.get("MODE").cloned()), Some("dev".to_owned()));
 }
+
+fn run_toml(rig: &Rig) -> String {
+    std::fs::read_to_string(rig.project().join(".openidea/run.toml")).unwrap_or_default()
+}
+
+fn rename_and_save(rig: &mut Rig, form: &Entity<ide_gpui::run::ConfigForm>, name: &str) {
+    let run = run(rig);
+    rig.cx.update(|window, cx| {
+        let field = form.read(cx).name.clone();
+        field.update(cx, |s, cx| s.set_value(name.to_owned(), window, cx));
+        let config = form.read(cx).config(cx);
+        run.update(cx, |r, cx| r.save(config, cx));
+    });
+    rig.until("the renamed configuration", |cx| {
+        run.read_with(cx, |r, _| r.selected_config().is_some_and(|c| c.name == name))
+    });
+}
+
+#[gpui_kit::test]
+fn saving_a_renamed_configuration_keeps_its_newlines_and_tabs(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let mut config = sh("Script", "");
+    config.command = "cd app\n\tmake".into();
+    config.args = vec![];
+    config.env = [("KEY".to_owned(), "line1\nline2".to_owned())].into();
+    config.extras.params =
+        [("mode", "text"), ("script", "cd app\n\tmake")].map(|(k, v)| (k.to_owned(), v.to_owned())).into();
+    saved(&mut rig, config);
+    let before = run_toml(&rig);
+    let form = open_form(&mut rig, false);
+    rename_and_save(&mut rig, &form, "Script 2");
+    assert_eq!(run_toml(&rig), before.replace("name = \"Script\"", "name = \"Script 2\""));
+}

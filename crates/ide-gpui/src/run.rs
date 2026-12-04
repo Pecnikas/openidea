@@ -22,7 +22,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::select::{Select, SelectItem, SelectState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -594,6 +594,10 @@ impl Run {
         cx.emit(());
         cx.notify();
     }
+}
+
+fn one_line(text: &str) -> String {
+    text.replace(['\n', '\r', '\t'], "")
 }
 
 /// One word of a command line, quoted when splitting it again would not give it back.
@@ -1410,6 +1414,9 @@ pub struct ConfigForm {
     pub adapter: Entity<SelectState<Vec<Adapter>>>,
     params: Params,
     pub texts: BTreeMap<&'static str, Entity<InputState>>,
+    areas: BTreeMap<&'static str, Entity<TextareaState>>,
+    env_base: BTreeMap<String, String>,
+    args_base: Vec<String>,
     template: bool,
     pub env_editor: Option<Entity<EnvEditor>>,
     backend: Backend,
@@ -1507,6 +1514,9 @@ impl ConfigForm {
             env_editor: None,
             params: Params::new(),
             texts: BTreeMap::new(),
+            areas: BTreeMap::new(),
+            env_base: b.map(|c| c.env.clone()).unwrap_or_default(),
+            args_base: b.map(|c| c.args.clone()).unwrap_or_default(),
             typed: false,
             kind,
             before_launch: x.map(|x| x.before_launch.clone()).unwrap_or_default(),
@@ -1654,6 +1664,8 @@ impl ConfigForm {
         let x = &t.extras;
         set(&self.command, t.command.clone(), window, cx);
         set(&self.args, join_args(&t.args), window, cx);
+        self.args_base = t.args.clone();
+        self.env_base = t.env.clone();
         set(&self.cwd, t.cwd.as_ref().map(|p| p.0.display().to_string()).unwrap_or_default(), window, cx);
         set(&self.env, format_env(&t.env), window, cx);
         set(&self.env_files, x.env_files.join(";"), window, cx);
@@ -1684,25 +1696,39 @@ impl ConfigForm {
     /// The type's own fields start from `params`; `None` leaves the command and arguments fields.
     fn load_params(&mut self, params: Option<Params>, window: &mut Window, cx: &mut Context<Self>) {
         self.texts.clear();
+        self.areas.clear();
         self.typed = params.is_some();
         self.params = params.unwrap_or_default();
         let Some(ty) = runtypes::type_for(&self.kind).filter(|_| self.typed) else { return };
         for field in ty.fields.iter().filter(|f| matches!(f.control, Control::Text | Control::Area)) {
             let value = self.params.get(field.key).cloned().unwrap_or_default();
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.label).default_value(value));
-            self.texts.insert(field.key, input);
+            if field.control == Control::Area {
+                let area = cx.new(|cx| TextareaState::new(window, cx).placeholder(field.label).default_value(value));
+                self.areas.insert(field.key, area);
+            } else {
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.label).default_value(value));
+                self.texts.insert(field.key, input);
+            }
         }
     }
 
     /// The type's params as the fields show them now; keys the form has no field for are kept.
     pub fn current_params(&self, cx: &App) -> Params {
         let mut params = self.params.clone();
-        for (key, input) in &self.texts {
-            let value = input.read(cx).value().to_string();
+        let shown = self
+            .texts
+            .iter()
+            .map(|(k, input)| (*k, input.read(cx).value().to_string()))
+            .chain(self.areas.iter().map(|(k, area)| (*k, area.read(cx).value().to_string())));
+        for (key, value) in shown {
+            // A one-line field shows its text without line breaks and tabs; untouched, it keeps the stored one.
+            if self.params.get(key).is_some_and(|old| one_line(old) == value) {
+                continue;
+            }
             if value.is_empty() {
-                params.remove(*key);
+                params.remove(key);
             } else {
-                params.insert((*key).to_owned(), value);
+                params.insert(key.to_owned(), value);
             }
         }
         params
@@ -1717,20 +1743,20 @@ impl ConfigForm {
     }
 
     pub fn set_param(&mut self, key: &str, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match self.texts.iter().find(|(k, _)| **k == key) {
-            Some((_, input)) => input.update(cx, |s, cx| s.set_value(value.to_owned(), window, cx)),
-            None if value.is_empty() => {
-                self.params.remove(key);
-            }
-            None => {
-                self.params.insert(key.to_owned(), value.to_owned());
-            }
+        if let Some(input) = self.texts.get(key) {
+            input.update(cx, |s, cx| s.set_value(value.to_owned(), window, cx));
+        } else if let Some(area) = self.areas.get(key) {
+            area.update(cx, |s, cx| s.set_value(value.to_owned(), window, cx));
+        } else if value.is_empty() {
+            self.params.remove(key);
+        } else {
+            self.params.insert(key.to_owned(), value.to_owned());
         }
         cx.notify();
     }
 
     pub fn open_env(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let env = parse_env(&self.env.read(cx).value());
+        let env = self.env_value(cx);
         let (include, backend) = (self.include_system_env, self.backend.clone());
         let editor = cx.new(|cx| EnvEditor::new(&env, include, &backend, window, cx));
         self.env_editor = Some(editor.clone());
@@ -1759,6 +1785,7 @@ impl ConfigForm {
         cx: &mut Context<Self>,
     ) {
         self.env.update(cx, |s, cx| s.set_value(format_env(env), window, cx));
+        self.env_base = env.clone();
         self.include_system_env = include;
         cx.notify();
     }
@@ -1846,13 +1873,24 @@ impl ConfigForm {
         }
     }
 
+    /// The environment the field shows; untouched, the stored one with its line breaks.
+    fn env_value(&self, cx: &App) -> BTreeMap<String, String> {
+        match self.env.read(cx).value().to_string() {
+            shown if shown == one_line(&format_env(&self.env_base)) => self.env_base.clone(),
+            shown => parse_env(&shown),
+        }
+    }
+
     /// The configuration the fields describe; everything the form does not show stays as it was.
     pub fn config(&self, cx: &App) -> RunConfig {
         let value = |s: &Entity<InputState>| s.read(cx).value().to_string();
         let optional = |s: &Entity<InputState>| Some(value(s).trim().to_owned()).filter(|t| !t.is_empty());
-        let env = parse_env(&value(&self.env));
+        let env = self.env_value(cx);
         let cwd = optional(&self.cwd).map(Into::into);
-        let args = split_args(&value(&self.args));
+        let args = match value(&self.args) {
+            shown if shown == one_line(&join_args(&self.args_base)) => self.args_base.clone(),
+            shown => split_args(&shown),
+        };
         let (name, command) = (value(&self.name).trim().to_owned(), value(&self.command).trim().to_owned());
         let blank = RunConfig {
             id: format!(
@@ -1991,7 +2029,14 @@ impl Render for ConfigForm {
                 let key = field.key;
                 let id = format!("cfg-p-{key}");
                 let body = match field.control {
-                    Control::Text | Control::Area => row(field.label, &self.texts[key]).into_any_element(),
+                    Control::Text => row(field.label, &self.texts[key]).into_any_element(),
+                    Control::Area => div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(div().w(px(130.)).flex_none().text_color(muted).child(field.label))
+                        .child(div().flex_1().child(Textarea::new(&self.areas[key]).h(px(96.))))
+                        .into_any_element(),
                     Control::Select(options) => div()
                         .flex()
                         .flex_row()
