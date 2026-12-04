@@ -2,11 +2,13 @@
 //! details of the selected commit, and the diff of the shown commit or file.
 
 use super::graph::{self, RefKind};
+use super::revtree::RevisionBrowser;
 use super::{Git, LogFilter, RepoState, date, day_range, range_label};
 use crate::ctxpop::{self, Row};
 use crate::theme::{self, metrics};
 use crate::workspace::Workspace;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -141,6 +143,7 @@ pub struct LogPanel {
     resize: Option<(f32, f32)>,
     debounce: Option<Task<()>>,
     users_asked: bool,
+    browser: Option<Entity<RevisionBrowser>>,
     show_author: bool,
     show_date: bool,
     /// "Not Cherry-Picked Commits": on, and the ids not yet picked once the host has answered.
@@ -203,6 +206,7 @@ impl LogPanel {
             to,
             collapsed: HashSet::new(),
             menu: None,
+            browser: None,
             show_author: true,
             show_date: true,
             cherry_on: false,
@@ -440,6 +444,7 @@ impl LogPanel {
             Row::Sub { label: "Checkout".into(), rows: checkout },
             Row::item(2, "New Branch\u{2026}"),
             Row::Sep,
+            Row::item(13, "Show Repository at Revision").when(!many),
             Row::item(3, "Reset Current Branch to Here\u{2026}"),
             Row::item(4, "Revert Commit"),
             Row::item(5, format!("Rebase '{}' onto Selected Commit\u{2026}", on_head.unwrap_or("HEAD")))
@@ -508,6 +513,12 @@ impl LogPanel {
             12 => {
                 let ids = self.selection_of(&id);
                 git.update(cx, |g, cx| g.squash_commits(ids, window, cx))
+            }
+            13 => {
+                let title = format!("Repository at {}", id.chars().take(8).collect::<String>());
+                let browser = cx.new(|cx| RevisionBrowser::new(&git, id.clone(), window, cx));
+                self.browser = Some(browser.clone());
+                window.open_dialog(cx, move |dialog, _, _| dialog.title(title.clone()).child(browser.clone()));
             }
             n => {
                 if let Some(branch) = heads.get(n - 100) {
@@ -914,6 +925,25 @@ impl LogPanel {
             _ => self.set_cherry(!self.cherry_on, cx),
         }
         cx.notify();
+    }
+
+    pub fn commit_menu_labels(&self, id: &str, cx: &App) -> Vec<String> {
+        fn labels(rows: &[Row], out: &mut Vec<String>) {
+            for row in rows {
+                match row {
+                    Row::Item { label, .. } => out.push(label.clone()),
+                    Row::Sub { rows, .. } => labels(rows, out),
+                    Row::Sep => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        labels(&self.commit_rows(id, cx), &mut out);
+        out
+    }
+
+    pub fn revision_browser(&self) -> Option<&Entity<RevisionBrowser>> {
+        self.browser.as_ref()
     }
 
     pub fn show_columns(&self) -> (bool, bool) {

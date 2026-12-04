@@ -11,6 +11,7 @@ mod log;
 mod merge;
 mod mutate;
 mod panel;
+mod revtree;
 mod rewrite;
 mod sync;
 
@@ -20,6 +21,7 @@ pub use graph::{GraphRow, RefKind, lane_color};
 pub use log::LogPanel;
 pub use merge::{ConflictsDialog, How};
 pub use panel::GitBar;
+pub use revtree::RevisionBrowser;
 pub use sync::{Mode as SyncMode, SyncDialog};
 
 use crate::backend::{Backend, BackendEvent};

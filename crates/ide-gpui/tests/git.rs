@@ -1260,3 +1260,46 @@ fn ctrl_l_in_the_log_focuses_the_text_filter(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     assert!(focused(&mut rig));
 }
+
+#[gpui_kit::test]
+fn show_repository_at_revision_browses_the_tree_of_the_commit_read_only(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/lib.rs"), "fn old() {}\n").unwrap();
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-qm", "add lib"]);
+    let old = git_cli(&dir, &["rev-parse", "HEAD"]).trim().to_owned();
+    std::fs::write(dir.join("src/lib.rs"), "fn new() {}\n").unwrap();
+    git_cli(&dir, &["commit", "-qam", "change lib"]);
+    let panel = open_log(&mut rig, &git);
+    wait(&mut rig, &git, "the log", |g| g.log.len() == 3);
+    let labels = panel.read_with(&rig.cx, |p, cx| p.commit_menu_labels(&old, cx));
+    assert!(labels.iter().any(|l| l == "Show Repository at Revision"), "{labels:?}");
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.run_commit(old.clone(), 13, window, cx)));
+    let browser = panel.read_with(&rig.cx, |p, _| p.revision_browser().cloned().expect("the browser opened"));
+    let rows = |rig: &Rig| browser.read_with(&rig.cx, |b, cx| b.rows(cx).into_iter().map(|r| r.0).collect::<Vec<_>>());
+    let b = browser.clone();
+    rig.until("the root of the tree", |cx| b.read_with(cx, |b, cx| !b.rows(cx).is_empty()));
+    assert_eq!(rows(&rig), ["a.txt", "src/"]);
+    rig.cx.update(|_, cx| browser.update(cx, |b, cx| b.toggle("src/", cx)));
+    let b = browser.clone();
+    rig.until("the children of src", |cx| b.read_with(cx, |b, cx| b.rows(cx).len() == 3));
+    assert_eq!(rows(&rig)[2], "src/lib.rs");
+    rig.cx.update(|window, cx| browser.update(cx, |b, cx| b.select("src/lib.rs", window, cx)));
+    let b = browser.clone();
+    rig.until("the file", |cx| b.read_with(cx, |b, _| b.source().is_some()));
+    let (text, state) = browser.read_with(&rig.cx, |b, _| b.source().map(|(t, s)| (t.to_owned(), s.clone())).unwrap());
+    assert_eq!(text, "fn old() {}\n", "the file as it was at the revision, not the working tree");
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("x");
+    rig.cx.run_until_parked();
+    assert_eq!(state.read_with(&rig.cx, |s, _| s.value().to_string()), "fn old() {}\n", "read only");
+    rig.cx.update(|window, cx| browser.read(cx).query().clone().update(cx, |q, cx| q.focus(window, cx)));
+    rig.cx.run_until_parked();
+    rig.cx.simulate_input("lib");
+    rig.cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    let b = browser.clone();
+    rig.until("the search", |cx| b.read_with(cx, |b, cx| b.rows(cx) == [("src/lib.rs".to_owned(), 0)]));
+}
