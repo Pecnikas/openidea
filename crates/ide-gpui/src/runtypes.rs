@@ -1,0 +1,720 @@
+//! The per-type forms of the run configuration dialog (web: `features/run/types.ts`, `goTypes.ts`,
+//! `pythonTypes.ts`, `jvmTypes.ts`): each type has fields stored in `params`, and the command line they produce.
+
+use crate::run::join_args;
+use ide_run::RunConfig;
+use ide_run::import::split_args;
+use std::collections::BTreeMap;
+
+pub type Params = BTreeMap<String, String>;
+
+pub const CLASSPATH: &str = "${classpath}";
+pub const TEST_CLASSPATH: &str = "${testClasspath}";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Control {
+    Text,
+    Area,
+    Select(&'static [(&'static str, &'static str)]),
+    Check,
+}
+
+pub struct Field {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub control: Control,
+    pub required: bool,
+    pub visible: fn(&Params) -> bool,
+}
+
+pub struct Line {
+    pub command: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+}
+
+pub struct Type {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub owns_cwd: bool,
+    pub defaults: &'static [(&'static str, &'static str)],
+    pub fields: &'static [Field],
+    pub line: fn(&Params) -> Line,
+    pub from: fn(&RunConfig) -> Option<Params>,
+}
+
+const fn f(key: &'static str, label: &'static str) -> Field {
+    Field { key, label, control: Control::Text, required: false, visible: |_| true }
+}
+const fn req(key: &'static str, label: &'static str) -> Field {
+    Field { required: true, ..f(key, label) }
+}
+const fn sel(key: &'static str, label: &'static str, options: &'static [(&'static str, &'static str)]) -> Field {
+    Field { control: Control::Select(options), ..f(key, label) }
+}
+const fn check(key: &'static str, label: &'static str) -> Field {
+    Field { control: Control::Check, ..f(key, label) }
+}
+const fn only(field: Field, visible: fn(&Params) -> bool) -> Field {
+    Field { visible, ..field }
+}
+
+fn p<'a>(params: &'a Params, key: &str) -> &'a str {
+    params.get(key).map_or("", String::as_str)
+}
+fn words(params: &Params, key: &str) -> Vec<String> {
+    split_args(p(params, key))
+}
+fn line(command: impl Into<String>, args: Vec<String>) -> Line {
+    Line { command: command.into(), args, cwd: None }
+}
+fn cwd_of(params: &Params, key: &str) -> Option<String> {
+    Some(p(params, key).trim().to_owned()).filter(|d| !d.is_empty())
+}
+fn name_of(command: &str) -> &str {
+    let base = command.rsplit(['/', '\\']).next().unwrap_or(command);
+    base.strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".cmd"))
+        .or_else(|| base.strip_suffix(".bat"))
+        .unwrap_or(base)
+}
+fn dir(c: &RunConfig) -> String {
+    c.cwd.as_ref().map(|d| d.0.display().to_string()).unwrap_or_default()
+}
+fn params(pairs: &[(&str, String)]) -> Params {
+    pairs.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect()
+}
+
+static SHELL: Type = Type {
+    id: "shell",
+    label: "Shell Script",
+    owns_cwd: false,
+    defaults: &[("mode", "file")],
+    fields: &[
+        sel("mode", "Execute", &[("file", "Script file"), ("text", "Script text"), ("command", "Command line")]),
+        only(req("path", "Script path"), |q| p(q, "mode") == "file"),
+        only(f("options", "Script options"), |q| p(q, "mode") == "file"),
+        only(f("interpreter", "Interpreter path"), |q| p(q, "mode") == "file"),
+        only(f("interpreterOptions", "Interpreter options"), |q| {
+            p(q, "mode") == "file" && !p(q, "interpreter").is_empty()
+        }),
+        only(Field { control: Control::Area, ..req("script", "Script text") }, |q| p(q, "mode") == "text"),
+        only(req("command", "Command"), |q| p(q, "mode") == "command"),
+        only(f("args", "Arguments"), |q| p(q, "mode") == "command"),
+    ],
+    line: |q| match p(q, "mode") {
+        "text" => line(p(q, "script"), vec![]),
+        "file" if p(q, "interpreter").trim().is_empty() => line(p(q, "path"), words(q, "options")),
+        "file" => {
+            let args = [words(q, "interpreterOptions"), vec![p(q, "path").to_owned()], words(q, "options")].concat();
+            line(p(q, "interpreter").trim(), args)
+        }
+        _ => line(p(q, "command"), words(q, "args")),
+    },
+    from: |c| Some(params(&[("mode", "command".into()), ("command", c.command.clone()), ("args", join_args(&c.args))])),
+};
+
+static PROGRAM: Type = Type {
+    id: "program",
+    label: "Program",
+    owns_cwd: false,
+    defaults: &[],
+    fields: &[req("program", "Executable"), f("arguments", "Program arguments")],
+    line: |q| line(p(q, "program"), words(q, "arguments")),
+    from: |c| {
+        (!c.args.is_empty() || !c.command.contains(char::is_whitespace))
+            .then(|| params(&[("program", c.command.clone()), ("arguments", join_args(&c.args))]))
+    },
+};
+
+const MANAGERS: &[(&str, &str)] = &[("npm", "npm"), ("pnpm", "pnpm"), ("yarn", "yarn"), ("bun", "bun")];
+const NPM_COMMANDS: &[(&str, &str)] = &[
+    ("run", "run"),
+    ("test", "test"),
+    ("start", "start"),
+    ("install", "install"),
+    ("ci", "ci"),
+    ("publish", "publish"),
+    ("pack", "pack"),
+];
+
+static NPM: Type = Type {
+    id: "npm",
+    label: "npm",
+    owns_cwd: true,
+    defaults: &[("packageManager", "npm"), ("command", "run")],
+    fields: &[
+        f("packageDir", "package.json directory"),
+        sel("command", "Command", NPM_COMMANDS),
+        only(req("script", "Script"), |q| p(q, "command") == "run"),
+        f("arguments", "Arguments"),
+        sel("packageManager", "Package manager", MANAGERS),
+        f("nodeInterpreter", "Node interpreter"),
+    ],
+    line: |q| {
+        let command = if p(q, "command").is_empty() { "run" } else { p(q, "command") };
+        let script = if command == "run" { vec![p(q, "script").to_owned()] } else { vec![] };
+        let args = [vec![command.to_owned()], script, words(q, "arguments")].concat();
+        let manager = if p(q, "packageManager").is_empty() { "npm" } else { p(q, "packageManager") };
+        let exec = Some(p(q, "executable")).filter(|e| name_of(e) == manager).unwrap_or(manager);
+        Line { command: exec.to_owned(), args, cwd: cwd_of(q, "packageDir") }
+    },
+    from: |c| {
+        let manager = name_of(&c.command);
+        let (command, rest) = c.args.split_first()?;
+        if !MANAGERS.iter().any(|m| m.0 == manager) || !NPM_COMMANDS.iter().any(|m| m.0 == command) {
+            return None;
+        }
+        let (script, rest) = if command == "run" {
+            (rest.first().cloned().unwrap_or_default(), rest.get(1..).unwrap_or(&[]))
+        } else {
+            (String::new(), rest)
+        };
+        let mut q = params(&[
+            ("packageManager", manager.into()),
+            ("command", command.clone()),
+            ("script", script),
+            ("arguments", join_args(rest)),
+            ("packageDir", dir(c)),
+        ]);
+        if c.command != manager {
+            q.insert("executable".into(), c.command.clone());
+        }
+        Some(q)
+    },
+};
+
+const NODE_VALUE_OPTIONS: &[&str] = &[
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--experimental-loader",
+    "-C",
+    "--conditions",
+    "--env-file",
+    "-e",
+    "--eval",
+    "-p",
+    "--print",
+    "--run",
+    "--watch-path",
+    "--input-type",
+    "--inspect-port",
+    "--debug-port",
+    "--test-reporter",
+    "--test-reporter-destination",
+    "--env-file-if-exists",
+    "--disable-warning",
+];
+
+/// `(node options, file, application arguments)` of a Node command line; no file when only options follow.
+pub fn split_node_args(args: &[String]) -> (Vec<String>, Option<String>, Vec<String>) {
+    let mut i = 0;
+    while args.get(i).is_some_and(|a| a.starts_with('-')) {
+        i += if NODE_VALUE_OPTIONS.contains(&args[i].as_str()) { 2 } else { 1 };
+    }
+    match args.get(i) {
+        None => (args.to_vec(), None, vec![]),
+        Some(file) => (args[..i].to_vec(), Some(file.clone()), args[i + 1..].to_vec()),
+    }
+}
+
+static NODE: Type = Type {
+    id: "node",
+    label: "Node.js",
+    owns_cwd: false,
+    defaults: &[],
+    fields: &[
+        f("interpreter", "Node interpreter"),
+        f("nodeOptions", "Node options"),
+        req("file", "JavaScript file"),
+        f("arguments", "Application arguments"),
+    ],
+    line: |q| {
+        let file = p(q, "file").trim();
+        let args = [
+            words(q, "nodeOptions"),
+            if file.is_empty() { vec![] } else { vec![file.to_owned()] },
+            words(q, "arguments"),
+        ]
+        .concat();
+        line(if p(q, "interpreter").trim().is_empty() { "node" } else { p(q, "interpreter").trim() }, args)
+    },
+    from: |c| {
+        if c.is_test || !["node", "tsx", "ts-node"].contains(&name_of(&c.command)) {
+            return None;
+        }
+        let (options, file, rest) = split_node_args(&c.args);
+        if file.is_none() && (!c.args.is_empty() || c.extras.params.is_empty()) {
+            return None;
+        }
+        let mut q = params(&[
+            ("nodeOptions", join_args(&options)),
+            ("file", file.unwrap_or_default()),
+            ("arguments", join_args(&rest)),
+        ]);
+        if c.command != "node" {
+            q.insert("interpreter".into(), c.command.clone());
+        }
+        Some(q)
+    },
+};
+
+static GO: Type = Type {
+    id: "go",
+    label: "Go",
+    owns_cwd: false,
+    defaults: &[
+        ("goKind", "build"),
+        ("scope", "package"),
+        ("target", "."),
+        ("runAfterBuild", "true"),
+        ("useTags", "true"),
+    ],
+    fields: &[
+        sel("goKind", "Go configuration", &[("build", "Go Build"), ("test", "Go Test")]),
+        sel("scope", "Run kind", &[("directory", "Directory"), ("file", "File"), ("package", "Package")]),
+        req("target", "Target"),
+        only(f("outputDir", "Output directory"), |q| p(q, "goKind") != "test"),
+        only(check("runAfterBuild", "Run after build"), |q| p(q, "goKind") != "test"),
+        only(f("pattern", "Pattern"), |q| p(q, "goKind") == "test"),
+        f("toolArgs", "Go tool arguments"),
+        check("useTags", "Use all custom build tags"),
+        f("programArgs", "Program arguments"),
+        f("module", "Module"),
+    ],
+    line: |q| {
+        let tool = words(q, "toolArgs");
+        let target = if p(q, "target").trim().is_empty() { "." } else { p(q, "target").trim() };
+        let targets: Vec<String> = if p(q, "scope") == "file" {
+            target.split('|').map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()).collect()
+        } else {
+            vec![target.to_owned()]
+        };
+        let command = if p(q, "executable").is_empty() { "go" } else { p(q, "executable") };
+        let args = if p(q, "goKind") == "test" {
+            let pattern =
+                if p(q, "pattern").is_empty() { vec![] } else { vec!["-run".to_owned(), p(q, "pattern").to_owned()] };
+            let program = if p(q, "programArgs").trim().is_empty() {
+                vec![]
+            } else {
+                [vec!["-args".to_owned()], words(q, "programArgs")].concat()
+            };
+            [vec!["test".to_owned()], tool, pattern, targets, program].concat()
+        } else {
+            [vec!["build".to_owned()], tool, targets].concat()
+        };
+        line(command, args)
+    },
+    from: |c| {
+        let (op, rest) = c.args.split_first()?;
+        if !["run", "build", "test"].contains(&op.as_str()) || rest.len() != 1 || rest[0].starts_with('-') {
+            return None;
+        }
+        Some(params(&[
+            ("goKind", if op == "test" { "test" } else { "build" }.into()),
+            ("scope", "package".into()),
+            ("target", rest[0].clone()),
+            ("runAfterBuild", (op == "run").to_string()),
+            ("module", dir(c)),
+            ("executable", c.command.clone()),
+        ]))
+    },
+};
+
+static PYTHON: Type = Type {
+    id: "python",
+    label: "Python",
+    owns_cwd: false,
+    defaults: &[("mode", "script"), ("command", "python3")],
+    fields: &[
+        sel("mode", "Execute", &[("script", "Script file"), ("module", "Module")]),
+        only(req("script", "Script path"), |q| p(q, "mode") != "module"),
+        only(req("module", "Module"), |q| p(q, "mode") == "module"),
+        f("args", "Arguments"),
+        req("command", "Interpreter"),
+        f("runnerArgs", "Runner arguments"),
+    ],
+    line: |q| {
+        let module = p(q, "mode") == "module";
+        let target = p(q, if module { "module" } else { "script" }).trim();
+        let program = match (target.is_empty(), module) {
+            (true, _) => vec![],
+            (false, true) => vec!["-m".to_owned(), target.to_owned()],
+            (false, false) => vec![target.to_owned()],
+        };
+        let command = if p(q, "command").trim().is_empty() { "python3" } else { p(q, "command").trim() };
+        line(command, [words(q, "runnerArgs"), program, words(q, "args")].concat())
+    },
+    from: |c| {
+        if c.kind != "python" {
+            return None;
+        }
+        let at = c.args.iter().position(|a| a == "-m" || a.ends_with(".py") || a.ends_with(".pyw"))?;
+        let module = c.args[at] == "-m";
+        let skip = at + if module { 1 } else { 0 };
+        let target = c.args.get(skip)?.clone();
+        Some(params(&[
+            ("mode", if module { "module" } else { "script" }.into()),
+            (if module { "module" } else { "script" }, target),
+            ("args", join_args(&c.args[skip + 1..])),
+            ("command", c.command.clone()),
+            ("runnerArgs", join_args(&c.args[..at])),
+        ]))
+    },
+};
+
+static PYTEST: Type = Type {
+    id: "pytest",
+    label: "pytest",
+    owns_cwd: false,
+    defaults: &[("command", "pytest")],
+    fields: &[
+        req("command", "Command"),
+        f("runnerArgs", "Runner arguments"),
+        f("target", "Target"),
+        f("options", "pytest options"),
+    ],
+    line: |q| {
+        let mut args = words(q, "runnerArgs");
+        args.extend(words(q, "target"));
+        args.extend(words(q, "options"));
+        line(if p(q, "command").trim().is_empty() { "pytest" } else { p(q, "command").trim() }, args)
+    },
+    from: |c| {
+        if c.kind != "pytest" {
+            return None;
+        }
+        let m = c.args.iter().position(|a| a == "-m");
+        let runner = if c.args.starts_with(&["run".into(), "pytest".into()]) {
+            2
+        } else if let Some(m) = m.filter(|m| c.args.get(m + 1).is_some_and(|a| a == "pytest")) {
+            m + 2
+        } else if name_of(&c.command) == "pytest" {
+            0
+        } else {
+            return None;
+        };
+        let rest = &c.args[runner..];
+        let (target, options) = match rest.split_first() {
+            Some((t, o)) if !t.starts_with('-') => (join_args(std::slice::from_ref(t)), join_args(o)),
+            _ => (String::new(), join_args(rest)),
+        };
+        Some(params(&[
+            ("command", c.command.clone()),
+            ("runnerArgs", join_args(&c.args[..runner])),
+            ("target", target),
+            ("options", options),
+        ]))
+    },
+};
+
+fn build_line(q: &Params, wrapper: (&str, &str), vm: fn(&Params) -> Vec<String>) -> Line {
+    let (unix, plain) = wrapper;
+    let wanted = if p(q, "wrapper") == "true" { unix } else { plain };
+    let command = if name_of(p(q, "executable")) == wanted && !p(q, "executable").is_empty() {
+        p(q, "executable").to_owned()
+    } else if p(q, "wrapper") == "true" {
+        format!("./{unix}")
+    } else {
+        plain.to_owned()
+    };
+    let args = [words(q, "tasks"), words(q, "arguments"), vm(q)].concat();
+    Line { command, args, cwd: cwd_of(q, "projectDir") }
+}
+
+fn build_from(c: &RunConfig, unix: &str, plain: &str) -> Option<Params> {
+    let name = name_of(&c.command);
+    if name != unix && name != plain {
+        return None;
+    }
+    let mut q = params(&[
+        ("executable", c.command.clone()),
+        ("projectDir", dir(c)),
+        ("tasks", join_args(&c.args)),
+        ("arguments", String::new()),
+    ]);
+    if name == unix {
+        q.insert("wrapper".into(), "true".into());
+    }
+    Some(q)
+}
+
+const MAVEN_TEST_GOALS: &[&str] = &["test", "verify", "integration-test", "surefire:test", "failsafe:integration-test"];
+fn is_spring_run(goal: &str) -> bool {
+    goal == "spring-boot:run" || (goal.contains(":spring-boot-maven-plugin:") && goal.ends_with(":run"))
+}
+
+fn maven_vm(q: &Params) -> Vec<String> {
+    let goals = words(q, "tasks");
+    let vm = words(q, "vmOptions");
+    let joined = vm
+        .iter()
+        .map(|a| {
+            if !a.is_empty() && !a.contains(char::is_whitespace) && !a.contains(['"', '\'']) {
+                a.clone()
+            } else if a.contains('"') {
+                format!("'{a}'")
+            } else {
+                format!("\"{a}\"")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut out = vec![];
+    if goals.iter().any(|g| is_spring_run(g)) {
+        if !vm.is_empty() {
+            out.push(format!("-Dspring-boot.run.jvmArguments={joined}"));
+        }
+        if !p(q, "activeProfiles").trim().is_empty() {
+            out.push(format!("-Dspring-boot.run.profiles={}", p(q, "activeProfiles").trim()));
+        }
+    } else if !vm.is_empty() && goals.iter().any(|g| MAVEN_TEST_GOALS.contains(&g.as_str())) {
+        out.push(format!("-DargLine={joined}"));
+    }
+    out
+}
+
+static GRADLE: Type = Type {
+    id: "gradle",
+    label: "Gradle",
+    owns_cwd: true,
+    defaults: &[("wrapper", "true")],
+    fields: &[
+        f("projectDir", "Gradle project"),
+        req("tasks", "Tasks"),
+        f("arguments", "Arguments"),
+        check("wrapper", "Use the Gradle wrapper"),
+    ],
+    line: |q| build_line(q, ("gradlew", "gradle"), |_| vec![]),
+    from: |c| build_from(c, "gradlew", "gradle"),
+};
+
+static MAVEN: Type = Type {
+    id: "maven",
+    label: "Maven",
+    owns_cwd: true,
+    defaults: &[],
+    fields: &[
+        f("projectDir", "Maven project"),
+        req("tasks", "Goals"),
+        f("arguments", "Arguments"),
+        f("vmOptions", "VM options"),
+        f("activeProfiles", "Active profiles"),
+        check("wrapper", "Use the Maven wrapper"),
+    ],
+    line: |q| build_line(q, ("mvnw", "mvn"), maven_vm),
+    from: |c| build_from(c, "mvnw", "mvn"),
+};
+
+static APPLICATION: Type = Type {
+    id: "application",
+    label: "Application",
+    owns_cwd: false,
+    defaults: &[("classpath", CLASSPATH)],
+    fields: &[
+        req("mainClass", "Main class"),
+        f("vmOptions", "VM options"),
+        f("programArgs", "Program arguments"),
+        sel(
+            "classpath",
+            "Classpath",
+            &[(CLASSPATH, "Runtime classpath of the module"), (TEST_CLASSPATH, "Test classpath of the module")],
+        ),
+    ],
+    line: |q| {
+        let main = p(q, "mainClass").trim();
+        let cp = if p(q, "classpath").is_empty() { CLASSPATH } else { p(q, "classpath") };
+        let args = [
+            words(q, "vmOptions"),
+            vec!["-cp".to_owned(), cp.to_owned()],
+            if main.is_empty() { vec![] } else { vec![main.to_owned()] },
+            words(q, "programArgs"),
+        ]
+        .concat();
+        line(if p(q, "executable").is_empty() { "java" } else { p(q, "executable") }, args)
+    },
+    from: |c| {
+        if name_of(&c.command) != "java" {
+            return None;
+        }
+        let cp = c.args.iter().position(|a| a == "-cp" || a == "-classpath" || a == "--class-path")?;
+        let classpath = c.args.get(cp + 1)?;
+        let main = c.args.get(cp + 2)?;
+        if ![CLASSPATH, TEST_CLASSPATH].contains(&classpath.as_str()) || main.starts_with('-') {
+            return None;
+        }
+        let mut q = params(&[
+            ("mainClass", main.clone()),
+            ("vmOptions", join_args(&c.args[..cp])),
+            ("programArgs", join_args(&c.args[cp + 3..])),
+            ("classpath", classpath.clone()),
+        ]);
+        if c.command != "java" {
+            q.insert("executable".into(), c.command.clone());
+        }
+        Some(q)
+    },
+};
+
+static JAR: Type = Type {
+    id: "jar-application",
+    label: "JAR Application",
+    owns_cwd: false,
+    defaults: &[],
+    fields: &[req("jarPath", "Path to JAR"), f("vmOptions", "VM options"), f("programArgs", "Program arguments")],
+    line: |q| {
+        let args = [
+            words(q, "vmOptions"),
+            vec!["-jar".to_owned(), p(q, "jarPath").trim().to_owned()],
+            words(q, "programArgs"),
+        ]
+        .concat();
+        line(if p(q, "executable").is_empty() { "java" } else { p(q, "executable") }, args)
+    },
+    from: |c| {
+        if name_of(&c.command) != "java" {
+            return None;
+        }
+        let at = c.args.iter().position(|a| a == "-jar")?;
+        let jar = c.args.get(at + 1)?;
+        let mut q = params(&[
+            ("jarPath", jar.clone()),
+            ("vmOptions", join_args(&c.args[..at])),
+            ("programArgs", join_args(&c.args[at + 2..])),
+        ]);
+        if c.command != "java" {
+            q.insert("executable".into(), c.command.clone());
+        }
+        Some(q)
+    },
+};
+
+pub static TYPES: [&Type; 11] =
+    [&SHELL, &PROGRAM, &NPM, &NODE, &PYTHON, &PYTEST, &GO, &APPLICATION, &JAR, &GRADLE, &MAVEN];
+
+pub fn type_for(kind: &str) -> Option<&'static Type> {
+    TYPES.iter().copied().find(|t| t.id == kind)
+}
+
+impl Type {
+    pub fn new_params(&self) -> Params {
+        self.defaults.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+    }
+
+    /// The params the form edits for `config`: its own, else derived from its command line when the
+    /// type reproduces exactly what runs today; `None` when the command line is edited as a command.
+    pub fn form_params(&self, config: &RunConfig) -> Option<Params> {
+        let own = &config.extras.params;
+        if !own.is_empty() && (self.id != "go" || own.contains_key("goKind")) {
+            return Some(own.clone());
+        }
+        let derived = (self.from)(config)?;
+        if self.id == "go" {
+            return Some(derived);
+        }
+        let line = (self.line)(&derived);
+        let cwd_ok = !self.owns_cwd || line.cwd.as_deref() == Some(dir(config).as_str()).filter(|d| !d.is_empty());
+        (line.command == config.command && line.args == config.args && cwd_ok).then_some(derived)
+    }
+
+    /// `config` with `params` and the command line they produce.
+    pub fn apply(&self, mut config: RunConfig, params: Params) -> RunConfig {
+        let line = (self.line)(&params);
+        config.command = line.command;
+        config.args = line.args;
+        if self.owns_cwd {
+            config.cwd = line.cwd.map(Into::into);
+        }
+        config.extras.params = params;
+        if self.id == "go" {
+            let q = &mut config.extras.params;
+            q.insert("programArgv".into(), serde_json::to_string(&split_args(p(q, "programArgs"))).unwrap_or_default());
+            config.is_test = p(&config.extras.params, "goKind") == "test";
+        }
+        config
+    }
+
+    /// Required fields that are shown and empty, by key.
+    pub fn missing(&self, params: &Params) -> Vec<&'static Field> {
+        self.fields
+            .iter()
+            .filter(|fl| fl.required && (fl.visible)(params) && p(params, fl.key).trim().is_empty())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn config(kind: &str, command: &str, args: &[&str]) -> RunConfig {
+        RunConfig {
+            id: "x".into(),
+            name: "x".into(),
+            kind: kind.into(),
+            command: command.into(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            cwd: None,
+            env: Default::default(),
+            detected: false,
+            is_test: false,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_types_make_the_command_lines_of_the_web() {
+        let line = |t: &Type, pairs: &[(&str, &str)]| {
+            let l = (t.line)(&pairs.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect());
+            (l.command, l.args, l.cwd)
+        };
+        assert_eq!(
+            line(&NPM, &[("command", "run"), ("script", "dev"), ("arguments", "--host"), ("packageDir", "web")]),
+            ("npm".into(), vec!["run".into(), "dev".into(), "--host".into()], Some("web".into()))
+        );
+        assert_eq!(
+            line(
+                &GO,
+                &[
+                    ("goKind", "test"),
+                    ("scope", "package"),
+                    ("target", "./..."),
+                    ("pattern", "TestX"),
+                    ("programArgs", "-v")
+                ]
+            )
+            .1,
+            ["test", "-run", "TestX", "./...", "-args", "-v"]
+        );
+        assert_eq!(
+            line(&PYTHON, &[("mode", "module"), ("module", "http.server"), ("command", "python3"), ("args", "8000")]).1,
+            ["-m", "http.server", "8000"]
+        );
+        assert_eq!(
+            line(&MAVEN, &[("tasks", "spring-boot:run"), ("vmOptions", "-Xmx1g"), ("activeProfiles", "dev")]).1,
+            ["spring-boot:run", "-Dspring-boot.run.jvmArguments=-Xmx1g", "-Dspring-boot.run.profiles=dev"]
+        );
+        assert_eq!(
+            line(&APPLICATION, &[("mainClass", "a.B"), ("vmOptions", "-Xmx1g")]).1,
+            ["-Xmx1g", "-cp", CLASSPATH, "a.B"]
+        );
+        assert_eq!(line(&JAR, &[("jarPath", "app.jar")]).1, ["-jar", "app.jar"]);
+        assert_eq!(line(&GRADLE, &[("tasks", "build"), ("wrapper", "true")]).0, "./gradlew");
+    }
+
+    #[test]
+    fn a_command_line_the_form_cannot_reproduce_stays_a_command() {
+        let npm = config("npm", "npm", &["run", "dev", "--", "-x"]);
+        assert_eq!(NPM.form_params(&npm).unwrap()["script"], "dev");
+        assert!(NPM.form_params(&config("npm", "make", &["run"])).is_none());
+        assert!(SHELL.form_params(&config("shell", "sh", &["-c", "echo hi"])).is_some());
+        let (options, file, rest) =
+            split_node_args(&["--require".into(), "./a.js".into(), "main.js".into(), "x".into()]);
+        assert_eq!((options.len(), file.as_deref(), rest.len()), (2, Some("main.js"), 1));
+    }
+}
