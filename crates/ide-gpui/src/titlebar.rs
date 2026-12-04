@@ -101,6 +101,7 @@ pub fn popup_frame(id: &'static str, up: bool, width: Pixels, cx: &App) -> State
         .border_1()
         .border_color(p.border_popup)
         .bg(p.popup)
+        .shadow(theme::popup_shadow(theme::is_dark(cx)))
         .text_color(p.fg)
         .text_size(metrics::FS_UI)
 }

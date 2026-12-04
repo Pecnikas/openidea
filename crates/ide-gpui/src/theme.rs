@@ -620,6 +620,17 @@ pub fn is_dark(cx: &App) -> bool {
     cx.global::<Theme>().mode == ThemeMode::Dark
 }
 
+/// `--shadow-popup`: `0 6px 20px` at 45% black in the dark theme, 12% in the light one.
+pub fn popup_shadow(dark: bool) -> Vec<gpui_kit::BoxShadow> {
+    vec![gpui_kit::BoxShadow {
+        color: gpui_kit::black().opacity(if dark { 0.45 } else { 0.12 }),
+        offset: gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(6.)),
+        blur_radius: gpui_kit::px(20.),
+        spread_radius: gpui_kit::px(0.),
+        inset: false,
+    }]
+}
+
 /// Background of the editor, the diff and the consoles (`--bg-island`), not the frame grey of the kit's `background`.
 pub fn code_background(cx: &App) -> Hsla {
     let theme = gpui_kit::component::ActiveTheme::theme(cx);
@@ -634,6 +645,13 @@ pub fn highlight(cx: &App) -> Rc<HighlightTheme> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_popup_shadow_is_fainter_in_the_light_theme() {
+        let (dark, light) = (popup_shadow(true), popup_shadow(false));
+        assert_eq!((dark[0].offset.y, dark[0].blur_radius), (gpui_kit::px(6.), gpui_kit::px(20.)));
+        assert!(dark[0].color.a > light[0].color.a);
+    }
 
     #[test]
     fn setting_follows_the_system_only_when_asked() {

@@ -294,6 +294,7 @@ pub fn frame(children: Vec<AnyElement>, cx: &App) -> Div {
         .border_1()
         .border_color(p.border_popup)
         .bg(p.popup)
+        .shadow(theme::popup_shadow(theme::is_dark(cx)))
         .text_color(p.fg)
         .text_size(metrics::FS_UI)
         .children(children)
