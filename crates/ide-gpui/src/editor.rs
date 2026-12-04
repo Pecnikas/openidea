@@ -124,6 +124,7 @@ pub struct DocView {
     pub(crate) intel: Entity<Intel>,
     breakpoints: Entity<Breakpoints>,
     backend_dirty: bool,
+    features: FontFeatures,
     /// Names this view's requests among those of the other views of the same document.
     client: u64,
     /// Set on a second view of a document: the view that owns recovery, saving and closing.
@@ -195,6 +196,7 @@ impl DocView {
             state
         });
         let settings = ide_host::ops::project::settings_get(&backend.host, &backend.window);
+        let features = theme::code_features(settings.editor.ligatures);
         let indent = crate::indent::effective(
             &settings,
             &language,
@@ -310,6 +312,7 @@ impl DocView {
             intel,
             breakpoints: breakpoints.clone(),
             backend_dirty: info.dirty,
+            features,
             client: cx.entity_id().as_u64(),
             owner: None,
             quiet: Vec::new(),
@@ -1597,6 +1600,7 @@ impl Render for DocView {
                         .min_w_0()
                         .h_full()
                         .relative()
+                        .font_features(self.features.clone())
                         .capture_any_mouse_down(cx.listener(Self::gutter_click))
                         .child(
                             Editor::new(&self.state)

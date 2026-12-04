@@ -919,6 +919,7 @@ impl Run {
                 family: family.clone(),
                 weight: if style.bold { FontWeight::BOLD } else { FontWeight::NORMAL },
                 style: if style.italic { FontStyle::Italic } else { FontStyle::Normal },
+                features: crate::theme::code_features(false),
                 ..Font::default()
             };
             let run = TextRun {

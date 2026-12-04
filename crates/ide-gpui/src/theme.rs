@@ -5,7 +5,7 @@
 
 use gpui_kit::component::highlighter::HighlightTheme;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeMode};
-use gpui_kit::{App, Global, Hsla, Rgba, Styled as _, Window, rgb, rgba};
+use gpui_kit::{App, FontFeatures, Global, Hsla, Rgba, Styled as _, Window, rgb, rgba};
 use ide_core::settings::AppearanceSettings;
 use std::rc::Rc;
 
@@ -13,6 +13,12 @@ use std::rc::Rc;
 pub const UI_FONT: &str = "Inter";
 /// The family the editor and terminal use.
 pub const CODE_FONT: &str = "JetBrains Mono";
+
+/// OpenType features of the code font: `->`, `::` and `..` stay separate glyphs unless the user turned ligatures on.
+pub fn code_features(ligatures: bool) -> FontFeatures {
+    let value = u32::from(ligatures);
+    FontFeatures(std::sync::Arc::new(["liga", "clig", "calt"].map(|tag| (tag.to_owned(), value)).to_vec()))
+}
 
 /// Sizes of the default (non compact) density.
 pub mod metrics {
@@ -626,6 +632,13 @@ mod tests {
     fn both_theme_files_load() {
         assert_eq!(config(true).mode, ThemeMode::Dark);
         assert!(config(false).highlight.is_some());
+    }
+
+    #[test]
+    fn ligatures_are_off_by_default() {
+        let off = code_features(false);
+        assert!(["liga", "clig", "calt"].iter().all(|tag| off.0.contains(&((*tag).to_owned(), 0))));
+        assert!(code_features(true).0.iter().all(|(_, v)| *v == 1));
     }
 
     #[test]

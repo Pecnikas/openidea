@@ -710,6 +710,7 @@ impl Run {
                     .overflow_y_scroll()
                     .px_2()
                     .font_family(cx.theme().mono_font_family.clone())
+                    .font_features(crate::theme::code_features(false))
                     .children(lines.into_iter().map(|l| div().child(l))),
             )
     }
