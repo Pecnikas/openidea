@@ -84,7 +84,22 @@ impl Git {
 
     /// Fast-forwards the local branch to its upstream (one fetch); a diverged branch is left as it is.
     pub fn update_branch(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.branch_name() == Some(name.as_str()) {
+            return self.update_current(cx);
+        }
         self.after_saving(move |this, cx| this.run_update_branch(name, cx), cx);
+    }
+
+    /// The checked out branch is pulled with the configured update method, as the web does.
+    fn update_current(&mut self, cx: &mut Context<Self>) {
+        let method = self
+            .backend
+            .call(cx, |host, _| async move { Ok(host.global_settings.effective().vcs.git.update_method == "rebase") });
+        cx.spawn(async move |this, cx| {
+            let rebase = method.await.unwrap_or(false);
+            this.update(cx, |this, cx| this.pull_with(rebase, cx)).ok();
+        })
+        .detach();
     }
 
     fn run_update_branch(&mut self, name: String, cx: &mut Context<Self>) {

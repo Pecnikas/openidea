@@ -1427,3 +1427,32 @@ fn a_dropped_commit_comes_back_with_the_undo_of_its_notice(cx: &mut TestAppConte
     assert_eq!(git_cli(&dir, &["rev-parse", "HEAD"]).trim(), head);
     assert!(dir.join("c.txt").exists());
 }
+
+#[gpui_kit::test]
+fn updating_the_checked_out_branch_pulls_when_it_has_diverged(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, _panel) = linear(&mut rig);
+    let remote = bare_remote(&rig, &dir);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    git_cli(&dir, &["push", "-q", "-u", "origin", &base]);
+    let other = remote.parent().unwrap().join(format!("diverge-{}", std::process::id()));
+    git_cli(&dir, &["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()]);
+    for args in
+        [["config", "user.name", "O"], ["config", "user.email", "o@example.com"], ["config", "commit.gpgsign", "false"]]
+    {
+        git_cli(&other, &args);
+    }
+    std::fs::write(other.join("e.txt"), "e\n").unwrap();
+    git_cli(&other, &["add", "e.txt"]);
+    git_cli(&other, &["commit", "-qm", "from elsewhere"]);
+    git_cli(&other, &["push", "-q", "origin", "HEAD"]);
+    std::fs::write(dir.join("l.txt"), "l\n").unwrap();
+    git_cli(&dir, &["add", "l.txt"]);
+    git_cli(&dir, &["commit", "-qm", "local"]);
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "branches", |g| g.branches.iter().any(|b| b.current && b.upstream.is_some()));
+    let current = git.read_with(&rig.cx, |g, _| g.branches.iter().find(|b| b.current).cloned().unwrap());
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(current, 7, window, cx)));
+    wait(&mut rig, &git, "the update", |_| dir.join("e.txt").exists());
+    assert!(dir.join("l.txt").exists());
+}
