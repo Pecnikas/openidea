@@ -1530,7 +1530,6 @@ fn the_message_takes_the_free_width_and_fetch_is_an_icon_in_the_branches_pane(cx
     let column = rig.cx.debug_bounds("git-log-column").expect("the table");
     let summary = rig.cx.debug_bounds("git-row-summary-0").expect("the message");
     let fixed = gpui_kit::px(130. + 140. + 3. * 8. + 8.);
-    eprintln!("{column:?} {summary:?}");
     assert!(summary.right() + fixed >= column.right() - gpui_kit::px(2.), "{column:?} {summary:?}");
     let fetch = rig.cx.debug_bounds("git-fetch").expect("the fetch icon");
     assert!(fetch.right() <= column.left(), "in the branches pane: {fetch:?} {column:?}");
