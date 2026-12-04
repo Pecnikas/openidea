@@ -62,6 +62,9 @@ fn a_background_task_shows_its_progress_and_leaves_when_done(cx: &mut TestAppCon
         rig.cx.run_until_parked();
     };
     send(&mut rig, Some(0.5), false);
+    assert!(bar.read_with(&rig.cx, |b, _| b.tasks().is_empty()), "a task is shown after 500 ms only");
+    rig.cx.executor().advance_clock(Duration::from_millis(600));
+    rig.cx.run_until_parked();
     assert!(bar.read_with(&rig.cx, |b, _| b.tasks().contains(&("Test job".to_string(), false))));
     click(&mut rig, "status-tasks");
     assert_eq!(bar.read_with(&rig.cx, |b, _| b.open_item()), Some(ide_gpui::statusbar::Item::Tasks));
@@ -127,4 +130,36 @@ fn the_language_server_state_is_an_icon_with_a_popup(cx: &mut TestAppContext) {
     assert!(rig.cx.debug_bounds("server-0").is_some(), "a line per server");
     click(&mut rig, "servers-problems");
     assert!(rig.cx.debug_bounds("server-0").is_none(), "the popup closes");
+}
+
+#[gpui_kit::test]
+fn a_task_that_ends_within_the_delay_is_never_shown(cx: &mut TestAppContext) {
+    let (mut rig, _) = open(cx);
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.status_bar().clone());
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let id = TaskId::next();
+    for done in [false, true] {
+        let event = IdeEvent::Task { id, title: "Quick".into(), message: None, fraction: None, done, cancellable: false };
+        rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
+        rig.cx.run_until_parked();
+    }
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+    rig.cx.run_until_parked();
+    assert!(bar.read_with(&rig.cx, |b, _| b.tasks().is_empty()));
+}
+
+#[gpui_kit::test]
+fn the_encoding_popup_searches_and_toggles_the_bom(cx: &mut TestAppContext) {
+    let (mut rig, view) = open(cx);
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.status_bar().clone());
+    click(&mut rig, "status-encoding");
+    rig.until("the BOM state", |cx| bar.read_with(cx, |b, cx| b.bom(cx).is_some()));
+    assert!(rig.cx.debug_bounds("enc-utf-16le").is_some());
+    rig.cx.simulate_input("koi8");
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("enc-utf-16le").is_none());
+    assert!(rig.cx.debug_bounds("enc-koi8-r").is_some());
+    click(&mut rig, "enc-bom");
+    rig.until("the BOM", |cx| bar.read_with(cx, |b, cx| b.bom(cx) == Some(true)));
+    drop(view);
 }
