@@ -124,7 +124,7 @@ pub struct DocView {
     pub(crate) intel: Entity<Intel>,
     breakpoints: Entity<Breakpoints>,
     backend_dirty: bool,
-    features: FontFeatures,
+    pub(crate) features: FontFeatures,
     /// Names this view's requests among those of the other views of the same document.
     client: u64,
     /// Set on a second view of a document: the view that owns recovery, saving and closing.

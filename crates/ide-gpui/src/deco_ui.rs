@@ -106,24 +106,69 @@ fn deleted_marks(view: &DocView, cx: &App) -> impl IntoElement {
     .size_full()
 }
 
-fn sticky(view: &mut DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
-    let (first, pad, text) = {
-        let s = view.state.read(cx);
-        let (rows, tb) = (s.visible_row_range()?, s.text_bounds()?);
-        (rows.start as u32, tb.origin.x - s.input_bounds().origin.x, s.text().clone())
-    };
-    let nodes = view.decor.outline.sticky(first, STICKY_MAX);
+/// A pinned scope header: its row, text and syntax colours (byte ranges inside `text`).
+pub struct Pinned {
+    pub row: u32,
+    pub text: String,
+    pub runs: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+}
+
+/// Where a pinned line puts its number and its text, relative to the editor's left edge: the number's
+/// column (x, width) and the code column (the gutter's width).
+pub struct StickyColumns {
+    pub numbers: (Pixels, Pixels),
+    pub code: Pixels,
+}
+
+pub fn sticky_columns(view: &DocView, cx: &App) -> Option<StickyColumns> {
+    let s = view.state.read(cx);
+    let left = s.input_bounds().origin.x;
+    let at = s.text().line_start_offset(s.visible_row_range()?.start);
+    let text_x = s.range_to_bounds(&(at..at))?.left();
+    let numbers = s.gutter_column_span(GutterColumn::LineNumbers)?;
+    let gutter_right = [GutterColumn::FoldIcons, GutterColumn::Decorations, GutterColumn::Icons, GutterColumn::LineNumbers]
+        .into_iter()
+        .filter_map(|c| s.gutter_column_span(c))
+        .map(|(x, w)| x + w)
+        .fold(px(0.), Pixels::max);
+    Some(StickyColumns { numbers: (numbers.0 - left, numbers.1), code: text_x.max(gutter_right) - left })
+}
+
+pub fn pinned(view: &mut DocView, cx: &App) -> Vec<Pinned> {
+    let s = view.state.read(cx);
+    let Some(rows) = s.visible_row_range() else { return Vec::new() };
+    let nodes = view.decor.outline.sticky(rows.start as u32, STICKY_MAX);
     view.decor.sticky_rows = nodes.len();
-    if nodes.is_empty() {
-        return None;
-    }
-    let (p, theme) = (*theme::palette(cx), cx.theme().clone());
-    let rows: Vec<AnyElement> = nodes
+    let text = s.text();
+    nodes
         .into_iter()
         .map(|i| {
             let row = view.decor.outline.node(i).start;
             let start = text.line_start_offset(row as usize);
-            let line = text.slice(start..text.line_end_offset(row as usize)).to_string();
+            let end = text.line_end_offset(row as usize);
+            let runs = s
+                .syntax_styles(&(start..end))
+                .into_iter()
+                .map(|(r, style)| (r.start - start..r.end - start, style))
+                .collect();
+            Pinned { row, text: text.slice(start..end).to_string(), runs }
+        })
+        .collect()
+}
+
+fn sticky(view: &mut DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
+    let lines = pinned(view, cx);
+    let features = view.features.clone();
+    let columns = sticky_columns(view, cx)?;
+    if lines.is_empty() {
+        return None;
+    }
+    let (p, theme) = (*theme::palette(cx), cx.theme().clone());
+    let rows: Vec<AnyElement> = lines
+        .into_iter()
+        .enumerate()
+        .map(|(i, line)| {
+            let row = line.row;
             div()
                 .id(("sticky", i))
                 .occlude()
@@ -144,14 +189,29 @@ fn sticky(view: &mut DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                 )
                 .child(
                     div()
-                        .w(pad)
+                        .w(columns.code)
                         .flex_none()
-                        .pr(px(8.))
-                        .text_right()
-                        .text_color(p.line_number)
-                        .child((row + 1).to_string()),
+                        .relative()
+                        .border_r_1()
+                        .border_color(p.border_gutter)
+                        .child(
+                            div()
+                                .absolute()
+                                .left(columns.numbers.0)
+                                .w(columns.numbers.1)
+                                .text_right()
+                                .text_size(metrics::FS_CODE - px(1.))
+                                .text_color(p.line_number)
+                                .child((row + 1).to_string()),
+                        ),
                 )
-                .child(div().flex_1().overflow_hidden().whitespace_nowrap().child(line))
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(StyledText::new(line.text).with_highlights(line.runs)),
+                )
                 .into_any_element()
         })
         .collect();
@@ -164,6 +224,7 @@ fn sticky(view: &mut DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
             .flex()
             .flex_col()
             .font_family(theme.mono_font_family.clone())
+            .font_features(features)
             .text_size(metrics::FS_CODE)
             .line_height(metrics::LH_CODE)
             .text_color(p.editor_fg)

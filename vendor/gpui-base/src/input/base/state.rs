@@ -1293,6 +1293,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         rc.borrow().as_ref().is_some_and(|h| h.is_string_or_comment(offset))
     }
 
+    /// OpenIDEA: the syntax colours of `range` as the editor paints them (no semantic overlay), for views that
+    /// draw a copy of a line.
+    pub fn syntax_styles(&self, range: &std::ops::Range<usize>) -> Vec<(std::ops::Range<usize>, gpui::HighlightStyle)> {
+        let Some(rc) = self.mode.highlighter() else { return Vec::new() };
+        let guard = rc.borrow();
+        let Some(h) = guard.as_ref() else { return Vec::new() };
+        h.styles(range, self.editor_style.highlight_styles.as_ref())
+    }
+
     /// OpenIDEA: the open and the close tag name of the HTML / JSX element whose tag `at` touches.
     pub fn tag_names_at(
         &self,
