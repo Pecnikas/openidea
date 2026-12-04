@@ -139,6 +139,39 @@ impl Git {
         });
     }
 
+    /// The commits the upstream of the current branch has (`incoming`) or lacks, in the log.
+    pub fn show_sync(&mut self, incoming: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(upstream) = self.info.as_ref().and_then(|i| i.upstream.clone()) else { return };
+        self.compare_with(upstream, window, cx);
+        self.compare_side(incoming, cx);
+    }
+
+    /// The entries at the top of the branch popup; New Worktree and Checkout Tag or Revision have no host operation.
+    pub fn popup_action(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self.workspace.clone();
+        match id {
+            "git-act-update" | "git-act-push" => {
+                let push = id == "git-act-push";
+                window.defer(cx, move |window, cx| {
+                    workspace
+                        .update(cx, |w, cx| {
+                            w.sync_dialog()
+                                .update(cx, |d, cx| if push { d.open_push(window, cx) } else { d.open_update(window, cx) })
+                        })
+                        .ok();
+                });
+            }
+            "git-act-commit" => {
+                window.defer(cx, move |_, cx| {
+                    workspace.update(cx, |w, cx| w.show_tool(crate::workspace::ToolId::Commit, cx)).ok();
+                });
+            }
+            "git-act-sync" => self.show_sync(true, window, cx),
+            "git-act-new" => self.ask_new_branch(None, window, cx),
+            _ => {}
+        }
+    }
+
     /// `incoming`: in the other branch, not in the current one.
     pub fn compare_side(&mut self, incoming: bool, cx: &mut Context<Self>) {
         let Some((other, current)) = self.compare.clone() else { return };

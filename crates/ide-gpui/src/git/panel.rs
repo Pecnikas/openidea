@@ -2,8 +2,6 @@
 
 use super::{Git, RepoState};
 use crate::ctxpop;
-use gpui_kit::component::Sizable as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -16,7 +14,6 @@ pub struct GitBar {
     focus_pending: bool,
     /// The popup opens above the button (the status bar copy).
     up: bool,
-    name: Entity<InputState>,
     search: Entity<InputState>,
     menu: Option<(Branch, Point<Pixels>)>,
     _subscriptions: Vec<Subscription>,
@@ -32,7 +29,6 @@ impl GitBar {
     }
 
     fn build(git: Entity<Git>, up: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("New branch name"));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search branches"));
         let subscriptions = vec![
             cx.observe(&git, |_, _, cx| cx.notify()),
@@ -41,13 +37,8 @@ impl GitBar {
                     cx.notify();
                 }
             }),
-            cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.create(window, cx);
-                }
-            }),
         ];
-        Self { git, open: false, focus_pending: false, up, name, search, menu: None, _subscriptions: subscriptions }
+        Self { git, open: false, focus_pending: false, up, search, menu: None, _subscriptions: subscriptions }
     }
 
     pub fn git(&self) -> &Entity<Git> {
@@ -69,16 +60,10 @@ impl GitBar {
         &self.search
     }
 
-    pub fn name(&self) -> &Entity<InputState> {
-        &self.name
-    }
-
-    pub fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.name.read(cx).value().to_string();
-        self.name.update(cx, |n, cx| n.set_value("", window, cx));
-        self.open = false;
-        self.git.update(cx, |g, cx| g.create_branch(text, cx));
-        cx.notify();
+    /// A click on the arrows of the title bar: the commits the upstream has (or lacks) in the log.
+    fn show_sync(&mut self, incoming: bool, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        self.git.update(cx, |g, cx| g.show_sync(incoming, window, cx));
     }
 
     pub fn checkout(&mut self, branch: String, cx: &mut Context<Self>) {
@@ -103,12 +88,29 @@ impl Render for GitBar {
             self.search.update(cx, |n, cx| n.focus(window, cx));
         }
         self.git.update(cx, |g, cx| g.sync(cx));
+        let action = |id: &'static str, icon: &'static str, label: &'static str, cx: &mut Context<Self>| {
+            let git = self.git.clone();
+            crate::titlebar::popup_row(id, Some(icon), label.to_owned(), None, cx).debug_selector(move || id.to_owned()).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    this.open = false;
+                    git.update(cx, |g, cx| g.popup_action(id, window, cx));
+                    cx.notify();
+                },
+            ))
+        };
+        let actions: Vec<_> = if self.open { vec![
+            action("git-act-update", "git-pull", "Update Project\u{2026}", cx),
+            action("git-act-commit", "commit", "Commit\u{2026}", cx),
+            action("git-act-push", "git-push", "Push\u{2026}", cx),
+            action("git-act-sync", "history", "Incoming and Outgoing Commits\u{2026}", cx),
+            action("git-act-new", "plus", "New Branch\u{2026}", cx),
+        ] } else { Vec::new() };
         let git = self.git.read(cx);
         if git.repo != RepoState::Repo {
             return div().into_any_element();
         }
         let info = git.info.clone().unwrap_or_default();
-        let mut label = info.head.clone().unwrap_or_else(|| "detached HEAD".into());
+        let label = info.head.clone().unwrap_or_else(|| "detached HEAD".into());
         let (ahead, behind) = (info.ahead, info.behind);
         let needle = self.search.read(cx).value().to_lowercase();
         let shown: Vec<(usize, &Branch)> = if self.open {
@@ -209,10 +211,12 @@ impl Render for GitBar {
                     .child(crate::icons::icon("branch", crate::theme::metrics::ICON, cx))
                     .child(div().child(label))
                     .when(behind > 0, |d| {
-                        d.child(sync_mark("git-incoming", "vcs-incoming", p.accent, behind, "incoming", cx))
+                        d.child(sync_mark("git-incoming", "vcs-incoming", p.accent, behind, "incoming", cx)
+                            .on_click(cx.listener(|this, _, window, cx| this.show_sync(true, window, cx))))
                     })
                     .when(ahead > 0, |d| {
-                        d.child(sync_mark("git-outgoing", "vcs-outgoing", p.success, ahead, "outgoing", cx))
+                        d.child(sync_mark("git-outgoing", "vcs-outgoing", p.success, ahead, "outgoing", cx)
+                            .on_click(cx.listener(|this, _, window, cx| this.show_sync(false, window, cx))))
                     })
                     .child(crate::icons::icon_tinted("chevron-down", px(12.), Some(p.fg_muted), cx))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
@@ -224,21 +228,8 @@ impl Render for GitBar {
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
                         .on_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, _, cx| this.close(cx)))
                         .child(div().p_1().child(Input::new(&self.search)))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap_1()
-                                .p_1()
-                                .child(div().flex_1().child(Input::new(&self.name)))
-                                .child(
-                                    Button::new("git-branch-create")
-                                        .primary()
-                                        .small()
-                                        .label("Create")
-                                        .on_click(cx.listener(|this, _, window, cx| this.create(window, cx))),
-                                ),
-                        )
+                        .children(actions)
+                        .child(crate::titlebar::popup_rule(cx))
                         .child(section("Local"))
                         .children(local.into_iter().map(|(b, _)| b))
                         .child(section("Remote"))
@@ -250,7 +241,7 @@ impl Render for GitBar {
     }
 }
 
-fn sync_mark(id: &'static str, icon: &str, tint: Hsla, n: u32, word: &str, cx: &App) -> impl IntoElement {
+fn sync_mark(id: &'static str, icon: &str, tint: Hsla, n: u32, word: &str, cx: &App) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || id.into())

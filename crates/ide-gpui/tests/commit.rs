@@ -597,8 +597,28 @@ fn the_branch_widget_shows_ahead_as_an_arrow_icon_and_not_as_text(cx: &mut TestA
     commit_file(&dir, "c1.txt", "1\n", "second");
     rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
     wait(&mut rig, &git, "one commit ahead", |g| g.info.as_ref().is_some_and(|i| i.ahead == 1));
-    bounds(&mut rig, "git-outgoing");
+    let at = bounds(&mut rig, "git-outgoing").center();
     assert!(rig.cx.debug_bounds("git-incoming").is_none());
+    rig.cx.simulate_click(at, Modifiers::none());
+    wait(&mut rig, &git, "the outgoing commits", |g| g.log.len() == 1 && g.log[0].summary == "second");
+    assert!(!rig.ws.read_with(&rig.cx, |w, cx| w.git_bar().read(cx).is_open()), "the marker does not open the popup");
+}
+
+#[gpui_kit::test]
+fn the_branch_popup_starts_with_the_actions_of_the_web_widget(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, _dir) = repo(&mut rig);
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.git_bar().update(cx, |b, cx| b.toggle(cx))));
+    rig.cx.run_until_parked();
+    let (update, push) = (bounds(&mut rig, "git-act-update"), bounds(&mut rig, "git-act-push"));
+    for id in ["git-act-commit", "git-act-sync", "git-act-new"] {
+        bounds(&mut rig, id);
+    }
+    assert!(update.top() < push.top());
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.sync_dialog().clone());
+    rig.cx.simulate_click(push.center(), Modifiers::none());
+    rig.until("the push dialog", |cx| dialog.read_with(cx, |d, _| d.mode().is_some()));
+    drop(git);
 }
 
 #[gpui_kit::test]
