@@ -145,8 +145,10 @@ pub fn fuzzy(pattern: &str, word: &str) -> Option<Match> {
     if by_word_full {
         return result(word_penalty + NOT_START + if word_adjacent { 0 } else { GAP }, &by_word);
     }
-    // A scattered match (`hel` in `channel`) is no match: only prefixes, substrings and word starts list.
-    None
+    if len == 2 {
+        return None;
+    }
+    result((if any[0] != 0 { NOT_START } else { 0 }) + CASE_FOLD + GAP, &any)
 }
 
 #[cfg(test)]
@@ -163,8 +165,10 @@ mod tests {
         assert!(score("hel", "helper").unwrap() > score("hel", "h_e_l").unwrap());
         assert_eq!(score("hel", "None"), None);
         assert_eq!(score("hel", "Ok"), None);
-        assert_eq!(score("hel", "channel"), None);
-        assert_eq!(score("hel", "unchecked_mul"), None);
+        assert!(score("hel", "channel").is_some());
+        assert!(score("hel", "helper").unwrap() > score("hel", "channel").unwrap());
+        assert!(score("hel", "xhelp").unwrap() > score("hel", "channel").unwrap());
+        assert_eq!(score("he", "channel"), None);
         assert_eq!(fuzzy("hel", "helper").unwrap().ranges, vec![0..3]);
         assert_eq!(fuzzy("hp", "help_pad").unwrap().ranges, vec![0..1, 5..6]);
     }
