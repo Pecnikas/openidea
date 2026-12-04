@@ -1529,7 +1529,6 @@ impl Render for Workspace {
                         .child(resizable_panel().child(div().size_full().pb(half).child(self.island(a, cx))))
                         .child(
                             resizable_panel()
-                                .size(px(240.))
                                 .size_range(px(80.)..px(900.))
                                 .child(div().size_full().pt(half).child(self.island(b, cx))),
                         ),
