@@ -125,6 +125,7 @@ pub struct DocView {
     pub lens: Lens,
     jumped: bool,
     pub(crate) menu: Option<crate::ctxmenu::Menu>,
+    pub(crate) surround: Option<crate::tplui::Surround>,
     focus_pending: bool,
     /// First row to scroll to once the editor has been laid out (a restored session).
     pending_top: Option<usize>,
@@ -305,6 +306,7 @@ impl DocView {
             lens,
             jumped: false,
             menu: None,
+            surround: None,
             focus_pending: true,
             pending_top: None,
             overlay,
@@ -1141,6 +1143,80 @@ impl DocView {
         }
     }
 
+    /// cmd-J: the completion list with the templates applicable here only; typing keeps filtering it.
+    fn insert_live_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(provider) = self.provider.clone() else { return };
+        provider.templates_only.set(true);
+        self.state.update(cx, |s, cx| {
+            s.dismiss_completion_overlay(cx);
+            s.show_completions(window, cx);
+        });
+    }
+
+    /// cmd-alt-T and cmd-alt-J: the surrounders of the language and the `$SELECTION$` templates around the selection,
+    /// or around the line at the caret.
+    fn surround_with(&mut self, templates_only: bool, _: &mut Window, cx: &mut Context<Self>) {
+        use crate::templates as t;
+        if self.read_only {
+            return;
+        }
+        let state = self.state.read(cx);
+        let text = state.text().to_string();
+        let sel = state.selected_range();
+        let selected = !sel.is_empty();
+        let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let line_end = |at: usize| text[at..].find('\n').map_or(text.len(), |i| at + i);
+        let (mut from, mut to) = if selected { (sel.start, sel.end) } else { (line_start(sel.start), line_end(sel.start)) };
+        let first = line_start(from);
+        let indent: String = text[first..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        if from - first <= indent.len() {
+            from = first + indent.len();
+        }
+        while to > from && text[..to].ends_with(char::is_whitespace) {
+            to -= text[..to].chars().next_back().map_or(1, char::len_utf8);
+        }
+        let selection = text[from..to].to_owned();
+        let last_end = line_end(to);
+        let lines = !selected || (from == first + indent.len() && text[to..last_end].trim().is_empty());
+        let inline = selected && line_start(to) == first && !selection.trim().is_empty();
+        let user = t::User::load(&self.backend.dirs.config);
+        let entries = t::surround_entries(&user, &self.language, lines, inline, templates_only);
+        if entries.is_empty() {
+            return;
+        }
+        let at = state.range_to_bounds(&(sel.start..sel.start)).unwrap_or_default();
+        self.surround = Some(crate::tplui::Surround {
+            at: point(at.origin.x, at.origin.y + at.size.height),
+            entries,
+            range: from..to,
+            selection,
+            indent,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn surround_pick(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::templates as t;
+        let Some(pop) = self.surround.take() else { return };
+        cx.notify();
+        let (Some(provider), Some(entry)) = (self.provider.clone(), pop.entries.get(id)) else { return };
+        let state = self.state.read(cx);
+        let text = state.text().clone();
+        if text.slice(pop.range.clone()).to_string() != pop.selection {
+            return;
+        }
+        let (unit, path) = (self.indent.unit(), self.path.to_string_lossy().into_owned());
+        let before = lsp::text_before(&text, pop.range.start);
+        let site = t::Site { before: &before, language: &self.language, path: &path, in_code: true, unit: &unit };
+        let snippet = crate::snippet::parse(&t::surround_snippet(entry, &pop.selection, &pop.indent, &site));
+        provider.extras.expect(pop.range.start, snippet.clone());
+        self.state.update(cx, |s, cx| {
+            let units = |b: usize| text.offset_to_offset_utf16(b);
+            s.replace_text_in_range_silent(Some(units(pop.range.start)..units(pop.range.end)), &snippet.text, window, cx);
+            s.focus(window, cx);
+        });
+    }
+
     /// Tab on a live template abbreviation or a postfix key: the word (and expression) before the caret becomes the
     /// expanded template, as one edit; false when there is nothing to expand.
     fn expand_template(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1606,6 +1682,11 @@ impl Render for DocView {
             .on_action(cx.listener(|this, _: &GotoSuperMethod, window, cx| this.super_method(window, cx)))
             .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| crate::rename::start(this, window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::templates::InsertLiveTemplate, w, cx| this.insert_live_template(w, cx)))
+            .on_action(cx.listener(|this, _: &crate::templates::SurroundWith, w, cx| this.surround_with(false, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &crate::templates::SurroundWithLiveTemplate, w, cx| this.surround_with(true, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &GotoImplementation, window, cx| {
                 this.goto_kind(ide_lsp::types::GotoKind::Implementation, "Implementations", window, cx)
             }))
@@ -1708,6 +1789,7 @@ impl Render for DocView {
                         .children(quick_doc)
                         .children(deco_ui::overlays(self, cx))
                         .children(crate::ctxmenu::menu_view(self, window, cx))
+                        .children(self.surround.as_ref().map(|s| crate::tplui::view(s, &cx.entity(), cx)))
                         .child(self.blame.clone()),
                 ),
             )

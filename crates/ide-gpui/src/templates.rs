@@ -4,6 +4,7 @@
 //! repeated ones mirrors, `$END$` the final stop. User changes come from the files named in [`User::load`].
 
 use crate::snippet::{self, Snippet};
+use gpui_kit::actions;
 use regex::Regex;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
@@ -11,6 +12,8 @@ use std::ops::Range;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
+
+actions!(templates, [InsertLiveTemplate, SurroundWith, SurroundWithLiveTemplate]);
 
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]

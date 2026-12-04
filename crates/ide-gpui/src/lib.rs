@@ -51,6 +51,7 @@ pub mod statusbar;
 pub mod structure;
 pub mod syntax;
 pub mod templates;
+pub mod tplui;
 pub mod targets;
 pub mod term;
 pub mod testtree;

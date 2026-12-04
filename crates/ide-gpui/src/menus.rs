@@ -77,6 +77,9 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
             ShrinkSelection,
             AddNextOccurrence,
             SelectAllOccurrences,
+            crate::templates::InsertLiveTemplate,
+            crate::templates::SurroundWith,
+            crate::templates::SurroundWithLiveTemplate,
             OptimizeImports
         );
     }
@@ -229,6 +232,9 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Reformat Code", FormatDocument),
                 MenuItem::action("Optimize Imports", OptimizeImports),
                 MenuItem::action("Completion", ShowCompletions),
+                MenuItem::action("Insert Live Template\u{2026}", crate::templates::InsertLiveTemplate),
+                MenuItem::action("Surround With\u{2026}", crate::templates::SurroundWith),
+                MenuItem::action("Surround with Live Template\u{2026}", crate::templates::SurroundWithLiveTemplate),
                 MenuItem::separator(),
                 MenuItem::action("Comment with Line Comment", CommentLine),
                 MenuItem::action("Comment with Block Comment", CommentBlock),

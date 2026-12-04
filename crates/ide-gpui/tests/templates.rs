@@ -97,3 +97,37 @@ fn the_completion_list_offers_templates_and_postfix_rows(cx: &mut TestAppContext
     assert!(t.ends_with("match v {\n    \n}") || t.contains("match v {"), "{t:?}");
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn cmd_j_lists_templates_only(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"")]);
+    let state = open(&mut rig);
+    rig.cx.simulate_keystrokes("cmd-j");
+    let s = state.clone();
+    rig.until("the template list", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        s.read_with(cx, |s, _| s.completion_menu_state().open)
+    });
+    let labels: Vec<String> = state.read_with(&rig.cx, |s, _| s.completion_menu_state().items.iter().map(|i| i.label.clone()).collect());
+    assert!(labels.contains(&"fn".to_string()) && labels.contains(&"tmod".to_string()), "{labels:?}");
+    rig.cx.simulate_keystrokes("t m o d");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("enter");
+    assert!(text(&rig, &state).0.starts_with("#[cfg(test)]\nmod tests {\n    use super::*;"), "{:?}", text(&rig, &state));
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn surround_with_wraps_the_selection(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"foo();\nbar();")]);
+    let state = open(&mut rig);
+    rig.cx.simulate_keystrokes("cmd-a cmd-alt-t");
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("surround-menu-0").is_some(), "the popup is shown");
+    rig.cx.simulate_keystrokes("down enter");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state).0, "if  {\n    foo();\n    bar();\n}");
+    rig.cx.simulate_keystrokes("cmd-z");
+    assert_eq!(text(&rig, &state).0, "foo();\nbar();");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}

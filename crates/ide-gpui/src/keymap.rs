@@ -59,6 +59,10 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("f1", QuickDocumentation, ed),
         KeyBinding::new("ctrl-j", QuickDocumentation, ed),
         KeyBinding::new("alt-enter", ToggleCodeActions, ed),
+        // code.insertLiveTemplate, code.surroundWith, code.surroundWithLiveTemplate
+        KeyBinding::new("cmd-j", crate::templates::InsertLiveTemplate, ed),
+        KeyBinding::new("cmd-alt-t", crate::templates::SurroundWith, ed),
+        KeyBinding::new("cmd-alt-j", crate::templates::SurroundWithLiveTemplate, ed),
         // editor.nextTab / prevTab
         KeyBinding::new("cmd-shift-]", NextTab, ws),
         KeyBinding::new("cmd-shift-[", PrevTab, ws),
