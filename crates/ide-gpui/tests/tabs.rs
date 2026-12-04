@@ -219,3 +219,25 @@ fn the_tab_menu_opens_the_file_in_a_new_window_and_reopens_a_closed_tab(cx: &mut
     rig.click("tab-menu-23");
     rig.until("the closed tab is back", |r| r.tabs() == 2);
 }
+
+#[gpui_kit::test]
+fn a_file_of_the_open_project_opens_in_the_new_window_and_a_modified_tab_cannot_go(cx: &mut TestAppContext) {
+    let all = names(2);
+    let mut rig = rig(cx, &all);
+    rig.open(&all[0]);
+    rig.open(&all[1]);
+    rig.right_click("tab-1");
+    rig.click("tab-menu-22");
+    rig.until("a second window", |r| r.cx.update(|_, cx| cx.windows().len()) >= 2);
+    let other = rig.cx.update(|_, cx| Workspace::last_opened(cx)).expect("the new workspace");
+    rig.until("its tab", |r| r.cx.update(|_, cx| other.read_with(cx, |w, cx| w.editors().read(cx).tabs().len())).ok() == Some(1));
+    assert_eq!(rig.tabs(), 1, "the tab did not come back in the first window");
+
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.insert("x".to_owned(), window, cx)));
+    rig.until("the edit", |r| view.read_with(&r.cx, |v, _| v.is_dirty()));
+    rig.right_click("tab-0");
+    assert!(rig.cx.debug_bounds("tab-menu-0").is_some(), "the tab menu is open");
+    assert!(rig.cx.debug_bounds("tab-menu-22").is_none(), "a modified tab has no Open in New Window");
+}

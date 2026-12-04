@@ -2977,7 +2977,11 @@ impl EditorArea {
         rows.extend([
             Row::Sep,
             Row::item(PIN, if self.pinned.contains(&view.entity_id()) { "Unpin Tab" } else { "Pin Tab" }),
-            Row::item(NEW_WINDOW, "Open in New Window"),
+        ]);
+        if !view.read(cx).is_dirty() {
+            rows.push(Row::item(NEW_WINDOW, "Open in New Window"));
+        }
+        rows.extend([
             Row::Sep,
             Row::item(REOPEN, "Reopen Closed Tab").hint("\u{21E7}\u{2318}T").when(!self.closed.is_empty()),
             Row::Sep,
@@ -3051,7 +3055,7 @@ impl EditorArea {
             NEW_WINDOW => {
                 self.close_in(view, Some(gid), window, cx);
                 window.defer(cx, move |_, cx| {
-                    crate::workspace::Workspace::open_new(Some(path), cx);
+                    crate::workspace::Workspace::open_sharing(path, cx);
                 });
             }
             REOPEN => self.reopen_closed(window, cx),

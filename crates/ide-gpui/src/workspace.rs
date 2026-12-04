@@ -993,6 +993,15 @@ impl Workspace {
 
     /// A new window, cascaded so that it does not cover the others exactly.
     pub fn open_new(start: Option<PathBuf>, cx: &mut App) -> Option<WeakEntity<Workspace>> {
+        Workspace::open_window(start, false, cx)
+    }
+
+    /// A new window for a file, which loads the file's project even when another window has it open.
+    pub fn open_sharing(file: PathBuf, cx: &mut App) -> Option<WeakEntity<Workspace>> {
+        Workspace::open_window(Some(file), true, cx)
+    }
+
+    fn open_window(start: Option<PathBuf>, share: bool, cx: &mut App) -> Option<WeakEntity<Workspace>> {
         let windows = cx.default_global::<Windows>();
         let step = px(28. * (windows.opened % 8) as f32);
         windows.opened += 1;
@@ -1000,7 +1009,19 @@ impl Workspace {
             point(px(60.) + step, px(60.) + step),
             size(px(1200.), px(800.)),
         ));
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(start, window, cx))).ok()?;
+        gpui_kit::open_window(options, cx, |window, cx| {
+            cx.new(|cx| {
+                let Some(shared) = start.clone().filter(|_| share) else { return Workspace::new(start, window, cx) };
+                let this = Workspace::new(None, window, cx);
+                let (root, file) = resolve_start(shared);
+                let workspace = cx.entity();
+                window.defer(cx, move |window, cx| {
+                    workspace.update(cx, |w, cx| w.load_project(root, file, window, cx));
+                });
+                this
+            })
+        })
+        .ok()?;
         Workspace::last_opened(cx)
     }
 
