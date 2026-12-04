@@ -100,3 +100,14 @@ fn the_sort_button_orders_the_rows_alphabetically(cx: &mut TestAppContext) {
     let after = panel.read_with(&rig.cx, |p, cx| p.rows(cx));
     assert_eq!(after, ["impl Shop", "open", "main", "Shop"]);
 }
+
+#[gpui_kit::test]
+fn every_toolbar_button_shows_its_whole_label_inside_the_panel(cx: &mut TestAppContext) {
+    let (mut rig, _) = setup(cx);
+    let bar = rig.cx.debug_bounds("structure-toolbar").expect("the toolbar");
+    for id in ["structure-sort", "structure-vis", "structure-fields", "structure-public"] {
+        let b = rig.cx.debug_bounds(id).expect(id);
+        assert!(b.size.width >= gpui_kit::px(50.), "{id} is squeezed: {b:?}");
+        assert!(b.right() <= bar.right(), "{id} is cut at the right: {b:?} in {bar:?}");
+    }
+}
