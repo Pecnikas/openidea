@@ -560,6 +560,16 @@ pub fn hunk_span(text: &gpui_kit::component::input::Rope, h: &LineHunk) -> Range
     text.line_start_offset(first)..(text.line_end_offset(last) + 1).min(text.len())
 }
 
+/// The bar colour the kit paints for a hunk. A deletion has no lines to colour: the kit would draw a block at
+/// the boundary beside our triangle, so it stays transparent (the decoration only tracks the row).
+pub fn gutter_color(p: &theme::Palette, kind: HunkKind) -> Hsla {
+    match kind {
+        HunkKind::Added => p.gutter_added,
+        HunkKind::Modified => p.gutter_modified,
+        HunkKind::Deleted => gpui_kit::transparent_black(),
+    }
+}
+
 fn apply_hunks(view: &mut DocView, hunks: Vec<LineHunk>, cx: &mut Context<DocView>) {
     let p = *theme::palette(cx);
     let text = view.state.read(cx).text().clone();
@@ -570,7 +580,7 @@ fn apply_hunks(view: &mut DocView, hunks: Vec<LineHunk>, cx: &mut Context<DocVie
     };
     let spans: Vec<Range<usize>> = hunks.iter().map(|h| hunk_span(&text, h)).collect();
     view.decor.gutter.set(
-        hunks.iter().zip(&spans).map(|(h, s)| GutterDecoration::new(s.clone()).with_color(color(h.kind))).collect(),
+        hunks.iter().zip(&spans).map(|(h, s)| GutterDecoration::new(s.clone()).with_color(gutter_color(&p, h.kind))).collect(),
         cx,
     );
     view.decor.ruler.set(
@@ -880,6 +890,14 @@ pub fn goto_problem(view: &mut DocView, forward: bool, window: &mut Window, cx: 
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn a_deletion_leaves_the_kit_no_block_to_paint() {
+        let p = theme::Palette::of(false);
+        assert_eq!(gutter_color(&p, HunkKind::Deleted).a, 0.);
+        assert_eq!(gutter_color(&p, HunkKind::Added), p.gutter_added);
+        assert_eq!(gutter_color(&p, HunkKind::Modified), p.gutter_modified);
+    }
 
     #[test]
     fn scan_pairs_nested_brackets_in_both_directions() {
