@@ -25,6 +25,7 @@ struct MenuDelegate {
     menu: Entity<CodeActionMenu>,
     items: Vec<Rc<CodeActionItem>>,
     selected_ix: usize,
+    options: gpui_base::input::CodeActionMenuOptions,
 }
 
 impl MenuDelegate {
@@ -44,11 +45,25 @@ struct MenuItem {
     item: Rc<CodeActionItem>,
     children: Vec<AnyElement>,
     selected: bool,
+    options: gpui_base::input::CodeActionMenuOptions,
+    /// OpenIDEA: first row of the other group (quick fixes, then the rest) gets a divider above.
+    divider: bool,
+}
+
+fn is_quick_fix(item: &CodeActionItem) -> bool {
+    item.action.kind.as_ref().is_some_and(|k| k.as_str().starts_with("quickfix"))
 }
 
 impl MenuItem {
-    fn new(ix: usize, item: Rc<CodeActionItem>) -> Self {
+    fn new(
+        ix: usize,
+        item: Rc<CodeActionItem>,
+        options: gpui_base::input::CodeActionMenuOptions,
+        divider: bool,
+    ) -> Self {
         Self {
+            options,
+            divider,
             ix,
             item,
             children: vec![],
@@ -77,19 +92,27 @@ impl RenderOnce for MenuItem {
         let item = self.item;
 
         let highlights = vec![];
+        let options = self.options;
+        let bold = item.action.is_preferred == Some(true);
 
         h_flex()
             .id(self.ix)
-            .gap_2()
-            .p_1()
-            .text_xs()
-            .line_height(relative(1.))
+            .debug_selector(move || format!("code-action-{}", self.ix))
+            .gap(px(6.))
+            .px(px(6.))
+            .h(options.row_height)
+            .items_center()
+            .text_size(options.text_size)
+            .when_some(options.font_family, |this, font| this.font_family(font))
+            .when(bold, |this| this.font_weight(gpui::FontWeight::SEMIBOLD))
+            .when(self.divider, |this| this.border_t_1().border_color(cx.theme().border))
             .rounded(cx.theme().radius.half())
             .hover(|this| this.bg(cx.theme().accent.opacity(0.8)))
             .when(self.selected, |this| {
                 this.bg(cx.theme().tokens.accent)
                     .text_color(cx.theme().accent_foreground)
             })
+            .children(options.icon.map(|icon| icon(&item.action, cx)))
             .child(
                 div().child(StyledText::new(item.action.title.clone()).with_highlights(highlights)),
             )
@@ -113,7 +136,8 @@ impl ListDelegate for MenuDelegate {
         _: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
         let item = self.items.get(ix.row)?;
-        Some(MenuItem::new(ix.row, item.clone()))
+        let divider = ix.row > 0 && is_quick_fix(&self.items[ix.row - 1]) && !is_quick_fix(item);
+        Some(MenuItem::new(ix.row, item.clone(), self.options, divider))
     }
 
     fn set_selected_index(
@@ -162,6 +186,7 @@ impl CodeActionMenu {
                 menu: view,
                 items: vec![],
                 selected_ix: 0,
+                options: Default::default(),
             };
 
             let list = cx.new(|cx| ListState::new(menu, window, cx));
@@ -278,7 +303,13 @@ impl CodeActionMenu {
         let items = items.into();
         self.offset = offset;
         self.open = true;
+        let options = self
+            .state
+            .upgrade()
+            .map(|state| state.read(cx).lsp().code_action_menu)
+            .unwrap_or_default();
         self.list.update(cx, |this, cx| {
+            this.delegate_mut().options = options;
             this.delegate_mut().set_items(items);
             this.set_selected_index(Some(IndexPath::new(0)), window, cx);
         });

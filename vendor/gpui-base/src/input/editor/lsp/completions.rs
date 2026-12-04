@@ -140,6 +140,21 @@ pub struct CompletionMenuOptions {
     pub kind_icon: Option<fn(lsp_types::CompletionItemKind, &App) -> gpui::AnyElement>,
 }
 
+/// OpenIDEA: look of the quick-fix popup (web `ListPopup`): UI font, row height, an icon before each title.
+#[derive(Debug, Clone, Copy)]
+pub struct CodeActionMenuOptions {
+    pub font_family: Option<&'static str>,
+    pub text_size: Pixels,
+    pub row_height: Pixels,
+    pub icon: Option<fn(&lsp_types::CodeAction, &App) -> gpui::AnyElement>,
+}
+
+impl Default for CodeActionMenuOptions {
+    fn default() -> Self {
+        Self { font_family: None, text_size: px(12.), row_height: px(22.), icon: None }
+    }
+}
+
 impl Default for CompletionMenuOptions {
     fn default() -> Self {
         Self {

@@ -124,7 +124,7 @@ pub use language_config::{AutoClosingPair, BracketPair, IndentationRules};
 pub use layout::{GutterColumn, InputHit, InputHitArea};
 pub use line_decorations::{LineDecoration, LineDecorationCollection, LineDecorationProvider};
 pub use lsp::{
-    CodeActionItem, CodeActionMenuState, CodeActionProvider, CompletionHighlighter,
+    CodeActionItem, CodeActionMenuOptions, CodeActionMenuState, CodeActionProvider, CompletionHighlighter,
     CompletionMenuOptions, CompletionMenuState, CompletionProvider, DefinitionProvider,
     DocumentColorProvider, DocumentRangeSemanticTokensProvider, HoverPopoverState, HoverProvider,
     InputOverlayKind, Lsp, ShowDocumentHandler, highlight_characters, highlight_contains,

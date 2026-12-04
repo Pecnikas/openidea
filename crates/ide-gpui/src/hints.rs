@@ -210,6 +210,11 @@ impl Fixes {
     }
 }
 
+fn action_icon(action: &lsp_types::CodeAction, cx: &App) -> gpui::AnyElement {
+    let fix = action.kind.as_ref().is_some_and(|k| k.as_str().starts_with("quickfix"));
+    crate::icons::icon(if fix { "bulb-fix" } else { "bulb" }, crate::theme::metrics::ICON, cx)
+}
+
 impl CodeActionProvider for Fixes {
     fn id(&self) -> SharedString {
         "host".into()
@@ -379,6 +384,10 @@ impl Hints {
         lsp.completion_menu.row_height = px(24.);
         lsp.set_completion_highlighter(Rc::new(crate::lsp::highlight));
         lsp.completion_menu.kind_icon = Some(crate::lsp::kind_icon);
+        lsp.code_action_menu.font_family = Some(crate::theme::UI_FONT);
+        lsp.code_action_menu.text_size = crate::theme::metrics::FS_UI;
+        lsp.code_action_menu.row_height = crate::theme::metrics::ROW;
+        lsp.code_action_menu.icon = Some(action_icon);
     }
 
     /// Called from the render of the tab: starts the debounced lookups when the text or the caret moved.

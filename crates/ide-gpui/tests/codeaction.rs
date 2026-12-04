@@ -30,3 +30,23 @@ fn alt_enter_then_enter_applies_the_fix_once_and_undoes_in_one_step(cx: &mut Tes
     rig.until("the time to pass", |_| std::time::Instant::now() >= end);
     assert_eq!(text(&rig.cx), "let value = 1;\n");
 }
+
+#[gpui_kit::test]
+fn the_fix_list_is_a_ui_font_row_of_the_web_height(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"let value = 1;\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = rig.project().join("a.fk");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("alt-enter");
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.until("the list", |cx| state.read_with(cx, |s, _| s.code_action_menu_state().open));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let row = rig.cx.debug_bounds("code-action-0").expect("the first row");
+    assert_eq!(row.size.height, gpui_kit::px(24.));
+}
