@@ -94,12 +94,17 @@ fn the_tree_has_groups_folders_and_ticks_that_choose_the_commit(cx: &mut TestApp
     assert!(keys.iter().any(|(k, d, _)| k.starts_with("dir:list:unversioned:sub") && *d == 1), "{keys:?}");
     assert!(keys.iter().any(|(k, d, _)| k.ends_with("sub/c.txt") && *d == 2), "{keys:?}");
     assert_eq!(ticked(&rig, &panel, "b.txt"), Some(true), "a staged file starts ticked");
-    assert_eq!(ticked(&rig, &panel, "a.txt"), Some(false));
+    assert_eq!(ticked(&rig, &panel, "a.txt"), Some(true), "a changed tracked file starts ticked");
+    assert_eq!(ticked(&rig, &panel, "n.txt"), Some(false), "an unversioned file is opt-in");
+    assert_eq!(ticked(&rig, &panel, "sub/c.txt"), Some(false));
 
-    let at = bounds(&mut rig, "commit-file-a.txt-check").center();
+    let at = bounds(&mut rig, "commit-collapse-all").center();
     rig.cx.simulate_click(at, Modifiers::none());
     rig.cx.run_until_parked();
-    assert_eq!(ticked(&rig, &panel, "a.txt"), Some(true));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.visible().len()), 2, "only the two group rows are left");
+    let at = bounds(&mut rig, "commit-expand-all").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    rig.cx.run_until_parked();
     let at = bounds(&mut rig, "commit-file-b.txt-check").center();
     rig.cx.simulate_click(at, Modifiers::none());
     rig.cx.run_until_parked();

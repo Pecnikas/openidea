@@ -131,6 +131,10 @@ pub fn build(
     rows
 }
 
+fn file_count(n: usize) -> String {
+    if n == 1 { "1 file".into() } else { format!("{n} files") }
+}
+
 mod cmd {
     pub const SHOW_DIFF: usize = 1;
     pub const JUMP: usize = 2;
@@ -254,6 +258,22 @@ impl CommitPanel {
         self.rows.iter().map(|r| (r.key.clone(), r.depth, self.ticked(r))).collect()
     }
 
+    fn rollback_files(&self, cx: &App) -> Vec<PathBuf> {
+        let rows = self.rows.iter().filter(|r| self.selected.is_empty() || self.selected.contains(&r.key));
+        let mut files: Vec<PathBuf> = rows.flat_map(|r| r.files.iter().cloned()).collect();
+        files.sort();
+        files.dedup();
+        let git = self.git.read(cx);
+        files.retain(|f| git.changes.iter().any(|c| c.path.0 == *f && c.unstaged.is_some()));
+        files
+    }
+
+    pub fn set_all_folded(&mut self, closed: bool, cx: &mut Context<Self>) {
+        self.collapsed =
+            if closed { self.rows.iter().filter(|r| !matches!(r.item, Item::File { .. })).map(|r| r.key.clone()).collect() } else { HashSet::new() };
+        cx.notify();
+    }
+
     pub fn set_by_dir(&mut self, on: bool, cx: &mut Context<Self>) {
         self.by_dir = on;
         cx.notify();
@@ -303,7 +323,7 @@ impl CommitPanel {
         self.message.update(cx, |m, cx| m.focus(window, cx));
     }
 
-    /// A file that is staged when it first shows up starts ticked; ticks of files that left the list go.
+    /// A file that is not unversioned or in conflict starts ticked when it first shows up; ticks of files that left the list go.
     fn sync_checks(&mut self, cx: &App) {
         let git = self.git.read(cx);
         let stamp = (git.revision, git.lists_edits, self.by_dir, self.collapsed.len(), git.changes.len());
@@ -314,7 +334,8 @@ impl CommitPanel {
         let present: HashSet<&PathBuf> = git.changes.iter().map(|c| &c.path.0).collect();
         self.checked.retain(|p| present.contains(p));
         self.seen.retain(|p| present.contains(p));
-        for c in git.changes.iter().filter(|c| c.staged.is_some()) {
+        let opt_in = |c: &FileStatus| matches!(c.unstaged, Some(ChangeKind::Untracked | ChangeKind::Conflicted));
+        for c in git.changes.iter().filter(|c| !opt_in(c)) {
             if self.seen.insert(c.path.0.clone()) {
                 self.checked.insert(c.path.0.clone());
             }
@@ -598,10 +619,10 @@ impl CommitPanel {
         let (label, hint, tone, sel) = match &row.item {
             Item::List { name, active, .. } => {
                 let text = format!("{name}{}", if *active { " (active)" } else { "" });
-                (text, format!("{} files", row.files.len()), p.fg_strong, format!("commit-group-{name}"))
+                (text, file_count(row.files.len()), p.fg_strong, format!("commit-group-{name}"))
             }
             Item::Dir { name } => {
-                (name.clone(), format!("{} files", row.files.len()), p.fg, format!("commit-dir-{name}"))
+                (name.clone(), file_count(row.files.len()), p.fg, format!("commit-dir-{name}"))
             }
             Item::File { path, rel } => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -884,14 +905,36 @@ impl Render for CommitPanel {
             .on_action(cx.listener(|this, _: &ToggleAmend, _, cx| this.set_amend(!this.amend, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.toggle_history(cx)))
             .child(
-                div().flex_none().h(px(28.)).flex().flex_row().items_center().gap_1().px_2().child(
-                    Button::new("commit-group-by-dir")
-                        .ghost()
-                        .small()
-                        .selected(self.by_dir)
-                        .label("Group by folder")
-                        .on_click(cx.listener(|this, _, _, cx| this.set_by_dir(!this.by_dir, cx))),
-                ),
+                div()
+                    .flex_none()
+                    .h(px(28.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .child(tool("commit-refresh", "refresh", "Refresh", false, cx).on_click(cx.listener(
+                        |this, _, _, cx| this.git.update(cx, |g, cx| g.refresh(cx)),
+                    )))
+                    .child(tool("commit-rollback", "revert", "Rollback", false, cx).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            let files = this.rollback_files(cx);
+                            this.git.update(cx, |g, cx| g.confirm_rollback(files, window, cx));
+                        },
+                    )))
+                    .child(tool("commit-new-list", "changelist", "New Changelist", false, cx).on_click(cx.listener(
+                        |this, _, window, cx| this.ask_list("New Changelist", String::new(), None, Vec::new(), window, cx),
+                    )))
+                    .child(tool("commit-group-by-dir", "folder", "Group by Directory", self.by_dir, cx).on_click(
+                        cx.listener(|this, _, _, cx| this.set_by_dir(!this.by_dir, cx)),
+                    ))
+                    .child(div().flex_1())
+                    .child(tool("commit-expand-all", "expand-all", "Expand All", false, cx).on_click(cx.listener(
+                        |this, _, _, cx| this.set_all_folded(false, cx),
+                    )))
+                    .child(tool("commit-collapse-all", "collapse-all", "Collapse All", false, cx).on_click(
+                        cx.listener(|this, _, _, cx| this.set_all_folded(true, cx)),
+                    )),
             )
             .child(
                 div()
@@ -909,5 +952,32 @@ impl Render for CommitPanel {
             .child(self.commit_box(cx))
             .children(self.menu_view(cx))
             .into_any_element()
+    }
+}
+
+fn tool(id: &'static str, name: &'static str, tip: &'static str, on: bool, cx: &App) -> Stateful<Div> {
+    let p = *theme::palette(cx);
+    div()
+        .id(id)
+        .debug_selector(move || id.into())
+        .size(px(22.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(metrics::TAB_RADIUS)
+        .cursor_pointer()
+        .when(on, |d| d.bg(p.selected))
+        .hover(|d| d.bg(p.toolbar_hover))
+        .tooltip(theme::tooltip(tip))
+        .child(crate::icons::icon(name, metrics::ICON, cx))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_counter_has_a_singular() {
+        assert_eq!(super::file_count(1), "1 file");
+        assert_eq!(super::file_count(3), "3 files");
     }
 }
