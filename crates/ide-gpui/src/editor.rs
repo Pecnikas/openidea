@@ -111,6 +111,8 @@ pub struct DocView {
     pub find: crate::find::Find,
     refactor: Option<Refactor>,
     host_undo: bool,
+    /// F1 or ctrl-J asked for the hover: the diagnostic goes into it (the pointer gets the kit's popover instead).
+    pub(crate) key_hover: bool,
     pub(crate) rename: Option<crate::rename::Session>,
     pub(crate) rename_old: Option<(String, usize)>,
     pub(crate) rename_marks: gpui_kit::component::input::RangeDecorationCollection,
@@ -289,6 +291,7 @@ impl DocView {
             find,
             refactor: None,
             host_undo: false,
+            key_hover: false,
             rename: None,
             rename_old: None,
             rename_marks,
@@ -1564,6 +1567,7 @@ impl Render for DocView {
                     this.hints.show_signature(&provider, &state, cx);
                 }
             }))
+            .capture_action(cx.listener(|this, _: &gpui_kit::component::input::ShowHover, _, _| this.key_hover = true))
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Enter, w, cx| {
                 if !this.focused(w, cx) {
                     return;

@@ -42,3 +42,45 @@ fn ctrl_j_shows_the_diagnostic_under_the_caret(cx: &mut TestAppContext) {
         state.read_with(cx, |s, _| s.hover_popover().is_some_and(|h| format!("{:?}", h.hover).contains("bad name")))
     });
 }
+
+#[gpui_kit::test]
+fn the_pointer_over_a_squiggle_shows_the_diagnostic_once(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"let x = bad;\n")]);
+    rig.trust();
+    let file = rig.project().canonicalize().unwrap().join("a.txt");
+    let target = file.clone();
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(target, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", move |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let item = Diagnostic {
+        range: Range::new(Pos::new(0, 8), Pos::new(0, 11)),
+        severity: Severity::Error,
+        message: "bad name".into(),
+        source: None,
+        code: None,
+        unnecessary: false,
+        deprecated: false,
+        server: None,
+    };
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let event = IdeEvent::Diagnostics { path: file.into(), source: "test".into(), items: vec![item] };
+    rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
+    rig.cx.run_until_parked();
+    let state =
+        rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap().read_with(&rig.cx, |v, _| v.state.clone());
+    let at = state.read_with(&rig.cx, |s, _| s.range_to_bounds(&(9..9)).unwrap().center());
+    rig.cx.simulate_event(gpui_kit::MouseMoveEvent {
+        position: at,
+        pressed_button: None,
+        modifiers: gpui_kit::Modifiers::default(),
+    });
+    for _ in 0..40 {
+        rig.cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        rig.cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    state.read_with(&rig.cx, |s, _| {
+        assert!(s.diagnostic_popover().is_some(), "the kit popover shows the message");
+        assert!(s.hover_popover().is_none(), "and the hover does not repeat it");
+    });
+}

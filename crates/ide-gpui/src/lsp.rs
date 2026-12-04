@@ -657,7 +657,11 @@ impl HoverProvider for Provider {
         });
         // A stopped debug session answers first with the value of the word; any failure falls back to the server.
         let word = text.word_range(offset).filter(|r| !r.is_empty());
-        let diags = self.view.read_with(cx, |v, _| v.diagnostics_at(offset)).unwrap_or_default();
+        // The pointer over a squiggle already opens the kit's diagnostic popover: do not show the message twice.
+        let diags = self
+            .view
+            .update(cx, |v, _| if std::mem::take(&mut v.key_hover) { v.diagnostics_at(offset) } else { Vec::new() })
+            .unwrap_or_default();
         let value = word.clone().and_then(|r| {
             let name = text.slice(r.clone()).to_string();
             self.debugger.update(cx, |d, cx| d.hover_value(name.clone(), cx)).map(|t| (name, r, t))
