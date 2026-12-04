@@ -940,6 +940,10 @@ pub struct LogFilter {
     pub branch: Option<String>,
     pub author: Option<String>,
     pub since_ms: Option<f64>,
+    /// Exclusive: the day after the chosen "To" date.
+    pub until_ms: Option<f64>,
+    /// What the Date button shows.
+    pub date_label: Option<String>,
     pub path: Option<String>,
 }
 
@@ -955,6 +959,7 @@ impl LogFilter {
             branch: self.branch.clone(),
             author: self.author.clone(),
             since_ms: self.since_ms,
+            until_ms: self.until_ms,
             paths: self.path.iter().map(|p| ide_core::IpcPath(PathBuf::from(p))).collect(),
             ..Default::default()
         }
@@ -1154,10 +1159,67 @@ pub fn date(ms: f64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+const DAY_MS: f64 = 86_400_000.;
+
+/// `2024-05-17` to the start of that day, Unix milliseconds (UTC), as the log's date range dialog reads it.
+pub fn parse_day(text: &str) -> Option<f64> {
+    let mut parts = text.trim().split('-');
+    let (y, m, d) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || y.len() != 4 || m.len() != 2 || d.len() != 2 {
+        return None;
+    }
+    let (y, m, d): (i64, i64, i64) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    // A day the month does not have (2024-02-31) would roll over: reject it.
+    (date(days as f64 * DAY_MS).ends_with(&format!("-{m:02}-{d:02}"))).then_some(days as f64 * DAY_MS)
+}
+
+/// The range of the date dialog: `after` inclusive, `before` the day after the chosen "To" date.
+pub fn day_range(from: &str, to: &str) -> Result<(Option<f64>, Option<f64>), &'static str> {
+    let day = |text: &str| if text.trim().is_empty() { Ok(None) } else { parse_day(text).map(Some).ok_or("Use YYYY-MM-DD") };
+    let (after, before) = (day(from)?, day(to)?.map(|t| t + DAY_MS));
+    match (after, before) {
+        (None, None) => Err("Choose a start or end date"),
+        (Some(a), Some(b)) if a >= b => Err("The start date is after the end date"),
+        _ => Ok((after, before)),
+    }
+}
+
+pub fn range_label(after: Option<f64>, before: Option<f64>) -> String {
+    match (after, before) {
+        (Some(a), Some(b)) => format!("{} \u{2013} {}", date(a), date(b - DAY_MS)),
+        (Some(a), None) => format!("after {}", date(a)),
+        (None, Some(b)) => format!("until {}", date(b - DAY_MS)),
+        (None, None) => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use super::{Landed, LogGate};
+
+    #[test]
+    fn day_ranges_follow_the_web_dialog() {
+        assert_eq!(parse_day("1970-01-02"), Some(DAY_MS));
+        assert_eq!(parse_day("2024-02-31"), None);
+        assert_eq!(parse_day("24-1-1"), None);
+        let (a, b) = day_range("2024-05-01", "2024-05-17").unwrap();
+        assert_eq!(range_label(a, b), "2024-05-01 \u{2013} 2024-05-17");
+        assert_eq!(b.unwrap() - parse_day("2024-05-17").unwrap(), DAY_MS);
+        assert_eq!(day_range("", ""), Err("Choose a start or end date"));
+        assert_eq!(day_range("2024-05-17", "2024-05-01"), Err("The start date is after the end date"));
+        assert_eq!(range_label(day_range("2024-05-01", "").unwrap().0, None), "after 2024-05-01");
+        assert_eq!(range_label(None, day_range("", "2024-05-01").unwrap().1), "until 2024-05-01");
+    }
     use core::prelude::v1::test;
 
     fn line(start: u32) -> LineHunk {

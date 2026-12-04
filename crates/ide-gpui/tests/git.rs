@@ -808,3 +808,62 @@ fn a_commit_with_three_labels_keeps_its_message_and_stays_out_of_the_author_colu
     let summary = rig.cx.debug_bounds("git-row-summary-0").expect("the message is laid out");
     assert!(summary.size.width >= gpui_kit::px(60.), "{summary:?}");
 }
+
+fn commit_on(dir: &Path, file: &str, message: &str, day: &str) {
+    std::fs::write(dir.join(file), format!("{message}\n")).unwrap();
+    git_cli(dir, &["add", file]);
+    let date = format!("{day}T12:00:00Z");
+    let out = Command::new("git")
+        .args(["commit", "-qm", message])
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "Tester")
+        .env("GIT_AUTHOR_EMAIL", "t@example.com")
+        .env("GIT_COMMITTER_NAME", "Tester")
+        .env("GIT_COMMITTER_EMAIL", "t@example.com")
+        .env("GIT_AUTHOR_DATE", &date)
+        .env("GIT_COMMITTER_DATE", &date)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[gpui_kit::test]
+fn the_date_filter_takes_a_custom_range_and_refuses_a_bad_one(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    commit_on(&dir, "b.txt", "in march", "2030-03-10");
+    commit_on(&dir, "c.txt", "in may", "2030-05-10");
+    show_log(&mut rig, &git, false);
+    wait(&mut rig, &git, "three commits", |g| g.log.len() == 3);
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.log_panel());
+    let set = |rig: &mut Rig, from: &str, to: &str| {
+        rig.cx.update(|window, cx| {
+            panel.update(cx, |p, cx| {
+                let (f, t) = p.range_inputs();
+                let (f, t) = (f.clone(), t.clone());
+                f.update(cx, |i, cx| i.set_value(from, window, cx));
+                t.update(cx, |i, cx| i.set_value(to, window, cx));
+                p.apply_range(cx);
+            })
+        });
+    };
+
+    set(&mut rig, "2030-03-01", "2030-03-10");
+    wait(&mut rig, &git, "the range", |g| g.log.len() == 1 && g.log[0].summary == "in march");
+    let by_git = git_cli(&dir, &["log", "--format=%s", "--since=2030-03-01T00:00:00Z", "--until=2030-03-11T00:00:00Z"]);
+    assert_eq!(by_git.trim(), "in march");
+    git.read_with(&rig.cx, |g, _| assert_eq!(g.filter.date_label.as_deref(), Some("2030-03-01 \u{2013} 2030-03-10")));
+
+    set(&mut rig, "2030-05-10", "2030-03-01");
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.range_error()), Some("The start date is after the end date"));
+    set(&mut rig, "", "");
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.range_error()), Some("Choose a start or end date"));
+    assert_eq!(git.read_with(&rig.cx, |g, _| g.log.len()), 1, "a refused range changes nothing");
+
+    set(&mut rig, "2030-04-01", "");
+    wait(&mut rig, &git, "open start", |g| g.log.len() == 1 && g.log[0].summary == "in may");
+    let by_git = git_cli(&dir, &["log", "--format=%s", "--since=2030-04-01T00:00:00Z"]);
+    assert_eq!(by_git.trim(), "in may");
+}

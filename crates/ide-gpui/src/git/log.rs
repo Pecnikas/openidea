@@ -2,7 +2,7 @@
 //! details of the selected commit, and the diff of the shown commit or file.
 
 use super::graph::{self, RefKind};
-use super::{Git, LogFilter, RepoState, date};
+use super::{Git, LogFilter, RepoState, date, day_range, range_label};
 use crate::ctxpop::{self, Row};
 use crate::theme::{self, metrics};
 use crate::workspace::Workspace;
@@ -115,6 +115,10 @@ pub struct LogPanel {
     text: Entity<InputState>,
     paths: Entity<InputState>,
     paths_open: bool,
+    range_open: bool,
+    range_error: Option<&'static str>,
+    from: Entity<InputState>,
+    to: Entity<InputState>,
     collapsed: HashSet<String>,
     menu: Option<Menu>,
     author_width: f32,
@@ -134,7 +138,19 @@ impl LogPanel {
     ) -> Self {
         let text = cx.new(|cx| InputState::new(window, cx).placeholder("Text or hash"));
         let paths = cx.new(|cx| InputState::new(window, cx).placeholder("Paths, relative to the repository"));
+        let from = cx.new(|cx| InputState::new(window, cx).placeholder("From YYYY-MM-DD"));
+        let to = cx.new(|cx| InputState::new(window, cx).placeholder("To YYYY-MM-DD"));
         let subscriptions = vec![
+            cx.subscribe(&from, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.apply_range(cx);
+                }
+            }),
+            cx.subscribe(&to, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.apply_range(cx);
+                }
+            }),
             cx.observe(&git, |_, _, cx| cx.notify()),
             cx.subscribe(&text, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -158,6 +174,10 @@ impl LogPanel {
             text,
             paths,
             paths_open: false,
+            range_open: false,
+            range_error: None,
+            from,
+            to,
             collapsed: HashSet::new(),
             menu: None,
             author_width: 130.,
@@ -278,6 +298,12 @@ impl LogPanel {
     fn pick_filter(&mut self, kind: FilterKind, id: usize, cx: &mut Context<Self>) {
         self.menu = None;
         let options = self.filter_options(kind, cx);
+        if kind == FilterKind::Date && id == options.len() + 1 {
+            self.range_open = true;
+            self.range_error = None;
+            cx.notify();
+            return;
+        }
         let chosen = id.checked_sub(1).and_then(|i| options.get(i).cloned());
         self.set_filter(
             |f| match kind {
@@ -287,14 +313,49 @@ impl LogPanel {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0., |d| d.as_millis() as f64);
-                    f.since_ms = id
-                        .checked_sub(1)
-                        .and_then(|i| DATE_PRESETS.get(i))
-                        .map(|(_, days)| now - f64::from(*days) * 86_400_000.);
+                    let preset = id.checked_sub(1).and_then(|i| DATE_PRESETS.get(i));
+                    f.since_ms = preset.map(|(_, days)| now - f64::from(*days) * 86_400_000.);
+                    f.until_ms = None;
+                    f.date_label = preset.map(|(label, _)| (*label).to_owned());
                 }
             },
             cx,
         );
+    }
+
+    /// The inline form of the web's "Filter by Date" dialog: From and To, `YYYY-MM-DD`, either may be empty.
+    pub fn apply_range(&mut self, cx: &mut Context<Self>) {
+        let (from, to) = (self.from.read(cx).value().to_string(), self.to.read(cx).value().to_string());
+        match day_range(&from, &to) {
+            Ok((after, before)) => {
+                self.range_open = false;
+                self.range_error = None;
+                self.set_filter(
+                    |f| {
+                        f.since_ms = after;
+                        f.until_ms = before;
+                        f.date_label = Some(range_label(after, before));
+                    },
+                    cx,
+                );
+            }
+            Err(e) => self.range_error = Some(e),
+        }
+        cx.notify();
+    }
+
+    pub fn range_error(&self) -> Option<&'static str> {
+        self.range_error
+    }
+
+    pub fn range_inputs(&self) -> (&Entity<InputState>, &Entity<InputState>) {
+        (&self.from, &self.to)
+    }
+
+    pub fn open_range(&mut self, cx: &mut Context<Self>) {
+        self.range_open = true;
+        self.range_error = None;
+        cx.notify();
     }
 
     fn commit_rows(&self, id: &str, cx: &App) -> Vec<Row> {
@@ -596,7 +657,7 @@ impl LogPanel {
     fn filter_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
         let f = self.git.read(cx).filter.clone();
-        let since = f.since_ms.map(|_| "set".to_owned());
+        let since = f.date_label.clone();
         div()
             .flex_none()
             .flex()
@@ -639,6 +700,16 @@ impl LogPanel {
                 }),
             ))
             .when(self.paths_open, |d| d.child(div().w(px(160.)).child(Input::new(&self.paths))))
+            .when(self.range_open, |d| {
+                d.child(div().w(px(120.)).child(Input::new(&self.from)))
+                    .child(div().w(px(120.)).child(Input::new(&self.to)))
+                    .child(Button::new("git-filter-range-ok").ghost().small().label("OK").on_click(cx.listener(
+                        |this, _, _, cx| this.apply_range(cx),
+                    )))
+                    .when_some(self.range_error, |d, e| {
+                        d.child(div().text_color(p.danger).debug_selector(|| "git-range-error".to_owned()).child(e))
+                    })
+            })
     }
 
     fn apply_toggle(&mut self, regex: bool, cx: &mut Context<Self>) {
@@ -925,7 +996,13 @@ impl LogPanel {
             Menu::Filter(kind, at) => {
                 let kind = *kind;
                 let mut rows = vec![Row::item(0, "All")];
-                rows.extend(self.filter_options(kind, cx).into_iter().enumerate().map(|(i, l)| Row::item(i + 1, l)));
+                let options = self.filter_options(kind, cx);
+                let count = options.len();
+                rows.extend(options.into_iter().enumerate().map(|(i, l)| Row::item(i + 1, l)));
+                if kind == FilterKind::Date {
+                    rows.push(Row::Sep);
+                    rows.push(Row::item(count + 1, "Select\u{2026}"));
+                }
                 let pick = move |id| -> ctxpop::Pick {
                     let me = me.clone();
                     Box::new(move |_, _, cx| {
