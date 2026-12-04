@@ -775,7 +775,9 @@ impl Workspace {
                 left_size: sizes.0,
                 bottom_size: sizes.1,
                 window: self.window_place,
-                pinned: Some(ToolId::ALL.into_iter().filter(|t| self.pinned.contains(t)).map(|t| t.label().to_owned()).collect()),
+                pinned: Some(
+                    ToolId::ALL.into_iter().filter(|t| self.pinned.contains(t)).map(|t| t.label().to_owned()).collect(),
+                ),
             });
             s
         });

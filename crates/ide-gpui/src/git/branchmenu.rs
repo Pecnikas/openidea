@@ -155,8 +155,9 @@ impl Git {
                 window.defer(cx, move |window, cx| {
                     workspace
                         .update(cx, |w, cx| {
-                            w.sync_dialog()
-                                .update(cx, |d, cx| if push { d.open_push(window, cx) } else { d.open_update(window, cx) })
+                            w.sync_dialog().update(cx, |d, cx| {
+                                if push { d.open_push(window, cx) } else { d.open_update(window, cx) }
+                            })
                         })
                         .ok();
                 });

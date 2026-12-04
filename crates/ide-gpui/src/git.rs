@@ -739,7 +739,13 @@ impl Git {
     }
 
     /// The text of `path` before and after commit `id` (`old` is the earlier path of a rename).
-    pub fn read_commit_sides(&self, path: PathBuf, old: Option<PathBuf>, id: String, cx: &App) -> Task<IdeResult<(String, String)>> {
+    pub fn read_commit_sides(
+        &self,
+        path: PathBuf,
+        old: Option<PathBuf>,
+        id: String,
+        cx: &App,
+    ) -> Task<IdeResult<(String, String)>> {
         self.backend.call(cx, move |host, w| async move {
             let old_path = old.unwrap_or_else(|| path.clone());
             let before = vcs::vcs_file_at(&host, &w, old_path, Some(format!("{id}^"))).await.ok().flatten();

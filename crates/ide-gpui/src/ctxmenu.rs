@@ -95,8 +95,13 @@ pub fn keystroke_label(key: &Keystroke) -> String {
     out
 }
 
-pub(crate) fn shortcut(window: &Window, action: &dyn Action) -> Option<String> {
-    let binding = window.bindings_for_action(action).into_iter().next()?;
+pub fn shortcut(window: &Window, action: &dyn Action) -> Option<String> {
+    let mut bindings = window.bindings_for_action(action);
+    if bindings.is_empty() {
+        // Nothing focused: the keys of the workspace still work, as the next key press shows.
+        bindings = window.bindings_for_action_in_context(action, KeyContext::parse("Workspace").ok()?);
+    }
+    let binding = bindings.into_iter().next()?;
     Some(binding.keystrokes().iter().map(|k| keystroke_label(k.inner())).collect::<Vec<_>>().join(" "))
 }
 

@@ -90,21 +90,25 @@ impl Render for GitBar {
         self.git.update(cx, |g, cx| g.sync(cx));
         let action = |id: &'static str, icon: &'static str, label: &'static str, cx: &mut Context<Self>| {
             let git = self.git.clone();
-            crate::titlebar::popup_row(id, Some(icon), label.to_owned(), None, cx).debug_selector(move || id.to_owned()).on_click(cx.listener(
-                move |this, _, window, cx| {
+            crate::titlebar::popup_row(id, Some(icon), label.to_owned(), None, cx)
+                .debug_selector(move || id.to_owned())
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.open = false;
                     git.update(cx, |g, cx| g.popup_action(id, window, cx));
                     cx.notify();
-                },
-            ))
+                }))
         };
-        let actions: Vec<_> = if self.open { vec![
-            action("git-act-update", "git-pull", "Update Project\u{2026}", cx),
-            action("git-act-commit", "commit", "Commit\u{2026}", cx),
-            action("git-act-push", "git-push", "Push\u{2026}", cx),
-            action("git-act-sync", "history", "Incoming and Outgoing Commits\u{2026}", cx),
-            action("git-act-new", "plus", "New Branch\u{2026}", cx),
-        ] } else { Vec::new() };
+        let actions: Vec<_> = if self.open {
+            vec![
+                action("git-act-update", "git-pull", "Update Project\u{2026}", cx),
+                action("git-act-commit", "commit", "Commit\u{2026}", cx),
+                action("git-act-push", "git-push", "Push\u{2026}", cx),
+                action("git-act-sync", "history", "Incoming and Outgoing Commits\u{2026}", cx),
+                action("git-act-new", "plus", "New Branch\u{2026}", cx),
+            ]
+        } else {
+            Vec::new()
+        };
         let git = self.git.read(cx);
         if git.repo != RepoState::Repo {
             return div().into_any_element();
@@ -211,12 +215,16 @@ impl Render for GitBar {
                     .child(crate::icons::icon("branch", crate::theme::metrics::ICON, cx))
                     .child(div().child(label))
                     .when(behind > 0, |d| {
-                        d.child(sync_mark("git-incoming", "vcs-incoming", p.accent, behind, "incoming", cx)
-                            .on_click(cx.listener(|this, _, window, cx| this.show_sync(true, window, cx))))
+                        d.child(
+                            sync_mark("git-incoming", "vcs-incoming", p.accent, behind, "incoming", cx)
+                                .on_click(cx.listener(|this, _, window, cx| this.show_sync(true, window, cx))),
+                        )
                     })
                     .when(ahead > 0, |d| {
-                        d.child(sync_mark("git-outgoing", "vcs-outgoing", p.success, ahead, "outgoing", cx)
-                            .on_click(cx.listener(|this, _, window, cx| this.show_sync(false, window, cx))))
+                        d.child(
+                            sync_mark("git-outgoing", "vcs-outgoing", p.success, ahead, "outgoing", cx)
+                                .on_click(cx.listener(|this, _, window, cx| this.show_sync(false, window, cx))),
+                        )
                     })
                     .child(crate::icons::icon_tinted("chevron-down", px(12.), Some(p.fg_muted), cx))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),

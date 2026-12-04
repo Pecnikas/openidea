@@ -1401,9 +1401,14 @@ impl Render for LogPanel {
                 .child(button)
         }))
         .child(
-            div().flex_1().min_h_0().flex().flex_row().child(self.branches(cx)).child(
-                div().flex_1().min_w(relative(0.25)).h_full().child(self.commit_list(cx)),
-            ).child(self.details(cx)),
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_row()
+                .child(self.branches(cx))
+                .child(div().flex_1().min_w(relative(0.25)).h_full().child(self.commit_list(cx)))
+                .child(self.details(cx)),
         )
         .children(menu)
         .into_any_element()

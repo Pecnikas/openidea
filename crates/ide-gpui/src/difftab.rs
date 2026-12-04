@@ -457,7 +457,13 @@ impl Render for DiffTab {
                     .text_size(metrics::FS_SMALL)
                     .child(self.action("diff-previous", "arrow-up", "Previous Difference", cx, Self::previous_change))
                     .child(self.action("diff-next", "arrow-down", "Next Difference", cx, Self::next_change))
-                    .child(self.mode_button("diff-split", "diff-side-by-side", "Side-by-side Viewer", DiffMode::Split, cx))
+                    .child(self.mode_button(
+                        "diff-split",
+                        "diff-side-by-side",
+                        "Side-by-side Viewer",
+                        DiffMode::Split,
+                        cx,
+                    ))
                     .child(self.mode_button("diff-unified", "diff-unified", "Unified Viewer", DiffMode::Unified, cx))
                     .child(self.toggle(
                         "diff-ignore-whitespace",
