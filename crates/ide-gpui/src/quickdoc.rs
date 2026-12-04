@@ -1,48 +1,62 @@
 //! Quick documentation (F1, ctrl-J): the hover answer in a window of its own. The first press shows it above the caret and it
 //! closes when the caret moves or on Escape; a second press pins it, and a pinned window stays while the caret moves and the
-//! text is edited until its close button is pressed (the web moves it to the Documentation tool window the same way).
+//! text is edited until its close button is pressed (the web moves it to the Documentation tool window the same way). A pinned
+//! window asks again at the new caret after the hover delay and shows the answer in place of the old one.
 
 use crate::editor::DocView;
 use crate::lsp::Provider;
+use crate::syntax::LineStyles;
 use crate::theme;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::rc::Rc;
+use std::time::Duration;
+
+/// The web's `quickDocDelay` default: the wait before a pinned window follows the caret.
+const FOLLOW_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
     Prose(String),
-    Code(String),
+    /// The fence's language (empty when it names none) and the code.
+    Code(String, String),
 }
 
 /// The markdown split at its fenced code blocks: the signature is drawn as code text of our own, not by the markdown view.
 pub fn blocks(markdown: &str) -> Vec<Block> {
     let mut out = Vec::new();
-    let (mut text, mut fenced) = (String::new(), false);
-    let mut flush = |text: &mut String, fenced: bool| {
+    let (mut text, mut fenced, mut lang) = (String::new(), false, String::new());
+    let mut flush = |text: &mut String, fenced: bool, lang: &str| {
         let body = text.trim_matches('\n');
         if !body.trim().is_empty() {
-            out.push(if fenced { Block::Code(body.to_owned()) } else { Block::Prose(body.to_owned()) });
+            out.push(if fenced {
+                Block::Code(lang.to_owned(), body.to_owned())
+            } else {
+                Block::Prose(body.to_owned())
+            });
         }
         text.clear();
     };
     for line in markdown.lines() {
-        if line.trim_start().starts_with("```") {
-            flush(&mut text, fenced);
+        if let Some(info) = line.trim_start().strip_prefix("```") {
+            flush(&mut text, fenced, &lang);
             fenced = !fenced;
+            lang = if fenced { info.split_whitespace().next().unwrap_or_default().to_owned() } else { String::new() };
         } else {
             text.push_str(line);
             text.push('\n');
         }
     }
-    flush(&mut text, fenced);
+    flush(&mut text, fenced, &lang);
     out
 }
 
 struct Shown {
     blocks: Vec<Block>,
+    /// Syntax colours of each block's lines, empty for prose.
+    styles: Vec<Vec<LineStyles>>,
     pinned: bool,
     at: (usize, usize),
 }
@@ -51,6 +65,7 @@ struct Shown {
 pub struct QuickDoc {
     shown: Option<Shown>,
     task: Option<Task<()>>,
+    follow: Option<((usize, usize), Task<()>)>,
 }
 
 impl QuickDoc {
@@ -58,7 +73,7 @@ impl QuickDoc {
     pub fn text(&self) -> Option<(bool, String)> {
         let s = self.shown.as_ref()?;
         let text = s.blocks.iter().map(|b| match b {
-            Block::Prose(t) | Block::Code(t) => t.as_str(),
+            Block::Prose(t) | Block::Code(_, t) => t.as_str(),
         });
         Some((s.pinned, text.collect::<Vec<_>>().join("\n")))
     }
@@ -69,6 +84,7 @@ impl QuickDoc {
 
     pub fn close(&mut self) -> bool {
         self.task = None;
+        self.follow = None;
         self.shown.take().is_some()
     }
 
@@ -82,6 +98,35 @@ impl QuickDoc {
         if self.shown.as_ref().is_some_and(|s| !s.pinned && s.at != at) {
             self.shown = None;
         }
+    }
+
+    /// The number of coloured spans in the code blocks.
+    pub fn coloured(&self) -> usize {
+        self.shown.iter().flat_map(|s| &s.styles).flatten().map(Vec::len).sum()
+    }
+
+    /// Whether a pinned window shows the answer for another caret and nobody is asking for this one yet.
+    pub fn stale(&self, at: (usize, usize)) -> bool {
+        self.shown.as_ref().is_some_and(|s| s.pinned && s.at != at) && self.follow.as_ref().is_none_or(|f| f.0 != at)
+    }
+
+    /// Asks again at `at` once the caret has rested; a newer move replaces the wait.
+    pub fn follow_caret(&mut self, at: (usize, usize), view: &WeakEntity<DocView>, cx: &mut Context<DocView>) {
+        let view = view.clone();
+        let task = cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(FOLLOW_DELAY).await;
+            let _ = cx.update(|cx| {
+                let Some(view) = view.upgrade() else { return };
+                let (provider, state) = view.update(cx, |v, _| {
+                    v.key_hover = true;
+                    (v.provider(), v.state.clone())
+                });
+                if let Some(provider) = provider {
+                    QuickDoc::open(view, &provider, &state, cx);
+                }
+            });
+        });
+        self.follow = Some((at, task));
     }
 
     pub fn toggle_pin(&mut self) {
@@ -102,13 +147,7 @@ impl QuickDoc {
     }
 
     /// F1: asks for the documentation at the caret. Runs outside the view's own update, the provider reads the view.
-    pub fn open(
-        view: Entity<DocView>,
-        provider: &Rc<Provider>,
-        state: &Entity<EditorState>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
+    pub fn open(view: Entity<DocView>, provider: &Rc<Provider>, state: &Entity<EditorState>, cx: &mut App) {
         let (text, cursor) = {
             let s = state.read(cx);
             (s.text().clone(), s.cursor())
@@ -125,7 +164,19 @@ impl QuickDoc {
                     return;
                 }
                 let pinned = this.quick.is_pinned();
-                this.quick.shown = Some(Shown { blocks: answer.map_or_else(Vec::new, contents), pinned, at });
+                let blocks = answer.map_or_else(Vec::new, contents);
+                let styles = blocks
+                    .iter()
+                    .map(|b| match b {
+                        Block::Code(lang, text) => {
+                            let lang = if lang.is_empty() { this.language.as_str() } else { lang };
+                            let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+                            crate::syntax::line_styles(lang, &lines, cx)
+                        }
+                        Block::Prose(_) => Vec::new(),
+                    })
+                    .collect();
+                this.quick.shown = Some(Shown { blocks, styles, pinned, at });
                 cx.notify();
             });
         });
@@ -184,13 +235,22 @@ impl QuickDoc {
             )
             .children(blocks.into_iter().enumerate().map(|(i, b)| {
                 match b {
-                    Block::Code(t) => div()
+                    Block::Code(_, t) => div()
                         .pr_12()
                         .pb_1()
                         .font_family(theme::CODE_FONT)
                         .text_size(px(12.))
                         .whitespace_nowrap()
-                        .children(t.lines().map(|l| div().child(l.to_owned())).collect::<Vec<_>>())
+                        .children(
+                            t.lines()
+                                .enumerate()
+                                .map(|(n, l)| {
+                                    let styles =
+                                        shown.styles.get(i).and_then(|s| s.get(n)).cloned().unwrap_or_default();
+                                    div().child(StyledText::new(l.to_owned()).with_highlights(styles))
+                                })
+                                .collect::<Vec<_>>(),
+                        )
                         .into_any_element(),
                     Block::Prose(t) => div()
                         .pb_1()
@@ -222,7 +282,7 @@ fn contents(hover: lsp_types::Hover) -> Vec<Block> {
         MarkedString::LanguageString(l) => format!("```\n{}\n```", l.value),
     };
     match hover.contents {
-        HoverContents::Markup(m) if m.kind == MarkupKind::PlainText => vec![Block::Code(m.value)],
+        HoverContents::Markup(m) if m.kind == MarkupKind::PlainText => vec![Block::Code(String::new(), m.value)],
         HoverContents::Markup(m) => blocks(&m.value),
         HoverContents::Scalar(m) => blocks(&marked(m)),
         HoverContents::Array(ms) => blocks(&ms.into_iter().map(marked).collect::<Vec<_>>().join("\n\n")),
@@ -240,8 +300,8 @@ mod tests {
         assert_eq!(
             blocks(answer),
             [
-                Block::Code("demo".into()),
-                Block::Code("fn score(\n    base: i32\n) -> f64".into()),
+                Block::Code("rust".into(), "demo".into()),
+                Block::Code("rust".into(), "fn score(\n    base: i32\n) -> f64".into()),
                 Block::Prose("---\n\nComputes a score.\n\nSecond.".into()),
             ]
         );
@@ -249,6 +309,9 @@ mod tests {
 
     #[test]
     fn an_unclosed_fence_keeps_its_text() {
-        assert_eq!(blocks("text\n```rust\nfn a()"), [Block::Prose("text".into()), Block::Code("fn a()".into())]);
+        assert_eq!(
+            blocks("text\n```rust\nfn a()"),
+            [Block::Prose("text".into()), Block::Code("rust".into(), "fn a()".into())]
+        );
     }
 }

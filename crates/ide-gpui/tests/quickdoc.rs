@@ -6,7 +6,7 @@ use common::{Rig, rig_fake};
 use gpui_kit::TestAppContext;
 
 fn open(cx: &mut TestAppContext) -> (Rig, gpui_kit::Entity<ide_gpui::editor::DocView>) {
-    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"let value = 1;\n")]);
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"let value = 1;\nfn helper() {}\n")]);
     rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
     let file = rig.project().canonicalize().unwrap().join("a.fk");
     rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
@@ -55,4 +55,23 @@ fn a_pinned_window_stays_while_the_caret_moves_and_the_text_changes(cx: &mut Tes
     rig.cx.simulate_input("x");
     rig.cx.run_until_parked();
     assert!(view.read_with(&rig.cx, |v, _| v.quick_doc().is_some_and(|(pinned, _)| pinned)));
+}
+
+#[gpui_kit::test]
+fn a_pinned_window_follows_the_caret_and_colours_its_code(cx: &mut TestAppContext) {
+    let (mut rig, view) = open(cx);
+    rig.cx.simulate_keystrokes("f1");
+    shown(&mut rig, &view);
+    rig.cx.simulate_keystrokes("f1");
+    rig.cx.run_until_parked();
+    assert_eq!(view.read_with(&rig.cx, |v, _| v.quick_doc_coloured()), 0);
+    rig.cx.simulate_keystrokes("down");
+    let v = view.clone();
+    rig.until("the window of the new caret", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        v.read_with(cx, |v, _| v.quick_doc().is_some_and(|(_, t)| t.contains("fn helper()")))
+    });
+    let (pinned, text) = view.read_with(&rig.cx, |v, _| v.quick_doc()).unwrap();
+    assert!(pinned && text.contains("docs of helper"), "{text:?}");
+    assert!(view.read_with(&rig.cx, |v, _| v.quick_doc_coloured()) > 0, "the signature has syntax colours");
 }

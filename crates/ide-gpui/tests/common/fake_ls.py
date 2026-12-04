@@ -4,7 +4,7 @@
 Every request is appended to $FAKE_LS_LOG as `method <json params>`, so tests can see what was asked.
 Rules: an inlay hint ": i32" after the name in each `let NAME`; code lenses on each `fn NAME` line
 (resolved to "N usages"); completion items `alpha` and `beta` (resolve adds documentation and an
-import edit); hover and definition answer fixed text and the first line.
+import edit); hover answers fixed text, or a rust signature and docs on a `fn NAME` line; definition answers the first line.
 """
 import json
 import os
@@ -208,7 +208,9 @@ def handle(req):
         if log:
             log.write("completionItem/resolved\n")
     elif method == "textDocument/hover":
-        reply(req, {"contents": {"kind": "markdown", "value": "hover text"}})
+        m = re.match(r"fn (\w+)", lines_of(params["textDocument"]["uri"])[params["position"]["line"]])
+        value = "```rust\nfn " + m.group(1) + "()\n```\n\ndocs of " + m.group(1) if m else "hover text"
+        reply(req, {"contents": {"kind": "markdown", "value": value}})
     elif method in ("textDocument/definition", "textDocument/references"):
         uri = params["textDocument"]["uri"]
         loc = {"uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}

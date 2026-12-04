@@ -412,6 +412,14 @@ impl DocView {
         self.quick.text()
     }
 
+    pub fn quick_doc_coloured(&self) -> usize {
+        self.quick.coloured()
+    }
+
+    pub(crate) fn provider(&self) -> Option<Rc<Provider>> {
+        self.provider.clone()
+    }
+
     pub fn hints_mut(&mut self) -> &mut Hints {
         &mut self.hints
     }
@@ -1358,7 +1366,11 @@ impl DocView {
             ide_host::ops::doc::doc_selection_ranges(&host, &w, doc, offset).await
         });
         let done = move |this: &mut Self, ranges: Vec<ide_core::Range>, window: &mut Window, cx: &mut Context<Self>| {
-            if this.decor.rev != rev || this.state.read(cx).selected_range() != range || this.away != away || !this.focused(window, cx) {
+            if this.decor.rev != rev
+                || this.state.read(cx).selected_range() != range
+                || this.away != away
+                || !this.focused(window, cx)
+            {
                 return this.plain_tab(window, cx);
             }
             let rope = this.state.read(cx).text().clone();
@@ -1840,6 +1852,9 @@ impl Render for DocView {
         let signature = self.hints.signature_popup(self.state.read(cx), cx);
         let at = (self.state.read(cx).text().len(), self.state.read(cx).cursor());
         self.quick.tick(at);
+        if self.quick.stale(at) {
+            self.quick.follow_caret(at, &cx.weak_entity(), cx);
+        }
         let quick_doc = self.quick.view(&self.state.clone(), cx);
         if std::mem::take(&mut self.focus_pending) {
             let handle = self.state.read(cx).focus_handle(cx);
@@ -1910,9 +1925,7 @@ impl Render for DocView {
                 } else if let Some(provider) = this.provider.clone() {
                     let (state, view) = (this.state.clone(), cx.entity());
                     this.key_hover = true;
-                    window.defer(cx, move |window, cx| {
-                        crate::quickdoc::QuickDoc::open(view, &provider, &state, window, cx)
-                    });
+                    window.defer(cx, move |_, cx| crate::quickdoc::QuickDoc::open(view, &provider, &state, cx));
                 }
             }))
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::Enter, w, cx| {
