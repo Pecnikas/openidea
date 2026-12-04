@@ -350,3 +350,20 @@ fn the_tool_buttons_stand_in_the_window_header_next_to_the_title_chevron(cx: &mu
     rig.click("tree-title");
     assert!(rig.cx.debug_bounds("tree-options-20").is_some(), "the title chevron opens the options");
 }
+
+#[gpui_kit::test]
+fn the_options_menu_shows_hidden_files_and_opens_with_a_single_click(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    assert!(!rig.visible().contains(&".git".to_owned()));
+    rig.click("tree-options-button");
+    rig.click("tree-options-27");
+    assert!(rig.visible().contains(&".git".to_owned()));
+    rig.click("tree-options-button");
+    rig.click("tree-options-29");
+    let name = rig.visible().iter().position(|n| n == "a.txt").unwrap();
+    rig.click(["tree-row-0", "tree-row-1", "tree-row-2", "tree-row-3", "tree-row-4"][name]);
+    let ws = rig.ws.clone();
+    rig.until("the file opened by one click", |r| {
+        ws.read_with(&r.cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("a.txt")))
+    });
+}

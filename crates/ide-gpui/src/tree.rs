@@ -76,6 +76,9 @@ mod cmd {
     pub const SORT_MODIFIED: usize = 24;
     pub const GIT_ROLLBACK: usize = 25;
     pub const USAGES: usize = 26;
+    pub const SHOW_HIDDEN: usize = 27;
+    pub const SHOW_EXCLUDED: usize = 28;
+    pub const SINGLE_CLICK_OPEN: usize = 29;
 }
 
 enum Pop {
@@ -198,6 +201,9 @@ pub struct Tree {
     autoscroll: bool,
     sort: Sort,
     folders_first: bool,
+    show_hidden: bool,
+    show_excluded: bool,
+    single_click_open: bool,
     followed: Option<PathBuf>,
     reveal: Option<PathBuf>,
     clip: Option<(Vec<PathBuf>, bool)>,
@@ -253,6 +259,9 @@ impl Tree {
             autoscroll: false,
             sort: Sort::Name,
             folders_first: true,
+            show_hidden: false,
+            show_excluded: true,
+            single_click_open: false,
             followed: None,
             reveal: None,
             clip: None,
@@ -462,7 +471,13 @@ impl Tree {
             });
         }
         let mut entries: Vec<&FileEntry> =
-            self.children.get(dir).into_iter().flatten().filter(|e| !self.ignored.is_ignored_name(&e.name)).collect();
+            self.children
+                .get(dir)
+                .into_iter()
+                .flatten()
+                .filter(|e| self.show_hidden || !self.ignored.is_ignored_name(&e.name))
+                .filter(|e| self.show_excluded || !e.excluded)
+                .collect();
         let is_dir = |e: &FileEntry| e.kind == EntryKind::Dir || e.target_kind == Some(EntryKind::Dir);
         let extension = |e: &FileEntry| e.name.rsplit_once('.').map(|(_, x)| x.to_lowercase()).unwrap_or_default();
         entries.sort_by(|a, b| {
@@ -967,6 +982,9 @@ impl Tree {
         vec![
             MenuRow::item(AUTOSCROLL, "Always Select Opened File").hint(mark(self.autoscroll)),
             MenuRow::item(FOLDERS_FIRST, "Sort Folders First").hint(mark(self.folders_first)),
+            MenuRow::item(SHOW_HIDDEN, "Show Hidden Files").hint(mark(self.show_hidden)),
+            MenuRow::item(SHOW_EXCLUDED, "Show Excluded Files").hint(mark(self.show_excluded)),
+            MenuRow::item(SINGLE_CLICK_OPEN, "Open Files with Single Click").hint(mark(self.single_click_open)),
             MenuRow::Sep,
             MenuRow::item(SORT_NAME, "Sort by Name").hint(mark(self.sort == Sort::Name)),
             MenuRow::item(SORT_TYPE, "Sort by Type").hint(mark(self.sort == Sort::Type)),
@@ -1103,6 +1121,9 @@ impl Tree {
                 self.set_autoscroll(on, cx);
             }
             FOLDERS_FIRST => self.folders_first = !self.folders_first,
+            SHOW_HIDDEN => self.show_hidden = !self.show_hidden,
+            SHOW_EXCLUDED => self.show_excluded = !self.show_excluded,
+            SINGLE_CLICK_OPEN => self.single_click_open = !self.single_click_open,
             SORT_NAME => self.sort = Sort::Name,
             SORT_TYPE => self.sort = Sort::Type,
             SORT_MODIFIED => self.sort = Sort::Modified,
@@ -1396,7 +1417,7 @@ impl Render for Tree {
                                 if mods.shift || (mods.platform || mods.control) {
                                     this.click_select(i, mods);
                                     cx.notify();
-                                } else if event.click_count() >= 2 || this.rows.get(i).is_some_and(|r| r.dir) {
+                                } else if event.click_count() >= 2 || this.single_click_open || this.rows.get(i).is_some_and(|r| r.dir) {
                                     this.activate(i, window, cx);
                                 } else {
                                     this.click_select(i, mods);
