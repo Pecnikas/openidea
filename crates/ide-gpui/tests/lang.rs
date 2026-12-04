@@ -105,3 +105,21 @@ fn method_declarations_are_functions_and_calls_are_calls_in_each_query() {
         assert_eq!(name_at(lang, code, "plain"), "function.call", "{lang} call");
     }
 }
+
+#[test]
+fn declarations_are_functions_and_calls_are_calls_in_every_registered_query() {
+    use gpui_kit::component::highlighter::LanguageRegistry;
+    let query = |name: &str| LanguageRegistry::singleton().language(name).expect(name).highlights.to_string();
+    for (name, declaration, call) in [
+        ("java", "(method_declaration\n  name: (identifier) @function)", "name: (identifier) @function.call)"),
+        ("python", "(function_definition\n  name: (identifier) @function)", "function: (identifier) @function.call)"),
+        ("php", "(method_declaration\n  name: (name) @function)", "] @function.call)"),
+        ("ruby", "(method name: [(identifier) (constant)] @function)", "method: [(identifier) (constant)] @function.method)"),
+        ("scala", "name: (identifier) @function)", "function: (identifier) @function.call)"),
+    ] {
+        let text = query(name);
+        assert!(text.contains(declaration), "{name}: the declaration is a function");
+        assert!(text.contains(call), "{name}: the call is not");
+    }
+    assert!(!query("java").contains("name: (identifier) @function.method)"));
+}

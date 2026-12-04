@@ -607,6 +607,7 @@ impl Language {
         };
 
         let language = tree_sitter::Language::new(language);
+        let query = &*declarations_and_calls(self.name(), query);
 
         GrammarConfig::new(
             self.name(),
@@ -617,6 +618,42 @@ impl Language {
             locals,
         )
     }
+}
+
+/// The crates' queries capture methods (and calls) as `function.method` or a bare `function`; the web paints the
+/// declaration and leaves the call in the text colour: declarations become `function`, calls `function.call`.
+fn declarations_and_calls<'a>(language: &str, query: &'a str) -> std::borrow::Cow<'a, str> {
+    let swaps: &[(&str, &str)] = match language {
+        "java" => &[
+            ("(method_declaration\n  name: (identifier) @function.method)", "(method_declaration\n  name: (identifier) @function)"),
+            ("(method_invocation\n  name: (identifier) @function.method)", "(method_invocation\n  name: (identifier) @function.call)"),
+        ],
+        "python" => &[
+            ("(call\n  function: (attribute attribute: (identifier) @function.method))", "(call\n  function: (attribute attribute: (identifier) @function.call))"),
+            ("(call\n  function: (identifier) @function)", "(call\n  function: (identifier) @function.call)"),
+        ],
+        "php" => &[
+            ("(method_declaration\n  name: (name) @function.method)", "(method_declaration\n  name: (name) @function)"),
+            ("    (name)\n  ] @function)", "    (name)\n  ] @function.call)"),
+            ("(scoped_call_expression\n  name: (name) @function)", "(scoped_call_expression\n  name: (name) @function.call)"),
+        ],
+        "ruby" => &[
+            ("(alias (identifier) @function.method)", "(alias (identifier) @function)"),
+            ("(setter (identifier) @function.method)", "(setter (identifier) @function)"),
+            ("(method name: [(identifier) (constant)] @function.method)", "(method name: [(identifier) (constant)] @function)"),
+            ("(singleton_method name: [(identifier) (constant)] @function.method)", "(singleton_method name: [(identifier) (constant)] @function)"),
+        ],
+        "scala" => &[
+            ("(function_declaration\n      name: (identifier) @method)", "(function_declaration\n      name: (identifier) @function)"),
+            ("(function_definition\n      name: (identifier) @method)", "(function_definition\n      name: (identifier) @function)"),
+        ],
+        _ => return query.into(),
+    };
+    let mut out = query.to_owned();
+    for (from, to) in swaps {
+        out = out.replace(from, to);
+    }
+    out.into()
 }
 
 #[cfg(test)]
