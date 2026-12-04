@@ -413,6 +413,7 @@ fn a_python_package_makes_a_folder_and_an_init_file_in_each_new_level(cx: &mut T
     let input = rig.tree().read_with(&rig.cx, |t, _| t.inline_input()).expect("the name editor");
     rig.cx.update(|window, cx| input.update(cx, |s, cx| s.set_value("pkg.inner".to_owned(), window, cx)));
     rig.cx.simulate_keystrokes("enter");
-    rig.until("the package", |r| r.project.join("pkg/inner/__init__.py").is_file());
-    assert!(rig.project.join("pkg/__init__.py").is_file());
+    rig.until("an init file in each level", |r| {
+        ["pkg/__init__.py", "pkg/inner/__init__.py"].iter().all(|f| r.project.join(f).is_file())
+    });
 }
