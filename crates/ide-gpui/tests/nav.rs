@@ -130,7 +130,8 @@ fn the_usages_popup_shows_the_code_around_the_selected_usage(cx: &mut TestAppCon
     let (mut rig, _) = rig_fake(cx, &[("a.fk", b"class Base\n  fn run()\nclass Derived < Base\n")]);
     rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
     open(&mut rig, "a.fk");
-    let state = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap().read_with(&rig.cx, |v, _| v.state.clone());
+    let state =
+        rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap().read_with(&rig.cx, |v, _| v.state.clone());
     rig.cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
     let quick = rig.ws.read_with(&rig.cx, |w, _| w.quick().clone());
     rig.cx.simulate_keystrokes("cmd-alt-f7");

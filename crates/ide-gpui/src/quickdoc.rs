@@ -183,19 +183,21 @@ impl QuickDoc {
                         cx.notify();
                     }))),
             )
-            .children(blocks.into_iter().enumerate().map(|(i, b)| match b {
-                Block::Code(t) => div()
-                    .pr_12()
-                    .pb_1()
-                    .font_family(theme::CODE_FONT)
-                    .text_size(px(12.))
-                    .whitespace_nowrap()
-                    .children(t.lines().map(|l| div().child(l.to_owned())).collect::<Vec<_>>())
-                    .into_any_element(),
-                Block::Prose(t) => div()
-                    .pb_1()
-                    .child(TextView::markdown(("quick-doc-text", i), t).selectable(true))
-                    .into_any_element(),
+            .children(blocks.into_iter().enumerate().map(|(i, b)| {
+                match b {
+                    Block::Code(t) => div()
+                        .pr_12()
+                        .pb_1()
+                        .font_family(theme::CODE_FONT)
+                        .text_size(px(12.))
+                        .whitespace_nowrap()
+                        .children(t.lines().map(|l| div().child(l.to_owned())).collect::<Vec<_>>())
+                        .into_any_element(),
+                    Block::Prose(t) => div()
+                        .pb_1()
+                        .child(TextView::markdown(("quick-doc-text", i), t).selectable(true))
+                        .into_any_element(),
+                }
             }));
         if shown.pinned {
             return Some(div().absolute().top_2().right_2().child(panel).into_any_element());

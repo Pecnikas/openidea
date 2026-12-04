@@ -8,14 +8,18 @@ use std::time::Duration;
 
 const TEXT: &[u8] = b"let value = 1;\nlet other = 2;\n";
 
-fn setup(cx: &mut TestAppContext, selection: Option<std::ops::Range<usize>>) -> (Rig, gpui_kit::Entity<gpui_kit::component::input::EditorState>) {
+fn setup(
+    cx: &mut TestAppContext,
+    selection: Option<std::ops::Range<usize>>,
+) -> (Rig, gpui_kit::Entity<gpui_kit::component::input::EditorState>) {
     let (mut rig, _) = rig_fake(cx, &[("a.fk", TEXT)]);
     rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
     let file = rig.project().canonicalize().unwrap().join("a.fk");
     rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
     let ws = rig.ws.clone();
     rig.until("the tab", move |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
-    let state = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap().read_with(&rig.cx, |v, _| v.state.clone());
+    let state =
+        rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap().read_with(&rig.cx, |v, _| v.state.clone());
     let s = state.clone();
     rig.until("the text", |cx| s.read_with(cx, |s, _| s.text().len() == TEXT.len()));
     state.update_in(&mut rig.cx, |s, window, cx| {

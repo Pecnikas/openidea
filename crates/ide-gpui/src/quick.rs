@@ -58,8 +58,13 @@ const PREVIEW_CONTEXT: usize = 4;
 /// The lines `(number, text)` around `line` (0-based) of `text`, and the index of `line` among them.
 pub fn preview_lines(text: &str, line: usize) -> (Vec<(usize, String)>, usize) {
     let first = line.saturating_sub(PREVIEW_CONTEXT);
-    let lines: Vec<_> =
-        text.lines().enumerate().skip(first).take(line - first + PREVIEW_CONTEXT + 1).map(|(n, t)| (n + 1, t.to_owned())).collect();
+    let lines: Vec<_> = text
+        .lines()
+        .enumerate()
+        .skip(first)
+        .take(line - first + PREVIEW_CONTEXT + 1)
+        .map(|(n, t)| (n + 1, t.to_owned()))
+        .collect();
     (lines, line - first)
 }
 
