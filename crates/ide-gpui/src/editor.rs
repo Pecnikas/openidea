@@ -758,6 +758,18 @@ impl DocView {
             return;
         }
         let Some(hit) = self.state.read(cx).hit_test(event.position) else { return };
+        if let (MouseButton::Right, InputHitArea::Text { offset, .. }) = (event.button, hit.area) {
+            cx.stop_propagation();
+            self.state.update(cx, |state, cx| {
+                if !state.selected_range().contains(&offset) && state.selected_range().end != offset {
+                    state.set_selected_range(offset..offset, cx);
+                }
+                state.focus_handle(cx).focus(window, cx);
+            });
+            self.menu = Some(crate::ctxmenu::Menu::Text(event.position));
+            cx.notify();
+            return;
+        }
         let (InputHitArea::Gutter { column, .. }, Some(row)) = (hit.area, hit.row) else { return };
         if !matches!(event.button, MouseButton::Left | MouseButton::Right)
             || (column == Some(GutterColumn::FoldIcons) && event.button == MouseButton::Left)
@@ -1452,8 +1464,6 @@ impl DocView {
 impl Render for DocView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let read_only = self.read_only;
-        let state = self.state.downgrade();
         let bar = self.conflict.map(|deleted| {
             let text = if deleted { "This file was deleted on disk." } else { "This file changed on disk." };
             div()
@@ -1615,19 +1625,12 @@ impl Render for DocView {
                                 .h(relative(1.))
                                 .bordered(false)
                                 .line_height(metrics::LH_CODE)
-                                .gutter_style(theme::gutter_style(theme::palette(cx)))
-                                .context_menu(move |menu, _, cx| {
-                                    let Some(state) = state.upgrade() else { return menu };
-                                    let state = state.read(cx);
-                                    let entries =
-                                        crate::ctxmenu::entries(!state.selected_range().is_empty(), read_only);
-                                    crate::ctxmenu::native(entries, menu)
-                                }),
+                                .gutter_style(theme::gutter_style(theme::palette(cx))),
                         )
                         .child(lens::paint(self, cx))
                         .children(signature)
                         .children(deco_ui::overlays(self, cx))
-                        .children(crate::ctxmenu::menu_view(self, cx))
+                        .children(crate::ctxmenu::menu_view(self, window, cx))
                         .child(self.blame.clone()),
                 ),
             )

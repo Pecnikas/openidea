@@ -1,13 +1,13 @@
-//! The right-click menu of the editor text: the items of the web menu (`onContextMenu`, editor/core/controller.ts)
-//! that have a native action, in the web order. Cut and Copy only with a selection, as there.
+//! The right-click menus of the editor, drawn inside the window like the other menus. The text menu holds the items of the web
+//! menu (`onContextMenu`, editor/core/controller.ts) that have a native action, in the web order, with the shortcut of each;
+//! Cut and Copy only with a selection, as there. The gutter menu is `gutterMenu.ts`.
 
 use crate::actions::ToggleColumnMode;
 use crate::ctxpop::{self, Row};
 use crate::editor::DocView;
-use crate::lsp::{FindReferences, GotoImplementation, GotoTypeDeclaration, RenameSymbol};
+use crate::lsp::{FindReferences, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, RenameSymbol};
 use crate::search::FindInFiles;
 use gpui_kit::component::input::{Copy, Cut, GoToDefinition, Paste, ToggleCodeActions};
-use gpui_kit::component::native_menu::NativeMenu;
 use gpui_kit::*;
 
 pub enum Entry {
@@ -45,6 +45,7 @@ pub fn entries(selection: bool, read_only: bool) -> Vec<Entry> {
             item("Declaration or Usages", Box::new(GoToDefinition)),
             item("Implementation(s)", Box::new(GotoImplementation)),
             item("Type Declaration", Box::new(GotoTypeDeclaration)),
+            item("Super Method", Box::new(GotoSuperMethod)),
         ],
     ));
     v.push(Entry::Sep);
@@ -52,18 +53,11 @@ pub fn entries(selection: bool, read_only: bool) -> Vec<Entry> {
     v
 }
 
-pub fn native(entries: Vec<Entry>, menu: NativeMenu) -> NativeMenu {
-    entries.into_iter().fold(menu, |menu, entry| match entry {
-        Entry::Item(label, action, disabled) => menu.menu_with_disabled(label, disabled, action),
-        Entry::Sub(label, items) => menu.submenu(label, native(items, NativeMenu::new())),
-        Entry::Sep => menu.separator(),
-    })
-}
-
-/// The right-click menu of an editor that is open, drawn inside the window.
+/// The right-click menu of an editor that is open.
 #[derive(Clone, Copy)]
 pub enum Menu {
     Gutter(Point<Pixels>),
+    Text(Point<Pixels>),
 }
 
 pub mod gutter {
@@ -74,27 +68,91 @@ pub fn gutter_rows(annotating: bool) -> Vec<Row> {
     vec![Row::item(gutter::ANNOTATE, if annotating { "Close Annotations" } else { "Annotate with Git Blame" })]
 }
 
-pub fn menu_view(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
+/// How a keystroke is written in a menu: modifiers as macOS draws them, then the key.
+pub fn keystroke_label(key: &Keystroke) -> String {
+    let m = key.modifiers;
+    let mut out = String::new();
+    for (on, symbol) in [(m.control, "\u{2303}"), (m.alt, "\u{2325}"), (m.shift, "\u{21E7}"), (m.platform, "\u{2318}")]
+    {
+        if on {
+            out.push_str(symbol);
+        }
+    }
+    out.push_str(match key.key.as_str() {
+        "enter" => "\u{21A9}",
+        "backspace" => "\u{232B}",
+        "delete" => "\u{2326}",
+        "escape" => "\u{238B}",
+        "tab" => "\u{21E5}",
+        "up" => "\u{2191}",
+        "down" => "\u{2193}",
+        "left" => "\u{2190}",
+        "right" => "\u{2192}",
+        "space" => "Space",
+        other => return out + &other.to_uppercase(),
+    });
+    out
+}
+
+fn shortcut(window: &Window, action: &dyn Action) -> Option<String> {
+    let binding = window.bindings_for_action(action).into_iter().next()?;
+    Some(binding.keystrokes().iter().map(|k| keystroke_label(k.inner())).collect::<Vec<_>>().join(" "))
+}
+
+fn rows(entries: Vec<Entry>, window: &Window, actions: &mut Vec<Box<dyn Action>>) -> Vec<Row> {
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            Entry::Item(label, action, disabled) => {
+                let hint = shortcut(window, action.as_ref());
+                let row = Row::item(actions.len(), label).when(!disabled);
+                actions.push(action);
+                match hint {
+                    Some(hint) => row.hint(&hint),
+                    None => row,
+                }
+            }
+            Entry::Sub(label, inner) => Row::Sub { label: label.into(), rows: rows(inner, window, actions) },
+            Entry::Sep => Row::Sep,
+        })
+        .collect()
+}
+
+pub fn menu_view(view: &DocView, window: &Window, cx: &mut Context<DocView>) -> Option<AnyElement> {
     let me = cx.entity();
-    let (at, rows, prefix) = match view.menu? {
+    let mut actions: Vec<Box<dyn Action>> = Vec::new();
+    let (at, list, prefix) = match view.menu? {
         Menu::Gutter(at) => (at, gutter_rows(view.blame.read(cx).annotate), "gutter-menu"),
+        Menu::Text(at) => {
+            let selection = !view.state.read(cx).selected_range().is_empty();
+            (at, rows(entries(selection, view.read_only), window, &mut actions), "editor-menu")
+        }
     };
+    let text = matches!(view.menu, Some(Menu::Text(_)));
+    let actions = std::rc::Rc::new(actions);
     let (pick, close) = (me.clone(), me);
     Some(
         ctxpop::menu(
             prefix,
             at,
-            &rows,
+            &list,
             move |id| {
-                let view = pick.clone();
-                Box::new(move |_, _, cx| {
-                    view.update(cx, |v, cx| {
+                let (view, actions) = (pick.clone(), actions.clone());
+                Box::new(move |_, window, cx| {
+                    let handle = view.update(cx, |v, cx| {
                         v.menu = None;
-                        if id == gutter::ANNOTATE {
+                        if !text && id == gutter::ANNOTATE {
                             v.blame.update(cx, |b, cx| b.toggle_annotate(cx));
                         }
                         cx.notify();
-                    })
+                        v.state.read(cx).focus_handle(cx)
+                    });
+                    if let Some(action) = text.then(|| actions.get(id).map(|a| a.boxed_clone())).flatten() {
+                        window.defer(cx, move |window, cx| {
+                            window.focus(&handle, cx);
+                            window.dispatch_action(action, cx);
+                        });
+                    }
                 })
             },
             move |_, cx| {
@@ -107,4 +165,22 @@ pub fn menu_view(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement
         )
         .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keystroke_label;
+    use gpui_kit::Keystroke;
+
+    #[test]
+    fn shortcuts_are_drawn_as_macos_does() {
+        fn label(s: &'static str) -> String {
+            keystroke_label(&Keystroke::parse(s).unwrap())
+        }
+        assert_eq!(label("cmd-shift-8"), "\u{21E7}\u{2318}8");
+        assert_eq!(label("alt-enter"), "\u{2325}\u{21A9}");
+        assert_eq!(label("f12"), "F12");
+        assert_eq!(label("cmd-x"), "\u{2318}X");
+        assert_eq!(label("ctrl-alt-up"), "\u{2303}\u{2325}\u{2191}");
+    }
 }
