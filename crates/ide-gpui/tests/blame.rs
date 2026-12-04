@@ -132,3 +132,29 @@ fn saving_another_file_does_not_blame_this_one_again(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     assert!(blame.read_with(&rig.cx, |b, _| b.is_fresh()));
 }
+
+#[gpui_kit::test]
+fn a_right_click_in_the_gutter_offers_annotate_and_adds_no_breakpoint(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\ntwo\nthree\n")]);
+    let view = open(&mut rig, "a.txt");
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.run_until_parked();
+    let row = state.read_with(&rig.cx, |s, _| s.row_bounds(1)).expect("the row is laid out");
+    let at = gpui_kit::point(row.origin.x + gpui_kit::px(6.), row.center().y);
+    rig.cx.simulate_mouse_down(at, gpui_kit::MouseButton::Right, gpui_kit::Modifiers::none());
+    rig.cx.simulate_mouse_up(at, gpui_kit::MouseButton::Right, gpui_kit::Modifiers::none());
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let item = rig.cx.debug_bounds("gutter-menu-0").expect("the gutter menu");
+    let breakpoints = rig.ws.read_with(&rig.cx, |w, _| w.breakpoints().clone());
+    let file = rig.project().canonicalize().unwrap().join("a.txt");
+    assert!(breakpoints.read_with(&rig.cx, |b, _| b.in_file(&file).is_empty()));
+
+    let blame = view.read_with(&rig.cx, |v, _| v.blame.clone());
+    assert!(!blame.read_with(&rig.cx, |b, _| b.annotate));
+    rig.cx.simulate_click(item.center(), gpui_kit::Modifiers::none());
+    rig.cx.run_until_parked();
+    assert!(blame.read_with(&rig.cx, |b, _| b.annotate));
+    assert!(rig.cx.debug_bounds("gutter-menu-0").is_none());
+}

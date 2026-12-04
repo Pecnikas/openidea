@@ -117,6 +117,7 @@ pub struct DocView {
     pub decor: Decor,
     pub lens: Lens,
     jumped: bool,
+    pub(crate) menu: Option<crate::ctxmenu::Menu>,
     focus_pending: bool,
     /// First row to scroll to once the editor has been laid out (a restored session).
     pending_top: Option<usize>,
@@ -301,6 +302,7 @@ impl DocView {
             decor,
             lens,
             jumped: false,
+            menu: None,
             focus_pending: true,
             pending_top: None,
             overlay,
@@ -757,7 +759,18 @@ impl DocView {
         }
         let Some(hit) = self.state.read(cx).hit_test(event.position) else { return };
         let (InputHitArea::Gutter { column, .. }, Some(row)) = (hit.area, hit.row) else { return };
-        if column == Some(GutterColumn::FoldIcons) || !matches!(event.button, MouseButton::Left | MouseButton::Right) {
+        if !matches!(event.button, MouseButton::Left | MouseButton::Right)
+            || (column == Some(GutterColumn::FoldIcons) && event.button == MouseButton::Left)
+        {
+            return;
+        }
+        let path = self.path.clone();
+        let on_breakpoint = column == Some(GutterColumn::Icons)
+            && self.breakpoints.read(cx).in_file(&path).iter().any(|b| b.line as usize == row);
+        if event.button == MouseButton::Right && !on_breakpoint {
+            cx.stop_propagation();
+            self.menu = Some(crate::ctxmenu::Menu::Gutter(event.position));
+            cx.notify();
             return;
         }
         if event.button == MouseButton::Left {
@@ -781,7 +794,7 @@ impl DocView {
             }
         }
         cx.stop_propagation();
-        let (path, line) = (self.path.clone(), row as u32);
+        let line = row as u32;
         if event.button == MouseButton::Left {
             self.breakpoints.update(cx, |b, cx| b.toggle(&path, line, cx));
         } else {
@@ -1606,16 +1619,6 @@ impl Render for DocView {
                                 .context_menu(move |menu, _, cx| {
                                     let Some(state) = state.upgrade() else { return menu };
                                     let state = state.read(cx);
-                                    if matches!(
-                                        state.context_menu_hit().map(|h| h.area),
-                                        Some(InputHitArea::Gutter { .. })
-                                    ) {
-                                        return menu.menu_with_disabled(
-                                            "Annotate with Git Blame",
-                                            false,
-                                            Box::new(crate::blame::ToggleAnnotate),
-                                        );
-                                    }
                                     let entries =
                                         crate::ctxmenu::entries(!state.selected_range().is_empty(), read_only);
                                     crate::ctxmenu::native(entries, menu)
@@ -1624,6 +1627,7 @@ impl Render for DocView {
                         .child(lens::paint(self, cx))
                         .children(signature)
                         .children(deco_ui::overlays(self, cx))
+                        .children(crate::ctxmenu::menu_view(self, cx))
                         .child(self.blame.clone()),
                 ),
             )

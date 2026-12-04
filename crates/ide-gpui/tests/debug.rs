@@ -86,9 +86,29 @@ fn the_gutter_toggles_breakpoints_and_they_follow_edits_and_restarts(cx: &mut Te
     rig.cx.run_until_parked();
     assert_eq!(lines(&mut rig, &file), [6]);
 
-    // A right click on the gutter creates one (and opens its popup).
+    // A right click on the gutter opens its menu and adds nothing; on a breakpoint's icon it edits that breakpoint.
     let at = gutter_at(&mut rig, 1);
     rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    rig.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    rig.cx.run_until_parked();
+    assert_eq!(lines(&mut rig, &file), [6]);
+    assert!(rig.cx.debug_bounds("gutter-menu-0").is_some());
+    rig.cx.simulate_keystrokes("escape");
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("gutter-menu-0").is_none());
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    rig.cx.run_until_parked();
+    assert_eq!(lines(&mut rig, &file), [1, 6]);
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let icons = state.read_with(&rig.cx, |s, _| {
+        let (x, width) = s.gutter_column_span(gpui_kit::component::input::GutterColumn::Icons).unwrap();
+        point(x + width / 2., s.row_bounds(1).unwrap().center().y)
+    });
+    rig.cx.simulate_mouse_down(icons, MouseButton::Right, Modifiers::none());
+    rig.cx.simulate_mouse_up(icons, MouseButton::Right, Modifiers::none());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("gutter-menu-0").is_none(), "a breakpoint has its own popup");
     assert_eq!(lines(&mut rig, &file), [1, 6]);
 
     let bps = breakpoints(&mut rig);
