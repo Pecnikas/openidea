@@ -133,6 +133,11 @@ pub fn icon_tinted(name: &str, size: Pixels, tint: Option<gpui_kit::Hsla>, cx: &
     }
 }
 
+/// Whether `name` is an icon of the table.
+pub fn known(name: &str) -> bool {
+    base(name).is_some()
+}
+
 /// Draws the icon `name` in the muted icon grey.
 pub fn icon(name: &str, size: Pixels, cx: &App) -> AnyElement {
     icon_tinted(name, size, None, cx)

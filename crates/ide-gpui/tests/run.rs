@@ -576,3 +576,24 @@ fn a_cargo_build_groups_its_error_by_file_and_a_click_jumps_to_it(cx: &mut TestA
         })
     });
 }
+
+#[gpui_kit::test]
+fn the_run_widget_shows_a_status_dot_on_the_icon_while_the_configuration_runs(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    let config = sh("Napper", "sleep 30");
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.save(config.clone(), cx)));
+    let r = run.clone();
+    rig.until("the saved configuration", |cx| {
+        r.read_with(cx, |r, _| r.selected_config().is_some_and(|c| c.name == "Napper"))
+    });
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("run-status-dot").is_none());
+    let saved = run.read_with(&rig.cx, |r, _| r.selected_config().cloned().unwrap());
+    start(&mut rig, saved);
+    rig.until("the dot", |cx| {
+        cx.update(|window, _| window.refresh());
+        cx.debug_bounds("run-status-dot").is_some()
+    });
+}

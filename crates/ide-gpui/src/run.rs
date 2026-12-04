@@ -926,6 +926,52 @@ pub enum Menu {
     More,
 }
 
+/// The icon of a configuration kind in the chooser (`configIcon` of the web version).
+pub fn config_icon(kind: &str, is_test: bool) -> &'static str {
+    if is_test {
+        return "check";
+    }
+    match kind {
+        "compound" => "gutter-run-all",
+        "program" | "jar-application" => "file-binary",
+        "spring-boot" => "spring-boot",
+        "tomcat" => "tomcat",
+        "npm" => "file-npm",
+        "bun" => "file-bun",
+        "deno" => "file-ts",
+        "cargo" => "file-cargo",
+        "gradle" => "file-gradle",
+        "maven" => "file-maven",
+        "dotnet" | "dotnet-test" => "file-csharp",
+        "go" => "file-go",
+        "rebar3" | "escript" => "file-erlang",
+        "mix" => "file-elixir",
+        "node" => "file-js",
+        "application" => "class",
+        "java-file" => "file-java",
+        "rustc" => "file-rust",
+        "cc" | "cmake-application" => "file-cpp",
+        "shell" => "file-shell",
+        "ruby" => "file-ruby",
+        "php" => "file-php",
+        "perl" => "file-perl",
+        "lua" => "file-lua",
+        "r" => "file-r",
+        "swift" | "swiftpm" => "file-swift",
+        "dart" => "file-dart",
+        "elixir" => "file-elixir",
+        "scala-cli" | "sbt" => "file-scala",
+        "kotlinc" => "file-kotlin",
+        "kotlin" => "file-kotlin-script",
+        "zig" | "zig-application" => "file-zig",
+        "native" => "file-binary",
+        "python" | "pytest" | "unittest" | "doctest" => "file-python",
+        "phpunit" | "composer" => "file-php",
+        "dart-command" => "file-dart",
+        _ => "toolwindow-terminal",
+    }
+}
+
 /// The title bar widget: configuration chooser, Run, Debug and Stop icon buttons, and the "more" menu.
 pub struct RunBar {
     run: Entity<Run>,
@@ -1074,7 +1120,22 @@ impl Render for RunBar {
             .cursor_pointer()
             .when(self.menu == Some(Menu::Chooser), |d| d.bg(p.toolbar_hover))
             .hover(|d| d.bg(p.toolbar_hover))
-            .children(name.is_some().then(|| icons::icon("run", metrics::ICON, cx)))
+            .children(selected.as_ref().map(|c| {
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(icons::icon(config_icon(&c.kind, c.is_test), px(16.), cx))
+                    .children(running.then(|| {
+                        div()
+                            .debug_selector(|| "run-status-dot".into())
+                            .absolute()
+                            .top(px(-2.))
+                            .right(px(-2.))
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(p.success)
+                    }))
+            }))
             .child(div().truncate().child(name.clone().unwrap_or_else(|| "Select Configuration".into())))
             .child(icons::icon_tinted("chevron-down", px(14.), Some(p.fg_muted), cx))
             .tooltip(theme::tooltip("Run/Debug Configurations"))
@@ -1565,6 +1626,15 @@ impl Render for ConfigForm {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn every_kind_has_its_icon_in_the_table() {
+        for (kind, test) in [("cargo", false), ("npm", false), ("pytest", false), ("shell", false), ("x", false), ("go", true)] {
+            assert!(crate::icons::known(config_icon(kind, test)), "{kind}");
+        }
+        assert_eq!(config_icon("cargo", false), "file-cargo");
+        assert_eq!(config_icon("cargo", true), "check");
+    }
 
     #[test]
     fn arguments_and_environment_survive_the_form() {
