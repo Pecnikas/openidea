@@ -605,6 +605,18 @@ impl Workspace {
         self.editors.read(cx).active().cloned()
     }
 
+    /// A menu item for the editor while the focus is elsewhere (a tool window): the web version acts on the
+    /// active tab then. Whatever has the focus and handles the action itself, a text field for one, never gets here.
+    pub fn forward_to_editor(&self, action: &dyn Action, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.active_editor(cx) else { return };
+        let focus = view.read(cx).state.read(cx).focus_handle(cx);
+        if focus.contains_focused(window, cx) {
+            return;
+        }
+        window.focus(&focus, cx);
+        window.dispatch_action(action.boxed_clone(), cx);
+    }
+
     /// Opens the diff viewer of `path` as a tab of the focused editor group.
     pub fn open_diff(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let (git, weak) = (self.git(cx), cx.weak_entity());
