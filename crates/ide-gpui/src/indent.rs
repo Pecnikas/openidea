@@ -73,6 +73,19 @@ pub fn detect(text: &str) -> Option<Detected> {
     Some(Detected { insert_spaces: true, size: size.map(|(d, _)| d) })
 }
 
+/// The step and style a language uses by convention when neither Code Style nor the file says otherwise.
+fn convention(language: &str) -> Option<(usize, bool)> {
+    match language {
+        "go" | "makefile" => Some((8, false)),
+        "javascript" | "typescript" | "tsx" | "jsx" | "json" | "jsonc" | "yaml" | "html" | "css" | "scss" | "ruby"
+        | "dart" | "vue" | "svelte" | "xml" | "toml" => Some((2, true)),
+        "python" | "rust" | "java" | "kotlin" | "c" | "cpp" | "csharp" | "swift" | "php" | "lua" | "bash" => {
+            Some((4, true))
+        }
+        _ => None,
+    }
+}
+
 pub fn effective(
     settings: &Settings,
     language: &str,
@@ -82,9 +95,10 @@ pub fn effective(
     let editor = &settings.editor;
     let style = &editor.code_style;
     let lang = style.languages.get(language);
+    let known = convention(language).filter(|_| lang.is_none_or(|l| l.tab_size.is_none() && l.use_tab.is_none()));
     let mut base = Indent {
-        tab_size: lang.and_then(|l| l.tab_size).unwrap_or(editor.tab_size) as usize,
-        insert_spaces: lang.and_then(|l| l.use_tab).map_or(editor.insert_spaces, |tab| !tab),
+        tab_size: lang.and_then(|l| l.tab_size).map_or(known.map_or(editor.tab_size as usize, |k| k.0), |t| t as usize),
+        insert_spaces: lang.and_then(|l| l.use_tab).map_or(known.map_or(editor.insert_spaces, |k| k.1), |tab| !tab),
         indent_size: None,
     };
     base.indent_size = lang.and_then(|l| l.indent).map(|i| i as usize).filter(|i| *i != base.tab_size);
@@ -112,6 +126,19 @@ pub fn effective(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_language_without_code_style_uses_its_convention() {
+        let settings = Settings::default();
+        let got = |l: &str| {
+            let i = effective(&settings, l, None, None);
+            (i.tab_size, i.insert_spaces)
+        };
+        assert_eq!(got("yaml"), (2, true));
+        assert_eq!(got("go"), (8, false));
+        assert_eq!(got("rust"), (4, true));
+        assert_eq!(got("unknown"), (settings.editor.tab_size as usize, settings.editor.insert_spaces));
+    }
 
     #[test]
     fn detects_the_step_and_the_style() {
