@@ -395,7 +395,7 @@ fn the_branch_popup_searches_and_its_menu_merges_renames_and_asks_before_delete(
     wait(&mut rig, &git, "both branches", |g| g.branches.len() == 2 && g.branch_name() == Some(base.as_str()));
     let feature = git.read_with(&rig.cx, |g, _| g.branches.iter().find(|b| b.name == "feature/x").cloned().unwrap());
 
-    let rows = ide_gpui::git::branch_menu_rows(&feature, Some(&base));
+    let rows = ide_gpui::git::branch_menu_rows(&feature, Some(&base), false);
     assert!(rows.len() >= 6);
     let bar = rig.ws.read_with(&rig.cx, |w, _| w.git_bar().clone());
     rig.cx.update(|window, cx| {
@@ -1065,4 +1065,54 @@ fn a_tag_is_made_on_the_commit_and_a_bad_or_taken_name_is_refused(cx: &mut TestA
         wait(&mut rig, &git, "the refusal", |g| !g.output.is_empty());
         assert_eq!(git_cli(&dir, &["tag", "-l"]).trim(), "v1");
     }
+}
+
+#[gpui_kit::test]
+fn the_branch_menu_updates_compares_and_keeps_favorites(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, _panel) = linear(&mut rig);
+    let remote = bare_remote(&rig, &dir);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    git_cli(&dir, &["push", "-q", "-u", "origin", &base]);
+    git_cli(&dir, &["branch", "topic", "HEAD~2"]);
+    git_cli(&dir, &["checkout", "-q", "topic"]);
+    std::fs::write(dir.join("t.txt"), "t\n").unwrap();
+    git_cli(&dir, &["add", "t.txt"]);
+    git_cli(&dir, &["commit", "-qm", "on topic"]);
+    git_cli(&dir, &["checkout", "-q", &base]);
+
+    // a second clone moves the remote ahead; Update fast-forwards the checked out branch
+    let other = remote.parent().unwrap().join(format!("other-{}", std::process::id()));
+    git_cli(&dir, &["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()]);
+    for args in [["config", "user.name", "O"], ["config", "user.email", "o@example.com"], ["config", "commit.gpgsign", "false"]] {
+        git_cli(&other, &args);
+    }
+    std::fs::write(other.join("e.txt"), "e\n").unwrap();
+    git_cli(&other, &["add", "e.txt"]);
+    git_cli(&other, &["commit", "-qm", "from elsewhere"]);
+    git_cli(&other, &["push", "-q", "origin", "HEAD"]);
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "branches", |g| g.branches.iter().any(|b| b.name == "topic"));
+    let current = git.read_with(&rig.cx, |g, _| g.branches.iter().find(|b| b.current).cloned().unwrap());
+    let topic = git.read_with(&rig.cx, |g, _| g.branches.iter().find(|b| b.name == "topic").cloned().unwrap());
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(current.clone(), 7, window, cx)));
+    wait(&mut rig, &git, "the update", |_| dir.join("e.txt").exists());
+    assert_eq!(git_cli(&dir, &["rev-parse", "HEAD"]), git_cli(&other, &["rev-parse", "HEAD"]));
+
+    // compare: the log shows exactly what git says for each side
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(topic.clone(), 8, window, cx)));
+    let incoming = git_cli(&dir, &["log", "--format=%s", &format!("{base}..topic")]);
+    wait(&mut rig, &git, "the incoming side", |g| g.log.iter().map(|c| c.summary.clone()).collect::<Vec<_>>() == incoming.lines().collect::<Vec<_>>() && !g.log.is_empty());
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.compare_side(false, cx)));
+    let outgoing = git_cli(&dir, &["log", "--format=%s", &format!("topic..{base}")]);
+    wait(&mut rig, &git, "the outgoing side", |g| g.log.iter().map(|c| c.summary.clone()).collect::<Vec<_>>() == outgoing.lines().collect::<Vec<_>>());
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.end_compare(cx)));
+    wait(&mut rig, &git, "the whole log", |g| g.log.len() > outgoing.lines().count() && g.compare.is_none());
+
+    // favorites: main/master by default, an edit replaces the defaults
+    git.read_with(&rig.cx, |g, _| assert!(g.is_favorite(&current) && !g.is_favorite(&topic)));
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(topic.clone(), 9, window, cx)));
+    git.read_with(&rig.cx, |g, _| assert!(g.is_favorite(&topic) && g.is_favorite(&current)));
+    rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(current.clone(), 9, window, cx)));
+    git.read_with(&rig.cx, |g, _| assert!(g.is_favorite(&topic) && !g.is_favorite(&current)));
 }

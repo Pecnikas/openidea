@@ -3,7 +3,10 @@
 use super::Git;
 use crate::ctxpop::Row;
 use gpui_kit::*;
-use ide_vcs::Branch;
+use ide_core::RequestId;
+use ide_host::ops::Channel;
+use ide_host::ops::vcs::commands as vcs;
+use ide_vcs::{Branch, BranchUpdateStatus};
 
 pub const CHECKOUT: usize = 0;
 pub const NEW_FROM: usize = 1;
@@ -12,21 +15,27 @@ pub const MERGE: usize = 3;
 pub const RENAME: usize = 4;
 pub const DELETE: usize = 5;
 pub const PUSH: usize = 6;
+pub const UPDATE: usize = 7;
+pub const COMPARE: usize = 8;
+pub const FAVORITE: usize = 9;
 
-/// Entries the host has an operation for; Compare, Update, Favorites and Worktrees are not among them.
-pub fn rows(b: &Branch, current: Option<&str>) -> Vec<Row> {
+/// Entries of the web's branch menu that have a host operation; Worktrees are not among them.
+pub fn rows(b: &Branch, current: Option<&str>, favorite: bool) -> Vec<Row> {
     let cur = current.unwrap_or("HEAD");
     let mut rows = vec![
         Row::item(CHECKOUT, "Checkout").when(!b.current),
         Row::item(NEW_FROM, format!("New Branch from '{}'\u{2026}", b.name)),
         Row::Sep,
+        Row::item(COMPARE, format!("Compare with '{cur}'")).when(!b.current && current.is_some()),
         Row::item(REBASE, format!("Rebase '{cur}' onto '{}'\u{2026}", b.name)).when(!b.current && current.is_some()),
         Row::item(MERGE, format!("Merge '{}' into '{cur}'", b.name)).when(!b.current && current.is_some()),
         Row::Sep,
     ];
     if !b.remote {
+        rows.push(Row::item(UPDATE, "Update").when(b.upstream.is_some()));
         rows.push(Row::item(RENAME, "Rename\u{2026}"));
     }
+    rows.push(Row::item(FAVORITE, if favorite { "Remove from Favorites" } else { "Add to Favorites" }));
     if b.current {
         rows.push(Row::item(PUSH, "Push\u{2026}"));
     } else if !b.remote {
@@ -35,7 +44,94 @@ pub fn rows(b: &Branch, current: Option<&str>) -> Vec<Row> {
     rows
 }
 
+const DEFAULT_FAVORITES: [&str; 2] = ["main", "master"];
+
 impl Git {
+    /// The user's list, or `main` / `master` (local and remote) until they edit it.
+    pub fn is_favorite(&self, b: &Branch) -> bool {
+        match &self.favorites {
+            Some(list) => list.contains(&b.name),
+            None => {
+                let short = if b.remote { b.name.split_once('/').map_or(b.name.as_str(), |(_, n)| n) } else { &b.name };
+                DEFAULT_FAVORITES.contains(&short)
+            }
+        }
+    }
+
+    pub fn toggle_favorite(&mut self, b: &Branch, cx: &mut Context<Self>) {
+        let on = !self.is_favorite(b);
+        let mut list = self.favorites.clone().unwrap_or_else(|| {
+            self.branches.iter().filter(|x| self.is_favorite(x)).map(|x| x.name.clone()).collect()
+        });
+        list.retain(|n| *n != b.name);
+        if on {
+            list.push(b.name.clone());
+        }
+        if let Some(root) = self.key.as_deref() {
+            let file = super::keyed_file(&self.backend, root, "branch-favorites");
+            let saved = file
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&file, serde_json::to_vec(&list).unwrap_or_default()));
+            if let Err(e) = saved {
+                tracing::warn!("branch favorites {}: {e}", file.display());
+            }
+        }
+        self.favorites = Some(list);
+        cx.notify();
+    }
+
+    /// Fast-forwards the local branch to its upstream (one fetch); a diverged branch is left as it is.
+    pub fn update_branch(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
+        let branch = name.clone();
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            let sink = Channel::new(|_: String| {});
+            vcs::vcs_update_branches(&host, &w, None, RequestId::next(), vec![branch], sink, None).await
+        });
+        self.exec("Updating the branch\u{2026}", task, cx, move |this, results, cx| {
+            let Some(r) = results.into_iter().next() else { return };
+            match r.status {
+                BranchUpdateStatus::Updated => this.done(format!("Updated {name}"), cx),
+                BranchUpdateStatus::UpToDate => this.done(format!("{name} is up to date"), cx),
+                BranchUpdateStatus::NotFastForward => {
+                    this.fail(format!("{name} has diverged from its upstream and was left as it is."), cx)
+                }
+                BranchUpdateStatus::NoUpstream => this.fail(format!("{name} has no upstream."), cx),
+                BranchUpdateStatus::Failed => this.fail(r.message.unwrap_or_else(|| format!("Updating {name} failed")), cx),
+            }
+        });
+    }
+
+    /// Compare with Current: the log of what `name` has that the current branch lacks, and the other way round.
+    pub fn compare_with(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(current) = self.branch_name().map(str::to_owned) else { return };
+        self.compare = Some((name, current));
+        self.compare_side(true, cx);
+        let workspace = self.workspace.clone();
+        window.defer(cx, move |_, cx| {
+            workspace.update(cx, |w, cx| w.show_tool(crate::workspace::ToolId::Git, cx)).ok();
+        });
+    }
+
+    /// `incoming`: in the other branch, not in the current one.
+    pub fn compare_side(&mut self, incoming: bool, cx: &mut Context<Self>) {
+        let Some((other, current)) = self.compare.clone() else { return };
+        let range = if incoming { format!("{current}..{other}") } else { format!("{other}..{current}") };
+        let mut filter = self.filter.clone();
+        filter.range = Some(range);
+        self.set_filter(filter, cx);
+    }
+
+    pub fn end_compare(&mut self, cx: &mut Context<Self>) {
+        self.compare = None;
+        let mut filter = self.filter.clone();
+        filter.range = None;
+        self.set_filter(filter, cx);
+    }
+
     pub fn branch_action(&mut self, b: Branch, id: usize, window: &mut Window, cx: &mut Context<Self>) {
         match id {
             CHECKOUT => self.checkout(b.name, cx),
@@ -44,6 +140,9 @@ impl Git {
             MERGE => self.merge_branch(b.name, cx),
             RENAME => self.ask_rename_branch(b.name, window, cx),
             DELETE => self.confirm_delete_branch(b.name, window, cx),
+            UPDATE => self.update_branch(b.name, cx),
+            COMPARE => self.compare_with(b.name, window, cx),
+            FAVORITE => self.toggle_favorite(&b, cx),
             PUSH => {
                 let workspace = self.workspace.clone();
                 window.defer(cx, move |window, cx| {

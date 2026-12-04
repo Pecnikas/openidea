@@ -95,6 +95,10 @@ pub struct Git {
     pub log: Vec<Commit>,
     pub log_more: bool,
     pub filter: LogFilter,
+    /// Branch comparison shown in the log: (the other branch, the current one).
+    pub compare: Option<(String, String)>,
+    /// Favorite branches of this repository; `None` until the user edits them (then main and master are favorites).
+    pub favorites: Option<Vec<String>>,
     /// Lane layout of `log`, computed off the UI thread; it trails `log` by the page being laid out.
     pub graph: Vec<GraphRow>,
     graph_state: graph::GraphState,
@@ -162,6 +166,8 @@ impl Git {
             log: Vec::new(),
             log_more: false,
             filter: LogFilter::default(),
+            compare: None,
+            favorites: None,
             graph: Vec::new(),
             graph_state: graph::GraphState::default(),
             graph_epoch: 0,
@@ -192,6 +198,8 @@ impl Git {
         self.changes.clear();
         self.lists = ChangelistState::initial();
         self.history = key_history(&self.backend, self.key.as_deref());
+        self.favorites = self.key.as_deref().and_then(|r| load_json(&keyed_file(&self.backend, r, "branch-favorites")));
+        self.compare = None;
         self.info = None;
         self.branches.clear();
         self.diff = None;
@@ -946,6 +954,8 @@ pub struct LogFilter {
     /// What the Date button shows.
     pub date_label: Option<String>,
     pub path: Option<String>,
+    /// A revision range such as `main..topic` (branch comparison).
+    pub range: Option<String>,
 }
 
 impl LogFilter {
@@ -961,6 +971,7 @@ impl LogFilter {
             author: self.author.clone(),
             since_ms: self.since_ms,
             until_ms: self.until_ms,
+            range: self.range.clone(),
             paths: self.path.iter().map(|p| ide_core::IpcPath(PathBuf::from(p))).collect(),
             ..Default::default()
         }
@@ -1067,11 +1078,19 @@ pub fn remove_list(state: &mut ChangelistState, id: &str) -> bool {
 }
 
 fn history_file(backend: &Backend, root: &Path) -> PathBuf {
+    keyed_file(backend, root, "commit-messages")
+}
+
+fn load_json<T: serde::de::DeserializeOwned>(file: &Path) -> Option<T> {
+    std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+fn keyed_file(backend: &Backend, root: &Path, dir: &str) -> PathBuf {
     let hash = root
         .to_string_lossy()
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-    backend.dirs.data.join("commit-messages").join(format!("{hash:016x}.json"))
+    backend.dirs.data.join(dir).join(format!("{hash:016x}.json"))
 }
 
 fn key_history(backend: &Backend, root: Option<&Path>) -> Vec<String> {

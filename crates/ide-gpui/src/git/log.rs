@@ -714,6 +714,7 @@ impl LogPanel {
         let p = *theme::palette(cx);
         let f = self.git.read(cx).filter.clone();
         let since = f.date_label.clone();
+        let compare = self.git.read(cx).compare.clone();
         div()
             .flex_none()
             .flex()
@@ -724,6 +725,32 @@ impl LogPanel {
             .h(px(32.))
             .overflow_hidden()
             .debug_selector(|| "git-filter-bar".to_owned())
+            .when_some(compare, |d, (other, current)| {
+                let incoming = f.range.as_deref() == Some(format!("{current}..{other}").as_str());
+                d.child(
+                    Button::new("git-compare-in")
+                        .ghost()
+                        .small()
+                        .selected(incoming)
+                        .label(format!("In {other}, not in {current}"))
+                        .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.compare_side(true, cx)))),
+                )
+                .child(
+                    Button::new("git-compare-out")
+                        .ghost()
+                        .small()
+                        .selected(!incoming)
+                        .label(format!("In {current}, not in {other}"))
+                        .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.compare_side(false, cx)))),
+                )
+                .child(
+                    Button::new("git-compare-close")
+                        .ghost()
+                        .small()
+                        .label("Close")
+                        .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.end_compare(cx)))),
+                )
+            })
             .border_b_1()
             .border_color(p.border)
             .child(div().flex_1().min_w(px(80.)).child(Input::new(&self.text)))
@@ -1069,7 +1096,10 @@ impl LogPanel {
             }
             Menu::Branch(branch, at) => {
                 let current = self.git.read(cx).branch_name().map(str::to_owned);
-                let rows = super::branch_menu_rows(branch, current.as_deref());
+                let rows = {
+                    let favorite = self.git.read(cx).is_favorite(branch);
+                    super::branch_menu_rows(branch, current.as_deref(), favorite)
+                };
                 let branch = branch.clone();
                 let pick = move |id| -> ctxpop::Pick {
                     let (me, branch) = (me.clone(), branch.clone());
