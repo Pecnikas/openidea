@@ -27,6 +27,8 @@ pub struct View {
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Tools {
     pub left: Option<String>,
+    #[serde(default)]
+    pub left_low: Option<String>,
     pub bottom: Option<String>,
     /// Width of the side tool window and height of the bottom one, in pixels.
     #[serde(default)]

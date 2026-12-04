@@ -107,3 +107,20 @@ fn the_diff_and_the_consoles_wear_the_editor_background_in_both_themes(cx: &mut 
         });
     }
 }
+
+#[gpui_kit::test]
+fn structure_stands_below_project_and_both_stay_open(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.run_until_parked();
+    let button = rig.cx.debug_bounds("stripe-Structure").expect("the Structure stripe button");
+    rig.cx.simulate_click(button.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    let (left, low) = rig.ws.read_with(&rig.cx, |w, _| (w.open_tools().0, w.open_left_low()));
+    assert_eq!((left, low), (Some(ToolId::Project), Some(ToolId::Structure)));
+    let project = rig.cx.debug_bounds("island-Project").expect("Project island");
+    let structure = rig.cx.debug_bounds("island-Structure").expect("Structure island");
+    assert!(structure.top() >= project.bottom());
+    rig.cx.simulate_click(button.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    assert_eq!(rig.ws.read_with(&rig.cx, |w, _| (w.open_tools().0, w.open_left_low())), (Some(ToolId::Project), None));
+}
