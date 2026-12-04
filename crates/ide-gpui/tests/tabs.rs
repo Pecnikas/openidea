@@ -167,3 +167,20 @@ fn typing_in_the_tab_list_jumps_to_a_tab_and_enter_opens_it(cx: &mut TestAppCont
     assert_eq!(rig.active_name().as_deref(), Some("zebra.txt"));
     assert!(rig.cx.debug_bounds("tabs-menu-0").is_none(), "Enter closed the list");
 }
+
+#[gpui_kit::test]
+fn the_empty_editor_lists_six_hints_and_the_strip_has_split_and_menu_buttons(cx: &mut TestAppContext) {
+    let all = names(1);
+    let mut rig = rig(cx, &all);
+    for i in 0..6 {
+        let selector: &'static str = Box::leak(format!("empty-hint-{i}").into_boxed_str());
+        assert!(rig.cx.debug_bounds(selector).is_some(), "hint {i}");
+    }
+    assert!(rig.cx.debug_bounds("tab-split-0").is_none(), "no tab, no buttons");
+    rig.open(&all[0]);
+    rig.click("tab-actions-0");
+    assert!(rig.cx.debug_bounds("tab-menu-4").is_some(), "the tab menu opened");
+    rig.cx.simulate_keystrokes("escape");
+    rig.click("tab-split-0");
+    assert_eq!(rig.groups(), 2);
+}
