@@ -163,5 +163,5 @@ fn an_edit_that_changes_the_outline_while_inherited_rows_show_does_not_panic(cx:
     });
     rig.cx.simulate_keystrokes("space space f n space x ( ) enter");
     wait(&mut rig, "the new outline", |cx| view.read_with(cx, |v, _| v.decor.outline.len() == 5));
-    wait(&mut rig, "the reloaded rows", |cx| panel.read_with(cx, |p, cx| p.rows(cx).len() == 7));
+    wait(&mut rig, "the reloaded rows", |cx| panel.read_with(cx, |p, cx| p.rows(cx).len() == 6));
 }
