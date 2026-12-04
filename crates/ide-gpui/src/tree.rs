@@ -1188,6 +1188,7 @@ impl Tree {
         if cut && paths.iter().any(|p| self.blocked_by_unsaved(p, cx)) {
             return;
         }
+        let mut moves = Vec::new();
         for from in paths {
             let Some(name) = from.file_name().map(|n| n.to_owned()) else { continue };
             let to = dir.join(name);
@@ -1196,32 +1197,58 @@ impl Tree {
                 self.overlay.update(cx, |o, cx| o.notify(Level::Error, message, cx));
                 continue;
             }
-            let task = self.backend.call(cx, {
-                let (from, to) = (from.clone(), to.clone());
-                move |host, w| async move {
-                    if cut {
-                        let moves = vec![ide_core::FileMove { from: from.into(), to: to.into() }];
-                        let request = ide_core::RequestId::next();
-                        let edit = ops::refactor::refactor_file_move_edits(&host, &w, request, moves.clone()).await;
-                        let edit = edit.map(|e| e.edit).unwrap_or_default();
-                        ops::refactor::refactor_move_files(&host, &w, moves, edit, "Move".into()).await.map(|_| ())
-                    } else {
-                        ops::fs::fs_copy(&host, &w, from, to).await
-                    }
-                }
-            });
-            let (editors, reload) = (self.editors.clone(), from.parent().map(Path::to_path_buf));
-            let dir = dir.clone();
-            self.after(task, dir.clone(), window, cx, move |this, window, cx| {
-                if cut {
-                    editors.update(cx, |a, cx| a.forget_under(&from, window, cx));
-                    if let Some(parent) = reload {
-                        this.load(parent, window, cx);
-                    }
-                }
-                this.load(dir, window, cx);
-            });
+            moves.push((from, to));
         }
+        if moves.is_empty() {
+            return;
+        }
+        let task = self.backend.call(cx, {
+            let moves = moves.clone();
+            move |host, w| async move {
+                if cut {
+                    let list: Vec<_> = moves
+                        .iter()
+                        .map(|(f, t)| ide_core::FileMove { from: f.clone().into(), to: t.clone().into() })
+                        .collect();
+                    let request = ide_core::RequestId::next();
+                    let found = ops::refactor::refactor_file_move_edits(&host, &w, request, list.clone()).await?;
+                    ops::refactor::refactor_move_files(&host, &w, list, found.edit, "Move".into()).await?;
+                    Ok(found.errors)
+                } else {
+                    for (from, to) in moves {
+                        ops::fs::fs_copy(&host, &w, from, to).await?;
+                    }
+                    Ok(Vec::new())
+                }
+            }
+        });
+        let (editors, dir) = (self.editors.clone(), dir.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(errors) => {
+                    if !errors.is_empty() {
+                        let message = format!("Some references may not have been updated\n{}", errors.join("\n"));
+                        this.overlay.update(cx, |o, cx| o.notify(Level::Warning, message, cx));
+                    }
+                    if cut {
+                        for (from, _) in &moves {
+                            editors.update(cx, |a, cx| a.forget_under(from, window, cx));
+                            if let Some(parent) = from.parent() {
+                                this.load(parent.to_path_buf(), window, cx);
+                            }
+                        }
+                    }
+                    this.load(dir, window, cx);
+                }
+                Err(e) => {
+                    this.overlay.update(cx, |o, cx| o.notify(Level::Error, e.message, cx));
+                    this.load(dir, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 }
 

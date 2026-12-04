@@ -314,3 +314,26 @@ fn moving_a_python_file_updates_the_imports_of_the_files_that_use_it(cx: &mut Te
             .is_ok_and(|t| t.contains("sub") && !t.contains("import zutil"))
     });
 }
+
+#[gpui_kit::test]
+fn moving_two_python_files_together_both_arrive(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    std::fs::write(rig.project.join("zutil.py"), "x = 1\n").unwrap();
+    std::fs::write(rig.project.join("zmain.py"), "import zutil\nprint(zutil.x)\n").unwrap();
+    rig.until("the files", |r| r.visible().contains(&"zutil.py".to_owned()));
+    let at = |rig: &Rig, name: &str| {
+        let row = rig.visible().iter().position(|n| n == name).unwrap();
+        let selector: &'static str = Box::leak(format!("tree-row-{row}").into_boxed_str());
+        selector
+    };
+    let (main, util) = (at(&rig, "zmain.py"), at(&rig, "zutil.py"));
+    rig.click(main);
+    rig.click_with(util, Modifiers::shift());
+    assert_eq!(rig.selection(), ["zmain.py", "zutil.py"]);
+    right_click(&mut rig, util);
+    run_command(&mut rig, 16);
+    type_destination(&mut rig, "sub");
+    rig.answer("Refactor");
+    rig.until("the move", |r| r.project.join("sub/zutil.py").is_file() && r.project.join("sub/zmain.py").is_file());
+    assert!(!rig.project.join("zmain.py").exists() && !rig.project.join("zutil.py").exists());
+}
