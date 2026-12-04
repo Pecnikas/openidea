@@ -1128,7 +1128,11 @@ impl Render for SearchPanel {
         if std::mem::take(&mut self.focus_query) {
             self.query.update(cx, |q, cx| q.focus(window, cx));
         }
-        let top = if self.title.is_some() { self.usages_header(cx).into_any_element() } else { self.controls(cx).into_any_element() };
+        let top = if self.title.is_some() {
+            self.usages_header(cx).into_any_element()
+        } else {
+            self.controls(cx).into_any_element()
+        };
         let tabs = self.tab_strip(cx);
         let preview = self.preview_pane(cx);
         let marking = self.replacing || !self.popup;

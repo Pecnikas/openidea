@@ -3,18 +3,30 @@
 use crate::backend::{Backend, BackendEvent};
 use crate::lsp::Intel;
 use crate::theme::{self, metrics};
+use crate::workspace::ToolId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::{IdeEvent, Pos};
-use crate::workspace::ToolId;
 use ide_host::ops;
 use ide_index::SymbolFilter;
 use std::path::{Path, PathBuf};
 
 actions!(
     quick,
-    [OpenFile, RecentFiles, NavigationBar, OpenSymbol, OpenClass, GoToLine, QuickUp, QuickDown, QuickLeft, QuickRight, QuickClose]
+    [
+        OpenFile,
+        RecentFiles,
+        NavigationBar,
+        OpenSymbol,
+        OpenClass,
+        GoToLine,
+        QuickUp,
+        QuickDown,
+        QuickLeft,
+        QuickRight,
+        QuickClose
+    ]
 );
 
 const LIMIT: u32 = 50;
@@ -279,8 +291,13 @@ impl QuickOpen {
         if self.mode == Mode::List {
             let q = query.trim().to_lowercase();
             let file = |i: &Item| i.path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-            self.items =
-                self.all.iter().map(|(i, _)| i).filter(|i| i.find.is_some() || i.label.to_lowercase().contains(&q) || file(i).contains(&q)).cloned().collect();
+            self.items = self
+                .all
+                .iter()
+                .map(|(i, _)| i)
+                .filter(|i| i.find.is_some() || i.label.to_lowercase().contains(&q) || file(i).contains(&q))
+                .cloned()
+                .collect();
             self.load_preview(cx);
             return cx.notify();
         }
@@ -488,24 +505,24 @@ impl Render for QuickOpen {
                 );
             }
             rows.push(
-            div()
-                .id(("quick", i))
-                .px_2()
-                .h(metrics::ROW)
-                .rounded(metrics::CONTROL_RADIUS)
-                .flex()
-                .flex_row()
-                .gap_2()
-                .items_center()
-                .cursor_pointer()
-                .overflow_hidden()
-                .when(i == self.selected, |d| d.bg(p.selected))
-                .when(i != self.selected, |d| d.hover(|d| d.bg(p.hover)))
-                .children(self.icons.get(i).map(|name| crate::icons::icon(name, metrics::ICON, cx)))
-                .child(item.label.clone())
-                .child(div().text_size(metrics::FS_SMALL).text_color(p.fg_secondary).child(item.detail.clone()))
-                .on_click(cx.listener(move |this, _, window, cx| this.choose(i, window, cx)))
-                .into_any_element(),
+                div()
+                    .id(("quick", i))
+                    .px_2()
+                    .h(metrics::ROW)
+                    .rounded(metrics::CONTROL_RADIUS)
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .items_center()
+                    .cursor_pointer()
+                    .overflow_hidden()
+                    .when(i == self.selected, |d| d.bg(p.selected))
+                    .when(i != self.selected, |d| d.hover(|d| d.bg(p.hover)))
+                    .children(self.icons.get(i).map(|name| crate::icons::icon(name, metrics::ICON, cx)))
+                    .child(item.label.clone())
+                    .child(div().text_size(metrics::FS_SMALL).text_color(p.fg_secondary).child(item.detail.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| this.choose(i, window, cx)))
+                    .into_any_element(),
             );
         }
         div()

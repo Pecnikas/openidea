@@ -50,7 +50,10 @@ pub fn entries(selection: bool, read_only: bool) -> Vec<Entry> {
         ],
     ));
     v.push(Entry::Sep);
-    v.push(Entry::Sub("Folding", vec![item("Expand All", Box::new(UnfoldAll)), item("Collapse All", Box::new(FoldAll))]));
+    v.push(Entry::Sub(
+        "Folding",
+        vec![item("Expand All", Box::new(UnfoldAll)), item("Collapse All", Box::new(FoldAll))],
+    ));
     v.push(Entry::Sep);
     v.push(Entry::Item("Rename\u{2026}", Box::new(RenameSymbol), read_only));
     v.push(Entry::Sep);

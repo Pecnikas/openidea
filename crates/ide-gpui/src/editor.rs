@@ -560,7 +560,9 @@ impl DocView {
                     return this.say(Level::Info, format!("No references to {word}"), cx);
                 }
                 let locations = found.locations.iter().map(|l| (l.path.to_path_buf(), l.range)).collect();
-                intel.update(cx, |i, cx| i.references_from(format!("References to {word}"), locations, Some(origin), cx));
+                intel.update(cx, |i, cx| {
+                    i.references_from(format!("References to {word}"), locations, Some(origin), cx)
+                });
             },
             window,
             cx,
@@ -3638,13 +3640,18 @@ const HINT_FALLBACKS: [Option<&str>; 5] = [Some("Double \u{21E7}"), None, None, 
 
 impl Render for EditorArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.hint_keys = if self.groups.iter().any(|g| g.tabs.is_empty()) { EMPTY_HINTS
-            .iter()
-            .zip(HINT_FALLBACKS)
-            .map(|((_, make), fallback)| {
-                make.and_then(|m| crate::ctxmenu::shortcut(window, m().as_ref(), None)).or(fallback.map(str::to_owned))
-            })
-            .collect() } else { Vec::new() };
+        self.hint_keys = if self.groups.iter().any(|g| g.tabs.is_empty()) {
+            EMPTY_HINTS
+                .iter()
+                .zip(HINT_FALLBACKS)
+                .map(|((_, make), fallback)| {
+                    make.and_then(|m| crate::ctxmenu::shortcut(window, m().as_ref(), None))
+                        .or(fallback.map(str::to_owned))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.sync_mirrors(window, cx);
         self.nav_tick(cx);
         let mut live = HashMap::new();
