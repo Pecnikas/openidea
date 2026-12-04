@@ -4,7 +4,7 @@ use crate::input::{
     element::TextElement, layout::LastLayout, mode::LayoutMode,
 };
 use gpui::{
-    Bounds, Context, Hsla, Path, PathBuilder, Pixels, SharedString, TextRun, TextStyle, Window,
+    Bounds, Context, Hsla, Path, PathBuilder, Pixels, Point, SharedString, TextRun, TextStyle, Window,
     point, px,
 };
 use ropey::RopeSlice;
@@ -84,6 +84,11 @@ impl LayoutMode {
     }
 }
 
+/// One guide from the top of a line over all its wrapped rows.
+fn guide_segment(x: Pixels, top: Pixels, rows: usize, line_height: Pixels) -> (Point<Pixels>, Point<Pixels>) {
+    (point(x, top), point(x, top + line_height * rows.max(1) as f32))
+}
+
 impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
     /// Measure the indent width in pixels for given column count.
     fn measure_indent_width(&self, style: &TextStyle, column: usize, window: &Window) -> Pixels {
@@ -135,6 +140,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             let (spacer_above, spacer_below) = last_layout.spacers(ix);
             offset_y += spacer_above;
             let line = state.text.slice_line(buffer_line);
+            let rows = line_layout.wrapped_lines.len();
             let mut current_indents = vec![];
             if line.len() > 0 {
                 let indent_count = tab_size.indent_count(&line);
@@ -145,17 +151,17 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         px(0.)
                     };
 
-                    let pos = point(x + last_layout.text_origin_x, offset_y);
-
-                    builder.move_to(pos);
-                    builder.line_to(point(pos.x, pos.y + line_height));
-                    current_indents.push(pos.x);
+                    let (from, to) =
+                        guide_segment(x + last_layout.text_origin_x, offset_y, rows, line_height);
+                    builder.move_to(from);
+                    builder.line_to(to);
+                    current_indents.push(from.x);
                 }
             } else if last_indents.len() > 0 {
                 for x in &last_indents {
-                    let pos = point(*x, offset_y);
-                    builder.move_to(pos);
-                    builder.line_to(point(pos.x, pos.y + line_height));
+                    let (from, to) = guide_segment(*x, offset_y, rows, line_height);
+                    builder.move_to(from);
+                    builder.line_to(to);
                 }
                 current_indents = last_indents.clone();
             }
