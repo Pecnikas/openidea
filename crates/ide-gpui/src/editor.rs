@@ -1962,6 +1962,8 @@ impl EditorArea {
                         return cx.notify();
                     }
                     let view = cx.new(|cx| DocView::new_sibling(info, &tab, overlay, services, window, cx));
+                    let place = tab.read(cx).view_state(cx);
+                    view.update(cx, |v, cx| v.set_view_state(place, cx));
                     cx.subscribe_in(&view, window, Self::on_doc_event).detach();
                     cx.observe(&view, |_, _, cx| cx.notify()).detach();
                     tab.update(cx, |t, cx| t.watch_sibling(&view, cx));

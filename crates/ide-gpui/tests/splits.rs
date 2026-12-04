@@ -415,3 +415,19 @@ fn a_jump_in_the_second_view_leaves_the_caret_of_the_first(cx: &mut TestAppConte
     assert_eq!(at(&rig, 1), 8..8);
     assert_eq!(at(&rig, 0), 0..0);
 }
+
+#[gpui_kit::test]
+fn a_new_split_starts_at_the_caret_of_the_first_view(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut rig = rig(cx, dir.path(), &[("a.txt", "one\ntwo\nthree\n")]);
+    rig.open("a.txt");
+    let first = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx).unwrap());
+    let state = first.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(5..5, cx)));
+    rig.cx.simulate_keystrokes("cmd-\\");
+    rig.until("the second view", |r| {
+        r.ws.read_with(&r.cx, |w, cx| w.active_editor(cx).is_some_and(|v| v != first))
+    });
+    let caret = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx).unwrap().read(cx).view_state(cx));
+    assert_eq!((caret.anchor, caret.head), (5, 5));
+}
