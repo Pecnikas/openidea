@@ -116,6 +116,38 @@ pub fn effective(
     }
 }
 
+/// The closing bracket just typed at `close` on an otherwise blank line takes the indent of the line that
+/// holds its opener. Returns the blank span to replace and the new indent.
+/// shortcut: brackets in strings and comments count, as for a plain scan; upgrade with the syntax tree.
+pub fn dedent_close(text: &str, close: usize) -> Option<(std::ops::Range<usize>, String)> {
+    let c = *text.as_bytes().get(close)?;
+    let open = match c {
+        b'}' => b'{',
+        b')' => b'(',
+        b']' => b'[',
+        _ => return None,
+    };
+    let line = text[..close].rfind('\n').map_or(0, |i| i + 1);
+    if !text[line..close].chars().all(|c| c == ' ' || c == '\t') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let at = text.as_bytes()[..close].iter().rposition(|&b| {
+        if b == c {
+            depth += 1;
+        } else if b == open {
+            if depth == 0 {
+                return true;
+            }
+            depth -= 1;
+        }
+        false
+    })?;
+    let from = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let indent = &text[from..from + (text[from..].len() - text[from..].trim_start_matches([' ', '\t']).len())];
+    (indent != &text[line..close]).then(|| (line..close, indent.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,5 +189,15 @@ mod tests {
         let ec = EditorConfigProps { indent_style: Some(IndentStyle::Tab), indent_size: Some(8), ..Default::default() };
         let got = effective(&settings, "rust", None, Some(&ec), detected);
         assert_eq!((got.tab_size, got.insert_spaces, got.unit().as_str()), (8, false, "\t"));
+    }
+
+    #[test]
+    fn closing_brace_on_a_blank_line_takes_the_indent_of_its_opener() {
+        let t = "fn a() {\n    if x {\n        y();\n        }";
+        let close = t.len() - 1;
+        assert_eq!(dedent_close(t, close), Some((t.len() - 9..close, "    ".to_string())));
+        assert_eq!(dedent_close("fn a() {\n    }", 13), Some((9..13, String::new())));
+        assert_eq!(dedent_close("x = {\n  a: 1 }", 13), None);
+        assert_eq!(dedent_close("{\n}", 2), None);
     }
 }

@@ -393,15 +393,18 @@ fn outline_later(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>)
     view.decor.put(Slot::Outline, task);
 }
 
+/// Down arrow candidates (web `implementationGutter.ts`): types that can have subtypes and the methods of
+/// such types, which a subtype may override. The language server decides which of them have any.
+fn wants_implementations(kind: ide_core::SymbolKind, parent: Option<ide_core::SymbolKind>) -> bool {
+    use ide_core::SymbolKind::{Class, Interface, Method, Trait};
+    matches!(kind, Trait | Interface | Class)
+        || (kind == Method && parent.is_some_and(|k| matches!(k, Trait | Interface | Class)))
+}
+
 fn implemented_positions(view: &DocView) -> Vec<Pos> {
-    use ide_core::SymbolKind::{Interface, Method, Trait};
     let outline = &view.decor.outline;
     (0..outline.len())
-        .filter(|&i| {
-            let kind = outline.node(i).kind;
-            matches!(kind, Trait | Interface)
-                || (kind == Method && outline.parent_kind(i).is_some_and(|k| matches!(k, Trait | Interface)))
-        })
+        .filter(|&i| wants_implementations(outline.node(i).kind, outline.parent_kind(i)))
         .map(|i| Pos::new(outline.node(i).at.0, outline.node(i).at.1))
         .take(100)
         .collect()
@@ -450,8 +453,10 @@ fn override_owners(view: &DocView) -> Vec<(Pos, Vec<(u32, String)>)> {
     let outline = &view.decor.outline;
     let mut owners: Vec<(Pos, Vec<(u32, String)>)> = Vec::new();
     for i in (0..outline.len()).filter(|&i| matches!(outline.node(i).kind, Method | Function)) {
-        let Some(owner) =
-            outline.owner(i).filter(|&o| matches!(outline.node(o).kind, Class | Struct | Interface | Trait | Enum))
+        let Some(owner) = outline
+            .owner(i)
+            .filter(|&o| outline.node(o).implements.is_none())
+            .filter(|&o| matches!(outline.node(o).kind, Class | Struct | Interface | Trait | Enum))
         else {
             continue;
         };
@@ -467,9 +472,28 @@ fn override_owners(view: &DocView) -> Vec<(Pos, Vec<(u32, String)>)> {
     owners
 }
 
+/// Rust (rust-analyzer answers no type hierarchy): where to ask for the trait of an `impl Trait for Type` block
+/// (definition of the trait's name) and for the trait method of each method of it (declaration), with the row to mark.
+fn impl_queries(outline: &Outline) -> Vec<(u32, Pos, bool)> {
+    use ide_core::SymbolKind::{Function, Method};
+    let mut out = Vec::new();
+    for i in (0..outline.len()).filter(|&i| outline.node(i).implements.is_some()) {
+        let (row, col) = outline.node(i).implements.unwrap_or_default();
+        out.push((row, Pos::new(row, col), false));
+        for j in (0..outline.len())
+            .filter(|&j| outline.parent(j) == Some(i) && matches!(outline.node(j).kind, Method | Function))
+        {
+            let at = outline.node(j).at;
+            out.push((at.0, Pos::new(at.0, at.1), true));
+        }
+    }
+    out.truncate(100);
+    out
+}
+
 /// Up arrows: the methods of a type that has supertypes, matched by name in each supertype (as Super Method, cmd-U).
 fn overrides_later(view: &mut DocView, cx: &mut Context<DocView>) {
-    if override_owners(view).is_empty() {
+    if override_owners(view).is_empty() && impl_queries(&view.decor.outline).is_empty() {
         view.decor.overrides_clear();
         return;
     }
@@ -477,9 +501,35 @@ fn overrides_later(view: &mut DocView, cx: &mut Context<DocView>) {
         cx,
         IMPLEMENTED_AFTER,
         true,
-        |v, _| override_owners(v),
-        |host, w, doc, owners| async move {
+        |v, _| (override_owners(v), impl_queries(&v.decor.outline)),
+        |host, w, doc, (owners, queries)| async move {
             let mut marks = Vec::new();
+            for declaration in [false, true] {
+                let asked: Vec<_> = queries.iter().filter(|q| q.2 == declaration).collect();
+                if asked.is_empty() {
+                    continue;
+                }
+                let kind = if declaration {
+                    ide_lsp::types::GotoKind::Declaration
+                } else {
+                    ide_lsp::types::GotoKind::Definition
+                };
+                let found = ide_host::ops::lsp::lsp_gotos(
+                    &host,
+                    &w,
+                    ide_core::RequestId::next(),
+                    doc,
+                    kind,
+                    asked.iter().map(|q| q.1).collect(),
+                )
+                .await?;
+                for (q, places) in asked.iter().zip(found) {
+                    let places: Vec<_> = places.into_iter().map(|l| (l.path.to_path_buf(), l.range.start)).collect();
+                    if !places.is_empty() {
+                        marks.push(Mark { row: q.0, kind: MarkKind::Overrides(places) });
+                    }
+                }
+            }
             for (at, methods) in owners {
                 let supers = ide_host::ops::lsp::lsp_type_hierarchy(
                     &host,
@@ -890,6 +940,39 @@ pub fn goto_problem(view: &mut DocView, forward: bool, window: &mut Window, cx: 
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn classes_and_the_methods_of_classes_are_asked_for_subtypes() {
+        use ide_core::SymbolKind::{Class, Function, Interface, Method};
+        assert!(wants_implementations(Class, None));
+        assert!(wants_implementations(Method, Some(Class)));
+        assert!(wants_implementations(Method, Some(Interface)));
+        assert!(!wants_implementations(Function, None));
+        assert!(!wants_implementations(Method, None));
+    }
+
+    #[test]
+    fn an_impl_block_and_its_methods_are_asked_where_the_trait_declares_them() {
+        use ide_core::{OutlineItem, Range, SymbolKind};
+        let at = |l, c| Range { start: Pos::new(l, c), end: Pos::new(l, c + 1) };
+        let item = |kind, name: &str, row, implements, children| OutlineItem {
+            name: name.into(),
+            detail: None,
+            kind,
+            range: at(row, 0),
+            selection_range: at(row, 4),
+            children,
+            visibility: None,
+            implements,
+            self_type: None,
+        };
+        let method = item(SymbolKind::Method, "run", 1, None, vec![]);
+        let inherent =
+            item(SymbolKind::Class, "impl Foo", 5, None, vec![item(SymbolKind::Method, "x", 6, None, vec![])]);
+        let block = item(SymbolKind::Class, "impl Run for Foo", 0, Some(at(0, 5)), vec![method]);
+        let queries = impl_queries(&Outline::new(&[block, inherent]));
+        assert_eq!(queries, vec![(0, Pos::new(0, 5), false), (1, Pos::new(1, 4), true)]);
+    }
 
     #[test]
     fn a_deletion_leaves_the_kit_no_block_to_paint() {

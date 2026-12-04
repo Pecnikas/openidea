@@ -126,3 +126,37 @@ fn the_search_context_button_limits_the_matches_to_comments(cx: &mut TestAppCont
     let p = panel.clone();
     rig.until("the comment only", move |cx| p.read_with(cx, |p, _| lines(p) == [0] && !p.is_running()));
 }
+
+#[gpui_kit::test]
+fn the_file_mask_checkbox_and_recent_masks_and_pin_window(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"hay\n"), ("c.md", b"hay\n")]);
+    let panel = popup_panel(&mut rig, false);
+    let (query, include) = panel.read_with(&rig.cx, |p, _| (p.query_input().clone(), p.include_input().clone()));
+    rig.cx.update(|window, cx| {
+        query.update(cx, |i, cx| i.set_value("hay", window, cx));
+        include.update(cx, |i, cx| i.set_value("*.md", window, cx));
+        panel.update(cx, |p, cx| p.start(window, cx));
+    });
+    let p = panel.clone();
+    rig.until("the masked search", move |cx| p.read_with(cx, |p, _| p.groups().len() == 1 && !p.is_running()));
+    assert_eq!(rig.cx.update(|_, cx| SearchPanel::recent_masks(cx)), ["*.md"]);
+
+    rig.cx.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            p.toggle_mask(window, cx);
+            p.start(window, cx)
+        })
+    });
+    let p = panel.clone();
+    rig.until("the unmasked search", move |cx| p.read_with(cx, |p, _| p.groups().len() == 2 && !p.is_running()));
+
+    let popup = rig.ws.read_with(&rig.cx, |w, _| w.find_popup().clone());
+    rig.cx.update(|_, cx| popup.update(cx, |p, cx| p.set_pinned(true, cx)));
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.open_selected(cx)));
+    rig.cx.run_until_parked();
+    assert!(popup.read_with(&rig.cx, |p, _| p.is_open()), "a pinned popup stays after opening a result");
+    rig.cx.update(|_, cx| popup.update(cx, |p, cx| p.set_pinned(false, cx)));
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.open_selected(cx)));
+    rig.cx.run_until_parked();
+    assert!(!popup.read_with(&rig.cx, |p, _| p.is_open()));
+}

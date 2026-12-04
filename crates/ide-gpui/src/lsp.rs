@@ -35,6 +35,7 @@ actions!(
         QuickDocumentation,
         NavBack,
         NavForward,
+        RecentLocations,
         ShowUsages,
         GotoSuperMethod,
         NextProblem,
@@ -275,6 +276,20 @@ impl Provider {
             Ok(project) => project.settings.read_effective(read),
             Err(_) => host.global_settings.read_effective(read),
         }
+    }
+
+    /// Code Completion > Show the parameter info popup in N ms: the delay of the automatic popup, none when it is off.
+    pub fn parameter_info_delay(&self) -> Option<std::time::Duration> {
+        let host = &self.backend.host;
+        let read = |s: &ide_core::settings::Settings| {
+            let c = &s.editor.completion;
+            c.parameter_info.then_some(c.parameter_info_delay)
+        };
+        let ms = match host.project(&self.backend.window) {
+            Ok(project) => project.settings.read_effective(read),
+            Err(_) => host.global_settings.read_effective(read),
+        };
+        ms.map(|ms| std::time::Duration::from_millis(ms.into()))
     }
 
     /// Drops the last completion list (server data, a text snapshot) once its menu has been shown and is gone.

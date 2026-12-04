@@ -85,3 +85,33 @@ fn the_indent_of_a_new_tsx_and_go_file_comes_from_the_language_definitions(cx: &
         assert!(text.ends_with(&format!("{{\n{indent}")), "{name}: {text:?}");
     }
 }
+
+fn caret_at(rig: &mut Rig, view: &Entity<DocView>, at: usize) {
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|_, cx| state.update(cx, |s, cx| s.set_selected_range(at..at, cx)));
+}
+
+#[gpui_kit::test]
+fn home_goes_to_the_first_non_blank_then_to_column_zero(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"fn a() {\n    let x = 1;\n}\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let view = open(&mut rig, "a.rs", 1);
+    caret_at(&mut rig, &view, 20);
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        press(&mut rig, "home");
+        seen.push(view.read_with(&rig.cx, |v, cx| v.state.read(cx).cursor()));
+    }
+    assert_eq!(seen, [13, 9]);
+}
+
+#[gpui_kit::test]
+fn a_closing_brace_typed_on_a_blank_line_dedents(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"fn a() {\n    if x {\n        y();\n        ")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let view = open(&mut rig, "a.rs", 1);
+    caret_at_end(&mut rig, &view);
+    press(&mut rig, "}");
+    let got = view.read_with(&rig.cx, |v, cx| v.text(cx));
+    assert_eq!(got, "fn a() {\n    if x {\n        y();\n    }");
+}

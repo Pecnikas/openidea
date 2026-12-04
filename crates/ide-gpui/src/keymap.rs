@@ -47,6 +47,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-o", OpenFile, ws),
         KeyBinding::new("cmd-alt-o", OpenSymbol, ws),
         KeyBinding::new("cmd-e", RecentFiles, ws),
+        KeyBinding::new("cmd-shift-e", crate::lsp::RecentLocations, ws),
         KeyBinding::new("cmd-up", NavigationBar, ws),
         KeyBinding::new("alt-home", NavigationBar, ws),
         KeyBinding::new("cmd-l", GoToLine, ws),
@@ -185,6 +186,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("shift-down", tree::ExtendDown, Some("Tree")),
         KeyBinding::new("ctrl-enter", tree::NewPopup, Some("Tree")),
         KeyBinding::new("cmd--", tree::CollapseAll, Some("Tree")),
+        KeyBinding::new("cmd--", crate::testtree::CollapseAll, Some("TestTree")),
+        KeyBinding::new("cmd-=", crate::testtree::ExpandAll, Some("TestTree")),
         KeyBinding::new("cmd-=", tree::ExpandSelected, Some("Tree")),
         KeyBinding::new("escape", tree::Cancel, Some("Tree")),
         // lists of the quick open and the search results

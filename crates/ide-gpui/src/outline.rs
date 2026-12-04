@@ -14,6 +14,8 @@ pub struct Node {
     /// Where navigation lands: row and UTF-16 column of the identifier.
     pub at: (u32, u32),
     pub visibility: Option<ide_core::Visibility>,
+    /// Rust `impl Trait for Type`: row and column of the trait's name.
+    pub implements: Option<(u32, u32)>,
     parent: Option<u32>,
 }
 
@@ -83,6 +85,7 @@ impl Outline {
                     end: item.range.end.line,
                     at: (item.selection_range.start.line, item.selection_range.start.col),
                     visibility: item.visibility,
+                    implements: item.implements.map(|r| (r.start.line, r.start.col)),
                     parent,
                 });
                 walk(&item.children, Some(me), out);

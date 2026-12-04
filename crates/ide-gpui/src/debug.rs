@@ -7,6 +7,7 @@
 
 use crate::backend::{Backend, BackendEvent};
 use crate::breakpoints::{Breakpoints, Verified};
+use crate::ctxpop::{self, Row};
 use crate::dbgdata::{self, Frame, Saved};
 use crate::exprfield::{ExprEvent, ExprField};
 use crate::icons;
@@ -24,7 +25,7 @@ use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, Windo
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::{DebugSessionId, IdeError, IdeEvent, IdeResult, Pos};
-use ide_dap::{StackFrame, StepKind, ThreadInfo, Variable};
+use ide_dap::{DebugCapabilities, StackFrame, StepInTarget, StepKind, ThreadInfo, Variable};
 use ide_host::ops;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -270,7 +271,56 @@ pub struct Debugger {
     tab_request: Option<DebugTab>,
     /// The result tree of the Evaluate dialog.
     eval: Option<Node>,
+    menu: Option<(Point<Pixels>, DbgMenu)>,
     _events: Subscription,
+}
+
+#[derive(Clone)]
+pub enum DbgMenu {
+    More,
+    Frame(usize),
+    Targets(Vec<StepInTarget>),
+}
+
+const FORCE_OVER: usize = 1;
+const FORCE_INTO: usize = 2;
+const SMART_INTO: usize = 3;
+const RUN_TO: usize = 4;
+const FORCE_RUN_TO: usize = 5;
+const EXEC_POINT: usize = 6;
+pub const EVALUATE: usize = 7;
+const RESET_FRAME: usize = 8;
+const THREAD_DUMP: usize = 9;
+const JUMP_SOURCE: usize = 10;
+const TARGET: usize = 100;
+
+/// The rows of the More menu (web `MORE_ITEMS`) and of the frame menu; what the adapter cannot do is disabled.
+pub fn menu_rows(menu: &DbgMenu, paused: bool, has_path: bool, caps: &DebugCapabilities) -> Vec<Row> {
+    let on = |id, label| Row::item(id, label).when(paused);
+    match menu {
+        DbgMenu::More => vec![
+            on(FORCE_OVER, "Force Step Over"),
+            on(FORCE_INTO, "Force Step Into"),
+            on(SMART_INTO, "Smart Step Into"),
+            Row::Sep,
+            on(RUN_TO, "Run to Cursor"),
+            on(FORCE_RUN_TO, "Force Run to Cursor"),
+            Row::Sep,
+            on(EXEC_POINT, "Show Execution Point"),
+            Row::Sep,
+            on(EVALUATE, "Evaluate Expression\u{2026}"),
+            on(RESET_FRAME, "Reset Frame").when(paused && caps.restart_frame),
+            Row::Sep,
+            Row::item(THREAD_DUMP, "Dump Threads").when(caps.jvm_memory),
+        ],
+        DbgMenu::Frame(_) => vec![
+            Row::item(JUMP_SOURCE, "Jump to Source").when(has_path),
+            on(RESET_FRAME, "Reset Frame").when(paused && caps.restart_frame),
+        ],
+        DbgMenu::Targets(list) => {
+            list.iter().enumerate().map(|(i, t)| Row::item(TARGET + i, t.label.clone())).collect()
+        }
+    }
 }
 
 impl Debugger {
@@ -302,6 +352,7 @@ impl Debugger {
             starting: false,
             tab_request: None,
             eval: None,
+            menu: None,
             _events: events,
         }
     }
@@ -985,11 +1036,131 @@ impl Debugger {
     }
 
     pub fn run_to_cursor(&mut self, cx: &mut Context<Self>) {
+        self.run_to(false, cx)
+    }
+
+    fn run_to(&mut self, force: bool, cx: &mut Context<Self>) {
         let (Some((id, thread)), Some((path, line))) = (self.stopped(), self.cursor_line(cx)) else { return };
         let task = self.backend.call_trusted(cx, move |host, _| async move {
-            ops::debug::debug_run_to(&host, id, thread, path, line, false).await
+            ops::debug::debug_run_to(&host, id, thread, path, line, force).await
         });
         self.report(task, cx);
+    }
+
+    fn caps(&self) -> DebugCapabilities {
+        self.active.and_then(|id| ops::debug::debug_capabilities(&self.backend.host, id).ok()).unwrap_or_default()
+    }
+
+    pub fn open_menu(&mut self, at: Point<Pixels>, menu: DbgMenu, cx: &mut Context<Self>) {
+        if let DbgMenu::Frame(i) = menu {
+            self.select_frame(i, cx);
+        }
+        self.menu = Some((at, menu));
+        cx.notify();
+    }
+
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn reset_frame(&mut self, cx: &mut Context<Self>) {
+        let Some(frame) = self.current().and_then(|s| s.frames.get(s.frame)).map(|f| f.id) else { return };
+        let Some(id) = self.active.filter(|_| self.caps().restart_frame) else { return };
+        let task = self
+            .backend
+            .call_trusted(cx, move |host, _| async move { ops::debug::debug_restart_frame(&host, id, frame).await });
+        self.report(task, cx);
+    }
+
+    /// Smart Step Into: one call (or none) on the line steps straight in, several are picked from a menu.
+    fn smart_step_into(&mut self, cx: &mut Context<Self>) {
+        let Some((id, thread)) = self.stopped() else { return };
+        let frame = self.current().and_then(|s| s.frames.get(s.frame)).map(|f| f.id);
+        let Some(frame) = frame.filter(|_| self.caps().step_in_targets) else { return self.step(StepKind::Into, cx) };
+        let task = self
+            .backend
+            .call_trusted(cx, move |host, _| async move { ops::debug::debug_step_in_targets(&host, id, frame).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(list) if list.len() <= 1 => match list.first() {
+                    Some(t) => this.step_in_target(id, thread, t.id, cx),
+                    None => this.step(StepKind::Into, cx),
+                },
+                Ok(list) => {
+                    let at = this.menu.as_ref().map_or_else(Point::default, |m| m.0);
+                    this.menu = Some((at, DbgMenu::Targets(list)));
+                    cx.notify();
+                }
+                Err(e) => this.fail(e.message, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn step_in_target(&mut self, id: DebugSessionId, thread: i64, target: i64, cx: &mut Context<Self>) {
+        let task = self.backend.call_trusted(cx, move |host, _| async move {
+            ops::debug::debug_step_in_target(&host, id, thread, target).await
+        });
+        self.report(task, cx);
+    }
+
+    fn thread_dump(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.active else { return };
+        let task = self.backend.call_trusted(cx, move |host, window| async move {
+            ops::debug::debug_jvm_thread_dump(&host, &window, id).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                let text = match result {
+                    Ok(ide_dap::JvmThreadsResult::Ready { dump }) => dump.text,
+                    Ok(ide_dap::JvmThreadsResult::Unavailable { reason }) => {
+                        format!("Thread dump unavailable: {reason:?}")
+                    }
+                    Err(e) => e.message,
+                };
+                this.session_mut(id).say(Kind::Out, &format!("{text}\n"));
+                this.show_tab(DebugTab::Console, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Runs a row of the More, frame or targets menu. Evaluate needs a window and is run by the panel.
+    pub fn menu_pick(&mut self, id: usize, cx: &mut Context<Self>) {
+        let menu = self.menu.take();
+        match id {
+            FORCE_OVER => {
+                if let Some((s, thread)) = self.stopped() {
+                    let task = self.backend.call_trusted(cx, move |host, _| async move {
+                        ops::debug::debug_force_step_over(&host, s, thread).await
+                    });
+                    self.report(task, cx);
+                }
+            }
+            FORCE_INTO => self.step(StepKind::Into, cx),
+            SMART_INTO => self.smart_step_into(cx),
+            RUN_TO => self.run_to(false, cx),
+            FORCE_RUN_TO => self.run_to(true, cx),
+            EXEC_POINT => self.show_execution_point(cx),
+            RESET_FRAME => self.reset_frame(cx),
+            THREAD_DUMP => self.thread_dump(cx),
+            JUMP_SOURCE => self.show_execution_point(cx),
+            n if n >= TARGET => {
+                if let (Some((_, DbgMenu::Targets(list))), Some((id, thread))) = (menu, self.stopped())
+                    && let Some(t) = list.get(n - TARGET)
+                {
+                    self.step_in_target(id, thread, t.id, cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
     }
 
     fn cursor_line(&self, cx: &App) -> Option<(PathBuf, u32)> {
@@ -1674,6 +1845,32 @@ impl Render for DebugPanel {
             Some(tab("dbg-tab-console", "Console", DebugTab::Console)),
             (self.tab == DebugTab::Breakpoints).then(|| tab("dbg-tab-bps", "Breakpoints", DebugTab::Breakpoints)),
         ];
+        let menu = self.debugger.read(cx).menu.clone().map(|(at, which)| {
+            let d = self.debugger.read(cx);
+            let has_path =
+                matches!(which, DbgMenu::Frame(i) if d.frame_list().get(i).is_some_and(|f| f.path.is_some()));
+            let rows = menu_rows(&which, stopped, has_path, &d.caps());
+            let (pick, close) = (self.debugger.clone(), self.debugger.clone());
+            ctxpop::menu(
+                "dbg-menu",
+                at,
+                &rows,
+                move |id| {
+                    let debugger = pick.clone();
+                    Box::new(move |_, window, cx| {
+                        if id == EVALUATE {
+                            debugger.update(cx, |d, _| d.menu = None);
+                            open_evaluate(debugger.clone(), window, cx);
+                        } else {
+                            debugger.update(cx, |d, cx| d.menu_pick(id, cx));
+                        }
+                    })
+                },
+                move |_, cx| close.update(cx, |d, cx| d.close_menu(cx)),
+                cx,
+            )
+            .into_any_element()
+        });
         let toolbar = div()
             .flex()
             .flex_row()
@@ -1740,6 +1937,26 @@ impl Render for DebugPanel {
                 cx,
                 |d, cx| d.show_execution_point(cx),
             ))
+            .child(
+                div().debug_selector(|| "dbg-more".into()).child(
+                    div()
+                        .id("dbg-more")
+                        .size(px(22.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(p.toolbar_hover))
+                        .tooltip(theme::tooltip("More".to_owned()))
+                        .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                            let at = e.position() + point(px(0.), px(12.));
+                            this.debugger.update(cx, |d, cx| d.open_menu(at, DbgMenu::More, cx));
+                        }))
+                        .child(icons::icon_tinted("more", px(16.), None, cx)),
+                ),
+            )
             .child(sep())
             .children(tabs.into_iter().flatten())
             .children(sessions.iter().filter(|_| sessions.len() > 1).map(|(id, name)| {
@@ -1856,6 +2073,13 @@ impl Render for DebugPanel {
                     .child(div().flex_none().child(format!("{}{line}", f.name)))
                     .child(div().truncate().text_color(theme.muted_foreground).child(place))
                     .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.select_frame(i, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            let at = e.position;
+                            this.debugger.update(cx, |d, cx| d.open_menu(at, DbgMenu::Frame(i), cx));
+                        }),
+                    )
             }
         });
         let copy_debugger = self.debugger.clone();
@@ -2128,6 +2352,7 @@ impl Render for DebugPanel {
             .children(notice)
             .children(missing_banner)
             .child(div().flex_1().min_h_0().flex().flex_row().child(body))
+            .children(menu)
     }
 }
 
@@ -2155,7 +2380,34 @@ impl Debugger {
 
 #[cfg(test)]
 mod tests {
-    use super::{DebugSessionId, Kind, MAX_CONSOLE, Node, Session, flatten, node_at};
+    use super::{DbgMenu, DebugSessionId, Kind, MAX_CONSOLE, Node, Session, flatten, menu_rows, node_at};
+    use crate::ctxpop::Row;
+    use ide_dap::DebugCapabilities;
+
+    fn enabled(rows: &[Row]) -> Vec<(String, bool)> {
+        rows.iter()
+            .filter_map(|r| match r {
+                Row::Item { label, enabled, .. } => Some((label.clone(), *enabled)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn more_menu_disables_what_the_adapter_or_the_state_cannot_do() {
+        let none = DebugCapabilities::default();
+        let all = DebugCapabilities { restart_frame: true, jvm_memory: true, ..Default::default() };
+        let get = |rows: &[Row], l: &str| enabled(rows).into_iter().find(|(n, _)| n == l).map(|(_, e)| e);
+        let running = menu_rows(&DbgMenu::More, false, false, &all);
+        assert_eq!(get(&running, "Force Step Over"), Some(false));
+        assert_eq!(get(&running, "Dump Threads"), Some(true));
+        let paused = menu_rows(&DbgMenu::More, true, false, &none);
+        assert_eq!(get(&paused, "Smart Step Into"), Some(true));
+        assert_eq!(get(&paused, "Reset Frame"), Some(false));
+        assert_eq!(get(&paused, "Dump Threads"), Some(false));
+        let frame = menu_rows(&DbgMenu::Frame(0), true, true, &all);
+        assert_eq!(enabled(&frame), [("Jump to Source".to_owned(), true), ("Reset Frame".to_owned(), true)]);
+    }
 
     fn lines(s: &Session) -> Vec<(String, Kind)> {
         s.console.iter().map(|l| (l.text.clone(), l.kind)).collect()

@@ -286,3 +286,47 @@ fn the_ligature_setting_reaches_open_tabs_and_empty_hints_are_looked_up_only_whe
     rig.cx.run_until_parked();
     assert!(view.read_with(&rig.cx, |v, _| v.ligatures()), "an open tab follows the setting");
 }
+
+#[gpui_kit::test]
+fn mouse_buttons_4_and_5_go_back_and_forward(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton, NavigationDirection, point, px};
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"    x\n"), ("b.fk", b"y\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    open(&mut rig, "a.fk");
+    open(&mut rig, "b.fk");
+    let (a, b) = (rig.project().join("a.fk"), rig.project().join("b.fk"));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let rb = view.read_with(&rig.cx, |v, cx| v.state.read(cx).row_bounds(0)).unwrap();
+    let at = point(rb.origin.x + px(80.), rb.origin.y + rb.size.height / 2.);
+    rig.cx.simulate_mouse_down(at, MouseButton::Navigate(NavigationDirection::Back), Modifiers::none());
+    let ws = rig.ws.clone();
+    rig.until("back to a", |cx| ws.read_with(cx, |w, cx| w.active_editor(cx).unwrap().read(cx).path == a));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let rb = view.read_with(&rig.cx, |v, cx| v.state.read(cx).row_bounds(0)).unwrap();
+    let at = point(rb.origin.x + px(80.), rb.origin.y + rb.size.height / 2.);
+    rig.cx.simulate_mouse_down(at, MouseButton::Navigate(NavigationDirection::Forward), Modifiers::none());
+    let ws = rig.ws.clone();
+    rig.until("forward to b", |cx| ws.read_with(cx, |w, cx| w.active_editor(cx).unwrap().read(cx).path == b));
+    rig.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn cmd_shift_e_lists_the_recent_places_newest_first(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"    x\n"), ("b.fk", b"y\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    open(&mut rig, "a.fk");
+    open(&mut rig, "b.fk");
+    let quick = rig.ws.read_with(&rig.cx, |w, _| w.quick().clone());
+    rig.cx.simulate_keystrokes("cmd-shift-e");
+    rig.until("the list", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        quick.read_with(cx, |q, _| q.is_open())
+    });
+    quick.read_with(&rig.cx, |q, _| {
+        let items: Vec<_> =
+            q.items().iter().map(|i| (i.label.as_str(), i.path.file_name().unwrap().to_str().unwrap())).collect();
+        assert_eq!(items, [("y", "b.fk"), ("x", "a.fk")]);
+        assert!(q.items()[0].detail.contains("Just now"), "{}", q.items()[0].detail);
+    });
+    rig.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+}

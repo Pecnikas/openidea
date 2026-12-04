@@ -28,8 +28,35 @@ struct Group {
 
 #[derive(Clone, Copy)]
 enum Row {
+    Root,
     File(usize),
     Message(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Outcome {
+    Running,
+    Success,
+    Failed { errors: u32, warnings: u32 },
+    Cancelled,
+}
+
+/// The muted text next to the title of the root row (web `rootDetail`).
+fn root_detail(o: Outcome) -> String {
+    match o {
+        Outcome::Running => "running\u{2026}".into(),
+        Outcome::Cancelled => "cancelled".into(),
+        Outcome::Success => "Finished".into(),
+        Outcome::Failed { errors, warnings } => {
+            let plural = |n: u32, w: &str| format!("{n} {w}{}", if n == 1 { "" } else { "s" });
+            match (errors, warnings) {
+                (0, 0) => "failed".into(),
+                (e, 0) => plural(e, "error"),
+                (0, w) => plural(w, "warning"),
+                (e, w) => format!("{}, {}", plural(e, "error"), plural(w, "warning")),
+            }
+        }
+    }
 }
 
 fn rank(s: Severity) -> u8 {
@@ -91,6 +118,11 @@ pub struct BuildPanel {
     rows: Vec<Row>,
     status: Option<String>,
     running: bool,
+    outcome: Option<Outcome>,
+    duration_ms: Option<f64>,
+    request: Option<RequestId>,
+    cancelling: bool,
+    last: BuildKind,
     then: Option<Box<dyn FnOnce(bool, &mut Context<BuildPanel>)>>,
     window: Option<AnyWindowHandle>,
     _events: Option<Task<()>>,
@@ -110,6 +142,11 @@ impl BuildPanel {
             rows: Vec::new(),
             status: None,
             running: false,
+            outcome: None,
+            duration_ms: None,
+            request: None,
+            cancelling: false,
+            last: BuildKind::Build,
             then: None,
             window: None,
             _events: None,
@@ -127,6 +164,24 @@ impl BuildPanel {
 
     pub fn is_running(&self) -> bool {
         self.running
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    pub fn outcome(&self) -> Option<String> {
+        self.outcome.map(root_detail)
+    }
+
+    /// Stops the running build; the root row says `cancelled` once it has ended.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let (true, Some(id)) = (self.running, self.request) {
+            self.cancelling = true;
+            self.status = Some("Cancelling\u{2026}".into());
+            ops::project::cancel_request(&self.backend.host, id);
+            cx.notify();
+        }
     }
 
     pub fn status(&self) -> Option<&str> {
@@ -179,13 +234,19 @@ impl BuildPanel {
         }
         self.then = then;
         self.running = true;
+        self.cancelling = false;
+        self.last = kind;
+        self.outcome = Some(Outcome::Running);
+        self.duration_ms = None;
+        let request = RequestId::next();
+        self.request = Some(request);
         self.status = Some("Building\u{2026}".into());
         let (tx, mut rx): (_, UnboundedReceiver<BuildEvent>) = unbounded();
         let task = self.backend.call_trusted(cx, move |host, w| async move {
             let channel = Channel::new(move |e: BuildEvent| {
                 tx.unbounded_send(e).ok();
             });
-            ops::build::build_run(&host, &w, kind, None, None, RequestId::next(), Vec::new(), channel).await
+            ops::build::build_run(&host, &w, kind, None, None, request, Vec::new(), channel).await
         });
         self._events = Some(cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
@@ -199,6 +260,22 @@ impl BuildPanel {
             this.update(cx, |this, cx| {
                 this.running = false;
                 let ok = result.as_ref().is_ok_and(|r| r.success);
+                this.request = None;
+                this.duration_ms = result.as_ref().ok().map(|r| r.duration_ms);
+                this.outcome = Some(match &result {
+                    _ if this.cancelling => Outcome::Cancelled,
+                    Ok(r) if r.success => Outcome::Success,
+                    Ok(r) => Outcome::Failed { errors: r.errors, warnings: r.warnings },
+                    Err(_) => Outcome::Failed { errors: 0, warnings: 0 },
+                });
+                if this.cancelling {
+                    this.status = Some("Build cancelled".into());
+                    if let Some(then) = this.then.take() {
+                        then(false, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
                 this.status = Some(match result {
                     Ok(r) => format!(
                         "{} {}: {} errors, {} warnings in {:.1} s",
@@ -227,6 +304,9 @@ impl BuildPanel {
             self.stale = false;
         }
         self.rows.clear();
+        if self.title.is_some() && self.outcome.is_some() {
+            self.rows.push(Row::Root);
+        }
         for (gi, g) in self.groups.iter().enumerate() {
             self.rows.push(Row::File(gi));
             if !self.collapsed.contains(&g.path) {
@@ -263,17 +343,20 @@ impl Render for BuildPanel {
         self.window = Some(window.window_handle());
         self.regroup();
         let p = *theme::palette(cx);
-        let button = |id: &'static str, label: &'static str, kind: BuildKind, cx: &mut Context<Self>| {
+        let (running, last) = (self.running, self.last);
+        let button = |id: &'static str, icon: &'static str, tip: &'static str, enabled: bool, cx: &App| {
             div()
                 .id(id)
                 .debug_selector(move || id.to_string())
-                .px(px(8.))
-                .py(px(2.))
+                .size(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
                 .rounded(metrics::CONTROL_RADIUS)
-                .cursor_pointer()
-                .hover(|d| d.bg(p.toolbar_hover))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| this.start(kind, cx)))
+                .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(p.toolbar_hover)))
+                .when(!enabled, |d| d.opacity(0.4))
+                .tooltip(theme::tooltip(tip.to_owned()))
+                .child(icons::icon(icon, metrics::ICON, cx))
         };
         let header = div()
             .flex_none()
@@ -285,8 +368,14 @@ impl Render for BuildPanel {
             .gap_2()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(button("build-run", "Build", BuildKind::Build, cx))
-            .child(button("build-rebuild", "Rebuild", BuildKind::Rebuild, cx))
+            .child(
+                button("build-run", "rerun", "Rebuild Last", !running, cx)
+                    .when(!running, |d| d.on_click(cx.listener(move |this, _, _, cx| this.start(last, cx)))),
+            )
+            .child(
+                button("build-stop", "stop", "Stop Build", running, cx)
+                    .when(running, |d| d.on_click(cx.listener(|this, _, _, cx| this.stop(cx)))),
+            )
             .child(
                 div()
                     .flex_1()
@@ -316,6 +405,27 @@ impl Render for BuildPanel {
                             .cursor_pointer()
                             .hover(|d| d.bg(p.hover));
                         match row {
+                            Row::Root => {
+                                let o = this.outcome.unwrap_or(Outcome::Running);
+                                let icon = match o {
+                                    Outcome::Running => "test-pending",
+                                    Outcome::Success => "success",
+                                    Outcome::Failed { .. } => "error",
+                                    Outcome::Cancelled => "warning",
+                                };
+                                let elapsed = (o != Outcome::Running)
+                                    .then(|| this.duration_ms.map(crate::testtree::format_duration))
+                                    .flatten();
+                                line.child(icons::icon(icon, px(14.), cx))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(this.title.clone().unwrap_or_default()),
+                                    )
+                                    .child(div().flex_1().min_w_0().text_color(p.fg_muted).child(root_detail(o)))
+                                    .children(elapsed.map(|t| div().flex_none().text_color(p.fg_muted).child(t)))
+                            }
                             Row::File(gi) => {
                                 let g = &this.groups[gi];
                                 let open = !this.collapsed.contains(&g.path);
@@ -371,5 +481,20 @@ impl Render for BuildPanel {
         )
         .size_full();
         div().size_full().flex().flex_col().child(header).child(div().flex_1().min_h_0().child(list))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_root_row_says_what_became_of_the_build() {
+        assert_eq!(root_detail(Outcome::Running), "running\u{2026}");
+        assert_eq!(root_detail(Outcome::Cancelled), "cancelled");
+        assert_eq!(root_detail(Outcome::Success), "Finished");
+        assert_eq!(root_detail(Outcome::Failed { errors: 1, warnings: 2 }), "1 error, 2 warnings");
+        assert_eq!(root_detail(Outcome::Failed { errors: 0, warnings: 0 }), "failed");
     }
 }

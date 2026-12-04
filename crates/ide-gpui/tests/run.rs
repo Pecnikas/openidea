@@ -301,6 +301,9 @@ fn the_toolbar_clears_finds_wraps_and_the_tabs_reorder(cx: &mut TestAppContext) 
     let view = run.read_with(&rig.cx, |r, _| r.view(1).unwrap().clone());
     assert!(view.update(&mut rig.cx, |v, cx| v.find("alpha", true, cx)));
 
+    click(&mut rig, "run-more-actions");
+    assert!(rig.cx.debug_bounds("run-more-menu-0").is_some(), "the More Actions menu");
+    rig.cx.simulate_keystrokes("escape");
     click(&mut rig, "run-clear");
     assert!(!text(&rig, &run, 1).contains("alpha-output"), "{:?}", text(&rig, &run, 1));
     click(&mut rig, "run-stop");
@@ -341,6 +344,11 @@ fn a_test_run_fills_the_tree_and_a_click_shows_the_output_of_one_test(cx: &mut T
     );
 
     click(&mut rig, "test-row-fails");
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.simulate_keystrokes("cmd--");
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.row_names().len()), 1, "cmd-- collapses the tree");
+    rig.cx.simulate_keystrokes("cmd-=");
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.row_names().len()), 3, "cmd-= expands it");
     let out = panel.read_with(&rig.cx, |p, _| p.selected_output().unwrap());
     assert!(out.iter().any(|l| l == "boom text"), "{out:?}");
     assert!(rig.cx.debug_bounds("tests-show-all").is_some());
@@ -598,8 +606,10 @@ fn a_cargo_build_groups_its_error_by_file_and_a_click_jumps_to_it(cx: &mut TestA
     });
     rig.until("the build to end", |cx| panel.read_with(cx, |p, _| p.status().is_some_and(|s| s.contains("failed"))));
     rig.cx.run_until_parked();
-    assert!(rig.cx.debug_bounds("build-row-0").is_some(), "the file row");
-    click(&mut rig, "build-row-1");
+    assert!(rig.cx.debug_bounds("build-row-0").is_some(), "the root row");
+    assert!(rig.cx.debug_bounds("build-row-1").is_some(), "the file row");
+    assert!(panel.read_with(&rig.cx, |p, _| p.outcome().is_some_and(|o| o.contains("error"))));
+    click(&mut rig, "build-row-2");
     let ws = rig.ws.clone();
     rig.until("the file", |cx| {
         ws.read_with(cx, |w, cx| {
@@ -1180,4 +1190,21 @@ fn the_run_widget_offers_rerun_while_active_kill_while_stopping_and_resume_while
         cx.update(|window, _| window.refresh());
         cx.debug_bounds("run-resume").is_some()
     });
+}
+
+#[gpui_kit::test]
+fn the_stop_button_cancels_a_running_build(cx: &mut TestAppContext) {
+    let manifest = b"[package]\nname = \"slow\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n";
+    let slow = b"fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }\n";
+    let mut rig =
+        common::rig_with(cx, &[("Cargo.toml", manifest), ("build.rs", slow), ("src/main.rs", b"fn main() {}\n")]);
+    rig.trust();
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ToolId::Build, cx)));
+    rig.cx.run_until_parked();
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.build().clone());
+    click(&mut rig, "build-run");
+    rig.until("the build to start", |cx| panel.read_with(cx, |p, _| p.title().is_some()));
+    click(&mut rig, "build-stop");
+    rig.until("the build to end", |cx| panel.read_with(cx, |p, _| !p.is_running()));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.outcome()).as_deref(), Some("cancelled"));
 }
