@@ -417,6 +417,15 @@ impl DisplayMap {
         self.rebuild_fold_projection();
     }
 
+    pub(crate) fn set_inlay_metrics(
+        &mut self,
+        metrics: std::rc::Rc<[(std::ops::Range<usize>, Pixels)]>,
+        cx: &mut App,
+    ) {
+        self.wrap_map.set_inlay_metrics(metrics, cx);
+        self.rebuild_fold_projection();
+    }
+
     /// Set the ranges drawn in another weight or style than the font, sorted and disjoint,
     /// so soft wrap measures them as drawn.
     pub(crate) fn set_font_spans(&mut self, spans: std::rc::Rc<[FontSpan]>, cx: &mut App) {

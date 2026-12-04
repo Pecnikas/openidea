@@ -536,6 +536,8 @@ pub(crate) struct TextWrapper {
     pub(crate) lines: SumTree<LineItem>,
 
     inline_metrics: Rc<[(Range<usize>, Pixels)]>,
+    /// OpenIDEA: inlay hints as empty ranges with the width they add to their line.
+    inlay_metrics: Rc<[(Range<usize>, Pixels)]>,
     /// Sorted, disjoint ranges drawn in another weight or style than `font`.
     font_spans: Rc<[FontSpan]>,
     /// Exact native widths avoid reshaping the same prefix when a drag crosses wrap thresholds.
@@ -564,6 +566,7 @@ impl TextWrapper {
             tab_size: TabSize::default().tab_size,
             lines: SumTree::new(&()),
             inline_metrics: Rc::from([]),
+            inlay_metrics: Rc::from([]),
             font_spans: Rc::from([]),
             width_measurements: Rc::default(),
             version: 0,
@@ -827,7 +830,18 @@ impl TextWrapper {
         let mut line_wrapper = cx
             .text_system()
             .line_wrapper(self.font.clone(), self.font_size);
-        let metrics = self.inline_metrics.clone();
+        let metrics: Rc<[(Range<usize>, Pixels)]> = if self.inlay_metrics.is_empty() {
+            self.inline_metrics.clone()
+        } else {
+            let mut all: Vec<_> = self
+                .inline_metrics
+                .iter()
+                .chain(self.inlay_metrics.iter())
+                .cloned()
+                .collect();
+            all.sort_by_key(|(r, _)| (r.start, r.end));
+            all.into()
+        };
         let spans = self.font_spans.clone();
         let measurements = self.width_measurements.clone();
         if reuse == Reuse::Nothing {
@@ -1069,6 +1083,30 @@ impl TextWrapper {
             }
         }
         self.inline_metrics = metrics;
+        self.rewrap_rows_of(&affected, cx);
+    }
+
+    /// OpenIDEA: the width each inlay hint adds to its line, so a line with hints wraps by what is drawn.
+    pub(crate) fn set_inlay_metrics(
+        &mut self,
+        metrics: Rc<[(Range<usize>, Pixels)]>,
+        cx: &mut App,
+    ) {
+        if self.inlay_metrics == metrics {
+            return;
+        }
+        let affected: Vec<Range<usize>> = self
+            .inlay_metrics
+            .iter()
+            .filter(|m| !metrics.contains(m))
+            .chain(metrics.iter().filter(|m| !self.inlay_metrics.contains(m)))
+            .map(|(r, _)| r.clone())
+            .collect();
+        self.inlay_metrics = metrics;
+        self.rewrap_rows_of(&affected, cx);
+    }
+
+    fn rewrap_rows_of(&mut self, affected: &[Range<usize>], cx: &mut App) {
         let text = self.text.clone();
         let mut rows: Vec<usize> = affected
             .iter()

@@ -102,3 +102,28 @@ fn hints_are_asked_again_when_the_server_becomes_ready(cx: &mut TestAppContext) 
         s.read_with(cx, |s, _| s.inlay_hints().len() == 2)
     });
 }
+
+#[gpui_kit::test]
+fn a_line_with_hints_wraps_by_the_width_it_is_drawn(cx: &mut TestAppContext) {
+    let line = format!("{}\n", "ab ".repeat(26));
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", line.as_bytes())]);
+    let state = open(&mut rig, "a.fk");
+    state.update_in(&mut rig.cx, |s, window, cx| s.set_soft_wrap(true, window, cx));
+    let end = line.len() - 1;
+    let rows = |rig: &mut Rig| {
+        rig.cx.run_until_parked();
+        rig.cx.update(|window, _| window.refresh());
+        rig.cx.run_until_parked();
+        state.read_with(&rig.cx, |s, _| {
+            let first = s.range_to_bounds(&(0..0)).unwrap().origin.y;
+            let last = s.range_to_bounds(&(end..end)).unwrap().origin.y;
+            (last - first) / s.range_to_bounds(&(0..0)).unwrap().size.height
+        })
+    };
+    assert!(rows(&mut rig) < 0.5, "the plain line fits one row");
+    let hints = (0..13)
+        .map(|i| gpui_kit::component::input::InlayHint { offset: 6 * i, label: "parameter:".into() })
+        .collect();
+    state.update(&mut rig.cx, |s, cx| s.set_inlay_hints(hints, cx));
+    assert!(rows(&mut rig) > 0.5, "the hints push the end of the line to a second row");
+}

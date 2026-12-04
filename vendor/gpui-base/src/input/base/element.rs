@@ -3970,6 +3970,35 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         }
 
         let line_height = window.line_height();
+        // OpenIDEA: a hint takes room in its row, so the wrap counts it as drawn (same shaping as the row).
+        let hint_widths: Vec<(Range<usize>, Pixels)> = {
+            let font_size = window.text_style().font_size.to_pixels(window.rem_size());
+            let font = window.text_style().font();
+            self.state
+                .read(cx)
+                .inlay_hints
+                .iter()
+                .map(|hint| {
+                    let label: SharedString = format!(" {} ", hint.label).into();
+                    let run = TextRun {
+                        len: label.len(),
+                        font: font.clone(),
+                        color: gpui::black(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let width = window
+                        .text_system()
+                        .shape_line(label, font_size - px(1.), &[run], None)
+                        .width;
+                    (hint.offset..hint.offset, width)
+                })
+                .collect()
+        };
+        self.state.update(cx, |state, cx| {
+            state.display_map.set_inlay_metrics(hint_widths.into(), cx)
+        });
         let token_elements = self.measure_tokens(
             (text_width - RIGHT_MARGIN).max(px(1.)),
             line_height,

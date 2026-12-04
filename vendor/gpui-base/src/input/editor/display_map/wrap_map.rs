@@ -126,6 +126,14 @@ impl WrapMap {
         self.wrapper.set_inline_metrics(metrics, cx);
     }
 
+    pub(super) fn set_inlay_metrics(
+        &mut self,
+        metrics: std::rc::Rc<[(std::ops::Range<usize>, Pixels)]>,
+        cx: &mut App,
+    ) {
+        self.wrapper.set_inlay_metrics(metrics, cx);
+    }
+
     pub(super) fn set_font_spans(&mut self, spans: std::rc::Rc<[FontSpan]>, cx: &mut App) {
         self.wrapper.set_font_spans(spans, cx);
     }
