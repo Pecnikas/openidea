@@ -444,6 +444,15 @@ fn popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                             .disabled(view.read_only)
                             .on_click(cx.listener(move |this, _, window, cx| decor::rollback(this, index, window, cx))),
                     )
+                    .child(div().debug_selector(|| "hunk-diff".into()).child(
+                        Button::new("hunk-diff").small().ghost().label("Show Diff").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.decor.popup = None;
+                                cx.emit(crate::editor::DocEvent::ShowDiff(this.path.clone()));
+                                cx.notify();
+                            },
+                        )),
+                    ))
                     .child(
                         Button::new("hunk-previous").small().ghost().label("Previous").disabled(index == 0).on_click(
                             cx.listener(move |this, _, window, cx| decor::goto_hunk(this, index - 1, window, cx)),

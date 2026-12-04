@@ -371,3 +371,29 @@ fn the_old_text_of_a_hunk_scrolls_sideways(cx: &mut TestAppContext) {
     let after = rig.cx.debug_bounds("hunk-old-text").expect("old text").origin.x;
     assert!(after < before, "the text moved left: {before:?} -> {after:?}");
 }
+
+#[gpui_kit::test]
+fn the_hunk_popup_opens_the_diff_of_the_file(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\ntwo\n")]);
+    let dir = rig.project();
+    git_cli(&dir, &["init", "-q"]);
+    for args in
+        [["config", "user.name", "T"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]]
+    {
+        git_cli(&dir, &args);
+    }
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-q", "-m", "first"]);
+    let view = open(&mut rig, "a.txt");
+    edit(&mut rig, &view, Position::new(1, 0), "x");
+    wait(&mut rig, "a hunk", |cx| view.read_with(cx, |v, _| v.decor.hunks.len() == 1));
+    rig.cx.update(|window, cx| view.update(cx, |v, cx| decor::goto_hunk(v, 0, window, cx)));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let at = rig.cx.debug_bounds("hunk-diff").expect("the Show Diff button").center();
+    rig.cx.simulate_click(at, gpui_kit::Modifiers::none());
+    rig.cx.run_until_parked();
+    let area = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
+    assert!(area.read_with(&rig.cx, |a, _| a.diff_tab().is_some_and(|(_, front)| front)));
+}
