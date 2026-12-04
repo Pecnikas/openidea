@@ -69,6 +69,11 @@ fn postfix_tab_wraps_a_call_chain(cx: &mut TestAppContext) {
     let state = open(&mut rig);
     rig.cx.simulate_keystrokes("i t e m s . i t e r ( ) . i f");
     rig.cx.simulate_keystrokes("tab");
+    let s = state.clone();
+    rig.until("the expansion", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        s.read_with(cx, |s, _| s.text().to_string() != "items.iter().if")
+    });
     assert_eq!(text(&rig, &state), ("if items.iter() {\n    \n}".into(), 22..22));
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
@@ -161,5 +166,43 @@ fn user_templates_and_disabled_ones_come_from_the_config_files(cx: &mut TestAppC
     assert_eq!(text(&rig, &state).0, "x.if    ", "a disabled postfix template stays text, tab indents");
     rig.cx.simulate_keystrokes("cmd-a backspace l o o p tab");
     assert!(!text(&rig, &state).0.contains('{'), "a deleted template is gone: {:?}", text(&rig, &state));
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn postfix_on_a_wider_expression_asks_which_one(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"fn f() {\n    let c = a + b.par\n}")]);
+    rig.trust();
+    let state = open(&mut rig);
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.set_cursor_position(gpui_kit::component::input::Position::new(1, 21), window, cx)
+    });
+    rig.cx.simulate_keystrokes("tab");
+    rig.until("the Expressions chooser", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        cx.debug_bounds("surround-menu-1").is_some()
+    });
+    rig.cx.simulate_keystrokes("down down enter");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state).0, "fn f() {\n    let c = (a + b)\n}");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn surround_without_selection_wraps_the_whole_statement(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"fn f() {\n    foo(\n        1,\n    );\n}")]);
+    rig.trust();
+    let state = open(&mut rig);
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.set_cursor_position(gpui_kit::component::input::Position::new(1, 6), window, cx)
+    });
+    rig.cx.simulate_keystrokes("cmd-alt-t");
+    rig.until("the popup", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        cx.debug_bounds("surround-menu-0").is_some()
+    });
+    rig.cx.simulate_keystrokes("down enter");
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state).0, "fn f() {\n    if  {\n        foo(\n            1,\n        );\n    }\n}");
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
