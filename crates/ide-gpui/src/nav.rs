@@ -37,7 +37,9 @@ pub struct Visits(Vec<Visit>);
 
 impl Visits {
     pub fn record(&mut self, visit: Visit) {
-        let near = |v: &Visit| v.place.path == visit.place.path && v.place.line.abs_diff(visit.place.line) <= MERGE_VISIT_LINES;
+        let near = |v: &Visit| {
+            v.place.path == visit.place.path && v.place.line.abs_diff(visit.place.line) <= MERGE_VISIT_LINES
+        };
         let changed = visit.changed || self.0.iter().find(|v| near(v)).is_some_and(|v| v.changed);
         self.0.retain(|v| !near(v));
         self.0.insert(0, Visit { changed, ..visit });
@@ -163,7 +165,10 @@ mod tests {
         assert_eq!(list, [("a", 14, true), ("b", 1, false)]);
         v.record(visit("a", 40, false));
         assert_eq!(v.list().len(), 3);
-        assert_eq!((ago(5), ago(61), ago(7200), ago(86400 * 3)), ("Just now".into(), "1 minute ago".into(), "2 hours ago".into(), "3 days ago".into()));
+        assert_eq!(
+            (ago(5), ago(61), ago(7200), ago(86400 * 3)),
+            ("Just now".into(), "1 minute ago".into(), "2 hours ago".into(), "3 days ago".into())
+        );
     }
 
     fn at(path: &str, line: u32) -> Place {

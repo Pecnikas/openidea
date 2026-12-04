@@ -1078,9 +1078,10 @@ impl SearchPanel {
                     .flex_row()
                     .gap_1()
                     .child(
-                        Checkbox::new("search-mask-on").label("File mask").checked(self.mask_on).on_click(cx.listener(
-                            |this, _, window, cx| this.toggle_mask(window, cx),
-                        )),
+                        Checkbox::new("search-mask-on")
+                            .label("File mask")
+                            .checked(self.mask_on)
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_mask(window, cx))),
                     )
                     .child(div().flex_1().child(Input::new(&self.include)))
                     .child(Button::new("search-masks").ghost().small().label("\u{25be}").on_click(cx.listener(

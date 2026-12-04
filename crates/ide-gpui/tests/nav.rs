@@ -323,7 +323,8 @@ fn cmd_shift_e_lists_the_recent_places_newest_first(cx: &mut TestAppContext) {
         quick.read_with(cx, |q, _| q.is_open())
     });
     quick.read_with(&rig.cx, |q, _| {
-        let items: Vec<_> = q.items().iter().map(|i| (i.label.as_str(), i.path.file_name().unwrap().to_str().unwrap())).collect();
+        let items: Vec<_> =
+            q.items().iter().map(|i| (i.label.as_str(), i.path.file_name().unwrap().to_str().unwrap())).collect();
         assert_eq!(items, [("y", "b.fk"), ("x", "a.fk")]);
         assert!(q.items()[0].detail.contains("Just now"), "{}", q.items()[0].detail);
     });

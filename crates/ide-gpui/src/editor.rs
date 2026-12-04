@@ -2316,7 +2316,8 @@ impl EditorArea {
         let (place, jumped, text, version) = view.update(cx, |v, cx| {
             let state = v.state.read(cx);
             let pos = lsp::pos_at(state.text(), state.cursor());
-            let (from, to) = (state.text().line_start_offset(pos.line as usize), state.text().line_end_offset(pos.line as usize));
+            let (from, to) =
+                (state.text().line_start_offset(pos.line as usize), state.text().line_end_offset(pos.line as usize));
             let text: String = state.text().slice(from..to).to_string().trim().chars().take(300).collect();
             let place = Place { path: v.path.clone(), line: pos.line, col: pos.col };
             (place, std::mem::take(&mut v.jumped), text, v.sync_version())

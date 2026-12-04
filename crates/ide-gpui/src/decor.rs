@@ -480,7 +480,9 @@ fn impl_queries(outline: &Outline) -> Vec<(u32, Pos, bool)> {
     for i in (0..outline.len()).filter(|&i| outline.node(i).implements.is_some()) {
         let (row, col) = outline.node(i).implements.unwrap_or_default();
         out.push((row, Pos::new(row, col), false));
-        for j in (0..outline.len()).filter(|&j| outline.parent(j) == Some(i) && matches!(outline.node(j).kind, Method | Function)) {
+        for j in (0..outline.len())
+            .filter(|&j| outline.parent(j) == Some(i) && matches!(outline.node(j).kind, Method | Function))
+        {
             let at = outline.node(j).at;
             out.push((at.0, Pos::new(at.0, at.1), true));
         }
@@ -507,7 +509,11 @@ fn overrides_later(view: &mut DocView, cx: &mut Context<DocView>) {
                 if asked.is_empty() {
                     continue;
                 }
-                let kind = if declaration { ide_lsp::types::GotoKind::Declaration } else { ide_lsp::types::GotoKind::Definition };
+                let kind = if declaration {
+                    ide_lsp::types::GotoKind::Declaration
+                } else {
+                    ide_lsp::types::GotoKind::Definition
+                };
                 let found = ide_host::ops::lsp::lsp_gotos(
                     &host,
                     &w,
@@ -961,7 +967,8 @@ mod tests {
             self_type: None,
         };
         let method = item(SymbolKind::Method, "run", 1, None, vec![]);
-        let inherent = item(SymbolKind::Class, "impl Foo", 5, None, vec![item(SymbolKind::Method, "x", 6, None, vec![])]);
+        let inherent =
+            item(SymbolKind::Class, "impl Foo", 5, None, vec![item(SymbolKind::Method, "x", 6, None, vec![])]);
         let block = item(SymbolKind::Class, "impl Run for Foo", 0, Some(at(0, 5)), vec![method]);
         let queries = impl_queries(&Outline::new(&[block, inherent]));
         assert_eq!(queries, vec![(0, Pos::new(0, 5), false), (1, Pos::new(1, 4), true)]);

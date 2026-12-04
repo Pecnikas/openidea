@@ -8,9 +8,9 @@ use crate::prompt::Overlay;
 use crate::quick::QuickClose;
 use crate::search::{PanelEvent, SearchPanel};
 use crate::theme::{self, metrics};
-use gpui_kit::component::{Selectable as _, Sizable as _};
-use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::{Selectable as _, Sizable as _};
 use gpui_kit::*;
 use std::path::PathBuf;
 
@@ -43,12 +43,11 @@ impl FindPopup {
             p.set_popup(true);
             p
         });
-        let subscription =
-            cx.subscribe_in(&panel, window, |this, _, _: &PanelEvent, window, cx| {
-                if !this.pinned {
-                    this.close(window, cx)
-                }
-            });
+        let subscription = cx.subscribe_in(&panel, window, |this, _, _: &PanelEvent, window, cx| {
+            if !this.pinned {
+                this.close(window, cx)
+            }
+        });
         Self { panel, open: false, pinned: false, restore: None, _subscription: subscription }
     }
 
@@ -131,18 +130,28 @@ impl Render for FindPopup {
                     .text_color(p.fg)
                     .shadow_lg()
                     .child(div().flex_1().min_h_0().child(self.panel.clone()))
-                    .child(div().p_1().flex().flex_row().gap_1().justify_end().child(
-                        Button::new("pin-window").ghost().small().selected(self.pinned).label("Pin Window").on_click(
-                            cx.listener(|this, _, _, cx| this.set_pinned(!this.pinned, cx)),
-                        ),
-                    ).child(
-                        Button::new("open-in-window").small().label("Open in Find Window").on_click(cx.listener(
-                            |this, _, window, cx| {
-                                this.close(window, cx);
-                                cx.emit(PopupEvent::OpenInWindow);
-                            },
-                        )),
-                    )),
+                    .child(
+                        div()
+                            .p_1()
+                            .flex()
+                            .flex_row()
+                            .gap_1()
+                            .justify_end()
+                            .child(
+                                Button::new("pin-window")
+                                    .ghost()
+                                    .small()
+                                    .selected(self.pinned)
+                                    .label("Pin Window")
+                                    .on_click(cx.listener(|this, _, _, cx| this.set_pinned(!this.pinned, cx))),
+                            )
+                            .child(Button::new("open-in-window").small().label("Open in Find Window").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.close(window, cx);
+                                    cx.emit(PopupEvent::OpenInWindow);
+                                }),
+                            )),
+                    ),
             )
             .into_any_element()
     }
