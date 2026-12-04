@@ -241,6 +241,8 @@ pub struct Workspace {
     more: Option<Point<Pixels>>,
     stripe_menu: Option<(ToolId, Point<Pixels>)>,
     gear: Option<Point<Pixels>>,
+    maximized: Option<ToolId>,
+    options_menu: Option<(ToolId, Point<Pixels>)>,
     /// x, y, width, height of the window while it is not zoomed or full screen.
     window_place: Option<[f32; 4]>,
     /// The project whose editor session is kept up to date; none while it loads.
@@ -505,6 +507,8 @@ impl Workspace {
             more: None,
             stripe_menu: None,
             gear: None,
+            maximized: None,
+            options_menu: None,
             window_place: None,
             bottom: None,
             session_root: None,
@@ -823,7 +827,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The stripe button menu's Hide: the button goes under More Tool Windows and the window closes.
     /// Switches the theme in every window and stores it as `appearance.theme`, as the web does; an explicit choice ends "Sync with OS".
     pub fn choose_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let mut setting = cx.global::<theme::Setting>().clone();
@@ -843,10 +846,22 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Maximize / Restore Size of a tool window: it fills the area of the editors and the other windows.
+    pub fn toggle_maximized(&mut self, tool: ToolId, cx: &mut Context<Self>) {
+        self.maximized = if self.maximized == Some(tool) { None } else { Some(tool) };
+        self.options_menu = None;
+        cx.notify();
+    }
+
+    pub fn maximized(&self) -> Option<ToolId> {
+        self.maximized
+    }
+
     pub fn gear_open(&self) -> bool {
         self.gear.is_some()
     }
 
+    /// The stripe button menu's Hide: the button goes under More Tool Windows and the window closes.
     pub fn hide_stripe_button(&mut self, tool: ToolId, cx: &mut Context<Self>) {
         self.pinned.remove(&tool);
         let slot = self.slot(tool);
@@ -867,6 +882,8 @@ impl Workspace {
         *slot = if *slot == Some(tool) { None } else { Some(tool) };
         if *slot == Some(tool) {
             self.pinned.insert(tool);
+        } else if self.maximized == Some(tool) {
+            self.maximized = None;
         }
         self.schedule_session_save(cx);
         cx.notify();
@@ -1461,6 +1478,14 @@ impl Workspace {
                 )
             })
             .child(
+                button(format!("options-{}", tool.label()).into(), "more", "Options", cx).on_click(cx.listener(
+                    move |this, e: &ClickEvent, _, cx| {
+                        this.options_menu = Some((tool, e.position()));
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
                 button(format!("hide-{}", tool.label()).into(), "hide", "Hide", cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(tool, cx))),
             )
@@ -1477,6 +1502,18 @@ impl Workspace {
             .text_size(metrics::FS_UI)
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.fg_strong)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    if e.click_count == 2 {
+                        this.toggle_maximized(tool, cx);
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| this.toggle_tool(tool, cx)),
+            )
             .child(title)
             .child(actions)
     }
@@ -1782,6 +1819,36 @@ impl Render for Workspace {
             )
             .into_any_element()
         });
+        let options_menu = self.options_menu.map(|(tool, at)| {
+            let (pick, close) = (me.clone(), me.clone());
+            let maxed = self.maximized == Some(tool);
+            crate::ctxpop::menu(
+                "tool-options-menu",
+                at - point(px(120.), px(0.)),
+                &[
+                    crate::ctxpop::Row::item(0, if maxed { "Restore Size" } else { "Maximize" }),
+                    crate::ctxpop::Row::Sep,
+                    crate::ctxpop::Row::item(1, "Hide"),
+                ],
+                move |id| {
+                    let ws = pick.clone();
+                    Box::new(move |_, _, cx| {
+                        ws.update(cx, |w, cx| {
+                            w.options_menu = None;
+                            if id == 0 { w.toggle_maximized(tool, cx) } else { w.toggle_tool(tool, cx) }
+                        })
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |w, cx| {
+                        w.options_menu = None;
+                        cx.notify();
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
         let stripe_menu = self.stripe_menu.map(|(tool, at)| {
             let (pick, close) = (me.clone(), me.clone());
             crate::ctxpop::menu(
@@ -1851,6 +1918,10 @@ impl Render for Workspace {
                 ),
             ),
         };
+        let maximized = self
+            .maximized
+            .filter(|t| [self.left, self.left_low, self.bottom].contains(&Some(*t)))
+            .map(|t| div().size_full().pl(half).pb(half).child(self.island(t, cx)));
         let left_open = side.is_some();
         if self.sizes_pending {
             let apply = |state: &Entity<ResizableState>,
@@ -1877,7 +1948,7 @@ impl Render for Workspace {
             .children(banner)
             .child(
                 div().flex_1().min_h_0().flex().flex_row().child(left_strip).child(
-                    div().flex_1().min_w_0().pr(metrics::ISLAND_GAP).child(
+                    div().flex_1().min_w_0().pr(metrics::ISLAND_GAP).children(maximized).when(self.maximized.is_none(), |d| d.child(
                         h_resizable("side-split")
                             .with_state(&self.side_split)
                             .child(
@@ -1889,12 +1960,13 @@ impl Render for Workspace {
                                     .children(side),
                             )
                             .child(resizable_panel().child(center)),
-                    ),
+                    )),
                 ),
             )
             .child(self.status_bar.clone())
             .children(more_menu)
             .children(gear_menu)
+            .children(options_menu)
             .children(stripe_menu)
             .child(self.quick.clone())
             .child(self.everywhere.clone())
