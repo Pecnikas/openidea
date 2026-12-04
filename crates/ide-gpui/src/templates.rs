@@ -113,10 +113,12 @@ impl User {
     /// and `postfix-templates.json` (`{enabled, expandWithTab, showInCompletion, disabled}`) in `config`; re-read when a
     /// file changed, nothing is held per document.
     pub fn load(config: &Path) -> std::sync::Arc<User> {
-        static CACHE: Mutex<Option<([Option<SystemTime>; 3], std::sync::Arc<User>)>> = Mutex::new(None);
+        static CACHE: Mutex<Option<(std::path::PathBuf, [Option<SystemTime>; 3], std::sync::Arc<User>)>> =
+            Mutex::new(None);
         let stamp = FILES.map(|f| std::fs::metadata(config.join(f)).and_then(|m| m.modified()).ok());
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((s, user)) = cache.as_ref()
+        if let Some((dir, s, user)) = cache.as_ref()
+            && dir == config
             && *s == stamp
         {
             return user.clone();
@@ -127,7 +129,7 @@ impl User {
             live: read(FILES[1]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
             postfix: read(FILES[2]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
         });
-        *cache = Some((stamp, user.clone()));
+        *cache = Some((config.to_path_buf(), stamp, user.clone()));
         user
     }
 
@@ -312,7 +314,11 @@ fn words(s: &str) -> Vec<String> {
         let prev = i.checked_sub(1).map(|p| chars[p]);
         let next = chars.get(i + 1);
         let split = c.is_ascii_uppercase()
-            && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit() || (p.is_ascii_uppercase() && next.is_some_and(|n| n.is_ascii_lowercase())));
+            && prev.is_some_and(|p| {
+                p.is_ascii_lowercase()
+                    || p.is_ascii_digit()
+                    || (p.is_ascii_uppercase() && next.is_some_and(|n| n.is_ascii_lowercase()))
+            });
         if split {
             out.push(' ');
         }
@@ -332,7 +338,11 @@ pub fn decapitalize(s: &str) -> String {
 }
 
 pub fn camel_case(s: &str) -> String {
-    words(s).iter().enumerate().map(|(i, w)| if i > 0 { capitalize(&w.to_lowercase()) } else { w.to_lowercase() }).collect()
+    words(s)
+        .iter()
+        .enumerate()
+        .map(|(i, w)| if i > 0 { capitalize(&w.to_lowercase()) } else { w.to_lowercase() })
+        .collect()
 }
 
 fn pascal_case(s: &str) -> String {
@@ -340,7 +350,8 @@ fn pascal_case(s: &str) -> String {
 }
 
 fn component_name(s: &str) -> String {
-    let pascal = s.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && s.chars().all(|c| c.is_ascii_alphanumeric());
+    let pascal =
+        s.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && s.chars().all(|c| c.is_ascii_alphanumeric());
     let name = if pascal { s.to_owned() } else { pascal_case(s) };
     if name.starts_with(|c: char| c.is_ascii_digit()) { format!("Component{name}") } else { name }
 }
@@ -353,8 +364,20 @@ fn kebab_case(s: &str) -> String {
     words(s).iter().map(|w| w.to_lowercase()).collect::<Vec<_>>().join("-")
 }
 
-const MONTHS: [&str; 12] =
-    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
 const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 /// `SimpleDateFormat`-style subset of the web's `formatDate`, in local time.
@@ -420,16 +443,17 @@ fn enclosing(env: &Env, class: bool) -> String {
             Regex::new(r"\b(?:class|interface|struct|enum|trait|object|record|impl(?:<[^>\n]*>)?(?:\s+[\w:<>]+\s+for)?)\s+([A-Za-z_$][\w$]*)").unwrap()
         })
     } else {
-        FUNC.get_or_init(|| Regex::new(r"\b(?:fn|def|func|function|fun)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_$][\w$]*)\s*[(<]").unwrap())
+        FUNC.get_or_init(|| {
+            Regex::new(r"\b(?:fn|def|func|function|fun)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_$][\w$]*)\s*[(<]").unwrap()
+        })
     };
     scan_back(&env.before, re)
 }
 
 fn comment_tokens(language: &str) -> (Option<&'static str>, Option<(&'static str, &'static str)>) {
     match language {
-        "python" | "ruby" | "shellscript" | "bash" | "sh" | "yaml" | "toml" | "makefile" | "dockerfile" | "perl" | "r" => {
-            (Some("#"), None)
-        }
+        "python" | "ruby" | "shellscript" | "bash" | "sh" | "yaml" | "toml" | "makefile" | "dockerfile" | "perl"
+        | "r" => (Some("#"), None),
         "sql" | "lua" | "haskell" => (Some("--"), None),
         "html" | "xml" | "markdown" | "mdx" | "vue" => (None, Some(("<!--", "-->"))),
         "css" => (None, Some(("/*", "*/"))),
@@ -438,14 +462,29 @@ fn comment_tokens(language: &str) -> (Option<&'static str>, Option<(&'static str
 }
 
 const STOP_WORDS: [&str; 17] = [
-    "get", "new", "iter", "into_iter", "iter_mut", "clone", "unwrap", "expect", "to_string", "to_owned", "as_ref", "collect",
-    "await", "toString", "valueOf", "build", "of",
+    "get",
+    "new",
+    "iter",
+    "into_iter",
+    "iter_mut",
+    "clone",
+    "unwrap",
+    "expect",
+    "to_string",
+    "to_owned",
+    "as_ref",
+    "collect",
+    "await",
+    "toString",
+    "valueOf",
+    "build",
+    "of",
 ];
 
 const KEYWORDS: [&str; 39] = [
-    "if", "else", "for", "while", "do", "return", "class", "fn", "let", "const", "var", "val", "def", "func", "type", "match", "in",
-    "is", "as", "new", "this", "self", "super", "import", "package", "struct", "enum", "impl", "trait", "loop", "break",
-    "continue", "true", "false", "null", "nil", "None", "default", "switch",
+    "if", "else", "for", "while", "do", "return", "class", "fn", "let", "const", "var", "val", "def", "func", "type",
+    "match", "in", "is", "as", "new", "this", "self", "super", "import", "package", "struct", "enum", "impl", "trait",
+    "loop", "break", "continue", "true", "false", "null", "nil", "None", "default", "switch",
 ];
 
 /// The web's `suggestVariableName`.
@@ -518,7 +557,9 @@ fn call(f: &str, a: &[String], env: &Env) -> String {
         "className" => enclosing(env, true),
         "methodName" | "functionName" => enclosing(env, false),
         "fileName" => file.to_owned(),
-        "fileNameWithoutExtension" => file.rsplit_once('.').filter(|(n, _)| !n.is_empty()).map_or(file, |(n, _)| n).to_owned(),
+        "fileNameWithoutExtension" => {
+            file.rsplit_once('.').filter(|(n, _)| !n.is_empty()).map_or(file, |(n, _)| n).to_owned()
+        }
         "filePath" => env.path.clone(),
         "user" => env.user.clone(),
         "clipboard" => env.clipboard.clone(),
@@ -862,8 +903,19 @@ fn match_generic(t: &[char], close: usize) -> Option<usize> {
 }
 
 const GENERIC_LANGS: [&str; 13] = [
-    "java", "kotlin", "rust", "csharp", "scala", "swift", "typescript", "typescriptreact", "javascript", "javascriptreact", "vue",
-    "svelte", "dart",
+    "java",
+    "kotlin",
+    "rust",
+    "csharp",
+    "scala",
+    "swift",
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte",
+    "dart",
 ];
 
 fn postfix_ops(language: &str) -> &'static str {
@@ -990,7 +1042,14 @@ pub struct Target {
 /// The web's `findPostfixTarget` for the innermost expression (the syntax tree's wider ones are not used).
 pub fn postfix_target(before: &str, language: &str) -> Option<Target> {
     let line = line_of(before);
-    let key: String = line.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
+    let key: String = line
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     if key.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
@@ -1026,7 +1085,8 @@ pub fn postfix_rows(site: &Site, user: &User) -> Vec<Row> {
 }
 
 fn postfix_row(t: &Postfix, target: &Target, site: &Site) -> Row {
-    let expr = if t.wrap_compound && is_compound(&target.expr) { format!("({})", target.expr) } else { target.expr.clone() };
+    let expr =
+        if t.wrap_compound && is_compound(&target.expr) { format!("({})", target.expr) } else { target.expr.clone() };
     let mut env = env_of(site);
     env.expression = target.expr.clone();
     let fill = Fill { predefined: HashMap::from([("EXPR".to_owned(), expr)]), selection: None };
@@ -1143,7 +1203,14 @@ mod tests {
     fn body_variables_end_and_literal_dollar() {
         assert_eq!(
             parse_body("a $X$ $$ $END$ $SELECTION$"),
-            vec![Seg::Text("a ".into()), Seg::Var("X".into()), Seg::Text(" $ ".into()), Seg::End, Seg::Text(" ".into()), Seg::Selection]
+            vec![
+                Seg::Text("a ".into()),
+                Seg::Var("X".into()),
+                Seg::Text(" $ ".into()),
+                Seg::End,
+                Seg::Text(" ".into()),
+                Seg::Selection
+            ]
         );
     }
 
@@ -1159,7 +1226,12 @@ mod tests {
 
     #[test]
     fn functions_and_dates() {
-        let env = Env { path: "/p/my_file.rs".into(), language: "rust".into(), before: "impl Foo {\n fn bar() {".into(), ..Env::default() };
+        let env = Env {
+            path: "/p/my_file.rs".into(),
+            language: "rust".into(),
+            before: "impl Foo {\n fn bar() {".into(),
+            ..Env::default()
+        };
         let eval = |s: &str| eval(s, &env, &HashMap::new());
         assert_eq!(eval("capitalize(fileNameWithoutExtension())"), "My_file");
         assert_eq!(eval("className()"), "Foo");
@@ -1209,7 +1281,11 @@ mod tests {
         let rows = live_rows(&site("    p", "rust"), &User::default(), false);
         assert!(rows.iter().any(|r| r.label == "p" && r.boost == 5));
         assert!(rows.iter().all(|r| r.label == "p" || r.boost == -5));
-        assert!(live_rows(&Site { in_code: false, ..site("    p", "rust") }, &User::default(), false).iter().all(|r| r.label != "p"));
+        assert!(
+            live_rows(&Site { in_code: false, ..site("    p", "rust") }, &User::default(), false)
+                .iter()
+                .all(|r| r.label != "p")
+        );
     }
 
     #[test]

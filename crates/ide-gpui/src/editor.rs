@@ -1166,7 +1166,8 @@ impl DocView {
         let selected = !sel.is_empty();
         let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |i| i + 1);
         let line_end = |at: usize| text[at..].find('\n').map_or(text.len(), |i| at + i);
-        let (mut from, mut to) = if selected { (sel.start, sel.end) } else { (line_start(sel.start), line_end(sel.start)) };
+        let (mut from, mut to) =
+            if selected { (sel.start, sel.end) } else { (line_start(sel.start), line_end(sel.start)) };
         let first = line_start(from);
         let indent: String = text[first..].chars().take_while(|c| *c == ' ' || *c == '\t').collect();
         if from - first <= indent.len() {
@@ -1212,7 +1213,12 @@ impl DocView {
         provider.extras.expect(pop.range.start, snippet.clone());
         self.state.update(cx, |s, cx| {
             let units = |b: usize| text.offset_to_offset_utf16(b);
-            s.replace_text_in_range_silent(Some(units(pop.range.start)..units(pop.range.end)), &snippet.text, window, cx);
+            s.replace_text_in_range_silent(
+                Some(units(pop.range.start)..units(pop.range.end)),
+                &snippet.text,
+                window,
+                cx,
+            );
             s.focus(window, cx);
         });
     }
@@ -1682,11 +1688,13 @@ impl Render for DocView {
             .on_action(cx.listener(|this, _: &GotoSuperMethod, window, cx| this.super_method(window, cx)))
             .on_action(cx.listener(|this, _: &RenameSymbol, window, cx| crate::rename::start(this, window, cx)))
             .on_action(cx.listener(|this, _: &FormatDocument, window, cx| this.format_document(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::templates::InsertLiveTemplate, w, cx| this.insert_live_template(w, cx)))
-            .on_action(cx.listener(|this, _: &crate::templates::SurroundWith, w, cx| this.surround_with(false, w, cx)))
             .on_action(
-                cx.listener(|this, _: &crate::templates::SurroundWithLiveTemplate, w, cx| this.surround_with(true, w, cx)),
+                cx.listener(|this, _: &crate::templates::InsertLiveTemplate, w, cx| this.insert_live_template(w, cx)),
             )
+            .on_action(cx.listener(|this, _: &crate::templates::SurroundWith, w, cx| this.surround_with(false, w, cx)))
+            .on_action(cx.listener(|this, _: &crate::templates::SurroundWithLiveTemplate, w, cx| {
+                this.surround_with(true, w, cx)
+            }))
             .on_action(cx.listener(|this, _: &GotoImplementation, window, cx| {
                 this.goto_kind(ide_lsp::types::GotoKind::Implementation, "Implementations", window, cx)
             }))

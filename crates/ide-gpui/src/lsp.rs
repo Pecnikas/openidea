@@ -392,7 +392,8 @@ fn template_rows(
     let user = t::User::load(config);
     let before = text_before(text, offset);
     let site = t::Site { before: &before, language: &language, path: &path, in_code, unit: &unit };
-    let after_dot = t::word_before(before.rsplit('\n').next().unwrap_or("")).map_or(before.ends_with('.'), |w| before[..before.len() - w.len()].ends_with('.'));
+    let after_dot = t::word_before(before.rsplit('\n').next().unwrap_or(""))
+        .map_or(before.ends_with('.'), |w| before[..before.len() - w.len()].ends_with('.'));
     if only_templates || (!after_dot && user.live.show_in_completion) {
         t::live_rows(&site, &user, false)
     } else if after_dot {
@@ -400,7 +401,6 @@ fn template_rows(
     } else {
         Vec::new()
     }
-
 }
 
 fn word_start(text: &Rope, offset: usize) -> usize {
@@ -698,7 +698,8 @@ impl CompletionProvider for Provider {
             };
             // A server snippet named like a template would be listed twice; the template wins.
             let own: std::collections::HashSet<&str> = rows.iter().map(|r| r.label.as_str()).collect();
-            list.items.retain(|i| i.kind != Some(ide_lsp::types::CompletionKind::Snippet) || !own.contains(i.label.as_str()));
+            list.items
+                .retain(|i| i.kind != Some(ide_lsp::types::CompletionKind::Snippet) || !own.contains(i.label.as_str()));
             let typed = text.slice(word_start(&text, offset)..offset).to_string();
             let mut all: Vec<(i32, String, CompletionItem)> =
                 std::mem::take(&mut list.items).into_iter().map(|i| (0, typed.clone(), i)).collect();

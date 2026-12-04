@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Rig, rig_with};
+use common::{Rig, rig_fake_with, rig_with};
 use gpui_kit::component::input::EditorState;
 use gpui_kit::{Entity, TestAppContext};
 use std::time::Duration;
@@ -55,7 +55,9 @@ fn undo_takes_the_whole_expansion_back(cx: &mut TestAppContext) {
 fn a_comment_keeps_its_abbreviation(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("a.rs", b"// loop")]);
     let state = open(&mut rig);
-    state.update_in(&mut rig.cx, |s, window, cx| s.set_cursor_position(gpui_kit::component::input::Position::new(0, 7), window, cx));
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.set_cursor_position(gpui_kit::component::input::Position::new(0, 7), window, cx)
+    });
     rig.cx.simulate_keystrokes("tab");
     assert!(!text(&rig, &state).0.contains("{\n"), "{:?}", text(&rig, &state));
     rig.cx.executor().advance_clock(Duration::from_secs(1));
@@ -81,7 +83,8 @@ fn the_completion_list_offers_templates_and_postfix_rows(cx: &mut TestAppContext
         cx.executor().advance_clock(Duration::from_millis(30));
         s.read_with(cx, |s, _| s.completion_menu_state().open)
     });
-    let labels: Vec<String> = state.read_with(&rig.cx, |s, _| s.completion_menu_state().items.iter().map(|i| i.label.clone()).collect());
+    let labels: Vec<String> =
+        state.read_with(&rig.cx, |s, _| s.completion_menu_state().items.iter().map(|i| i.label.clone()).collect());
     assert_eq!(labels.first().map(String::as_str), Some("pd"), "{labels:?}");
     rig.cx.simulate_keystrokes("enter");
     assert_eq!(text(&rig, &state), ("println!(\"{:?}\", );".into(), 17..17));
@@ -90,7 +93,9 @@ fn the_completion_list_offers_templates_and_postfix_rows(cx: &mut TestAppContext
     let s = state.clone();
     rig.until("the postfix menu", move |cx| {
         cx.executor().advance_clock(Duration::from_millis(30));
-        s.read_with(cx, |s, _| s.completion_menu_state().open && s.completion_menu_state().items.iter().any(|i| i.label == "match"))
+        s.read_with(cx, |s, _| {
+            s.completion_menu_state().open && s.completion_menu_state().items.iter().any(|i| i.label == "match")
+        })
     });
     rig.cx.simulate_keystrokes("enter");
     let (t, _) = text(&rig, &state);
@@ -108,12 +113,17 @@ fn cmd_j_lists_templates_only(cx: &mut TestAppContext) {
         cx.executor().advance_clock(Duration::from_millis(30));
         s.read_with(cx, |s, _| s.completion_menu_state().open)
     });
-    let labels: Vec<String> = state.read_with(&rig.cx, |s, _| s.completion_menu_state().items.iter().map(|i| i.label.clone()).collect());
+    let labels: Vec<String> =
+        state.read_with(&rig.cx, |s, _| s.completion_menu_state().items.iter().map(|i| i.label.clone()).collect());
     assert!(labels.contains(&"fn".to_string()) && labels.contains(&"tmod".to_string()), "{labels:?}");
     rig.cx.simulate_keystrokes("t m o d");
     rig.cx.run_until_parked();
     rig.cx.simulate_keystrokes("enter");
-    assert!(text(&rig, &state).0.starts_with("#[cfg(test)]\nmod tests {\n    use super::*;"), "{:?}", text(&rig, &state));
+    assert!(
+        text(&rig, &state).0.starts_with("#[cfg(test)]\nmod tests {\n    use super::*;"),
+        "{:?}",
+        text(&rig, &state)
+    );
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
 
@@ -129,5 +139,27 @@ fn surround_with_wraps_the_selection(cx: &mut TestAppContext) {
     assert_eq!(text(&rig, &state).0, "if  {\n    foo();\n    bar();\n}");
     rig.cx.simulate_keystrokes("cmd-z");
     assert_eq!(text(&rig, &state).0, "foo();\nbar();");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn user_templates_and_disabled_ones_come_from_the_config_files(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake_with(cx, &[("a.rs", b"")], |project| {
+        let config = project.parent().unwrap().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("live-templates.json"),
+            r#"{"templates":{"user.zz":{"id":"user.zz","group":"User","abbrev":"zz","description":"d","body":"hello $NAME$ $END$","contexts":["rust"]}},"deleted":["rust.loop"]}"#,
+        )
+        .unwrap();
+        std::fs::write(config.join("postfix-templates.json"), r#"{"disabled":["rust.if"]}"#).unwrap();
+    });
+    let state = open(&mut rig);
+    rig.cx.simulate_keystrokes("z z tab");
+    assert_eq!(text(&rig, &state), ("hello  ".into(), 6..6));
+    rig.cx.simulate_keystrokes("cmd-a backspace x . i f tab");
+    assert_eq!(text(&rig, &state).0, "x.if    ", "a disabled postfix template stays text, tab indents");
+    rig.cx.simulate_keystrokes("cmd-a backspace l o o p tab");
+    assert!(!text(&rig, &state).0.contains('{'), "a deleted template is gone: {:?}", text(&rig, &state));
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
