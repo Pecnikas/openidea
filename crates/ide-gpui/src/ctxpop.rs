@@ -5,6 +5,7 @@ use crate::theme::{self, metrics};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+#[derive(Clone)]
 pub enum Row {
     Item { id: usize, label: String, hint: Option<String>, enabled: bool, active: bool },
     Sub { label: String, rows: Vec<Row> },
@@ -44,6 +45,146 @@ struct OpenSub(String);
 
 impl Global for OpenSub {}
 
+/// The keyboard's place in the menu on screen: the rows from the top level inward, the last one being the highlighted row and
+/// the ones before it the submenus that are open.
+#[derive(Default)]
+struct Keys {
+    root: String,
+    trail: Vec<usize>,
+    active: Option<Active>,
+    watch: Option<Subscription>,
+}
+
+impl Global for Keys {}
+
+/// What the keyboard needs of the menu that painted last.
+struct Active {
+    root: String,
+    rows: Vec<Row>,
+    picks: std::rc::Rc<Vec<(usize, Pick)>>,
+    close: std::rc::Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+impl Keys {
+    fn here(&self, root: &str, pos: &[usize]) -> Option<usize> {
+        (self.root == root && self.trail.len() == pos.len() + 1 && self.trail.starts_with(pos))
+            .then(|| self.trail[pos.len()])
+    }
+
+    fn inside(&self, root: &str, pos: &[usize], n: usize) -> bool {
+        self.root == root
+            && self.trail.len() > pos.len() + 1
+            && self.trail.starts_with(pos)
+            && self.trail[pos.len()] == n
+    }
+}
+
+/// The menu is gone (a pick, a close, or its owner stopped painting it): no row is highlighted, no submenu is open.
+fn release(cx: &mut App) {
+    cx.set_global(OpenSub::default());
+    if cx.has_global::<Keys>() {
+        let keys = cx.global_mut::<Keys>();
+        keys.trail.clear();
+        keys.active = None;
+    }
+}
+
+fn selectable(row: &Row) -> bool {
+    matches!(row, Row::Item { enabled: true, .. } | Row::Sub { .. })
+}
+
+fn label(row: &Row) -> &str {
+    match row {
+        Row::Item { label, .. } | Row::Sub { label, .. } => label,
+        Row::Sep => "",
+    }
+}
+
+/// The rows of the level the trail's last row belongs to.
+fn level<'a>(list: &'a [Row], trail: &[usize]) -> &'a [Row] {
+    let mut rows = list;
+    for &n in &trail[..trail.len().saturating_sub(1)] {
+        match rows.get(n) {
+            Some(Row::Sub { rows: inner, .. }) => rows = inner,
+            _ => break,
+        }
+    }
+    rows
+}
+
+/// The next selectable row from `from` in `step` direction, wrapping; `None` when there is none.
+fn walk(rows: &[Row], from: Option<usize>, step: isize) -> Option<usize> {
+    let n = rows.len() as isize;
+    let mut i = from.map_or(if step > 0 { -1 } else { 0 }, |i| i as isize);
+    for _ in 0..n {
+        i = (i + step).rem_euclid(n);
+        if selectable(&rows[i as usize]) {
+            return Some(i as usize);
+        }
+    }
+    None
+}
+
+enum Move {
+    Stay,
+    Close,
+    Run(usize),
+}
+
+/// One key of the menu, as the web's `Menu.tsx`: arrows and Home/End move (wrapping), Right opens a submenu, Left closes one,
+/// Enter or Space runs the row, a letter jumps to the next row that starts with it, Escape closes the menu.
+fn step(list: &[Row], trail: &mut Vec<usize>, key: &str, typed: Option<&str>) -> Option<Move> {
+    let rows = level(list, trail);
+    let at = trail.last().copied();
+    let to = |i: Option<usize>, trail: &mut Vec<usize>| {
+        if let Some(i) = i {
+            match trail.last_mut() {
+                Some(last) => *last = i,
+                None => trail.push(i),
+            }
+        }
+        Some(Move::Stay)
+    };
+    let enter = |trail: &mut Vec<usize>, rows: &[Row]| match at.and_then(|i| rows.get(i)) {
+        Some(Row::Sub { rows: inner, .. }) => {
+            if let Some(first) = walk(inner, None, 1) {
+                trail.push(first);
+            }
+            Some(Move::Stay)
+        }
+        Some(Row::Item { id, enabled: true, .. }) => Some(Move::Run(*id)),
+        _ => Some(Move::Stay),
+    };
+    match key {
+        "down" => to(walk(rows, at, 1), trail),
+        "up" => to(walk(rows, at, -1), trail),
+        "home" => to(walk(rows, None, 1), trail),
+        "end" => to(walk(rows, Some(0), -1), trail),
+        "right" => match at.and_then(|i| rows.get(i)) {
+            Some(Row::Sub { .. }) => enter(trail, rows),
+            _ => Some(Move::Stay),
+        },
+        "left" => {
+            if trail.len() > 1 {
+                trail.pop();
+            }
+            Some(Move::Stay)
+        }
+        "enter" | "space" => enter(trail, rows),
+        "escape" => Some(Move::Close),
+        "tab" => Some(Move::Stay),
+        _ => {
+            let c = typed?.to_lowercase();
+            let n = rows.len();
+            let from = at.unwrap_or(n.saturating_sub(1));
+            let found = (1..=n)
+                .map(|s| (from + s) % n)
+                .find(|&i| selectable(&rows[i]) && label(&rows[i]).to_lowercase().starts_with(&c));
+            to(found, trail)
+        }
+    }
+}
+
 /// The pointer came over a row: what is open now is `path`, so a sibling's submenu closes.
 fn over(path: String) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
     move |entered, window, cx| {
@@ -56,9 +197,20 @@ fn over(path: String) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
 
 pub type Pick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-fn rows(prefix: &str, level: &str, list: &[Row], pick: &dyn Fn(usize) -> Pick, cx: &App) -> Vec<AnyElement> {
+fn rows(
+    root: &str,
+    prefix: &str,
+    level: &str,
+    pos: &[usize],
+    list: &[Row],
+    pick: &dyn Fn(usize) -> Pick,
+    cx: &App,
+) -> Vec<AnyElement> {
     let p = theme::palette(cx);
     let opened = cx.try_global::<OpenSub>().map_or("", |o| o.0.as_str());
+    let keys = cx.try_global::<Keys>();
+    let steered = keys.is_some_and(|k| k.root == root && !k.trail.is_empty());
+    let marked = keys.and_then(|k| k.here(root, pos));
     list.iter()
         .enumerate()
         .map(|(n, row)| match row {
@@ -78,7 +230,8 @@ fn rows(prefix: &str, level: &str, list: &[Row], pick: &dyn Fn(usize) -> Pick, c
                     .rounded(metrics::CONTROL_RADIUS)
                     .child(div().flex_1().truncate().child(label.clone()))
                     .children(hint.clone().map(|h| div().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(h)));
-                let base = if *active { base.bg(p.hover) } else { base };
+                let lit = if steered { marked == Some(n) } else { *active };
+                let base = if lit { base.bg(p.hover) } else { base };
                 if *enabled {
                     base.cursor_pointer().hover(|d| d.bg(p.hover)).on_click(pick(*id)).into_any_element()
                 } else {
@@ -88,7 +241,10 @@ fn rows(prefix: &str, level: &str, list: &[Row], pick: &dyn Fn(usize) -> Pick, c
             Row::Sub { label, rows: inner } => {
                 let group = SharedString::from(format!("{prefix}-sub-{n}"));
                 let path = format!("{level}{prefix}-sub-{n}/");
-                let open = opened.starts_with(&path);
+                let open = opened.starts_with(&path) || keys.is_some_and(|k| k.inside(root, pos, n));
+                let lit = marked == Some(n) && steered;
+                let mut deeper = pos.to_vec();
+                deeper.push(n);
                 div()
                     .id(group.clone())
                     .on_hover(over(path.clone()))
@@ -103,17 +259,16 @@ fn rows(prefix: &str, level: &str, list: &[Row], pick: &dyn Fn(usize) -> Pick, c
                     .flex_row()
                     .items_center()
                     .rounded(metrics::CONTROL_RADIUS)
-                    .when(open, |d| d.bg(p.hover))
+                    .when(open || lit, |d| d.bg(p.hover))
                     .hover(|d| d.bg(p.hover))
                     .child(div().flex_1().child(label.clone()))
                     .child(icons_chevron(cx))
                     .when(open, |d| {
                         d.child(
-                            div()
-                                .absolute()
-                                .left_full()
-                                .top(px(-4.))
-                                .child(frame(rows(&format!("{prefix}-{n}"), &path, inner, pick, cx), cx)),
+                            div().absolute().left_full().top(px(-4.)).child(frame(
+                                rows(root, &format!("{prefix}-{n}"), &path, &deeper, inner, pick, cx),
+                                cx,
+                            )),
                         )
                     })
                     .into_any_element()
@@ -144,6 +299,8 @@ pub fn frame(children: Vec<AnyElement>, cx: &App) -> Div {
 }
 
 /// The menu at `at` (window coordinates); `pick(id)` makes the click handler of an item, `close` runs on a click outside.
+/// While it is shown it answers the keyboard (see [`step`]) before anything else sees a key, so typed text does not reach
+/// the editor behind it.
 pub fn menu(
     prefix: &str,
     at: Point<Pixels>,
@@ -155,23 +312,119 @@ pub fn menu(
     // A submenu hangs outside the bounds of the menu. Closing on the press would take its item away before the click,
     // so the left button closes on release, in the same event that runs the item.
     let close = std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
-        cx.set_global(OpenSub::default());
+        release(cx);
         close(window, cx)
     });
+    let mut ids = Vec::new();
+    collect(list, &mut ids);
+    let picks: std::rc::Rc<Vec<(usize, Pick)>> = std::rc::Rc::new(ids.into_iter().map(|id| (id, pick(id))).collect());
     let pick = |id| -> Pick {
         let run = pick(id);
         Box::new(move |event, window, cx| {
-            cx.set_global(OpenSub::default());
+            release(cx);
             run(event, window, cx)
         })
     };
     let on_press = close.clone();
-    let body = frame(rows(prefix, "", list, &pick, cx), cx)
+    let (root, rows_now, key_close) = (prefix.to_owned(), list.to_vec(), close.clone());
+    let body = frame(rows(prefix, prefix, "", &[], list, &pick, cx), cx)
         .on_mouse_down_out(move |event, window, cx| {
             if event.button != MouseButton::Left {
                 on_press(window, cx)
             }
         })
-        .on_mouse_up_out(MouseButton::Left, move |_, window, cx| close(window, cx));
+        .on_mouse_up_out(MouseButton::Left, move |_, window, cx| close(window, cx))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |_, _, window, cx| {
+                    let name = root.clone();
+                    let guard = window.use_keyed_state(SharedString::from(format!("{root}-keys")), cx, move |_, cx| {
+                        cx.on_release(move |_: &mut Guard, cx| {
+                            if cx.try_global::<Keys>().and_then(|k| k.active.as_ref()).is_some_and(|a| a.root == name) {
+                                release(cx);
+                            }
+                        })
+                        .detach();
+                        Guard
+                    });
+                    let _ = guard;
+                    let active = Active {
+                        root: root.clone(),
+                        rows: rows_now.clone(),
+                        picks: picks.clone(),
+                        close: key_close.clone(),
+                    };
+                    listen(active, cx);
+                },
+            )
+            .absolute()
+            .size_0(),
+        );
     deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(body)).with_priority(2)
+}
+
+struct Guard;
+
+fn collect(list: &[Row], ids: &mut Vec<usize>) {
+    for row in list {
+        match row {
+            Row::Item { id, enabled: true, .. } => ids.push(*id),
+            Row::Sub { rows, .. } => collect(rows, ids),
+            _ => {}
+        }
+    }
+}
+
+/// Called while the menu paints: remembers the menu for the keyboard and installs the one key interceptor of the app.
+fn listen(active: Active, cx: &mut App) {
+    if !cx.has_global::<Keys>() {
+        cx.set_global(Keys::default());
+    }
+    let first = cx.global::<Keys>().watch.is_none();
+    cx.global_mut::<Keys>().active = Some(active);
+    if first {
+        let watch = cx.intercept_keystrokes(on_key);
+        cx.global_mut::<Keys>().watch = Some(watch);
+    }
+}
+
+fn on_key(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
+    let Some(keys) = cx.try_global::<Keys>() else { return };
+    let Some(active) = keys.active.as_ref() else { return };
+    let key = &event.keystroke;
+    if key.modifiers.platform || key.modifiers.control || key.modifiers.alt {
+        return;
+    }
+    let typed = key.key_char.as_deref().or(Some(key.key.as_str())).filter(|c| c.chars().count() == 1);
+    let mut trail = if keys.root == active.root { keys.trail.clone() } else { Vec::new() };
+    if trail.is_empty() {
+        let lit = active.rows.iter().position(|r| matches!(r, Row::Item { active: true, .. }));
+        trail.extend(lit);
+    }
+    let (root, rows, picks, close) =
+        (active.root.clone(), active.rows.clone(), active.picks.clone(), active.close.clone());
+    let Some(next) = step(&rows, &mut trail, &key.key, typed) else { return };
+    cx.stop_propagation();
+    match next {
+        Move::Close => return close(window, cx),
+        Move::Run(id) => {
+            if let Some((_, run)) = picks.iter().find(|(i, _)| *i == id) {
+                run(&ClickEvent::default(), window, cx);
+            }
+            return;
+        }
+        Move::Stay => {}
+    }
+    let mut level = String::new();
+    let mut sub = root.clone();
+    for &n in &trail[..trail.len().saturating_sub(1)] {
+        level = format!("{level}{sub}-sub-{n}/");
+        sub = format!("{sub}-{n}");
+    }
+    cx.set_global(OpenSub(level));
+    let keys = cx.global_mut::<Keys>();
+    keys.root = root;
+    keys.trail = trail;
+    window.refresh();
 }
