@@ -239,17 +239,17 @@
 
 ; function()
 (call_expression
-	. (simple_identifier) @function)
+	. (simple_identifier) @function.call)
 
 ; object.function() or object.property.function()
 (call_expression
 	(navigation_expression
 		(navigation_suffix
-			(simple_identifier) @function) . ))
+			(simple_identifier) @function.call) . ))
 
 (call_expression
-	. (simple_identifier) @function
-    (#any-of? @function
+	. (simple_identifier) @function.call
+    (#any-of? @function.call
 		"arrayOf"
 		"arrayOfNulls"
 		"byteArrayOf"

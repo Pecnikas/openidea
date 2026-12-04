@@ -1374,7 +1374,7 @@ impl SyntaxHighlighter {
     ///
     /// Injected languages are skipped: building their layers compiles a query
     /// on every parse, which dominates the cost of many short fragments.
-    pub(crate) fn capture_names(&mut self, text: &Rope) -> Vec<(Range<usize>, SharedString)> {
+    pub fn capture_names(&mut self, text: &Rope) -> Vec<(Range<usize>, SharedString)> {
         self.tree = None;
         self.text = Rope::new();
         self.edit_injection_layers(None);

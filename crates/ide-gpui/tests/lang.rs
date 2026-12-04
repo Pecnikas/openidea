@@ -85,3 +85,23 @@ fn the_pointer_over_a_squiggle_shows_the_diagnostic_once(cx: &mut TestAppContext
         assert!(s.hover_popover().is_none(), "and the hover does not repeat it");
     });
 }
+
+#[test]
+fn method_declarations_are_functions_and_calls_are_calls_in_each_query() {
+    use gpui_kit::component::highlighter::SyntaxHighlighter;
+    use gpui_kit::component::input::Rope;
+    let name_at = |lang: &str, code: &str, word: &str| {
+        let at = code.find(word).unwrap();
+        let found = SyntaxHighlighter::new(lang).capture_names(&Rope::from_str(code));
+        found.iter().rev().find(|(r, _)| r.start <= at && at < r.end).map(|(_, n)| n.to_string()).unwrap_or_default()
+    };
+    for (lang, code) in [
+        ("go", "package p\nfunc (t T) decl() {}\nfunc g() { t.callee(); plain() }\n"),
+        ("javascript", "class A { decl() {} }\nfunction g() { t.callee(); plain() }\n"),
+        ("typescript", "class A { decl() {} }\nfunction g() { t.callee(); plain() }\n"),
+    ] {
+        assert_eq!(name_at(lang, code, "decl"), "function", "{lang} declaration");
+        assert_eq!(name_at(lang, code, "callee"), "function.call", "{lang} method call");
+        assert_eq!(name_at(lang, code, "plain"), "function.call", "{lang} call");
+    }
+}

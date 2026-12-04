@@ -116,8 +116,8 @@
 
 (function_call
  name: [
- (identifier) @function
- (dot_index_expression field: (identifier) @function)
+ (identifier) @function.call
+ (dot_index_expression field: (identifier) @function.call)
  ])
 
 (function_declaration
@@ -126,7 +126,7 @@
  (dot_index_expression field: (identifier) @function)
  ])
 
-(method_index_expression method: (identifier) @function)
+(method_index_expression method: (identifier) @function.call)
 
 ;; Built-in functions
 (function_call

@@ -1,7 +1,7 @@
 ; Function calls
 
 (call_expression
-  function: (identifier) @function)
+  function: (identifier) @function.call)
 
 (call_expression
   function: (identifier) @function.builtin
@@ -9,7 +9,7 @@
 
 (call_expression
   function: (selector_expression
-    field: (field_identifier) @function.method))
+    field: (field_identifier) @function.call))
 
 ; Function definitions
 
@@ -17,9 +17,9 @@
   name: (identifier) @function)
 
 (method_declaration
-  name: (field_identifier) @function.method)
+  name: (field_identifier) @function)
 (method_elem
-  name: (field_identifier) @function.method)
+  name: (field_identifier) @function)
 
 ; Identifiers
 (keyed_element
