@@ -627,4 +627,16 @@ mod tests {
         assert_eq!(config(true).mode, ThemeMode::Dark);
         assert!(config(false).highlight.is_some());
     }
+
+    #[test]
+    fn syntax_roles_follow_the_web_scheme() {
+        for (dark, number, plain) in [(true, 0x2aacb8, 0xbcbec4), (false, 0x1750eb, 0x080808)] {
+            let syntax = config(dark).highlight.expect("highlight").syntax;
+            let color = |name: &str| syntax.style(name).and_then(|s| s.color);
+            assert_eq!(color("constant.builtin"), Some(h(number)), "literals are numbers");
+            for call in ["function.call", "function.macro", "function.method"] {
+                assert_eq!(color(call), Some(h(plain)), "{call} has the default colour");
+            }
+        }
+    }
 }

@@ -15,18 +15,22 @@ use anyhow::Result;
 
 use crate::{ActiveTheme, DEFAULT_THEME_COLORS, ThemeMode, highlighter::languages};
 
-pub(super) const HIGHLIGHT_NAMES: [&str; 41] = [
+pub(super) const HIGHLIGHT_NAMES: [&str; 45] = [
     "attribute",
     "boolean",
     "comment",
     "comment.doc",
     "constant",
+    "constant.builtin",
     "constructor",
     "embedded",
     "emphasis",
     "emphasis.strong",
     "enum",
     "function",
+    "function.call",
+    "function.macro",
+    "function.method",
     "hint",
     "keyword",
     "label",
@@ -253,12 +257,14 @@ impl SyntaxColors {
             "comment" => self.comment,
             "comment.doc" => self.comment_doc,
             "constant" => self.constant,
+            "constant.builtin" => self.number,
             "constructor" => self.constructor,
             "embedded" => self.embedded,
             "emphasis" => self.emphasis,
             "emphasis.strong" => self.emphasis_strong,
             "enum" => self.enum_,
             "function" => self.function,
+            "function.call" | "function.macro" | "function.method" => self.primary,
             "hint" => self.hint,
             "keyword" => self.keyword,
             "label" => self.label,

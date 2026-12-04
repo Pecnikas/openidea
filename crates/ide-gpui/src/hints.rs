@@ -48,10 +48,21 @@ const BULB_DELAY: Duration = Duration::from_millis(500);
 const SIGNATURE_DELAY: Duration = Duration::from_millis(120);
 const SIGNATURE_AUTO_DELAY: Duration = Duration::from_millis(1000);
 
-const TOKEN_TYPES: [&str; 10] =
-    ["keyword", "comment", "string", "number", "operator", "type", "function", "property", "variable", "constant"];
+const TOKEN_TYPES: [&str; 11] = [
+    "keyword",
+    "comment",
+    "string",
+    "number",
+    "operator",
+    "type",
+    "function",
+    "property",
+    "variable",
+    "constant",
+    "function.call",
+];
 
-fn token_name(lsp_type: &str) -> Option<usize> {
+fn token_name(lsp_type: &str, declaration: bool) -> Option<usize> {
     let name = match lsp_type {
         "keyword" | "modifier" => "keyword",
         "comment" => "comment",
@@ -60,7 +71,8 @@ fn token_name(lsp_type: &str) -> Option<usize> {
         "operator" => "operator",
         "class" | "struct" | "enum" | "interface" | "type" | "typeParameter" | "namespace" | "builtinType"
         | "decorator" => "type",
-        "function" | "method" | "macro" => "function",
+        "function" | "method" if declaration => "function",
+        "function" | "method" | "macro" => "function.call",
         "property" | "field" => "property",
         "variable" | "parameter" | "selfKeyword" => "variable",
         "enumMember" => "constant",
@@ -71,11 +83,21 @@ fn token_name(lsp_type: &str) -> Option<usize> {
 
 /// Host tokens (absolute `[line, utf16 col, utf16 len, type, modifiers]`) as the kit's delta encoding in
 /// character columns. `line` yields the text of a line.
-pub fn delta_tokens(data: &[u32], types: &[String], line: impl Fn(u32) -> String) -> Vec<lsp_types::SemanticToken> {
+pub fn delta_tokens(
+    data: &[u32],
+    types: &[String],
+    modifiers: &[String],
+    line: impl Fn(u32) -> String,
+) -> Vec<lsp_types::SemanticToken> {
+    let declares: u32 = modifiers
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| matches!(m.as_str(), "declaration" | "definition"))
+        .fold(0, |mask, (i, _)| mask | 1 << i);
     let (mut out, mut prev) = (Vec::with_capacity(data.len() / 5), (0u32, 0u32));
     let mut cached: Option<(u32, String)> = None;
     for t in data.chunks_exact(5) {
-        let Some(kind) = types.get(t[3] as usize).and_then(|n| token_name(n)) else { continue };
+        let Some(kind) = types.get(t[3] as usize).and_then(|n| token_name(n, t[4] & declares != 0)) else { continue };
         if cached.as_ref().is_none_or(|(l, _)| *l != t[0]) {
             cached = Some((t[0], line(t[0])));
         }
@@ -138,7 +160,7 @@ impl DocumentRangeSemanticTokensProvider for Semantic {
                         let row = (l as usize).min(text.lines_len().saturating_sub(1));
                         text.slice(text.line_start_offset(row)..text.line_end_offset(row)).to_string()
                     };
-                    delta_tokens(&tokens.data, &tokens.token_types, line)
+                    delta_tokens(&tokens.data, &tokens.token_types, &tokens.token_modifiers, line)
                 })
                 .await;
             Ok(lsp_types::SemanticTokens { result_id: None, data })
@@ -565,9 +587,20 @@ mod tests {
         let types = vec!["keyword".to_owned(), "function".to_owned(), "weird".to_owned()];
         // line 1 starts with an emoji: utf16 column 4 is character column 3
         let data = [0, 0, 2, 0, 0, 1, 4, 3, 1, 0, 1, 7, 1, 2, 0, 1, 8, 3, 0, 0];
-        let got = delta_tokens(&data, &types, lines("fn a\n\u{1F600}x foo bar"));
+        let got = delta_tokens(&data, &types, &[], lines("fn a\n\u{1F600}x foo bar"));
         let flat: Vec<_> = got.iter().map(|t| (t.delta_line, t.delta_start, t.length, t.token_type)).collect();
         assert_eq!(flat, [(0, 0, 2, 0), (1, 3, 3, 6), (0, 4, 3, 0)]);
+    }
+
+    #[test]
+    fn calls_and_macros_are_not_declarations() {
+        let types = vec!["function".to_owned(), "macro".to_owned()];
+        let mods = vec!["documentation".to_owned(), "declaration".to_owned()];
+        // a declaration, a plain call, a macro marked declaration-free
+        let data = [0, 0, 1, 0, 2, 0, 2, 1, 0, 0, 0, 4, 1, 1, 0];
+        let got = delta_tokens(&data, &types, &mods, lines("a b c"));
+        let kinds: Vec<_> = got.iter().map(|t| TOKEN_TYPES[t.token_type as usize]).collect();
+        assert_eq!(kinds, ["function", "function.call", "function.call"]);
     }
 
     #[test]
