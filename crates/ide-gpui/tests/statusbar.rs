@@ -162,3 +162,45 @@ fn the_encoding_popup_searches_and_toggles_the_bom(cx: &mut TestAppContext) {
     click(&mut rig, "enc-bom");
     rig.until("the BOM", |cx| view.read_with(cx, |v, _| v.has_bom));
 }
+
+#[gpui_kit::test]
+fn the_log_clears_per_entry_and_all_shows_the_time_and_the_balloon_clock_waits_for_the_window(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[]);
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    let ran = std::rc::Rc::new(std::cell::Cell::new(0));
+    let again = ran.clone();
+    rig.cx.update(|_, cx| {
+        overlay.update(cx, |o, cx| {
+            o.set_window_active(false);
+            o.notify_with(
+                ide_gpui::prompt::Level::Info,
+                "one",
+                vec![("Undo", std::rc::Rc::new(move |_, _| again.set(again.get() + 1)))],
+                cx,
+            );
+            o.notify(ide_gpui::prompt::Level::Info, "two", cx);
+        })
+    });
+    rig.cx.executor().advance_clock(std::time::Duration::from_millis(11_000));
+    rig.cx.run_until_parked();
+    assert_eq!(overlay.read_with(&rig.cx, |o, _| o.balloons().len()), 2, "no fading while the window is inactive");
+    rig.cx.update(|_, cx| overlay.update(cx, |o, _| o.set_window_active(true)));
+    rig.cx.executor().advance_clock(std::time::Duration::from_millis(11_000));
+    rig.cx.run_until_parked();
+    assert_eq!(overlay.read_with(&rig.cx, |o, _| o.balloons().len()), 0);
+
+    rig.cx.update(|_, cx| overlay.update(cx, |o, cx| o.toggle_log(cx)));
+    rig.cx.run_until_parked();
+    let time = overlay.read_with(&rig.cx, |o, _| o.log()[0].time.clone());
+    assert_eq!(time.len(), 5, "HH:MM");
+    let (first, second) = overlay.read_with(&rig.cx, |o, _| (o.log()[0].id, o.log()[1].id));
+    let close = rig.cx.debug_bounds(Box::leak(format!("log-close-{first}").into_boxed_str())).expect("a close per entry");
+    rig.cx.simulate_click(close.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    assert_eq!(overlay.read_with(&rig.cx, |o, _| o.log().iter().map(|e| e.id).collect::<Vec<_>>()), [second]);
+    let clear = rig.cx.debug_bounds("log-clear").expect("Clear All");
+    rig.cx.simulate_click(clear.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    assert!(overlay.read_with(&rig.cx, |o, _| o.log().is_empty()));
+    let _ = ran;
+}

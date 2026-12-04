@@ -69,6 +69,8 @@ pub struct Entry {
     /// Milliseconds the balloon still shows; `None` once it is gone.
     pub left: Option<u64>,
     pub hover: bool,
+    /// The local time it was raised, as `HH:MM`.
+    pub time: String,
 }
 
 pub struct Overlay {
@@ -76,6 +78,8 @@ pub struct Overlay {
     log_open: bool,
     next_id: u64,
     ticker: Option<Task<()>>,
+    window_active: bool,
+    activation: Option<Subscription>,
     prompt: Option<Prompt>,
     input: Option<Entity<InputState>>,
     area: Option<Entity<TextareaState>>,
@@ -91,6 +95,8 @@ impl Overlay {
             log_open: false,
             next_id: 0,
             ticker: None,
+            window_active: true,
+            activation: None,
             prompt: None,
             input: None,
             area: None,
@@ -160,6 +166,7 @@ impl Overlay {
             actions,
             left: Some(left),
             hover: false,
+            time: jiff::Zoned::now().strftime("%H:%M").to_string(),
         });
         if self.log.len() > MAX_LOG {
             self.log.remove(0);
@@ -194,6 +201,21 @@ impl Overlay {
         cx.notify();
     }
 
+    pub fn clear_log(&mut self, cx: &mut Context<Self>) {
+        self.log.clear();
+        cx.notify();
+    }
+
+    pub fn remove_entry(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.log.retain(|e| e.id != id);
+        cx.notify();
+    }
+
+    /// The clock of the balloons runs only while the window is active (IDEA's smart fade-out).
+    pub fn set_window_active(&mut self, active: bool) {
+        self.window_active = active;
+    }
+
     pub fn dismiss_balloon(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(e) = self.log.iter_mut().find(|e| e.id == id) {
             e.left = None;
@@ -218,7 +240,8 @@ impl Overlay {
                 let more = this.update(cx, |this, cx| {
                     let step = TICK.as_millis() as u64;
                     let mut changed = false;
-                    for e in this.log.iter_mut().filter(|e| !e.hover) {
+                    let active = this.window_active;
+                    for e in this.log.iter_mut().filter(|e| !e.hover && active) {
                         if let Some(left) = e.left {
                             e.left = left.checked_sub(step).filter(|l| *l > 0);
                             changed |= e.left.is_none();
@@ -315,7 +338,12 @@ impl Overlay {
 }
 
 impl Render for Overlay {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.activation.is_none() {
+            self.activation = Some(cx.observe_window_activation(window, |this, window, _| {
+                this.window_active = window.is_window_active()
+            }));
+        }
         let p = *theme::palette(cx);
         let card = |e: &Entry, cx: &mut Context<Self>| {
             let (bg, border) = match e.level {
@@ -364,15 +392,43 @@ impl Render for Overlay {
         };
         let log = self.log_open.then(|| {
             let rows = self.log.iter().rev().map(|e| {
+                let id = e.id;
+                let actions = e.actions.iter().enumerate().map(|(i, (label, run))| {
+                    let run = run.clone();
+                    Button::new(("log-action", i + id as usize * 100)).small().label(*label).on_click(cx.listener(
+                        move |_, _, window, cx| run(window, cx),
+                    ))
+                });
                 div()
+                    .id(("log-entry", id as usize))
+                    .debug_selector(move || format!("log-entry-{id}"))
                     .px_2()
                     .py_1()
-                    .text_color(match e.level {
-                        Level::Error => p.danger,
-                        Level::Warning => p.warning,
-                        Level::Info => p.fg,
-                    })
-                    .child(e.text.clone())
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .text_color(match e.level {
+                                Level::Error => p.danger,
+                                Level::Warning => p.warning,
+                                Level::Info => p.fg,
+                            })
+                            .child(div().flex_1().min_w_0().child(e.text.clone()))
+                            .child(div().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(e.time.clone()))
+                            .child(
+                                div()
+                                    .id(("log-close", id as usize))
+                                    .debug_selector(move || format!("log-close-{id}"))
+                                    .cursor_pointer()
+                                    .child("\u{00d7}")
+                                    .on_click(cx.listener(move |this, _, _, cx| this.remove_entry(id, cx))),
+                            ),
+                    )
+                    .when(!e.actions.is_empty(), |d| d.child(div().flex().flex_row().gap_1().children(actions)))
             });
             div()
                 .id("notification-log")
@@ -386,7 +442,24 @@ impl Render for Overlay {
                 .border_1()
                 .border_color(p.border_popup)
                 .bg(p.popup)
-                .child(div().px_2().py_1().font_weight(FontWeight::SEMIBOLD).child("Notifications"))
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .flex()
+                        .flex_row()
+                        .justify_between()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Notifications"))
+                        .child(
+                            div()
+                                .id("log-clear")
+                                .debug_selector(|| "log-clear".into())
+                                .cursor_pointer()
+                                .text_color(p.fg_muted)
+                                .child("Clear All")
+                                .on_click(cx.listener(|this, _, _, cx| this.clear_log(cx))),
+                        ),
+                )
                 .children(rows)
                 .when(self.log.is_empty(), |d| {
                     d.child(div().px_2().py_1().text_color(p.fg_muted).child("No notifications"))

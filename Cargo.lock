@@ -6776,6 +6776,7 @@ dependencies = [
  "ide-vcs",
  "ide-vfs",
  "ide-workspace",
+ "jiff 0.2.38",
  "libc",
  "lsp-types",
  "objc2 0.6.5",
