@@ -480,6 +480,54 @@ fn the_resolver_lists_conflicts_resolves_a_block_and_apply_marks_it_resolved(cx:
 }
 
 #[gpui_kit::test]
+fn a_resolution_is_not_reused_when_the_file_conflicts_again(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    let edit = |name: &str, line: &str| {
+        let text: String = (1..=40).map(|i| if i == 5 { format!("{line}\n") } else { format!("line {i}\n") }).collect();
+        std::fs::write(dir.join(name), text).unwrap();
+    };
+    edit("b.txt", "base");
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-qm", "b"]);
+    git_cli(&dir, &["checkout", "-q", "-b", "side"]);
+    edit("a.txt", "from side");
+    edit("b.txt", "b side");
+    git_cli(&dir, &["commit", "-qam", "side edit"]);
+    git_cli(&dir, &["checkout", "-q", &base]);
+    edit("a.txt", "from main");
+    edit("b.txt", "b main");
+    git_cli(&dir, &["commit", "-qam", "main edit"]);
+    let merged = Command::new("git").args(["merge", "side"]).current_dir(&dir).output().unwrap();
+    assert!(!merged.status.success());
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "two conflicts", |g| ide_gpui::git::ConflictsDialog::conflicted(g).len() == 2);
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.conflicts().clone());
+    let a = dir.join("a.txt");
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.show(window, cx)));
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.select(a.clone(), window, cx)));
+    rig.until("a loaded", |cx| dialog.read_with(cx, |d, _| d.result().is_some()));
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.resolve(None, ide_gpui::git::How::Theirs, window, cx)));
+    rig.cx.update(|_, cx| dialog.update(cx, |d, cx| d.apply(cx)));
+    wait(&mut rig, &git, "a resolved", |g| ide_gpui::git::ConflictsDialog::conflicted(g).len() == 1);
+    rig.until("b selected", |cx| {
+        cx.update(|window, _| window.refresh());
+        dialog.read_with(cx, |d, _| {
+            d.selected().is_some_and(|s| s.ends_with("b.txt")) && d.result().is_some()
+        })
+    });
+
+    git_cli(&dir, &["checkout", "-m", "--", "a.txt"]);
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "a conflicts again", |g| ide_gpui::git::ConflictsDialog::conflicted(g).len() == 2);
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.select(a.clone(), window, cx)));
+    rig.until("a loaded", |cx| dialog.read_with(cx, |d, _| d.selected().is_some_and(|s| s.ends_with("a.txt")) && d.result().is_some()));
+    let result = dialog.read_with(&rig.cx, |d, cx| d.result().unwrap().read(cx).value().to_string());
+    assert!(result.contains("<<<<<<<"), "the old resolution came back: {result}");
+}
+
+#[gpui_kit::test]
 fn accept_theirs_resolves_the_whole_file(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     let (git, dir) = conflicted_repo(&mut rig);
