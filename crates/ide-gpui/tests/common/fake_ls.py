@@ -107,6 +107,8 @@ def handle(req):
             "typeHierarchyProvider": True,
             "documentHighlightProvider": True,
             "codeActionProvider": True,
+            "documentFormattingProvider": True,
+            "documentRangeFormattingProvider": True,
             "renameProvider": {"prepareProvider": True},
         }})
     elif method == "textDocument/didOpen":
@@ -146,9 +148,19 @@ def handle(req):
                         "children": [f for r, f in fns if n < r <= end]})
         out += [f for r, f in fns if not any(st <= r for st in starts)]
         reply(req, out)
+    elif method in ("textDocument/formatting", "textDocument/rangeFormatting"):
+        uri = params["textDocument"]["uri"]
+        row = params["range"]["start"]["line"] if "range" in params else 0
+        line = lines_of(uri)[row]
+        reply(req, [] if line.startswith("LET") else [
+            {"range": {"start": {"line": row, "character": 0}, "end": {"line": row, "character": 3}}, "newText": "LET"}])
     elif method == "textDocument/codeAction":
         uri = params["textDocument"]["uri"]
         at = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}
+        if "source.organizeImports" in params.get("context", {}).get("only", []):
+            reply(req, [{"title": "Organize imports", "kind": "source.organizeImports",
+                         "edit": {"changes": {uri: [{"range": at, "newText": "// organized\n"}]}}}])
+            return
         reply(req, [{"title": "Prefix with underscore", "kind": "quickfix", "isPreferred": True,
                      "edit": {"changes": {uri: [{"range": at, "newText": "_"}]}}}])
     elif method == "textDocument/codeLens":

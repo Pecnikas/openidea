@@ -736,9 +736,18 @@ impl DocView {
                 };
                 let version = ops::doc::doc_snapshot(&host, &w, doc).await?.version;
                 let edits = ide_host::ops::lsp::lsp_format(&host, &w, doc, range, options).await?;
-                apply_format(&host, &w, path, edits, version).await
+                let lines = formatted_lines(&edits);
+                apply_format(&host, &w, path, edits, version).await?;
+                Ok(lines)
             },
-            |_, (), _, _| {},
+            |this, lines, _, cx| {
+                let text = match lines {
+                    0 => "No lines changed: content is already properly formatted".to_owned(),
+                    1 => "Formatted 1 line".to_owned(),
+                    n => format!("Formatted {n} lines"),
+                };
+                this.say(Level::Info, text, cx);
+            },
             window,
             cx,
         );
@@ -1675,6 +1684,20 @@ impl Render for DocView {
     }
 }
 
+/// The lines of the formatted text the edits touch, as IDEA counts "Formatted N lines".
+pub fn formatted_lines(edits: &[ide_core::TextEdit]) -> usize {
+    let mut sorted: Vec<_> = edits.iter().collect();
+    sorted.sort_by_key(|e| (e.range.start.line, e.range.start.col));
+    let (mut touched, mut shift) = (std::collections::BTreeSet::new(), 0i64);
+    for e in sorted {
+        let first = e.range.start.line as i64 + shift;
+        let inserted = e.new_text.matches('\n').count() as i64;
+        touched.extend(first..=first + inserted);
+        shift += inserted - (e.range.end.line as i64 - e.range.start.line as i64);
+    }
+    touched.len()
+}
+
 /// Applies formatter edits computed for document `version`; refused when the text moved on since.
 pub async fn apply_format(
     host: &ide_host::Host,
@@ -1694,6 +1717,25 @@ pub async fn apply_format(
             e
         }
     })
+}
+
+#[cfg(test)]
+mod format_tests {
+    use super::formatted_lines;
+    use core::prelude::v1::test;
+    use ide_core::{Pos, Range, TextEdit};
+
+    fn edit(from: (u32, u32), to: (u32, u32), text: &str) -> TextEdit {
+        TextEdit { range: Range { start: Pos::new(from.0, from.1), end: Pos::new(to.0, to.1) }, new_text: text.into() }
+    }
+
+    #[test]
+    fn lines_are_counted_in_the_new_text() {
+        assert_eq!(formatted_lines(&[]), 0);
+        assert_eq!(formatted_lines(&[edit((2, 0), (2, 3), "x")]), 1);
+        // Two lines become three, then a later edit lands one line further down.
+        assert_eq!(formatted_lines(&[edit((1, 0), (2, 0), "a\nb\nc\n"), edit((5, 0), (5, 1), "z")]), 5);
+    }
 }
 
 enum DocOp {
