@@ -1052,6 +1052,7 @@ impl DocView {
         let mut pasted_cr = false;
         let breakpoints = self.breakpoints.clone();
         let mut inside = None;
+        let mut dedent = None;
         self.block = None;
         let by_char = self.state.update(cx, |s, _| s.take_committed_by_char());
         let accepted =
@@ -1106,7 +1107,18 @@ impl DocView {
                     self.refactor = None;
                 }
             }
+            if !own && event.edits().len() == 1 && insert.len() == 1 && let Some((span, indent)) = crate::indent::dedent_close(&after.to_string(), edit.start_byte) {
+                dedent = Some((span, indent));
+            }
             last = Some(after);
+        }
+        if let Some((span, indent)) = dedent
+            && self.state.read(cx).selected_range().len() == 0
+        {
+            let units = |t: &str, b: usize| t[..b].encode_utf16().count();
+            let text = self.state.read(cx).text().to_string();
+            let range = units(&text, span.start)..units(&text, span.end);
+            self.state.update(cx, |s, cx| s.replace_text_in_range(Some(range), &indent, window, cx));
         }
         if let Some(after) = last
             && pasted_cr

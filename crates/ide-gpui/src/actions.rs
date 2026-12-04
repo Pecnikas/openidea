@@ -8,7 +8,7 @@ use crate::prompt::Level;
 use crate::quick::Item;
 use crate::workspace::Workspace;
 use gpui_kit::base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
-use gpui_kit::base::input::{AddCursorAbove, AddCursorBelow};
+use gpui_kit::base::input::{AddCursorAbove, AddCursorBelow, MoveHome, SelectToStartOfLine};
 use gpui_kit::component::input::{EditorState, IndentInline};
 use gpui_kit::*;
 use std::ops::Range;
@@ -640,6 +640,33 @@ pub fn set_selections(state: &mut EditorState, sels: &[Sel], cx: &mut Context<Ed
     state.set_selections(&pairs(sels), cx);
 }
 
+/// Smart Home: the first non-blank of the line, or column 0 when the caret already is there.
+pub fn smart_home(text: &str, sels: &[Sel], select: bool) -> Vec<Sel> {
+    sels.iter()
+        .map(|s| {
+            let start = text[..s.head].rfind('\n').map_or(0, |i| i + 1);
+            let blank = text[start..].len() - text[start..].trim_start_matches([' ', '\t']).len();
+            let first = (start + blank).min(text[start..].find('\n').map_or(text.len(), |i| start + i));
+            let head = if s.head == first { start } else { first };
+            Sel { anchor: if select { s.anchor } else { head }, head }
+        })
+        .collect()
+}
+
+fn home(view: &mut DocView, select: bool, window: &mut Window, cx: &mut Context<DocView>) -> bool {
+    let settings = ide_host::ops::project::settings_get(&view.backend.host, &view.backend.window);
+    if !view.focused(window, cx) || !settings.editor.smart_keys.smart_home {
+        return false;
+    }
+    let state = view.state.clone();
+    let list = {
+        let s = state.read(cx);
+        smart_home(&s.text().to_string(), &selections(s), select)
+    };
+    state.update(cx, |s, cx| set_selections(s, &list, cx));
+    true
+}
+
 fn edit(
     view: &mut DocView,
     window: &mut Window,
@@ -856,6 +883,16 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
                 cx.stop_propagation();
             }
         }))
+        .capture_action(cx.listener(|this, _: &MoveHome, w, cx| {
+            if home(this, false, w, cx) {
+                cx.stop_propagation();
+            }
+        }))
+        .capture_action(cx.listener(|this, _: &SelectToStartOfLine, w, cx| {
+            if home(this, true, w, cx) {
+                cx.stop_propagation();
+            }
+        }))
         .capture_action(cx.listener(|this, _: &SelectUp, w, cx| {
             if !this.focused(w, cx) {
                 return;
@@ -992,6 +1029,16 @@ mod tests {
     }
     fn caret(at: usize) -> Sel {
         Sel::caret(at)
+    }
+
+    #[test]
+    fn smart_home_toggles_between_first_non_blank_and_column_zero() {
+        let t = "a\n  bc\n   \nd";
+        assert_eq!(smart_home(t, &[caret(6)], false), vec![caret(4)]);
+        assert_eq!(smart_home(t, &[caret(4)], false), vec![caret(2)]);
+        assert_eq!(smart_home(t, &[caret(2)], false), vec![caret(4)]);
+        assert_eq!(smart_home(t, &[caret(8)], false), vec![caret(10)]);
+        assert_eq!(smart_home(t, &[Sel { anchor: 6, head: 6 }], true), vec![Sel { anchor: 6, head: 4 }]);
     }
 
     #[test]
