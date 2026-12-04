@@ -35,6 +35,9 @@ pub struct Tools {
     pub left_size: Option<f32>,
     #[serde(default)]
     pub bottom_size: Option<f32>,
+    /// The tool windows whose stripe button stays; `None` in a session from before.
+    #[serde(default)]
+    pub pinned: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -151,5 +154,19 @@ mod tests {
         let bad =
             br#"{"version":1,"layout":{"kind":"split","dir":"diagonal","children":[]},"active_pane":0,"files":{}}"#;
         assert!(parse(bad, root).is_none());
+    }
+}
+
+#[cfg(test)]
+mod pinned_tests {
+    use super::Tools;
+
+    #[test]
+    fn the_pinned_stripe_buttons_survive_a_round_trip_and_an_old_session_has_none() {
+        let tools = Tools { pinned: Some(vec!["Git".into()]), ..Tools::default() };
+        let back: Tools = serde_json::from_str(&serde_json::to_string(&tools).unwrap()).unwrap();
+        assert_eq!(back.pinned, Some(vec!["Git".to_owned()]));
+        let old: Tools = serde_json::from_str(r#"{"left":null,"bottom":null}"#).unwrap();
+        assert_eq!(old.pinned, None);
     }
 }

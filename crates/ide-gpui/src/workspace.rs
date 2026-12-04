@@ -239,6 +239,7 @@ pub struct Workspace {
     /// Tools whose stripe button stays; the others are under More Tool Windows until opened.
     pinned: std::collections::HashSet<ToolId>,
     more: Option<Point<Pixels>>,
+    stripe_menu: Option<(ToolId, Point<Pixels>)>,
     /// The project whose editor session is kept up to date; none while it loads.
     session_root: Option<PathBuf>,
     session_task: Option<Task<()>>,
@@ -479,6 +480,7 @@ impl Workspace {
             left_low: None,
             pinned: ToolId::PINNED.into_iter().collect(),
             more: None,
+            stripe_menu: None,
             bottom: None,
             session_root: None,
             session_task: None,
@@ -762,6 +764,7 @@ impl Workspace {
                 bottom: self.bottom.map(|t| t.label().to_owned()),
                 left_size: sizes.0,
                 bottom_size: sizes.1,
+                pinned: Some(ToolId::ALL.into_iter().filter(|t| self.pinned.contains(t)).map(|t| t.label().to_owned()).collect()),
             });
             s
         });
@@ -778,6 +781,9 @@ impl Workspace {
             self.left = left.filter(|t| !t.is_left_low());
             self.left_low = find(&tools.left_low).or(left).filter(|t| t.is_left_low());
             self.bottom = find(&tools.bottom).filter(|t| !t.is_left());
+            if let Some(names) = &tools.pinned {
+                self.pinned = ToolId::ALL.into_iter().filter(|t| names.iter().any(|n| n == t.label())).collect();
+            }
         }
         self.editors.update(cx, |a, cx| a.restore(&session, window, cx));
     }
@@ -787,6 +793,22 @@ impl Workspace {
         self.pinned.insert(tool);
         self.schedule_session_save(cx);
         cx.notify();
+    }
+
+    /// The stripe button menu's Hide: the button goes under More Tool Windows and the window closes.
+    pub fn hide_stripe_button(&mut self, tool: ToolId, cx: &mut Context<Self>) {
+        self.pinned.remove(&tool);
+        let slot = self.slot(tool);
+        if *slot == Some(tool) {
+            *slot = None;
+        }
+        self.stripe_menu = None;
+        self.schedule_session_save(cx);
+        cx.notify();
+    }
+
+    pub fn pinned(&self, tool: ToolId) -> bool {
+        self.pinned.contains(&tool)
     }
 
     pub fn toggle_tool(&mut self, tool: ToolId, cx: &mut Context<Self>) {
@@ -1291,6 +1313,13 @@ impl Workspace {
             }))
             .tooltip(theme::tooltip(tip))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(tool, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    this.stripe_menu = Some((tool, e.position));
+                    cx.notify();
+                }),
+            )
     }
 
     fn header(&self, tool: ToolId, cx: &mut Context<Self>) -> Div {
@@ -1639,6 +1668,26 @@ impl Render for Workspace {
             )
             .into_any_element()
         });
+        let stripe_menu = self.stripe_menu.map(|(tool, at)| {
+            let (pick, close) = (me.clone(), me.clone());
+            crate::ctxpop::menu(
+                "stripe-button-menu",
+                at,
+                &[crate::ctxpop::Row::item(0, "Hide")],
+                move |_| {
+                    let ws = pick.clone();
+                    Box::new(move |_, _, cx| ws.update(cx, |w, cx| w.hide_stripe_button(tool, cx)))
+                },
+                move |_, cx| {
+                    close.update(cx, |w, cx| {
+                        w.stripe_menu = None;
+                        cx.notify();
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
         let low: Vec<_> =
             ToolId::ALL.into_iter().filter(|t| !t.is_left() && shown(t)).map(|t| self.stripe_button(t, cx)).collect();
         let left_strip = div()
@@ -1731,6 +1780,7 @@ impl Render for Workspace {
             )
             .child(self.status_bar.clone())
             .children(more_menu)
+            .children(stripe_menu)
             .child(self.quick.clone())
             .child(self.everywhere.clone())
             .child(self.find_popup.clone())

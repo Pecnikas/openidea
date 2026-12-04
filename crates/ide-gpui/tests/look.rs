@@ -145,3 +145,30 @@ fn the_stripe_starts_with_six_tools_and_the_rest_waits_under_more_tool_windows(c
     rig.cx.run_until_parked();
     assert!(rig.cx.debug_bounds("stripe-Run").is_some(), "opening a tool adds its button");
 }
+
+#[gpui_kit::test]
+fn the_context_menu_of_a_stripe_button_hides_it_under_more_tool_windows(cx: &mut TestAppContext) {
+    use gpui_kit::{MouseButton, MouseDownEvent, MouseUpEvent};
+    let mut rig = common::rig(cx);
+    rig.cx.run_until_parked();
+    let at = rig.cx.debug_bounds("stripe-Terminal").expect("the Terminal button").center();
+    rig.cx.simulate_event(MouseDownEvent {
+        position: at,
+        button: MouseButton::Right,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    rig.cx.simulate_event(MouseUpEvent {
+        position: at,
+        button: MouseButton::Right,
+        modifiers: Modifiers::default(),
+        click_count: 1,
+    });
+    rig.cx.run_until_parked();
+    let hide = rig.cx.debug_bounds("stripe-button-menu-0").expect("Hide in the menu");
+    rig.cx.simulate_click(hide.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("stripe-Terminal").is_none());
+    assert!(!rig.ws.read_with(&rig.cx, |w, _| w.pinned(ToolId::Terminal)));
+}
