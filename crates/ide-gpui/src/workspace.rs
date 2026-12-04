@@ -240,6 +240,8 @@ pub struct Workspace {
     pinned: std::collections::HashSet<ToolId>,
     more: Option<Point<Pixels>>,
     stripe_menu: Option<(ToolId, Point<Pixels>)>,
+    /// x, y, width, height of the window while it is not zoomed or full screen.
+    window_place: Option<[f32; 4]>,
     /// The project whose editor session is kept up to date; none while it loads.
     session_root: Option<PathBuf>,
     session_task: Option<Task<()>>,
@@ -317,6 +319,13 @@ impl Workspace {
             ),
         ];
         let subscriptions = vec![
+            cx.observe_window_bounds(window, |this, window, cx| {
+                if let WindowBounds::Windowed(b) = window.window_bounds() {
+                    let f = |p: Pixels| f32::from(p);
+                    this.window_place = Some([f(b.origin.x), f(b.origin.y), f(b.size.width), f(b.size.height)]);
+                    this.schedule_session_save(cx);
+                }
+            }),
             cx.subscribe_in(&tree, window, |this, _, event: &TreeEvent, window, cx| match event {
                 TreeEvent::Open(path) => this.open_file(path.clone(), None, window, cx),
                 TreeEvent::Usages(title, places) => {
@@ -481,6 +490,7 @@ impl Workspace {
             pinned: ToolId::PINNED.into_iter().collect(),
             more: None,
             stripe_menu: None,
+            window_place: None,
             bottom: None,
             session_root: None,
             session_task: None,
@@ -764,6 +774,7 @@ impl Workspace {
                 bottom: self.bottom.map(|t| t.label().to_owned()),
                 left_size: sizes.0,
                 bottom_size: sizes.1,
+                window: self.window_place,
                 pinned: Some(ToolId::ALL.into_iter().filter(|t| self.pinned.contains(t)).map(|t| t.label().to_owned()).collect()),
             });
             s
@@ -1048,10 +1059,15 @@ impl Workspace {
         let windows = cx.default_global::<Windows>();
         let step = px(28. * (windows.opened % 8) as f32);
         windows.opened += 1;
-        let options = crate::titlebar::window_options(Bounds::new(
-            point(px(60.) + step, px(60.) + step),
-            size(px(1200.), px(800.)),
-        ));
+        let kept = start.as_ref().and_then(|s| {
+            let root = resolve_start(s.clone()).0;
+            crate::session::window_of(&Backend::data_dir(cx), &root)
+        });
+        let bounds = match kept {
+            Some([x, y, w, h]) => Bounds::new(point(px(x), px(y)), size(px(w), px(h))),
+            None => Bounds::new(point(px(60.) + step, px(60.) + step), size(px(1200.), px(800.))),
+        };
+        let options = crate::titlebar::window_options(bounds);
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Workspace::new(start, window, cx))).ok()?;
         Workspace::last_opened(cx)
     }

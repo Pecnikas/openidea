@@ -38,6 +38,9 @@ pub struct Tools {
     /// The tool windows whose stripe button stays; `None` in a session from before.
     #[serde(default)]
     pub pinned: Option<Vec<String>>,
+    /// Where the window was: x, y, width, height.
+    #[serde(default)]
+    pub window: Option<[f32; 4]>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -94,6 +97,11 @@ pub fn parse(bytes: &[u8], root: &Path) -> Option<Session> {
     s.layout = check(s.layout, root, 0)?;
     s.files.retain(|p, _| Path::new(p).starts_with(root));
     Some(s)
+}
+
+/// The window place of the last session of `root`, when it is usable.
+pub fn window_of(data: &Path, root: &Path) -> Option<[f32; 4]> {
+    load(data, root)?.tools?.window.filter(|[_, _, w, h]| *w >= 300. && *h >= 200.)
 }
 
 pub fn load(data: &Path, root: &Path) -> Option<Session> {
@@ -168,5 +176,24 @@ mod pinned_tests {
         assert_eq!(back.pinned, Some(vec!["Git".to_owned()]));
         let old: Tools = serde_json::from_str(r#"{"left":null,"bottom":null}"#).unwrap();
         assert_eq!(old.pinned, None);
+    }
+
+    #[test]
+    fn the_window_place_comes_back_with_the_session_and_a_tiny_one_is_ignored() {
+        use super::{Layout, Session, VERSION, store, window_of};
+        let data = std::env::temp_dir().join(format!("ide-gpui-window-{}", std::process::id()));
+        let root = std::path::Path::new("/p");
+        let session = |window| Session {
+            version: VERSION,
+            layout: Layout::Pane { tabs: vec!["/p/a.rs".into()], active: 0 },
+            active_pane: 0,
+            files: Default::default(),
+            tools: Some(Tools { window, ..Tools::default() }),
+        };
+        store(&data, root, Some(&session(Some([10., 20., 900., 700.]))));
+        assert_eq!(window_of(&data, root), Some([10., 20., 900., 700.]));
+        store(&data, root, Some(&session(Some([0., 0., 10., 10.]))));
+        assert_eq!(window_of(&data, root), None);
+        std::fs::remove_dir_all(&data).ok();
     }
 }
