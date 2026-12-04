@@ -1016,27 +1016,56 @@ fn a_compound_starts_its_members(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn before_launch_commands_run_first_and_a_failing_one_stops_the_run(cx: &mut TestAppContext) {
+fn before_launch_steps_run_in_order_in_their_own_tabs_and_a_failing_one_stops_the_run(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     rig.trust();
-    let step =
-        |target: &str| ide_run::BeforeLaunchTask { kind: "command".into(), target: target.into(), project_dir: None };
+    let step = |kind: &str, target: &str| ide_run::BeforeLaunchTask {
+        kind: kind.into(),
+        target: target.into(),
+        project_dir: None,
+    };
     let mut bad = sh("bad", "true");
-    bad.extras.before_launch = vec![step("exit 3")];
+    bad.extras.before_launch = vec![step("command", "exit 3")];
     start(&mut rig, bad);
-    wait_notice(&mut rig, "exit 3");
-    assert_eq!(tabs(&rig), 0);
-    let mut good = sh("good", "true");
-    good.extras.before_launch = vec![step("touch ran.marker")];
+    wait_notice(&mut rig, "'bad' was not started. Before launch: Run 'exit 3': 'exit 3' failed");
+    assert_eq!(tabs(&rig), 1, "the step has a tab, the configuration was not started");
+    let mut good = sh("good", "cat first.marker >/dev/null && touch ran.marker");
+    good.extras.before_launch = vec![step("command", "touch first.marker"), step("run", "test:second")];
+    saved(&mut rig, sh("second", "test -f first.marker && touch second.marker"));
+    saved(&mut rig, good.clone());
     start(&mut rig, good);
     let r = run(&rig);
-    rig.until("the run", |cx| r.read_with(cx, |r, _| r.tab_count() == 1));
-    assert!(rig.project().join("ran.marker").exists());
-    let mut other = sh("other", "true");
-    other.extras.before_launch =
+    rig.until("the run", |cx| r.read_with(cx, |r, _| r.tab_count() == 4));
+    for name in ["first.marker", "second.marker"] {
+        assert!(rig.project().join(name).exists(), "{name}");
+    }
+    let mut again = sh("again", "true");
+    again.extras.before_launch = vec![step("run", "test:again")];
+    saved(&mut rig, again.clone());
+    start(&mut rig, again);
+    wait_notice(&mut rig, "run in a cycle");
+}
+
+#[gpui_kit::test]
+fn a_maven_step_runs_the_wrapper_of_its_project_and_the_build_step_waits_for_the_build(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = rig(cx);
+    rig.trust();
+    let wrapper = rig.project().join("mvnw");
+    std::fs::write(&wrapper, "#!/bin/sh\necho \"$@\" > mvn.out\n").unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut main = sh("main", "true");
+    main.extras.before_launch =
+        vec![ide_run::BeforeLaunchTask { kind: "maven".into(), target: "-q verify".into(), project_dir: None }];
+    start(&mut rig, main);
+    let r = run(&rig);
+    rig.until("both tabs", |cx| r.read_with(cx, |r, _| r.tab_count() == 2));
+    assert_eq!(std::fs::read_to_string(rig.project().join("mvn.out")).unwrap().trim(), "-q verify");
+    let mut built = sh("built", "true");
+    built.extras.before_launch =
         vec![ide_run::BeforeLaunchTask { kind: "build".into(), target: String::new(), project_dir: None }];
-    start(&mut rig, other);
-    wait_notice(&mut rig, "before launch");
+    start(&mut rig, built);
+    wait_notice(&mut rig, "Before launch: Build Project");
 }
 
 #[gpui_kit::test]

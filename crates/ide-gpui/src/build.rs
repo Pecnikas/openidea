@@ -91,6 +91,7 @@ pub struct BuildPanel {
     rows: Vec<Row>,
     status: Option<String>,
     running: bool,
+    then: Option<Box<dyn FnOnce(bool, &mut Context<BuildPanel>)>>,
     window: Option<AnyWindowHandle>,
     _events: Option<Task<()>>,
 }
@@ -109,6 +110,7 @@ impl BuildPanel {
             rows: Vec::new(),
             status: None,
             running: false,
+            then: None,
             window: None,
             _events: None,
         }
@@ -146,9 +148,22 @@ impl BuildPanel {
     }
 
     pub fn start(&mut self, kind: BuildKind, cx: &mut Context<Self>) {
+        self.begin(kind, None, cx);
+    }
+
+    /// Starts a build and tells `then` whether it succeeded (false when one is running already).
+    pub fn start_then(&mut self, kind: BuildKind, then: Box<dyn FnOnce(bool, &mut Context<Self>)>, cx: &mut Context<Self>) {
+        self.begin(kind, Some(then), cx);
+    }
+
+    fn begin(&mut self, kind: BuildKind, then: Option<Box<dyn FnOnce(bool, &mut Context<Self>)>>, cx: &mut Context<Self>) {
         if self.running {
+            if let Some(then) = then {
+                then(false, cx);
+            }
             return;
         }
+        self.then = then;
         self.running = true;
         self.status = Some("Building\u{2026}".into());
         let (tx, mut rx): (_, UnboundedReceiver<BuildEvent>) = unbounded();
@@ -169,6 +184,7 @@ impl BuildPanel {
             let result = task.await;
             this.update(cx, |this, cx| {
                 this.running = false;
+                let ok = result.as_ref().is_ok_and(|r| r.success);
                 this.status = Some(match result {
                     Ok(r) => format!(
                         "{} {}: {} errors, {} warnings in {:.1} s",
@@ -180,6 +196,9 @@ impl BuildPanel {
                     ),
                     Err(e) => e.message,
                 });
+                if let Some(then) = this.then.take() {
+                    then(ok, cx);
+                }
                 cx.notify();
             })
             .ok();

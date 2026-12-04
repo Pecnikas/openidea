@@ -46,6 +46,24 @@ struct RunTab {
     tests: Option<(testtree::Feed, Entity<TestPanel>, Subscription)>,
 }
 
+/// Called when a before launch step or a launch is over: whether it succeeded.
+type Done = Box<dyn FnOnce(&mut Run, bool, &mut Context<Run>)>;
+
+/// What a start carries along: the configurations already launching (a cycle is refused) and who waits for the exit.
+#[derive(Default)]
+struct Job {
+    chain: Vec<String>,
+    done: Option<Done>,
+}
+
+impl Job {
+    fn finish(self, run: &mut Run, ok: bool, cx: &mut Context<Run>) {
+        if let Some(done) = self.done {
+            done(run, ok, cx);
+        }
+    }
+}
+
 pub struct Run {
     workspace: WeakEntity<Workspace>,
     backend: Backend,
@@ -58,6 +76,8 @@ pub struct Run {
     /// Exits that arrived before `run_start` returned the id.
     early: Vec<(RunId, Option<i32>)>,
     restarting: Vec<RunConfig>,
+    /// Waiting for the exit of the tab with this serial.
+    after: Vec<(usize, Done)>,
     key: Option<(PathBuf, bool)>,
     templates: Vec<RunConfig>,
     soft_wrap: bool,
@@ -110,6 +130,7 @@ impl Run {
             serial: 0,
             early: Vec::new(),
             restarting: Vec::new(),
+            after: Vec::new(),
             key: None,
             templates: Vec::new(),
             soft_wrap: false,
@@ -441,22 +462,27 @@ impl Run {
     /// steps, starts the members of a compound and asks before stopping a running instance. What this window
     /// cannot do yet is refused with a message.
     pub fn start(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+        self.start_job(config, Job::default(), cx);
+    }
+
+    fn start_job(&mut self, config: RunConfig, mut job: Job, cx: &mut Context<Self>) {
         if !self.trusted(cx) {
             self.message = Some(RESTRICTED.into());
             self.tell(RESTRICTED.into(), cx);
             cx.notify();
-            return;
+            return job.finish(self, false, cx);
         }
         if let Err(why) = self.supported(&config, 0) {
             self.tell(why, cx);
-            return;
+            return job.finish(self, false, cx);
         }
+        job.chain.push(config.id.clone());
         let editors = self.workspace.read_with(cx, |w, _| w.editors().clone()).ok();
         let Some(editors) = editors.filter(|e| !e.read(cx).dirty(cx).is_empty()) else {
-            return self.prepared(config, cx);
+            return self.steps(config, 0, job, cx);
         };
         let run = cx.entity();
-        editors.update(cx, |e, cx| e.save_all_then(move |_, cx| run.update(cx, |r, cx| r.prepared(config, cx)), cx));
+        editors.update(cx, |e, cx| e.save_all_then(move |_, cx| run.update(cx, |r, cx| r.steps(config, 0, job, cx)), cx));
     }
 
     fn supported(&self, config: &RunConfig, depth: usize) -> Result<(), String> {
@@ -464,7 +490,7 @@ impl Run {
         if depth > 8 {
             return Err(format!("The compound '{name}' includes itself."));
         }
-        if let Some(step) = config.extras.before_launch.iter().find(|t| t.kind != "command") {
+        if let Some(step) = config.extras.before_launch.iter().find(|t| !STEPS.contains(&t.kind.as_str())) {
             return Err(format!(
                 "The before launch step '{}' of '{name}' is not supported here yet; it was not started.",
                 step.kind
@@ -481,27 +507,77 @@ impl Run {
         Ok(())
     }
 
-    fn prepared(&mut self, config: RunConfig, cx: &mut Context<Self>) {
-        let steps: Vec<String> = config.extras.before_launch.iter().map(|t| t.target.clone()).collect();
+    /// The before launch steps in order (as the web's `runBeforeLaunch`): a step that runs a process gets its own
+    /// tab, the next one starts when it exits with 0, the first failure stops the launch.
+    fn steps(&mut self, config: RunConfig, at: usize, job: Job, cx: &mut Context<Self>) {
+        let Some(task) = config.extras.before_launch.get(at).cloned() else {
+            return self.proceed(config, job, cx);
+        };
         let root = self.key.as_ref().map(|k| k.0.clone()).unwrap_or_default();
-        if steps.is_empty() {
-            return self.proceed(config, cx);
+        let label = step_label(&task, &self.configs);
+        let target = task.target.clone();
+        let sub = match task.kind.as_str() {
+            "build" => {
+                let (name, next) = (config.name.clone(), config.clone());
+                let then = move |this: &mut Run, ok: bool, cx: &mut Context<Run>| {
+                    if ok {
+                        this.steps(next, at + 1, job, cx);
+                    } else {
+                        this.step_failed(&name, &label, "Build failed", job, cx);
+                    }
+                };
+                let run = cx.entity();
+                let build = self.workspace.read_with(cx, |w, _| w.build().clone());
+                let Ok(build) = build else { return };
+                let then: Box<dyn FnOnce(bool, &mut Context<crate::build::BuildPanel>)> =
+                    Box::new(move |ok, cx| run.update(cx, |r, cx| then(r, ok, cx)));
+                return build.update(cx, |b, cx| b.start_then(ide_build::compile::BuildKind::Build, then, cx));
+            }
+            "run" => match self.configs.iter().find(|c| c.id == target).cloned() {
+                _ if job.chain.contains(&target) => Err("The before launch tasks run in a cycle".to_owned()),
+                Some(other) => Ok(other),
+                None => Err(format!("Configuration '{target}' no longer exists")),
+            },
+            "command" if target.trim().is_empty() => Err("No command".to_owned()),
+            "command" => Ok(step_config(&config, &target, &target, Vec::new(), config.cwd.clone())),
+            kind @ ("maven" | "gradle") => {
+                let dir = task.project_dir.as_deref().filter(|d| !d.is_empty()).map(|d| root.join(d));
+                let dir = dir.unwrap_or(root.clone());
+                if target.trim().is_empty() {
+                    Err("The build tool project is unavailable or the command line is empty".to_owned())
+                } else {
+                    let wrapper = dir.join(if kind == "maven" { "mvnw" } else { "gradlew" });
+                    let program = if wrapper.exists() { wrapper.display().to_string() } else { kind.replace("maven", "mvn") };
+                    Ok(step_config(&config, &label, &program, split_args(&target), Some(dir.into())))
+                }
+            }
+            kind => Err(format!("Unknown before launch task '{kind}'")),
+        };
+        match sub {
+            Err(why) => self.step_failed(&config.name, &label, &why, job, cx),
+            Ok(sub) => {
+                let (name, failed) = (config.name.clone(), sub.name.clone());
+                let chain = job.chain.clone();
+                let done: Done = Box::new(move |this, ok, cx| {
+                    if ok {
+                        this.steps(config, at + 1, job, cx);
+                    } else {
+                        this.step_failed(&name, &label, &format!("'{failed}' failed"), job, cx);
+                    }
+                });
+                self.start_job(sub, Job { chain, done: Some(done) }, cx);
+            }
         }
-        let task = cx.background_spawn(async move { before_launch(&root, &steps) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| match result {
-                Ok(()) => this.proceed(config, cx),
-                Err(why) => this.tell(why, cx),
-            })
-            .ok();
-        })
-        .detach();
     }
 
-    fn proceed(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+    fn step_failed(&mut self, name: &str, label: &str, why: &str, job: Job, cx: &mut Context<Self>) {
+        self.tell(format!("'{name}' was not started. Before launch: {label}: {why}"), cx);
+        job.finish(self, false, cx);
+    }
+
+    fn proceed(&mut self, config: RunConfig, job: Job, cx: &mut Context<Self>) {
         if !crate::javarun::needs_resolve(&config) {
-            return self.ready(config, cx);
+            return self.ready(config, job, cx);
         }
         let root = self.key.as_ref().map(|k| PathBuf::from(&k.0)).unwrap_or_default();
         let task = self
@@ -510,16 +586,22 @@ impl Run {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| match result {
-                Ok(Ok(config)) => this.ready(config, cx),
-                Ok(Err(why)) => this.tell(why, cx),
-                Err(e) => this.tell(format!("Cannot resolve the classpath: {}", e.message), cx),
+                Ok(Ok(config)) => this.ready(config, job, cx),
+                Ok(Err(why)) => {
+                    this.tell(why, cx);
+                    job.finish(this, false, cx);
+                }
+                Err(e) => {
+                    this.tell(format!("Cannot resolve the classpath: {}", e.message), cx);
+                    job.finish(this, false, cx);
+                }
             })
             .ok();
         })
         .detach();
     }
 
-    fn ready(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+    fn ready(&mut self, config: RunConfig, job: Job, cx: &mut Context<Self>) {
         if config.kind == "compound" {
             let members: Vec<RunConfig> = config
                 .extras
@@ -528,12 +610,13 @@ impl Run {
                 .filter_map(|id| self.configs.iter().find(|c| &c.id == id))
                 .cloned()
                 .collect();
-            return members.into_iter().for_each(|m| self.start(m, cx));
+            members.into_iter().for_each(|m| self.start(m, cx));
+            return job.finish(self, true, cx);
         }
-        if !config.allow_parallel && self.is_running(&config.id) {
+        if job.done.is_none() && !config.allow_parallel && self.is_running(&config.id) {
             return self.ask_rerun(config, cx);
         }
-        self.launch(config, cx);
+        self.launch(config, job, cx);
     }
 
     fn ask_rerun(&mut self, config: RunConfig, cx: &mut Context<Self>) {
@@ -567,11 +650,11 @@ impl Run {
         if self.is_running(&config.id) {
             self.restarting.push(config);
         } else {
-            self.launch(config, cx);
+            self.launch(config, Job::default(), cx);
         }
     }
 
-    fn launch(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+    fn launch(&mut self, config: RunConfig, job: Job, cx: &mut Context<Self>) {
         let pty = config.extras.emulate_terminal;
         let id = Rc::new(Cell::new(None::<RunId>));
         let (sink, feed) = pipe();
@@ -579,6 +662,9 @@ impl Run {
         let view = self.output_view(id.clone(), feed, pty, cwd, cx);
         self.serial += 1;
         let serial = self.serial;
+        if let Some(done) = job.done {
+            self.after.push((serial, done));
+        }
         let tests = testtree::recognised(&config).then(|| {
             let (feed, wake) = testtree::Shared::new(&config);
             let panel = cx.new(|cx| TestPanel::new(feed.clone(), wake, cx));
@@ -651,6 +737,12 @@ impl Run {
                         }
                     }
                     this.tell(format!("Cannot run: {}", e.message), cx);
+                    for at in (0..this.after.len()).rev() {
+                        if this.after[at].0 == serial {
+                            let (_, done) = this.after.remove(at);
+                            done(this, false, cx);
+                        }
+                    }
                     cx.notify();
                 }
             })
@@ -710,10 +802,16 @@ impl Run {
         if let Some((feed, ..)) = &tab.tests {
             feed.lock().unwrap().finish(code);
         }
-        let id = tab.config.id.clone();
+        let (id, serial) = (tab.config.id.clone(), tab.serial);
         if let Some(at) = self.restarting.iter().position(|c| c.id == id).filter(|_| !self.is_running(&id)) {
             let config = self.restarting.remove(at);
-            self.launch(config, cx);
+            self.launch(config, Job::default(), cx);
+        }
+        for at in (0..self.after.len()).rev() {
+            if self.after[at].0 == serial {
+                let (_, done) = self.after.remove(at);
+                done(self, code == Some(0), cx);
+            }
         }
         cx.emit(());
         cx.notify();
@@ -751,18 +849,42 @@ fn one_line(text: &str) -> String {
     text.replace(['\n', '\r', '\t'], "")
 }
 
-fn before_launch(root: &Path, steps: &[String]) -> Result<(), String> {
-    for step in steps {
-        let mut shell =
-            if cfg!(windows) { std::process::Command::new("cmd") } else { std::process::Command::new("sh") };
-        shell.arg(if cfg!(windows) { "/C" } else { "-c" }).arg(step).current_dir(root);
-        let out = shell.output().map_err(|e| format!("Cannot run the before launch step '{step}': {e}"))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            return Err(format!("The before launch step '{step}' failed ({}): {}", out.status, err.trim()));
-        }
+const STEPS: [&str; 5] = ["build", "run", "command", "maven", "gradle"];
+
+fn step_label(task: &ide_run::BeforeLaunchTask, configs: &[RunConfig]) -> String {
+    let name = |id: &str| configs.iter().find(|c| c.id == id).map_or(id.to_owned(), |c| c.name.clone());
+    match task.kind.as_str() {
+        "run" => format!("Run '{}'", name(&task.target)),
+        "build" => "Build Project".to_owned(),
+        "command" => format!("Run '{}'", task.target),
+        "maven" => format!("Run Maven Goal: {}", task.target),
+        "gradle" => format!("Run Gradle Task: {}", task.target),
+        other => other.to_owned(),
     }
-    Ok(())
+}
+
+/// The process of a before launch step, named as the step.
+fn step_config(
+    of: &RunConfig,
+    name: &str,
+    command: &str,
+    args: Vec<String>,
+    cwd: Option<ide_core::IpcPath>,
+) -> RunConfig {
+    RunConfig {
+        id: format!("before-launch:{}:{name}", of.id),
+        name: name.to_owned(),
+        kind: "shell".to_owned(),
+        command: command.to_owned(),
+        args,
+        cwd,
+        env: Default::default(),
+        detected: true,
+        is_test: false,
+        debug_adapter: None,
+        allow_parallel: false,
+        extras: Default::default(),
+    }
 }
 
 /// One word of a command line, quoted when splitting it again would not give it back.
