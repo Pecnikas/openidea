@@ -94,8 +94,8 @@ fn edit_items_act_on_the_active_editor_while_a_tool_window_has_the_focus(cx: &mu
 
 #[gpui_kit::test]
 fn paste_with_the_focus_in_the_tree_leaves_the_document(cx: &mut TestAppContext) {
-    use gpui_kit::component::input::Paste;
     use gpui_kit::Focusable;
+    use gpui_kit::component::input::Paste;
     let mut rig = common::rig_with(cx, &[("a.txt", b"one\n")]);
     rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
     let file = rig.project().join("a.txt");

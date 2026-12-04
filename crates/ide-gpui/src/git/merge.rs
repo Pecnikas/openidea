@@ -6,7 +6,8 @@ use super::{Git, RepoState};
 use crate::theme::{self, metrics};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
-    Editor, EditorState, GutterColumn, InputEditsEvent, RangeDecoration, RangeDecorationCollection, RangeDecorationStyle,
+    Editor, EditorState, GutterColumn, InputEditsEvent, RangeDecoration, RangeDecorationCollection,
+    RangeDecorationStyle,
 };
 use gpui_kit::component::{Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;

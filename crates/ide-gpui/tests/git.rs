@@ -462,7 +462,10 @@ fn the_resolver_lists_conflicts_resolves_a_block_and_apply_marks_it_resolved(cx:
     rig.cx.run_until_parked();
     let tinted = dialog.read_with(&rig.cx, |d, _| d.tinted().to_vec());
     assert_eq!(tinted.len(), 1, "the conflict block is tinted");
-    assert!(result[tinted[0].clone()].starts_with("<<<<<<<") && result[tinted[0].clone()].contains(">>>>>>>"), "{tinted:?}");
+    assert!(
+        result[tinted[0].clone()].starts_with("<<<<<<<") && result[tinted[0].clone()].contains(">>>>>>>"),
+        "{tinted:?}"
+    );
 
     rig.cx.update(|_window, cx| dialog.update(cx, |d, cx| d.apply(cx)));
     rig.cx.run_until_parked();

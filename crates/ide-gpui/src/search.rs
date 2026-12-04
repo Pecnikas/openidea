@@ -1040,7 +1040,16 @@ impl SearchPanel {
                 .child(div().w(px(36.)).text_color(theme.muted_foreground).child(format!("{}", line + 1)))
                 .child(StyledText::new(text.clone()).with_highlights(styles.clone()))
         });
-        Some(div().h(px(160.)).flex_none().font_family(theme.mono_font_family.clone()).overflow_hidden().border_t_1().border_color(theme.border).children(lines))
+        Some(
+            div()
+                .h(px(160.))
+                .flex_none()
+                .font_family(theme.mono_font_family.clone())
+                .overflow_hidden()
+                .border_t_1()
+                .border_color(theme.border)
+                .children(lines),
+        )
     }
 }
 
