@@ -1708,6 +1708,14 @@ impl Render for DocView {
             .size_full()
             .flex()
             .flex_col()
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|_, _, window, cx| window.dispatch_action(crate::lsp::NavBack.boxed_clone(), cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|_, _, window, cx| window.dispatch_action(crate::lsp::NavForward.boxed_clone(), cx)),
+            )
             .on_action(cx.listener(|this, _: &crate::blame::ToggleAnnotate, _, cx| {
                 this.blame.update(cx, |b, cx| b.toggle_annotate(cx))
             }))
