@@ -341,6 +341,11 @@ fn a_test_run_fills_the_tree_and_a_click_shows_the_output_of_one_test(cx: &mut T
     );
 
     click(&mut rig, "test-row-fails");
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.simulate_keystrokes("cmd--");
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.row_names().len()), 1, "cmd-- collapses the tree");
+    rig.cx.simulate_keystrokes("cmd-=");
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.row_names().len()), 3, "cmd-= expands it");
     let out = panel.read_with(&rig.cx, |p, _| p.selected_output().unwrap());
     assert!(out.iter().any(|l| l == "boom text"), "{out:?}");
     assert!(rig.cx.debug_bounds("tests-show-all").is_some());

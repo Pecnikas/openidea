@@ -56,6 +56,7 @@ pub mod syntax;
 pub mod targets;
 pub mod templates;
 pub mod term;
+pub mod testexport;
 pub mod testtree;
 pub mod theme;
 pub mod titlebar;

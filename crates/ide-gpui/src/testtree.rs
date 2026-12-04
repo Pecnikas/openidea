@@ -1244,6 +1244,8 @@ fn rerun_cargo(config: &RunConfig, failed: Vec<&Vec<String>>) -> Option<RunConfi
 
 /// What the host thread that delivers a run's output keeps: the unfinished line, the parser and the results.
 pub struct Shared {
+    pub name: String,
+    pub cwd: String,
     pending: String,
     parser: Box<dyn LineParser>,
     pub results: Results,
@@ -1257,6 +1259,8 @@ impl Shared {
         let (wake, rx) = unbounded();
         (
             Arc::new(Mutex::new(Self {
+                name: config.name.clone(),
+                cwd: config.cwd.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
                 pending: String::new(),
                 parser: parser_for(config),
                 results: Results::default(),
@@ -1287,6 +1291,8 @@ impl Shared {
     }
 }
 
+actions!(testtree, [ExpandAll, CollapseAll]);
+
 pub enum TestEvt {
     Jump(FileTarget),
     RerunFailed,
@@ -1301,6 +1307,8 @@ pub struct TestPanel {
     show_ignored: bool,
     collapsed: HashSet<usize>,
     selected: Option<usize>,
+    focus: FocusHandle,
+    export_menu: Option<Point<Pixels>>,
     _task: Task<()>,
 }
 
@@ -1314,7 +1322,16 @@ impl TestPanel {
                 }
             }
         });
-        Self { feed, show_passed: false, show_ignored: true, collapsed: HashSet::new(), selected: None, _task: task }
+        Self {
+            feed,
+            show_passed: false,
+            show_ignored: true,
+            collapsed: HashSet::new(),
+            selected: None,
+            focus: cx.focus_handle(),
+            export_menu: None,
+            _task: task,
+        }
     }
 
     pub fn counts(&self) -> Counts {
@@ -1363,6 +1380,32 @@ impl TestPanel {
     pub fn set_filters(&mut self, passed: bool, ignored: bool, cx: &mut Context<Self>) {
         (self.show_passed, self.show_ignored) = (passed, ignored);
         cx.notify();
+    }
+
+    fn set_collapsed(&mut self, all: bool, cx: &mut Context<Self>) {
+        self.collapsed = if all { self.feed.lock().unwrap().results.groups().collect() } else { HashSet::new() };
+        cx.notify();
+    }
+
+    /// Asks where to save, then writes the report.
+    fn export(&mut self, format: crate::testexport::Format, cx: &mut Context<Self>) {
+        self.export_menu = None;
+        let (name, cwd) = {
+            let f = self.feed.lock().unwrap();
+            (f.name.clone(), f.cwd.clone())
+        };
+        let dir = if cwd.is_empty() { std::env::temp_dir() } else { cwd.clone().into() };
+        let file = format!("{}.{}", name.replace(['/', '\\', ':'], "_"), format.ext());
+        let asked = cx.prompt_for_new_path(&dir, Some(&file));
+        let feed = self.feed.clone();
+        cx.spawn(async move |_, _| {
+            let Ok(Ok(Some(path))) = asked.await else { return };
+            let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let info = crate::testexport::Info { name: &name, cwd: &cwd, date: crate::testexport::date(secs) };
+            let body = crate::testexport::render(format, &feed.lock().unwrap().results, &info);
+            std::fs::write(path, body).ok();
+        })
+        .detach();
     }
 
     fn jump(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -1463,18 +1506,44 @@ impl Render for TestPanel {
                     cx.notify();
                 }),
             ))
-            .child(button("tests-expand", "expand-all", "Expand All", false, true, cx).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.collapsed.clear();
-                    cx.notify();
-                },
-            )))
-            .child(button("tests-collapse", "collapse-all", "Collapse All", false, true, cx).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.collapsed = this.feed.lock().unwrap().results.groups().collect();
+            .child(
+                button("tests-expand", "expand-all", "Expand All (\u{2318}=)", false, true, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_collapsed(false, cx))),
+            )
+            .child(
+                button("tests-collapse", "collapse-all", "Collapse All (\u{2318}-)", false, true, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.set_collapsed(true, cx))),
+            )
+            .child(button("tests-export", "export", "Export Test Results", false, true, cx).on_click(cx.listener(
+                |this, e: &ClickEvent, _, cx| {
+                    this.export_menu = Some(e.position() + point(px(0.), px(12.)));
                     cx.notify();
                 },
             )));
+        let export_menu = self.export_menu.map(|at| {
+            use crate::testexport::Format;
+            let (pick, close) = (cx.entity(), cx.entity());
+            let rows = [crate::ctxpop::Row::item(0, "HTML"), crate::ctxpop::Row::item(1, "XML")];
+            crate::ctxpop::menu(
+                "tests-export-menu",
+                at,
+                &rows,
+                move |id| {
+                    let panel = pick.clone();
+                    Box::new(move |_, _, cx| {
+                        panel.update(cx, |p, cx| p.export(if id == 0 { Format::Html } else { Format::Xml }, cx))
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |p, cx| {
+                        p.export_menu = None;
+                        cx.notify()
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
         let list = uniform_list(
             "test-rows",
             rows.len(),
@@ -1515,7 +1584,8 @@ impl Render for TestPanel {
                                 .children(
                                     ms.map(|ms| div().flex_none().text_color(p.fg_muted).child(format_duration(ms))),
                                 )
-                                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
+                                    window.focus(&this.focus, cx);
                                     if e.click_count() >= 2 {
                                         this.jump(i, cx);
                                         return;
@@ -1535,7 +1605,18 @@ impl Render for TestPanel {
             }),
         )
         .size_full();
-        div().size_full().flex().flex_col().child(status_bar).child(toolbar).child(div().flex_1().min_h_0().child(list))
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .key_context("TestTree")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &ExpandAll, _, cx| this.set_collapsed(false, cx)))
+            .on_action(cx.listener(|this, _: &CollapseAll, _, cx| this.set_collapsed(true, cx)))
+            .child(status_bar)
+            .child(toolbar)
+            .child(div().flex_1().min_h_0().child(list))
+            .children(export_menu)
     }
 }
 
