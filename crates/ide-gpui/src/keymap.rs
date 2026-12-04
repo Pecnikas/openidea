@@ -14,7 +14,9 @@ use crate::lsp::{
     NextProblem, ParameterInfo, PrevProblem, QuickDocumentation, RenameSymbol, ShowUsages,
 };
 use crate::menus::*;
-use crate::quick::{GoToLine, NavigationBar, OpenClass, OpenFile, RecentFiles, OpenSymbol, QuickClose, QuickDown, QuickUp};
+use crate::quick::{
+    GoToLine, NavigationBar, OpenClass, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp, RecentFiles,
+};
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
 use crate::tree;
 use crate::workspace::{

@@ -11,7 +11,10 @@ use ide_host::ops;
 use ide_index::SymbolFilter;
 use std::path::PathBuf;
 
-actions!(quick, [OpenFile, RecentFiles, NavigationBar, OpenSymbol, OpenClass, GoToLine, QuickUp, QuickDown, QuickClose]);
+actions!(
+    quick,
+    [OpenFile, RecentFiles, NavigationBar, OpenSymbol, OpenClass, GoToLine, QuickUp, QuickDown, QuickClose]
+);
 
 const LIMIT: u32 = 50;
 

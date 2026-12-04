@@ -14,7 +14,7 @@ use crate::icons;
 use crate::lsp::{self, Intel, IntelEvent};
 use crate::problems::ProblemsPanel;
 use crate::prompt::{Choice, Level, Overlay, Prompt};
-use crate::quick::{GoToLine, Mode, NavigationBar, OpenFile, RecentFiles, OpenSymbol, QuickOpen};
+use crate::quick::{GoToLine, Mode, NavigationBar, OpenFile, OpenSymbol, QuickOpen, RecentFiles};
 use crate::recovery::{Found, Recovery};
 use crate::run::{Run, RunBar};
 use crate::search::{FindInFiles, SearchPanel};

@@ -2794,7 +2794,8 @@ impl EditorArea {
         let at = g.tabs.iter().position(|t| t == view).unwrap_or(0);
         let split = self.groups.len() > 1;
         let inside = self.root.as_ref().is_some_and(|r| view.read(cx).path.starts_with(r));
-        let relative = self.root.as_ref().and_then(|r| view.read(cx).path.strip_prefix(r).ok()).map(|p| p.display().to_string());
+        let relative =
+            self.root.as_ref().and_then(|r| view.read(cx).path.strip_prefix(r).ok()).map(|p| p.display().to_string());
         let mut rows = vec![
             Row::item(CLOSE, "Close").hint("\u{2318}W"),
             Row::item(OTHERS, "Close Other Tabs").when(g.tabs.len() > 1),
@@ -2810,7 +2811,8 @@ impl EditorArea {
         }
         rows.push(Row::Sep);
         if let Some(rel) = relative.as_deref().filter(|r| crate::filecolor::pattern(r).is_some()) {
-            let settings = ide_host::ops::project::settings_get(&self.services.backend.host, &self.services.backend.window);
+            let settings =
+                ide_host::ops::project::settings_get(&self.services.backend.host, &self.services.backend.window);
             let current = crate::filecolor::own(&settings, rel);
             let mut colours: Vec<Row> = crate::filecolor::NAMES
                 .iter()
@@ -2936,7 +2938,9 @@ impl EditorArea {
             }
             REOPEN => self.reopen_closed(window, cx),
             REVEAL => cx.reveal_path(&path),
-            n @ COLOR..=CLEAR_COLOR => self.set_file_color(&path, crate::filecolor::NAMES.get(n - COLOR).map(|c| c.0), cx),
+            n @ COLOR..=CLEAR_COLOR => {
+                self.set_file_color(&path, crate::filecolor::NAMES.get(n - COLOR).map(|c| c.0), cx)
+            }
             COPY_ABSOLUTE => copy(path.display().to_string(), cx),
             COPY_NAME => copy(view.read(cx).name(), cx),
             COPY_RELATIVE => {
@@ -2978,7 +2982,8 @@ impl EditorArea {
     }
 
     fn set_file_color(&mut self, path: &Path, color: Option<&str>, cx: &mut Context<Self>) {
-        let Some(rel) = self.root.as_ref().and_then(|r| path.strip_prefix(r).ok()).map(|p| p.display().to_string()) else {
+        let Some(rel) = self.root.as_ref().and_then(|r| path.strip_prefix(r).ok()).map(|p| p.display().to_string())
+        else {
             return;
         };
         let backend = self.services.backend.clone();
@@ -3371,7 +3376,8 @@ impl EditorArea {
                             if i == 1 && !hidden {
                                 return None;
                             }
-                            let name = div().text_color(if action.is_none() { p.fg_subtle } else { p.fg_muted }).child(*label);
+                            let name =
+                                div().text_color(if action.is_none() { p.fg_subtle } else { p.fg_muted }).child(*label);
                             let keys = hints.get(i).cloned().flatten();
                             let row = div()
                                 .id(("empty-hint", i))

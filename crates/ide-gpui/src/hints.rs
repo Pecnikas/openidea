@@ -359,7 +359,16 @@ impl Hints {
                 let side = px(BULB_SIZE);
                 let x = b.origin.x + if in_gutter { -px(BULB_GUTTER) } else { px(BULB_INSET) };
                 let bounds = Bounds::new(point(x, b.origin.y + (b.size.height - side) / 2.), size(side, side));
-                if window.paint_svg(bounds, crate::icons::GUTTER_BULB.into(), None, TransformationMatrix::default(), color, cx).is_ok()
+                if window
+                    .paint_svg(
+                        bounds,
+                        crate::icons::GUTTER_BULB.into(),
+                        None,
+                        TransformationMatrix::default(),
+                        color,
+                        cx,
+                    )
+                    .is_ok()
                 {
                     at.set(Some(bounds));
                 }
