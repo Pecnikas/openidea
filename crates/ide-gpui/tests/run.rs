@@ -1160,10 +1160,8 @@ fn the_confirm_rerun_setting_off_restarts_without_a_question(cx: &mut TestAppCon
 fn the_stop_button_cancels_a_running_build(cx: &mut TestAppContext) {
     let manifest = b"[package]\nname = \"slow\"\nversion = \"0.1.0\"\nedition = \"2021\"\nbuild = \"build.rs\"\n";
     let slow = b"fn main() { std::thread::sleep(std::time::Duration::from_secs(60)); }\n";
-    let mut rig = common::rig_with(
-        cx,
-        &[("Cargo.toml", manifest), ("build.rs", slow), ("src/main.rs", b"fn main() {}\n")],
-    );
+    let mut rig =
+        common::rig_with(cx, &[("Cargo.toml", manifest), ("build.rs", slow), ("src/main.rs", b"fn main() {}\n")]);
     rig.trust();
     rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ToolId::Build, cx)));
     rig.cx.run_until_parked();

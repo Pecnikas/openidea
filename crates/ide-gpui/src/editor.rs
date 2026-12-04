@@ -1107,7 +1107,11 @@ impl DocView {
                     self.refactor = None;
                 }
             }
-            if !own && event.edits().len() == 1 && insert.len() == 1 && let Some((span, indent)) = crate::indent::dedent_close(&after.to_string(), edit.start_byte) {
+            if !own
+                && event.edits().len() == 1
+                && insert.len() == 1
+                && let Some((span, indent)) = crate::indent::dedent_close(&after.to_string(), edit.start_byte)
+            {
                 dedent = Some((span, indent));
             }
             last = Some(after);

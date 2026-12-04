@@ -368,12 +368,14 @@ impl Render for BuildPanel {
             .gap_2()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(button("build-run", "rerun", "Rebuild Last", !running, cx).when(!running, |d| {
-                d.on_click(cx.listener(move |this, _, _, cx| this.start(last, cx)))
-            }))
-            .child(button("build-stop", "stop", "Stop Build", running, cx).when(running, |d| {
-                d.on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-            }))
+            .child(
+                button("build-run", "rerun", "Rebuild Last", !running, cx)
+                    .when(!running, |d| d.on_click(cx.listener(move |this, _, _, cx| this.start(last, cx)))),
+            )
+            .child(
+                button("build-stop", "stop", "Stop Build", running, cx)
+                    .when(running, |d| d.on_click(cx.listener(|this, _, _, cx| this.stop(cx)))),
+            )
             .child(
                 div()
                     .flex_1()
@@ -415,9 +417,12 @@ impl Render for BuildPanel {
                                     .then(|| this.duration_ms.map(crate::testtree::format_duration))
                                     .flatten();
                                 line.child(icons::icon(icon, px(14.), cx))
-                                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(
-                                        this.title.clone().unwrap_or_default(),
-                                    ))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(this.title.clone().unwrap_or_default()),
+                                    )
                                     .child(div().flex_1().min_w_0().text_color(p.fg_muted).child(root_detail(o)))
                                     .children(elapsed.map(|t| div().flex_none().text_color(p.fg_muted).child(t)))
                             }

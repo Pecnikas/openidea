@@ -1202,11 +1202,19 @@ impl Render for Run {
                     .on_click(cx.listener(|this, _, _, cx| this.clear(this.active, cx))),
             )
             .child(
-                self.tool("run-more-actions", "more-horizontal", "More Actions", self.more_at.is_some(), true, None, cx)
-                    .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
-                        this.more_at = Some(e.position() + point(px(10.), px(0.)));
-                        cx.notify();
-                    })),
+                self.tool(
+                    "run-more-actions",
+                    "more-horizontal",
+                    "More Actions",
+                    self.more_at.is_some(),
+                    true,
+                    None,
+                    cx,
+                )
+                .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                    this.more_at = Some(e.position() + point(px(10.), px(0.)));
+                    cx.notify();
+                })),
             );
         let more_menu = self.more_at.map(|at| {
             let (pick, close) = (cx.entity(), cx.entity());

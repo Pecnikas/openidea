@@ -1068,8 +1068,9 @@ impl Debugger {
     fn reset_frame(&mut self, cx: &mut Context<Self>) {
         let Some(frame) = self.current().and_then(|s| s.frames.get(s.frame)).map(|f| f.id) else { return };
         let Some(id) = self.active.filter(|_| self.caps().restart_frame) else { return };
-        let task =
-            self.backend.call_trusted(cx, move |host, _| async move { ops::debug::debug_restart_frame(&host, id, frame).await });
+        let task = self
+            .backend
+            .call_trusted(cx, move |host, _| async move { ops::debug::debug_restart_frame(&host, id, frame).await });
         self.report(task, cx);
     }
 
@@ -1117,7 +1118,9 @@ impl Debugger {
             this.update(cx, |this, cx| {
                 let text = match result {
                     Ok(ide_dap::JvmThreadsResult::Ready { dump }) => dump.text,
-                    Ok(ide_dap::JvmThreadsResult::Unavailable { reason }) => format!("Thread dump unavailable: {reason:?}"),
+                    Ok(ide_dap::JvmThreadsResult::Unavailable { reason }) => {
+                        format!("Thread dump unavailable: {reason:?}")
+                    }
                     Err(e) => e.message,
                 };
                 this.session_mut(id).say(Kind::Out, &format!("{text}\n"));
@@ -1844,7 +1847,8 @@ impl Render for DebugPanel {
         ];
         let menu = self.debugger.read(cx).menu.clone().map(|(at, which)| {
             let d = self.debugger.read(cx);
-            let has_path = matches!(which, DbgMenu::Frame(i) if d.frame_list().get(i).is_some_and(|f| f.path.is_some()));
+            let has_path =
+                matches!(which, DbgMenu::Frame(i) if d.frame_list().get(i).is_some_and(|f| f.path.is_some()));
             let rows = menu_rows(&which, stopped, has_path, &d.caps());
             let (pick, close) = (self.debugger.clone(), self.debugger.clone());
             ctxpop::menu(
@@ -1933,24 +1937,26 @@ impl Render for DebugPanel {
                 cx,
                 |d, cx| d.show_execution_point(cx),
             ))
-            .child(div().debug_selector(|| "dbg-more".into()).child(
-                div()
-                    .id("dbg-more")
-                    .size(px(22.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(p.toolbar_hover))
-                    .tooltip(theme::tooltip("More".to_owned()))
-                    .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
-                        let at = e.position() + point(px(0.), px(12.));
-                        this.debugger.update(cx, |d, cx| d.open_menu(at, DbgMenu::More, cx));
-                    }))
-                    .child(icons::icon_tinted("more", px(16.), None, cx)),
-            ))
+            .child(
+                div().debug_selector(|| "dbg-more".into()).child(
+                    div()
+                        .id("dbg-more")
+                        .size(px(22.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(p.toolbar_hover))
+                        .tooltip(theme::tooltip("More".to_owned()))
+                        .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                            let at = e.position() + point(px(0.), px(12.));
+                            this.debugger.update(cx, |d, cx| d.open_menu(at, DbgMenu::More, cx));
+                        }))
+                        .child(icons::icon_tinted("more", px(16.), None, cx)),
+                ),
+            )
             .child(sep())
             .children(tabs.into_iter().flatten())
             .children(sessions.iter().filter(|_| sessions.len() > 1).map(|(id, name)| {
@@ -2067,10 +2073,13 @@ impl Render for DebugPanel {
                     .child(div().flex_none().child(format!("{}{line}", f.name)))
                     .child(div().truncate().text_color(theme.muted_foreground).child(place))
                     .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.select_frame(i, cx)))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                        let at = e.position;
-                        this.debugger.update(cx, |d, cx| d.open_menu(at, DbgMenu::Frame(i), cx));
-                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            let at = e.position;
+                            this.debugger.update(cx, |d, cx| d.open_menu(at, DbgMenu::Frame(i), cx));
+                        }),
+                    )
             }
         });
         let copy_debugger = self.debugger.clone();
