@@ -93,6 +93,29 @@ pub const CONTEXTS: [(SearchContext, &str); 6] = [
     (SearchContext::ExceptCommentsAndStringLiterals, "Except Comments and String Literals"),
 ];
 
+const RECENT_MAX: usize = 10;
+
+/// Masks and search strings of earlier searches, newest first; shared by all panels.
+#[derive(Default)]
+struct Recent {
+    masks: Vec<String>,
+    finds: Vec<String>,
+}
+
+impl Global for Recent {}
+
+fn remember(list: &mut Vec<String>, text: &str) {
+    list.retain(|t| t != text);
+    list.insert(0, text.to_owned());
+    list.truncate(RECENT_MAX);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Menu {
+    Masks,
+    History,
+}
+
 pub enum PanelEvent {
     Opened,
 }
@@ -134,6 +157,8 @@ pub struct SearchPanel {
     backend: Backend,
     query: Entity<InputState>,
     include: Entity<InputState>,
+    mask_on: bool,
+    menu: Option<(Menu, Point<Pixels>)>,
     exclude: Entity<InputState>,
     replace: Entity<InputState>,
     regex: bool,
@@ -227,6 +252,8 @@ impl SearchPanel {
             backend,
             query,
             include,
+            mask_on: true,
+            menu: None,
             exclude,
             replace,
             regex: false,
@@ -284,6 +311,21 @@ impl SearchPanel {
 
     pub fn replace_input(&self) -> &Entity<InputState> {
         &self.replace
+    }
+
+    pub fn mask_enabled(&self) -> bool {
+        self.mask_on
+    }
+
+    pub fn toggle_mask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.mask_on = !self.mask_on;
+        self.changed(window, cx);
+        cx.notify();
+    }
+
+    /// The masks of earlier searches, newest first.
+    pub fn recent_masks(cx: &mut App) -> Vec<String> {
+        cx.default_global::<Recent>().masks.clone()
     }
 
     pub fn include_input(&self) -> &Entity<InputState> {
@@ -529,7 +571,7 @@ impl SearchPanel {
             is_regex: self.regex,
             case_sensitive: self.case,
             whole_word: self.word,
-            include: list(&self.include),
+            include: if self.mask_on { list(&self.include) } else { Vec::new() },
             exclude: list(&self.exclude),
             scope: self.scope_for(cx),
             max_matches: MAX_MATCHES,
@@ -570,6 +612,12 @@ impl SearchPanel {
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.query.read(cx).value().is_empty() {
             return;
+        }
+        let (find, mask) = (self.query.read(cx).value().to_string(), self.include.read(cx).value().trim().to_owned());
+        let recent = cx.default_global::<Recent>();
+        remember(&mut recent.finds, &find);
+        if self.mask_on && !mask.is_empty() {
+            remember(&mut recent.masks, &mask);
         }
         self.cancel();
         self.debounce = None;
@@ -994,6 +1042,12 @@ impl SearchPanel {
                     .gap_1()
                     .items_center()
                     .child(div().flex_1().child(Input::new(&self.query)))
+                    .child(Button::new("search-history").ghost().small().label("\u{25be}").on_click(cx.listener(
+                        |this, e: &ClickEvent, _, cx| {
+                            this.menu = Some((Menu::History, e.position()));
+                            cx.notify();
+                        },
+                    )))
                     .children(toggles)
                     .when(!self.popup, |d| d.child(action)),
             )
@@ -1023,7 +1077,18 @@ impl SearchPanel {
                     .flex()
                     .flex_row()
                     .gap_1()
+                    .child(
+                        Checkbox::new("search-mask-on").label("File mask").checked(self.mask_on).on_click(cx.listener(
+                            |this, _, window, cx| this.toggle_mask(window, cx),
+                        )),
+                    )
                     .child(div().flex_1().child(Input::new(&self.include)))
+                    .child(Button::new("search-masks").ghost().small().label("\u{25be}").on_click(cx.listener(
+                        |this, e: &ClickEvent, _, cx| {
+                            this.menu = Some((Menu::Masks, e.position()));
+                            cx.notify();
+                        },
+                    )))
                     .when(!self.popup, |d| d.child(div().flex_1().child(Input::new(&self.exclude)))),
             )
             .when(replace, |d| {
@@ -1227,6 +1292,41 @@ impl Render for SearchPanel {
         )
         .track_scroll(&self.scroll)
         .flex_1();
+        let recent = self.menu.map(|(kind, _)| {
+            let list = cx.default_global::<Recent>();
+            if kind == Menu::Masks { list.masks.clone() } else { list.finds.clone() }
+        });
+        let menu = self.menu.zip(recent).map(|((kind, at), items)| {
+            let rows: Vec<_> = items.iter().enumerate().map(|(i, t)| crate::ctxpop::Row::item(i, t.clone())).collect();
+            let (pick, close) = (cx.entity(), cx.entity());
+            crate::ctxpop::menu(
+                "search-recent",
+                at,
+                &rows,
+                move |id| {
+                    let (panel, text) = (pick.clone(), items[id].clone());
+                    Box::new(move |_, window, cx| {
+                        panel.update(cx, |p, cx| {
+                            p.menu = None;
+                            if kind == Menu::Masks {
+                                p.mask_on = true;
+                            }
+                            let field = if kind == Menu::Masks { p.include.clone() } else { p.query.clone() };
+                            field.update(cx, |i, cx| i.set_value(text.clone(), window, cx));
+                            cx.notify();
+                        })
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |p, cx| {
+                        p.menu = None;
+                        cx.notify()
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
         div()
             .key_context("SearchResults")
             .track_focus(&self.focus)
@@ -1240,5 +1340,6 @@ impl Render for SearchPanel {
             .children(tabs)
             .child(list)
             .children(preview)
+            .children(menu)
     }
 }

@@ -8,7 +8,8 @@ use crate::prompt::Overlay;
 use crate::quick::QuickClose;
 use crate::search::{PanelEvent, SearchPanel};
 use crate::theme::{self, metrics};
-use gpui_kit::component::Sizable as _;
+use gpui_kit::component::{Selectable as _, Sizable as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
 use std::path::PathBuf;
@@ -22,6 +23,7 @@ pub enum PopupEvent {
 pub struct FindPopup {
     panel: Entity<SearchPanel>,
     open: bool,
+    pinned: bool,
     restore: Option<FocusHandle>,
     _subscription: Subscription,
 }
@@ -42,8 +44,12 @@ impl FindPopup {
             p
         });
         let subscription =
-            cx.subscribe_in(&panel, window, |this, _, _: &PanelEvent, window, cx| this.close(window, cx));
-        Self { panel, open: false, restore: None, _subscription: subscription }
+            cx.subscribe_in(&panel, window, |this, _, _: &PanelEvent, window, cx| {
+                if !this.pinned {
+                    this.close(window, cx)
+                }
+            });
+        Self { panel, open: false, pinned: false, restore: None, _subscription: subscription }
     }
 
     pub fn panel(&self) -> &Entity<SearchPanel> {
@@ -52,6 +58,15 @@ impl FindPopup {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub fn is_pinned(&self) -> bool {
+        self.pinned
+    }
+
+    pub fn set_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
+        self.pinned = pinned;
+        cx.notify();
     }
 
     pub fn show(
@@ -100,7 +115,11 @@ impl Render for FindPopup {
             .child(
                 div()
                     .occlude()
-                    .on_mouse_down_out(cx.listener(|this, _, window, cx| this.close(window, cx)))
+                    .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                        if !this.pinned {
+                            this.close(window, cx)
+                        }
+                    }))
                     .w(px(720.))
                     .h(px(620.))
                     .flex()
@@ -112,7 +131,11 @@ impl Render for FindPopup {
                     .text_color(p.fg)
                     .shadow_lg()
                     .child(div().flex_1().min_h_0().child(self.panel.clone()))
-                    .child(div().p_1().flex().flex_row().justify_end().child(
+                    .child(div().p_1().flex().flex_row().gap_1().justify_end().child(
+                        Button::new("pin-window").ghost().small().selected(self.pinned).label("Pin Window").on_click(
+                            cx.listener(|this, _, _, cx| this.set_pinned(!this.pinned, cx)),
+                        ),
+                    ).child(
                         Button::new("open-in-window").small().label("Open in Find Window").on_click(cx.listener(
                             |this, _, window, cx| {
                                 this.close(window, cx);
