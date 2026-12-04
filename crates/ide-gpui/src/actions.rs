@@ -31,6 +31,8 @@ actions!(
         CaretsToLineEnds,
         UnselectOccurrence,
         ToggleColumnMode,
+        FoldAll,
+        UnfoldAll,
         FindNext,
         FindPrevious,
         FileStructure,
@@ -827,6 +829,8 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
                 state.update(cx, |s, cx| set_selections(s, &list, cx));
             }
         }))
+        .on_action(cx.listener(|this, _: &FoldAll, _, cx| this.state.update(cx, |s, cx| s.fold_all(cx))))
+        .on_action(cx.listener(|this, _: &UnfoldAll, _, cx| this.state.update(cx, |s, cx| s.unfold_all(cx))))
         .on_action(cx.listener(|this, _: &ToggleColumnMode, _, cx| {
             this.block = None;
             this.state.update(cx, |s, cx| s.set_column_mode(!s.is_column_mode(), cx));

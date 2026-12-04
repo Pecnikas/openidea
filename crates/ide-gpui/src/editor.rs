@@ -3627,7 +3627,7 @@ impl Render for EditorArea {
             .iter()
             .zip(HINT_FALLBACKS)
             .map(|((_, make), fallback)| {
-                make.and_then(|m| crate::ctxmenu::shortcut(window, m().as_ref())).or(fallback.map(str::to_owned))
+                make.and_then(|m| crate::ctxmenu::shortcut(window, m().as_ref(), None)).or(fallback.map(str::to_owned))
             })
             .collect();
         self.sync_mirrors(window, cx);

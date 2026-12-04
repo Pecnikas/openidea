@@ -2,11 +2,12 @@
 //! menu (`onContextMenu`, editor/core/controller.ts) that have a native action, in the web order, with the shortcut of each;
 //! Cut and Copy only with a selection, as there. The gutter menu is `gutterMenu.ts`.
 
-use crate::actions::ToggleColumnMode;
+use crate::actions::{FoldAll, ToggleColumnMode, UnfoldAll};
 use crate::ctxpop::{self, Row};
 use crate::editor::DocView;
 use crate::lsp::{FindReferences, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, RenameSymbol};
 use crate::search::FindInFiles;
+use crate::workspace::SplitRight;
 use gpui_kit::component::input::{Copy, Cut, GoToDefinition, Paste, ToggleCodeActions};
 use gpui_kit::*;
 
@@ -49,7 +50,11 @@ pub fn entries(selection: bool, read_only: bool) -> Vec<Entry> {
         ],
     ));
     v.push(Entry::Sep);
+    v.push(Entry::Sub("Folding", vec![item("Expand All", Box::new(UnfoldAll)), item("Collapse All", Box::new(FoldAll))]));
+    v.push(Entry::Sep);
     v.push(Entry::Item("Rename\u{2026}", Box::new(RenameSymbol), read_only));
+    v.push(Entry::Sep);
+    v.push(item("Split Right", Box::new(SplitRight)));
     v
 }
 
@@ -95,17 +100,21 @@ pub fn keystroke_label(key: &Keystroke) -> String {
     out
 }
 
-pub(crate) fn shortcut(window: &Window, action: &dyn Action) -> Option<String> {
-    let binding = window.bindings_for_action(action).into_iter().next()?;
+pub fn shortcut(window: &Window, action: &dyn Action, focus: Option<&FocusHandle>) -> Option<String> {
+    let bindings = match focus {
+        Some(focus) => window.bindings_for_action_in(action, focus),
+        None => window.bindings_for_action(action),
+    };
+    let binding = bindings.into_iter().next()?;
     Some(binding.keystrokes().iter().map(|k| keystroke_label(k.inner())).collect::<Vec<_>>().join(" "))
 }
 
-fn rows(entries: Vec<Entry>, window: &Window, actions: &mut Vec<Box<dyn Action>>) -> Vec<Row> {
+fn rows(entries: Vec<Entry>, window: &Window, focus: &FocusHandle, actions: &mut Vec<Box<dyn Action>>) -> Vec<Row> {
     entries
         .into_iter()
         .map(|entry| match entry {
             Entry::Item(label, action, disabled) => {
-                let hint = shortcut(window, action.as_ref());
+                let hint = shortcut(window, action.as_ref(), Some(focus));
                 let row = Row::item(actions.len(), label).when(!disabled);
                 actions.push(action);
                 match hint {
@@ -113,7 +122,7 @@ fn rows(entries: Vec<Entry>, window: &Window, actions: &mut Vec<Box<dyn Action>>
                     None => row,
                 }
             }
-            Entry::Sub(label, inner) => Row::Sub { label: label.into(), rows: rows(inner, window, actions) },
+            Entry::Sub(label, inner) => Row::Sub { label: label.into(), rows: rows(inner, window, focus, actions) },
             Entry::Sep => Row::Sep,
         })
         .collect()
@@ -126,7 +135,8 @@ pub fn menu_view(view: &DocView, window: &Window, cx: &mut Context<DocView>) -> 
         Menu::Gutter(at) => (at, gutter_rows(view.blame.read(cx).annotate), "gutter-menu"),
         Menu::Text(at) => {
             let selection = !view.state.read(cx).selected_range().is_empty();
-            (at, rows(entries(selection, view.read_only), window, &mut actions), "editor-menu")
+            let focus = view.state.read(cx).focus_handle(cx);
+            (at, rows(entries(selection, view.read_only), window, &focus, &mut actions), "editor-menu")
         }
     };
     let text = matches!(view.menu, Some(Menu::Text(_)));

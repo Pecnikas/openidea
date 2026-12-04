@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Rig, rig_with};
-use gpui_kit::{ClipboardItem, Modifiers, MouseButton, TestAppContext};
+use gpui_kit::{Focusable, ClipboardItem, Modifiers, MouseButton, TestAppContext};
 use ide_gpui::editor::DocView;
 
 fn open(rig: &mut Rig, name: &str) -> gpui_kit::Entity<DocView> {
@@ -66,4 +66,20 @@ fn keys_the_menu_does_not_handle_do_not_edit_the_text_behind_it(cx: &mut TestApp
         rig.cx.simulate_keystrokes("escape");
         rig.cx.run_until_parked();
     }
+}
+
+#[gpui_kit::test]
+fn the_menu_shows_the_shortcut_of_each_item_that_has_one(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"ab\ncd\n")]);
+    let view = open(&mut rig, "a.txt");
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| s.focus(window, cx));
+    rig.cx.run_until_parked();
+    let focus = rig.cx.update(|_, cx| state.read(cx).focus_handle(cx));
+    let label = |rig: &mut Rig, action: &dyn gpui_kit::Action| {
+        rig.cx.update(|window, _| ide_gpui::ctxmenu::shortcut(window, action, Some(&focus)))
+    };
+    assert_eq!(label(&mut rig, &gpui_kit::component::input::Paste).as_deref(), Some("\u{2318}V"));
+    let outside = rig.cx.update(|window, _| ide_gpui::ctxmenu::shortcut(window, &gpui_kit::component::input::Paste, None));
+    assert_eq!(outside, None, "the lookup without the editor's focus finds nothing, which hid the hints");
 }
