@@ -4911,7 +4911,7 @@ dependencies = [
  "tree-sitter-javascript 0.23.1",
  "tree-sitter-jsdoc",
  "tree-sitter-json",
- "tree-sitter-kotlin-sg",
+ "tree-sitter-kotlin-ng",
  "tree-sitter-lua 0.4.1",
  "tree-sitter-make",
  "tree-sitter-md",
@@ -4920,7 +4920,7 @@ dependencies = [
  "tree-sitter-python 0.23.6",
  "tree-sitter-ruby",
  "tree-sitter-rust",
- "tree-sitter-scala 0.23.4",
+ "tree-sitter-scala",
  "tree-sitter-sequel",
  "tree-sitter-svelte-next",
  "tree-sitter-swift",
@@ -7042,7 +7042,7 @@ dependencies = [
  "tree-sitter-python 0.25.0",
  "tree-sitter-ruby",
  "tree-sitter-rust",
- "tree-sitter-scala 0.26.3",
+ "tree-sitter-scala",
  "tree-sitter-swift",
  "tree-sitter-toml-ng",
  "tree-sitter-typescript",
@@ -14709,16 +14709,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tree-sitter-kotlin-sg"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c06ec43ae3c12165d4ac08afe4e1f5fc6757ffe274fa7bd5af9007ef11ba4319"
-dependencies = [
- "cc",
- "tree-sitter-language",
-]
-
-[[package]]
 name = "tree-sitter-language"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14879,16 +14869,6 @@ name = "tree-sitter-rust"
 version = "0.24.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "439e577dbe07423ec2582ac62c7531120dbfccfa6e5f92406f93dd271a120e45"
-dependencies = [
- "cc",
- "tree-sitter-language",
-]
-
-[[package]]
-name = "tree-sitter-scala"
-version = "0.23.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "efde5e68b4736e9eac17bfa296c6f104a26bffab363b365eb898c40a63c15d2f"
 dependencies = [
  "cc",
  "tree-sitter-language",

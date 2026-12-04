@@ -12,6 +12,9 @@ marked with `OpenIDEA:` in the code and listed here, one line per purpose (file,
 | `src/input/popovers/completion_menu.rs` | row height from `CompletionMenuOptions::row_height`, 11 rows visible; the selected row is reported to the editor and resolved through `CompletionProvider::resolve_item` | completion popup: web row height, 11 rows, resolve of the selected item (B28) |
 | `src/native_menu/{mod,macos}.rs` | an item shows the key bound to its action (key equivalent and modifiers of the first binding in the focus path; single character keys) | editor context menu shows shortcuts (B39) |
 | `src/highlighter/registry.rs`, `languages/rust/highlights.scm` | highlight names `constant.builtin` (number colour), `function.call`, `function.macro`, `function.method` (default colour); Rust calls are captured as `function.call` | literals and calls coloured as the web (A2, B26) |
+| `Cargo.toml`, `src/highlighter/languages.rs`, `languages/kotlin/highlights.scm` | Kotlin uses tree-sitter-kotlin-ng and a query written for it | both Kotlin crates export `tree_sitter_kotlin`; the linker picked ng, so the sg query did not compile and Kotlin had no colours |
+| `src/highlighter/highlighter.rs` | `SyntaxHighlighter::try_new` | a test sees a query that does not compile (it fell back to plain text silently) |
+| `src/highlighter/languages.rs` | tsx uses the patched typescript query and the javascript injections; lua and scala have no locals query, scala 0.26.3 like `ide-language` (two versions exported `tree_sitter_scala`), scala method calls are `function.call` | tsx methods and calls had no function colour; a Lua function declaration was coloured as a local definition |
 | `src/highlighter/registry.rs`, `src/input/input.rs` | `HighlightThemeStyle::editor_gutter_border` (`editor.gutter.border`) | gutter border (B8) |
 
 ## gpui-base 0.12.0

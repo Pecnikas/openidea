@@ -503,7 +503,7 @@ impl Language {
                 tree_sitter_scala::LANGUAGE,
                 tree_sitter_scala::HIGHLIGHTS_QUERY,
                 "",
-                tree_sitter_scala::LOCALS_QUERY,
+                "", // OpenIDEA: its locals query captured a declared name first, so it lost the function colour
             ),
             #[cfg(feature = "tree-sitter-sql")]
             Self::Sql => (
@@ -537,8 +537,8 @@ impl Language {
             #[cfg(feature = "tree-sitter-tsx")]
             Self::Tsx => (
                 tree_sitter_typescript::LANGUAGE_TSX,
-                tree_sitter_typescript::HIGHLIGHTS_QUERY,
-                "",
+                include_str!("languages/typescript/highlights.scm"), // OpenIDEA: the crate's own query has no function rules
+                include_str!("languages/javascript/injections.scm"),
                 tree_sitter_typescript::LOCALS_QUERY,
             ),
             #[cfg(feature = "tree-sitter-diff")]
@@ -585,7 +585,7 @@ impl Language {
             ),
             #[cfg(feature = "tree-sitter-kotlin")]
             Self::Kotlin => (
-                tree_sitter_kotlin_sg::LANGUAGE,
+                tree_sitter_kotlin_ng::LANGUAGE,
                 include_str!("languages/kotlin/highlights.scm"),
                 "",
                 "",
@@ -595,7 +595,7 @@ impl Language {
                 tree_sitter_lua::LANGUAGE,
                 include_str!("languages/lua/highlights.scm"),
                 tree_sitter_lua::INJECTIONS_QUERY,
-                tree_sitter_lua::LOCALS_QUERY,
+                "", // OpenIDEA: its locals query captured a declared name first, so it lost the function colour
             ),
             #[cfg(feature = "tree-sitter-svelte")]
             Self::Svelte => (
@@ -644,6 +644,7 @@ fn declarations_and_calls<'a>(language: &str, query: &'a str) -> std::borrow::Co
             ("(singleton_method name: [(identifier) (constant)] @function.method)", "(singleton_method name: [(identifier) (constant)] @function)"),
         ],
         "scala" => &[
+            ("field: (identifier) @method.call)", "field: (identifier) @function.call)"),
             ("(function_declaration\n      name: (identifier) @method)", "(function_declaration\n      name: (identifier) @function)"),
             ("(function_definition\n      name: (identifier) @method)", "(function_definition\n      name: (identifier) @function)"),
         ],

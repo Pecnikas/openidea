@@ -127,3 +127,45 @@ fn declarations_are_functions_and_calls_are_calls_in_every_registered_query() {
     }
     assert!(!query("java").contains("name: (identifier) @function.method)"));
 }
+
+#[test]
+fn every_changed_query_compiles_and_colours_a_declaration_and_a_call() {
+    use gpui_kit::component::highlighter::SyntaxHighlighter;
+    use gpui_kit::component::input::Rope;
+    let name_at = |lang: &str, code: &str, word: &str| {
+        let at = code.find(word).unwrap();
+        let found = SyntaxHighlighter::try_new(lang).unwrap_or_else(|e| panic!("{lang}: {e:#}")).capture_names(&Rope::from_str(code));
+        found
+            .iter()
+            .filter(|(r, _)| r.start <= at && at < r.end)
+            .map(|(_, n)| n.to_string())
+            .find(|n| n.starts_with("function"))
+            .unwrap_or_default()
+    };
+    let js = "class A { decl() {} }\nfunction g() { t.callee(); plain() }\n";
+    for (lang, code) in [
+        ("go", "package p\nfunc (t T) decl() {}\nfunc g() { t.callee(); plain() }\n"),
+        ("javascript", js),
+        ("typescript", js),
+        ("tsx", js),
+        ("lua", "function decl() end\nlocal function g() callee(); t.plain() end\n"),
+        ("kotlin", "class A { fun decl() {} }\nfun g() { t.callee(); plain() }\n"),
+        ("java", "class A { void decl() {} void g() { t.callee(); plain(); } }\n"),
+        ("python", "def decl():\n    pass\ndef g():\n    t.callee()\n    plain()\n"),
+        ("php", "<?php class A { function decl() {} function g() { $t->callee(); plain(); } }\n"),
+        ("ruby", "class A\n  def decl\n  end\n  def g\n    t.callee\n    plain()\n  end\nend\n"),
+        ("scala", "class A { def decl() = 1\n def g() = { t.callee(); plain() } }\n"),
+        ("rust", "fn decl() {}\nfn g() { t.callee(); plain(); }\n"),
+    ] {
+        assert!(
+            gpui_kit::component::highlighter::LanguageRegistry::singleton().language(lang).is_some(),
+            "{lang} is registered"
+        );
+        let decl = name_at(lang, code, "decl");
+        assert!(decl.starts_with("function") && !decl.contains("call"), "{lang} declaration: {decl:?}");
+        let call = name_at(lang, code, "plain");
+        assert!(call.starts_with("function"), "{lang} call: {call:?}");
+        let method = name_at(lang, code, "callee");
+        assert!(method.starts_with("function"), "{lang} method call: {method:?}");
+    }
+}

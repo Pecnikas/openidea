@@ -419,6 +419,11 @@ impl<'a> sum_tree::Dimension<'a, HighlightSummary> for Range<usize> {
 }
 
 impl SyntaxHighlighter {
+    /// OpenIDEA: like `new`, but a query that does not compile is an error instead of plain text.
+    pub fn try_new(lang: &str) -> Result<Self> {
+        Self::build_for_language(lang)
+    }
+
     /// Create a new SyntaxHighlighter for the given language.
     pub fn new(lang: &str) -> Self {
         match Self::build_for_language(&lang) {
