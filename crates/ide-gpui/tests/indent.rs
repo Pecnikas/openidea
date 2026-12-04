@@ -31,11 +31,11 @@ fn enter_indents_after_an_opening_in_every_language(cx: &mut TestAppContext) {
     let cases: [(&str, &str, &str); 8] = [
         ("a.rs", "fn main() {", "fn main() {\n    "),
         ("A.java", "class A {", "class A {\n    "),
-        ("a.ts", "function f() {", "function f() {\n    "),
+        ("a.ts", "function f() {", "function f() {\n  "),
         ("a.py", "def f():", "def f():\n    "),
-        ("a.go", "func f() {", "func f() {\n    "),
-        ("a.json", "{", "{\n    "),
-        ("a.yaml", "a:", "a:\n    "),
+        ("a.go", "func f() {", "func f() {\n\t"),
+        ("a.json", "{", "{\n  "),
+        ("a.yaml", "a:", "a:\n  "),
         ("b.rs", "    let x = 1;", "    let x = 1;\n    "),
     ];
     let list: Vec<_> = cases.iter().map(|(n, t, _)| (*n, t.as_bytes())).collect();
