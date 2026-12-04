@@ -1,0 +1,1234 @@
+//! Live templates and postfix templates: the web's `features/templates/{live,postfix}` and `editor.ts` without the DOM.
+//! The built-in tables are `data/templates.json`, dumped from the web sources by `data/gen_templates.mjs` (a test
+//! runs the script and compares). A template expands to a snippet (`snippet.rs`): variables become tab stops,
+//! repeated ones mirrors, `$END$` the final stop. User changes come from the files named in [`User::load`].
+
+use crate::snippet::{self, Snippet};
+use regex::Regex;
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Var {
+    pub name: String,
+    pub expression: Option<String>,
+    pub default_value: Option<String>,
+    pub skip_if_defined: Option<bool>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Live {
+    pub id: String,
+    pub group: String,
+    pub abbrev: String,
+    pub description: String,
+    pub body: String,
+    pub contexts: Vec<String>,
+    pub variables: Vec<Var>,
+    pub enabled: Option<bool>,
+    pub scope: Option<String>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Postfix {
+    pub id: String,
+    pub key: String,
+    pub description: String,
+    pub langs: Vec<String>,
+    pub body: String,
+    pub variables: Vec<Var>,
+    pub statement: bool,
+    pub wrap_compound: bool,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Surrounder {
+    pub id: String,
+    pub description: String,
+    pub body: String,
+    pub variables: Vec<Var>,
+    pub kind: String,
+}
+
+#[derive(Deserialize)]
+struct Data {
+    live: Vec<Live>,
+    postfix: Vec<Postfix>,
+    surrounders: HashMap<String, Vec<Surrounder>>,
+}
+
+fn data() -> &'static Data {
+    static DATA: OnceLock<Data> = OnceLock::new();
+    DATA.get_or_init(|| serde_json::from_str(include_str!("../data/templates.json")).expect("templates.json"))
+}
+
+// ---------------------------------------------------------------------------
+// User changes: the values the web keeps in localStorage (`openidea.liveTemplates.v1`, `.options.v1`,
+// `openidea.postfix.v1`), read from files of the same names' shapes in the config directory.
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct Custom {
+    templates: HashMap<String, Live>,
+    deleted: Vec<String>,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Options {
+    pub enabled: bool,
+    pub expand_with_tab: bool,
+    pub show_in_completion: bool,
+    pub disabled: Vec<String>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { enabled: true, expand_with_tab: true, show_in_completion: true, disabled: Vec::new() }
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct User {
+    custom: Custom,
+    pub live: Options,
+    pub postfix: Options,
+}
+
+const FILES: [&str; 3] = ["live-templates.json", "live-template-options.json", "postfix-templates.json"];
+
+impl User {
+    /// `live-templates.json` (`{templates, deleted}`), `live-template-options.json` (`{expandWithTab, showInCompletion}`)
+    /// and `postfix-templates.json` (`{enabled, expandWithTab, showInCompletion, disabled}`) in `config`; re-read when a
+    /// file changed, nothing is held per document.
+    pub fn load(config: &Path) -> std::sync::Arc<User> {
+        static CACHE: Mutex<Option<([Option<SystemTime>; 3], std::sync::Arc<User>)>> = Mutex::new(None);
+        let stamp = FILES.map(|f| std::fs::metadata(config.join(f)).and_then(|m| m.modified()).ok());
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((s, user)) = cache.as_ref()
+            && *s == stamp
+        {
+            return user.clone();
+        }
+        let read = |f: &str| std::fs::read_to_string(config.join(f)).ok();
+        let user = std::sync::Arc::new(User {
+            custom: read(FILES[0]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
+            live: read(FILES[1]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
+            postfix: read(FILES[2]).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default(),
+        });
+        *cache = Some((stamp, user.clone()));
+        user
+    }
+
+    /// The web's `mergeTemplates`: built-ins without the deleted ones, edited ones replaced, then the user's own.
+    fn live(&self) -> Vec<Live> {
+        let deleted: HashSet<&str> = self.custom.deleted.iter().map(String::as_str).collect();
+        let builtin: HashSet<&str> = data().live.iter().map(|t| t.id.as_str()).collect();
+        let mut out: Vec<Live> = data()
+            .live
+            .iter()
+            .filter(|t| !deleted.contains(t.id.as_str()))
+            .map(|t| self.custom.templates.get(&t.id).unwrap_or(t).clone())
+            .collect();
+        let mut own: Vec<&Live> = self
+            .custom
+            .templates
+            .values()
+            .filter(|t| !builtin.contains(t.id.as_str()) && !deleted.contains(t.id.as_str()))
+            .collect();
+        own.sort_by(|a, b| a.id.cmp(&b.id));
+        out.extend(own.into_iter().cloned());
+        out
+    }
+}
+
+/// The web's `applicableTemplates`.
+pub fn applicable(user: &User, language: &str, in_code: bool) -> Vec<Live> {
+    user.live()
+        .into_iter()
+        .filter(|t| {
+            t.enabled != Some(false)
+                && t.contexts.iter().any(|c| c == "any" || c == language)
+                && (in_code || t.scope.as_deref() == Some("any"))
+        })
+        .collect()
+}
+
+pub fn postfix_for(user: &User, language: &str) -> Vec<&'static Postfix> {
+    let off: HashSet<&str> = user.postfix.disabled.iter().map(String::as_str).collect();
+    data().postfix.iter().filter(|t| t.langs.iter().any(|l| l == language) && !off.contains(t.id.as_str())).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Body and expressions (live/model.ts)
+
+#[derive(Debug, PartialEq)]
+pub enum Seg {
+    Text(String),
+    Var(String),
+    End,
+    Selection,
+}
+
+pub fn parse_body(body: &str) -> Vec<Seg> {
+    let chars: Vec<char> = body.chars().collect();
+    let (mut out, mut text, mut i) = (Vec::new(), String::new(), 0);
+    while i < chars.len() {
+        let c = chars[i];
+        if c != '$' {
+            text.push(c);
+            i += 1;
+            continue;
+        }
+        if chars.get(i + 1) == Some(&'$') {
+            text.push('$');
+            i += 2;
+            continue;
+        }
+        let close = chars[i + 1..].iter().position(|&c| c == '$').map(|p| p + i + 1);
+        let name: String = close.map(|c| chars[i + 1..c].iter().collect()).unwrap_or_default();
+        let valid = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid {
+            text.push(c);
+            i += 1;
+            continue;
+        }
+        if !text.is_empty() {
+            out.push(Seg::Text(std::mem::take(&mut text)));
+        }
+        out.push(match name.as_str() {
+            "END" => Seg::End,
+            "SELECTION" => Seg::Selection,
+            _ => Seg::Var(name),
+        });
+        i = close.unwrap_or(i) + 1;
+    }
+    if !text.is_empty() {
+        out.push(Seg::Text(text));
+    }
+    out
+}
+
+pub fn uses_selection(body: &str) -> bool {
+    parse_body(body).iter().any(|s| *s == Seg::Selection)
+}
+
+#[derive(Debug)]
+enum Expr {
+    Str(String),
+    Ref(String),
+    Call(String, Vec<Expr>),
+}
+
+struct P<'a> {
+    s: &'a [char],
+    i: usize,
+}
+
+impl P<'_> {
+    fn ws(&mut self) {
+        while self.s.get(self.i).is_some_and(|c| c.is_whitespace()) {
+            self.i += 1;
+        }
+    }
+
+    fn expr(&mut self) -> Option<Expr> {
+        self.ws();
+        let c = *self.s.get(self.i)?;
+        if c == '"' || c == '\'' {
+            let mut v = String::new();
+            self.i += 1;
+            while self.i < self.s.len() && self.s[self.i] != c {
+                if self.s[self.i] == '\\' && self.i + 1 < self.s.len() {
+                    self.i += 1;
+                }
+                v.push(self.s[self.i]);
+                self.i += 1;
+            }
+            if self.s.get(self.i) != Some(&c) {
+                return None;
+            }
+            self.i += 1;
+            return Some(Expr::Str(v));
+        }
+        let start = self.i;
+        if !(c.is_ascii_alphabetic() || c == '_') {
+            return None;
+        }
+        while self.s.get(self.i).is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_') {
+            self.i += 1;
+        }
+        let name: String = self.s[start..self.i].iter().collect();
+        self.ws();
+        if self.s.get(self.i) != Some(&'(') {
+            return Some(Expr::Ref(name));
+        }
+        self.i += 1;
+        let mut args = Vec::new();
+        self.ws();
+        if self.s.get(self.i) == Some(&')') {
+            self.i += 1;
+            return Some(Expr::Call(name, args));
+        }
+        loop {
+            args.push(self.expr()?);
+            self.ws();
+            match self.s.get(self.i) {
+                Some(',') => self.i += 1,
+                Some(')') => {
+                    self.i += 1;
+                    return Some(Expr::Call(name, args));
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+fn parse_expression(src: &str) -> Option<Expr> {
+    let chars: Vec<char> = src.trim().chars().collect();
+    let mut p = P { s: &chars, i: 0 };
+    let e = p.expr()?;
+    p.ws();
+    (p.i == chars.len()).then_some(e)
+}
+
+fn words(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        let prev = i.checked_sub(1).map(|p| chars[p]);
+        let next = chars.get(i + 1);
+        let split = c.is_ascii_uppercase()
+            && prev.is_some_and(|p| p.is_ascii_lowercase() || p.is_ascii_digit() || (p.is_ascii_uppercase() && next.is_some_and(|n| n.is_ascii_lowercase())));
+        if split {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    out.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+}
+
+pub fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+}
+
+pub fn decapitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map_or_else(String::new, |f| f.to_lowercase().chain(c).collect())
+}
+
+pub fn camel_case(s: &str) -> String {
+    words(s).iter().enumerate().map(|(i, w)| if i > 0 { capitalize(&w.to_lowercase()) } else { w.to_lowercase() }).collect()
+}
+
+fn pascal_case(s: &str) -> String {
+    capitalize(&camel_case(s))
+}
+
+fn component_name(s: &str) -> String {
+    let pascal = s.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && s.chars().all(|c| c.is_ascii_alphanumeric());
+    let name = if pascal { s.to_owned() } else { pascal_case(s) };
+    if name.starts_with(|c: char| c.is_ascii_digit()) { format!("Component{name}") } else { name }
+}
+
+pub fn snake_case(s: &str) -> String {
+    words(s).iter().map(|w| w.to_lowercase()).collect::<Vec<_>>().join("_")
+}
+
+fn kebab_case(s: &str) -> String {
+    words(s).iter().map(|w| w.to_lowercase()).collect::<Vec<_>>().join("-")
+}
+
+const MONTHS: [&str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/// `SimpleDateFormat`-style subset of the web's `formatDate`, in local time.
+fn format_date(format: &str) -> String {
+    let mut now: libc::time_t = 0;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::time(&mut now);
+        libc::localtime_r(&now, &mut tm);
+    }
+    format_tm(format, &tm)
+}
+
+fn format_tm(format: &str, tm: &libc::tm) -> String {
+    static TOKENS: OnceLock<Regex> = OnceLock::new();
+    let re = TOKENS.get_or_init(|| Regex::new(r"yyyy|yy|MMMM|MMM|MM|M|dd|d|HH|H|mm|ss|EEEE|EEE|'[^']*'").unwrap());
+    let (year, month, day) = (tm.tm_year + 1900, tm.tm_mon as usize, tm.tm_mday);
+    re.replace_all(format, |c: &regex::Captures| {
+        let t = &c[0];
+        match t {
+            "yyyy" => year.to_string(),
+            "yy" => format!("{:02}", year % 100),
+            "MMMM" => MONTHS[month].to_owned(),
+            "MMM" => MONTHS[month][..3].to_owned(),
+            "MM" => format!("{:02}", month + 1),
+            "M" => (month + 1).to_string(),
+            "dd" => format!("{day:02}"),
+            "d" => day.to_string(),
+            "HH" => format!("{:02}", tm.tm_hour),
+            "H" => tm.tm_hour.to_string(),
+            "mm" => format!("{:02}", tm.tm_min),
+            "ss" => format!("{:02}", tm.tm_sec),
+            "EEEE" => DAYS[tm.tm_wday as usize].to_owned(),
+            "EEE" => DAYS[tm.tm_wday as usize][..3].to_owned(),
+            q => q[1..q.len() - 1].to_owned(),
+        }
+    })
+    .into_owned()
+}
+
+/// What the editor knows at the caret (the web's `templateFunctions`).
+#[derive(Default, Clone)]
+pub struct Env {
+    pub path: String,
+    pub language: String,
+    /// The text before the caret (class and function names are scanned back from it).
+    pub before: String,
+    pub clipboard: String,
+    pub user: String,
+    /// The postfix expression.
+    pub expression: String,
+}
+
+fn scan_back(text: &str, re: &Regex) -> String {
+    re.captures_iter(text).last().and_then(|c| c.get(1)).map(|m| m.as_str().to_owned()).unwrap_or_default()
+}
+
+fn enclosing(env: &Env, class: bool) -> String {
+    static CLASS: OnceLock<Regex> = OnceLock::new();
+    static FUNC: OnceLock<Regex> = OnceLock::new();
+    let re = if class {
+        CLASS.get_or_init(|| {
+            Regex::new(r"\b(?:class|interface|struct|enum|trait|object|record|impl(?:<[^>\n]*>)?(?:\s+[\w:<>]+\s+for)?)\s+([A-Za-z_$][\w$]*)").unwrap()
+        })
+    } else {
+        FUNC.get_or_init(|| Regex::new(r"\b(?:fn|def|func|function|fun)\s+(?:\([^)\n]*\)\s*)?([A-Za-z_$][\w$]*)\s*[(<]").unwrap())
+    };
+    scan_back(&env.before, re)
+}
+
+fn comment_tokens(language: &str) -> (Option<&'static str>, Option<(&'static str, &'static str)>) {
+    match language {
+        "python" | "ruby" | "shellscript" | "bash" | "sh" | "yaml" | "toml" | "makefile" | "dockerfile" | "perl" | "r" => {
+            (Some("#"), None)
+        }
+        "sql" | "lua" | "haskell" => (Some("--"), None),
+        "html" | "xml" | "markdown" | "mdx" | "vue" => (None, Some(("<!--", "-->"))),
+        "css" => (None, Some(("/*", "*/"))),
+        _ => (Some("//"), None),
+    }
+}
+
+const STOP_WORDS: [&str; 17] = [
+    "get", "new", "iter", "into_iter", "iter_mut", "clone", "unwrap", "expect", "to_string", "to_owned", "as_ref", "collect",
+    "await", "toString", "valueOf", "build", "of",
+];
+
+const KEYWORDS: [&str; 39] = [
+    "if", "else", "for", "while", "do", "return", "class", "fn", "let", "const", "var", "val", "def", "func", "type", "match", "in",
+    "is", "as", "new", "this", "self", "super", "import", "package", "struct", "enum", "impl", "trait", "loop", "break",
+    "continue", "true", "false", "null", "nil", "None", "default", "switch",
+];
+
+/// The web's `suggestVariableName`.
+pub fn suggest_variable_name(expr: &str, language: &str, fallback: &str) -> String {
+    static GENERIC: OnceLock<Regex> = OnceLock::new();
+    static CALLS: OnceLock<Regex> = OnceLock::new();
+    static GET: OnceLock<Regex> = OnceLock::new();
+    let snake = language == "rust" || language == "python";
+    let generic = GENERIC.get_or_init(|| Regex::new(r"<[^<>()]*>").unwrap());
+    let calls = CALLS.get_or_init(|| Regex::new(r"\((?:[^()]|\([^()]*\))*\)|\[(?:[^\[\]])*\]").unwrap());
+    let cleaned = calls.replace_all(&generic.replace_all(expr, ""), "").replace(['?', '!', '&', '*'], "");
+    let parts: Vec<&str> = cleaned
+        .split(|c: char| c == '.' || c.is_whitespace())
+        .flat_map(|p| p.split("::"))
+        .flat_map(|p| p.split("->"))
+        .filter(|p| {
+            p.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
+                && p.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+        })
+        .collect();
+    let at = |from_end: usize| parts.len().checked_sub(from_end).map(|i| parts[i]).unwrap_or("");
+    let mut word = at(1).to_owned();
+    if word == "new" || word.is_empty() {
+        word = at(2).to_owned();
+    }
+    let get = GET.get_or_init(|| Regex::new(r"^(get|is|has|to|as)([A-Z_].*)$").unwrap());
+    if let Some(m) = get.captures(&word) {
+        word = m[2].trim_start_matches('_').to_owned();
+    }
+    if STOP_WORDS.contains(&word.as_str()) {
+        word = at(2).to_owned();
+    }
+    if word.is_empty() || word.starts_with(|c: char| c.is_ascii_digit()) {
+        return fallback.to_owned();
+    }
+    let name = if snake {
+        let s = snake_case(&word);
+        if s.is_empty() { fallback.to_owned() } else { s }
+    } else if word.starts_with(|c: char| c.is_ascii_uppercase()) {
+        decapitalize(&word)
+    } else {
+        let c = camel_case(&word);
+        decapitalize(if c.is_empty() { &word } else { &c })
+    };
+    if KEYWORDS.contains(&name.as_str()) { format!("{name}Value") } else { name }
+}
+
+fn call(f: &str, a: &[String], env: &Env) -> String {
+    let s = |i: usize| a.get(i).map(String::as_str).unwrap_or("");
+    let file = env.path.rsplit('/').next().unwrap_or("");
+    match f {
+        "capitalize" => capitalize(s(0)),
+        "decapitalize" => decapitalize(s(0)),
+        "camelCase" => camel_case(s(0)),
+        "pascalCase" => pascal_case(s(0)),
+        "componentName" => component_name(s(0)),
+        "snakeCase" => snake_case(s(0)),
+        "lowercaseAndDash" | "kebabCase" => kebab_case(s(0)),
+        "capitalizeAndUnderscore" => snake_case(s(0)).to_uppercase(),
+        "upperCase" => s(0).to_uppercase(),
+        "lowerCase" => s(0).to_lowercase(),
+        "concat" => a.concat(),
+        "substringBefore" => match s(1) {
+            d if !d.is_empty() && s(0).contains(d) => s(0)[..s(0).find(d).unwrap_or(0)].to_owned(),
+            _ => s(0).to_owned(),
+        },
+        "date" => format_date(if s(0).is_empty() { "yyyy-MM-dd" } else { s(0) }),
+        "time" => format_date(if s(0).is_empty() { "HH:mm" } else { s(0) }),
+        "enum" => s(0).to_owned(),
+        "className" => enclosing(env, true),
+        "methodName" | "functionName" => enclosing(env, false),
+        "fileName" => file.to_owned(),
+        "fileNameWithoutExtension" => file.rsplit_once('.').filter(|(n, _)| !n.is_empty()).map_or(file, |(n, _)| n).to_owned(),
+        "filePath" => env.path.clone(),
+        "user" => env.user.clone(),
+        "clipboard" => env.clipboard.clone(),
+        "suggestVariableName" => suggest_variable_name(&env.expression, &env.language, ""),
+        "expressionText" => env.expression.clone(),
+        "commentStart" => {
+            let (line, block) = comment_tokens(&env.language);
+            line.map(|l| format!("{l} ")).or(block.map(|b| format!("{} ", b.0))).unwrap_or_else(|| "// ".into())
+        }
+        "commentEnd" => match comment_tokens(&env.language) {
+            (None, Some((_, close))) => format!(" {close}"),
+            _ => String::new(),
+        },
+        "lineCommentStart" => comment_tokens(&env.language).0.unwrap_or("//").to_owned(),
+        // complete(), completeSmart(), db* and showParameterInfo need an editor round trip: a plain tab stop.
+        _ => String::new(),
+    }
+}
+
+fn eval(src: &str, env: &Env, values: &HashMap<String, String>) -> String {
+    fn ev(e: &Expr, env: &Env, values: &HashMap<String, String>) -> String {
+        match e {
+            Expr::Str(v) => v.clone(),
+            Expr::Ref(n) => values.get(n).cloned().unwrap_or_default(),
+            Expr::Call(f, args) => call(f, &args.iter().map(|a| ev(a, env, values)).collect::<Vec<_>>(), env),
+        }
+    }
+    parse_expression(src).map(|e| ev(&e, env, values)).unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// Expansion
+
+#[derive(Default)]
+pub struct Fill<'a> {
+    /// `$SELECTION$` and the indentation of its first line.
+    pub selection: Option<(&'a str, &'a str)>,
+    /// Fixed values, inserted as text (postfix `$EXPR$`).
+    pub predefined: HashMap<String, String>,
+}
+
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if matches!(c, '\\' | '$' | '}') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn common_prefix(a: &str, b: &str) -> String {
+    a.chars().zip(b.chars()).take_while(|(x, y)| x == y).map(|(x, _)| x).collect()
+}
+
+fn dedent_selection(text: &str, indent: &str) -> Vec<String> {
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if lines.len() > 1 && lines[lines.len() - 1].trim().is_empty() {
+        lines.pop();
+    }
+    let rest: Vec<&&str> = lines.iter().skip(1).filter(|l| !l.trim().is_empty()).collect();
+    let mut strip = indent.to_owned();
+    if rest.iter().any(|l| !l.starts_with(&strip)) {
+        let ws = |l: &str| l.chars().take_while(|c| *c == ' ' || *c == '\t').collect::<String>();
+        let common = rest.iter().map(|l| ws(l)).reduce(|a, b| common_prefix(&a, &b)).unwrap_or_default();
+        strip = common_prefix(&strip, &common);
+    }
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            if i == 0 {
+                l.trim_start().to_owned()
+            } else {
+                l.strip_prefix(strip.as_str()).map_or_else(|| l.trim_start().to_owned(), str::to_owned)
+            }
+        })
+        .collect()
+}
+
+/// The web's `expandTemplate`, as snippet source text (`snippet.rs` syntax; tabs are indent levels still to resolve).
+pub fn expand(body: &str, variables: &[Var], fill: &Fill, env: &Env) -> String {
+    let segs = parse_body(body);
+    let declared: HashMap<&str, &Var> = variables.iter().map(|v| (v.name.as_str(), v)).collect();
+    let mut order: Vec<String> = Vec::new();
+    for v in variables {
+        if segs.iter().any(|s| matches!(s, Seg::Var(n) if *n == v.name)) {
+            order.push(v.name.clone());
+        }
+    }
+    for s in &segs {
+        if let Seg::Var(n) = s
+            && !order.contains(n)
+        {
+            order.push(n.clone());
+        }
+    }
+    let mut values = fill.predefined.clone();
+    let mut stops: HashMap<String, usize> = HashMap::new();
+    for name in &order {
+        if fill.predefined.contains_key(name) {
+            continue;
+        }
+        let v = declared.get(name.as_str());
+        let mut value = v.and_then(|v| v.expression.as_deref()).map(|e| eval(e, env, &values)).unwrap_or_default();
+        if value.is_empty()
+            && let Some(d) = v.and_then(|v| v.default_value.as_deref()).filter(|d| !d.is_empty())
+        {
+            let e = eval(d, env, &values);
+            value = if e.is_empty() { d.trim_matches('"').to_owned() } else { e };
+        }
+        values.insert(name.clone(), value.clone());
+        if v.is_some_and(|v| v.skip_if_defined == Some(true)) && !value.is_empty() {
+            continue;
+        }
+        stops.insert(name.clone(), stops.len() + 1);
+    }
+    let mut out = String::new();
+    let mut seen: HashSet<usize> = HashSet::new();
+    let mut has_end = false;
+    for s in &segs {
+        match s {
+            Seg::Text(t) => out.push_str(&escape(t)),
+            Seg::End => {
+                if !has_end {
+                    out.push_str("${0}");
+                }
+                has_end = true;
+            }
+            Seg::Selection => {
+                let (sel, indent) = fill.selection.unwrap_or_default();
+                let line_start = out.rfind('\n').map_or(0, |i| i + 1);
+                let tabs: String = out[line_start..].chars().take_while(|c| *c == '\t').collect();
+                let joined = dedent_selection(&sel.replace("\r\n", "\n"), indent)
+                    .iter()
+                    .enumerate()
+                    .map(|(i, l)| if i == 0 { l.clone() } else { format!("{tabs}{l}") })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                out.push_str(&escape(&joined));
+            }
+            Seg::Var(n) => {
+                let value = values.get(n).cloned().unwrap_or_default();
+                match stops.get(n) {
+                    None => out.push_str(&escape(&value)),
+                    Some(&stop) => {
+                        let first = seen.insert(stop);
+                        let d: String = value.replace(['{', '}'], "");
+                        let d = d.split('\n').next().unwrap_or("").trim_end_matches('\r').to_owned();
+                        if first && !d.is_empty() {
+                            out.push_str(&format!("${{{stop}:{}}}", escape(&d)));
+                        } else {
+                            out.push_str(&format!("${{{stop}}}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !has_end {
+        out.push_str("${0}");
+    }
+    out
+}
+
+/// Tabs at the start of a line are indent levels, every later line starts at the indentation of the line the
+/// template went into.
+pub fn reindent(source: &str, base: &str, unit: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    for (i, line) in source.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+            out.push_str(base);
+            let tabs = line.chars().take_while(|c| *c == '\t').count();
+            out.push_str(&unit.repeat(tabs));
+            out.push_str(&line[tabs..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Where a template is wanted
+
+const ABBREV: fn(char) -> bool = |c| c.is_alphanumeric() || matches!(c, '_' | '$' | '!' | '#' | '@' | '.' | '-');
+
+/// The web's `wordBefore`: the abbreviation before the caret, stopping at a `.`.
+pub fn word_before(line_before: &str) -> Option<&str> {
+    let start = line_before.char_indices().rev().take_while(|(_, c)| ABBREV(*c)).last().map(|(i, _)| i)?;
+    let w = &line_before[start..];
+    let w = w.rfind('.').map_or(w, |d| &w[d + 1..]);
+    (!w.is_empty()).then_some(w)
+}
+
+/// A row of the completion list or an expansion about to happen.
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub label: String,
+    pub description: String,
+    /// The text before the caret this row is filtered by.
+    pub typed: String,
+    pub boost: i32,
+    /// What the row replaces, as bytes before the caret: from `from` bytes back.
+    pub from: usize,
+    pub snippet: String,
+    pub postfix: bool,
+}
+
+pub struct Site<'a> {
+    /// Up to 20000 bytes of text before the caret, on a character boundary.
+    pub before: &'a str,
+    pub language: &'a str,
+    pub path: &'a str,
+    pub in_code: bool,
+    pub unit: &'a str,
+}
+
+fn line_of(before: &str) -> &str {
+    before.rsplit('\n').next().unwrap_or(before)
+}
+
+fn env_of(site: &Site) -> Env {
+    Env {
+        path: site.path.to_owned(),
+        language: site.language.to_owned(),
+        before: site.before.to_owned(),
+        user: std::env::var("USER").unwrap_or_default(),
+        ..Env::default()
+    }
+}
+
+/// Live templates applicable at the caret as rows replacing the word before it (the web's `liveTemplateOptions`).
+pub fn live_rows(site: &Site, user: &User, only_exact: bool) -> Vec<Row> {
+    let line = line_of(site.before);
+    let word = word_before(line).filter(|w| !line[..line.len() - w.len()].ends_with('.'));
+    let (typed, from) = word.map_or(("", 0), |w| (w, w.len()));
+    let env = env_of(site);
+    let base: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    applicable(user, site.language, site.in_code)
+        .into_iter()
+        .filter(|t| !uses_selection(&t.body) && (!only_exact || t.abbrev == typed))
+        .map(|t| {
+            let src = reindent(&expand(&t.body, &t.variables, &Fill::default(), &env), &base, site.unit);
+            Row {
+                boost: if !typed.is_empty() && t.abbrev == typed { 5 } else { -5 },
+                label: t.abbrev,
+                description: t.description,
+                typed: typed.to_owned(),
+                from,
+                snippet: src,
+                postfix: false,
+            }
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Postfix (postfix/model.ts)
+
+const OPEN: [(char, char); 3] = [(')', '('), (']', '['), ('}', '{')];
+
+fn ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+fn open_of(c: char) -> Option<char> {
+    OPEN.iter().find(|(close, _)| *close == c).map(|(_, open)| *open)
+}
+
+/// Index of the bracket opening the one that closes at `close - 1`.
+fn match_open(t: &[char], close: usize) -> Option<usize> {
+    let mut stack: Vec<char> = Vec::new();
+    let mut i = close;
+    while i > 0 {
+        i -= 1;
+        let c = t[i];
+        if matches!(c, '"' | '\'' | '`') {
+            i = skip_string_back(t, i + 1)?;
+            continue;
+        }
+        if let Some(o) = open_of(c) {
+            stack.push(o);
+        } else if matches!(c, '(' | '[' | '{') {
+            if stack.pop() != Some(c) {
+                return None;
+            }
+            if stack.is_empty() {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// Start of the string literal ending (with its quote) at `end`.
+fn skip_string_back(t: &[char], end: usize) -> Option<usize> {
+    let q = t[end - 1];
+    let mut i = end.checked_sub(2)?;
+    loop {
+        if t[i] == '\n' && q != '`' {
+            return None;
+        }
+        if t[i] == q {
+            let bs = t[..i].iter().rev().take_while(|c| **c == '\\').count();
+            if bs % 2 == 0 {
+                let mut k = i;
+                while k > 0
+                    && "rbfuRBFU#".contains(t[k - 1])
+                    && !(k > 1 && ident(t[k - 2]) && !"rbfuRBFU".contains(t[k - 2]))
+                {
+                    k -= 1;
+                }
+                return Some(k);
+            }
+        }
+        i = i.checked_sub(1)?;
+    }
+}
+
+fn match_generic(t: &[char], close: usize) -> Option<usize> {
+    let mut depth = 0;
+    let mut i = close;
+    while i > 0 && close - i < 200 {
+        i -= 1;
+        match t[i] {
+            '>' => depth += 1,
+            '<' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            c if c.is_alphanumeric() || " \t\r\n_,.?:&[]$".contains(c) => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+const GENERIC_LANGS: [&str; 13] = [
+    "java", "kotlin", "rust", "csharp", "scala", "swift", "typescript", "typescriptreact", "javascript", "javascriptreact", "vue",
+    "svelte", "dart",
+];
+
+fn postfix_ops(language: &str) -> &'static str {
+    match language {
+        "rust" => "?",
+        "kotlin" | "typescript" | "typescriptreact" => "!",
+        "swift" => "!?",
+        _ => "",
+    }
+}
+
+/// Start (in chars) of the call/member chain ending at `end`.
+pub fn scan_expression_start(t: &[char], end: usize, language: &str) -> usize {
+    let mut i = end;
+    let ops = postfix_ops(language);
+    loop {
+        let start = i;
+        loop {
+            let Some(&c) = i.checked_sub(1).map(|p| &t[p]) else { break };
+            if open_of(c).is_some() {
+                match match_open(t, i) {
+                    Some(o) => {
+                        i = o;
+                        continue;
+                    }
+                    None => return if start == end { end } else { start },
+                }
+            }
+            if matches!(c, '"' | '\'' | '`') {
+                if let Some(s) = skip_string_back(t, i) {
+                    i = s;
+                }
+                break;
+            }
+            if ops.contains(c) || (c == '!' && language == "rust" && i >= 2 && ident(t[i - 2])) {
+                i -= 1;
+                continue;
+            }
+            if c == '>' && GENERIC_LANGS.contains(&language) && i != end {
+                match match_generic(t, i) {
+                    Some(g) if g > 0 && (ident(t[g - 1]) || (g >= 2 && t[g - 2] == ':' && t[g - 1] == ':')) => {
+                        i = g;
+                        continue;
+                    }
+                    _ => break,
+                }
+            }
+            if ident(c) {
+                while i > 0 && ident(t[i - 1]) {
+                    i -= 1;
+                }
+            }
+            break;
+        }
+        if i == start {
+            break;
+        }
+        let two: String = t[i.saturating_sub(2)..i].iter().collect();
+        if two.ends_with("?.") || two == "::" || two == "->" {
+            i -= 2;
+        } else if two.ends_with('.') && !two.ends_with("..") {
+            i -= 1;
+        } else {
+            break;
+        }
+        if i == 0 {
+            break;
+        }
+    }
+    if i == end {
+        return end;
+    }
+    while i < t.len() && (t[i] == '.' || t[i] == ':') {
+        i += 1;
+    }
+    let tail: String = t[i.saturating_sub(12)..i].iter().collect();
+    let trimmed = tail.trim_end();
+    if tail.len() > trimmed.len() && trimmed.ends_with("new") && !trimmed[..trimmed.len() - 3].ends_with(ident) {
+        if !matches!(language, "kotlin" | "rust" | "go" | "python") {
+            return i - (tail.chars().count() - trimmed.chars().count() + 3);
+        }
+    }
+    i
+}
+
+/// `a + b` needs parentheses for prefix templates.
+pub fn is_compound(expr: &str) -> bool {
+    let c: Vec<char> = expr.chars().collect();
+    let mut depth = 0i32;
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        if matches!(ch, '"' | '\'' | '`') {
+            match c[i + 1..].iter().position(|x| *x == ch) {
+                Some(p) => i += p + 1,
+                None => return true,
+            }
+        } else if "([{".contains(ch) {
+            depth += 1;
+        } else if ")]}".contains(ch) {
+            depth -= 1;
+        } else if depth == 0
+            && (ch.is_whitespace() || "+-*/%<>=&|^?:,".contains(ch))
+            && !(ch == ':' && (c.get(i + 1) == Some(&':') || (i > 0 && c[i - 1] == ':')))
+            && !(ch == '?' && c.get(i + 1) == Some(&'.'))
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+pub struct Target {
+    /// The key typed after the dot.
+    pub key: String,
+    /// Bytes of the expression, the dot and the key before the caret.
+    pub whole: usize,
+    pub expr: String,
+    /// The expression starts its line.
+    pub statement: bool,
+}
+
+/// The web's `findPostfixTarget` for the innermost expression (the syntax tree's wider ones are not used).
+pub fn postfix_target(before: &str, language: &str) -> Option<Target> {
+    let line = line_of(before);
+    let key: String = line.chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').collect::<Vec<_>>().into_iter().rev().collect();
+    if key.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    let upto = &before[..before.len() - key.len()];
+    let upto = upto.strip_suffix('.')?;
+    if upto.ends_with('.') {
+        return None;
+    }
+    let window: Vec<char> = upto.chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
+    let start = scan_expression_start(&window, window.len(), language);
+    if start >= window.len() {
+        return None;
+    }
+    let expr: String = window[start..].iter().collect();
+    if expr.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let head: String = window[..start].iter().rev().take_while(|c| **c != '\n').collect();
+    let statement = head.trim().is_empty();
+    Some(Target { whole: expr.len() + 1 + key.len(), key, expr, statement })
+}
+
+pub fn postfix_rows(site: &Site, user: &User) -> Vec<Row> {
+    if !user.postfix.enabled || !user.postfix.show_in_completion || !site.in_code {
+        return Vec::new();
+    }
+    let Some(target) = postfix_target(site.before, site.language) else { return Vec::new() };
+    postfix_for(user, site.language)
+        .into_iter()
+        .filter(|t| target.statement || !t.statement)
+        .map(|t| postfix_row(t, &target, site))
+        .collect()
+}
+
+fn postfix_row(t: &Postfix, target: &Target, site: &Site) -> Row {
+    let expr = if t.wrap_compound && is_compound(&target.expr) { format!("({})", target.expr) } else { target.expr.clone() };
+    let mut env = env_of(site);
+    env.expression = target.expr.clone();
+    let fill = Fill { predefined: HashMap::from([("EXPR".to_owned(), expr)]), selection: None };
+    let line = line_of(site.before);
+    let base: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    Row {
+        label: t.key.clone(),
+        description: t.description.clone(),
+        typed: target.key.clone(),
+        boost: -10,
+        from: target.whole,
+        snippet: reindent(&expand(&t.body, &t.variables, &fill, &env), &base, site.unit),
+        postfix: true,
+    }
+}
+
+/// The row Tab expands: a postfix key after a dot, else the live template named by the word before the caret.
+pub fn tab_row(site: &Site, user: &User) -> Option<Row> {
+    let line = line_of(site.before);
+    if let Some(target) = postfix_target(site.before, site.language)
+        && user.postfix.enabled
+        && user.postfix.expand_with_tab
+        && site.in_code
+        && let Some(t) = postfix_for(user, site.language).into_iter().find(|t| t.key == target.key)
+        && (target.statement || !t.statement)
+    {
+        return Some(postfix_row(t, &target, site));
+    }
+    let word = word_before(line)?;
+    if line[..line.len() - word.len()].ends_with('.') || !user.live.expand_with_tab {
+        return None;
+    }
+    live_rows(site, user, true).into_iter().find(|r| r.label == word)
+}
+
+pub fn snippet_of(row: &Row) -> Snippet {
+    snippet::parse(&row.snippet)
+}
+
+pub fn spans(row: &Row, offset: usize) -> Range<usize> {
+    offset - row.from..offset
+}
+
+// ---------------------------------------------------------------------------
+// Surround With (live/surrounders.ts, editor.ts `surroundWith`)
+
+pub struct Entry {
+    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub body: String,
+    pub variables: Vec<Var>,
+    /// The mnemonic character and, for templates, its index in the label.
+    pub mnemonic: Option<(char, Option<usize>)>,
+    pub template: bool,
+}
+
+/// The web's `surroundersFor` plus `surroundEntries`: language surrounders (1-9, 0, A-Z) then the `$SELECTION$` templates.
+pub fn surround_entries(user: &User, language: &str, lines: bool, inline: bool, templates_only: bool) -> Vec<Entry> {
+    let all: &[Surrounder] = data().surrounders.get(language).map_or(&[], Vec::as_slice);
+    let statements = (lines || !inline).then(|| all.iter().filter(|s| s.kind == "statement")).into_iter().flatten();
+    let expressions = inline.then(|| all.iter().filter(|s| s.kind == "expression")).into_iter().flatten();
+    let chosen: Vec<&Surrounder> = if templates_only { Vec::new() } else { statements.chain(expressions).collect() };
+    let mut used: HashSet<char> = HashSet::new();
+    let mut out = Vec::new();
+    for (i, s) in chosen.iter().enumerate() {
+        let m = match i {
+            0..=8 => char::from(b'1' + i as u8),
+            9 => '0',
+            n => char::from(b'A' + (n - 10) as u8),
+        };
+        used.insert(m.to_ascii_uppercase());
+        out.push(Entry {
+            id: s.id.clone(),
+            label: s.description.clone(),
+            description: String::new(),
+            body: s.body.clone(),
+            variables: s.variables.clone(),
+            mnemonic: Some((m, None)),
+            template: false,
+        });
+    }
+    for t in applicable(user, language, true).into_iter().filter(|t| uses_selection(&t.body)) {
+        let at = t.abbrev.chars().position(|c| used.insert(c.to_ascii_uppercase()));
+        let mnemonic = at.and_then(|i| t.abbrev.chars().nth(i).map(|c| (c, Some(i))));
+        out.push(Entry {
+            id: t.id,
+            label: t.abbrev,
+            description: t.description,
+            body: t.body,
+            variables: t.variables,
+            mnemonic,
+            template: true,
+        });
+    }
+    out
+}
+
+/// What Surround With wraps: the snippet for `entry` around `selection`, whose first line sat at `indent`.
+pub fn surround_snippet(entry: &Entry, selection: &str, indent: &str, site: &Site) -> String {
+    let fill = Fill { selection: Some((selection, indent)), predefined: HashMap::new() };
+    reindent(&expand(&entry.body, &entry.variables, &fill, &env_of(site)), indent, site.unit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn site<'a>(before: &'a str, language: &'a str) -> Site<'a> {
+        Site { before, language, path: "src/main.rs", in_code: true, unit: "    " }
+    }
+
+    #[test]
+    fn body_variables_end_and_literal_dollar() {
+        assert_eq!(
+            parse_body("a $X$ $$ $END$ $SELECTION$"),
+            vec![Seg::Text("a ".into()), Seg::Var("X".into()), Seg::Text(" $ ".into()), Seg::End, Seg::Text(" ".into()), Seg::Selection]
+        );
+    }
+
+    #[test]
+    fn expansion_has_ordered_stops_and_mirrors() {
+        let t = data().live.iter().find(|t| t.id == "ts.fori").unwrap();
+        let src = expand(&t.body, &t.variables, &Fill::default(), &Env::default());
+        let s = snippet::parse(&reindent(&src, "", "  "));
+        assert_eq!(s.text, "for (let i = 0; i < .length; i++) {\n  \n}");
+        assert_eq!(s.stops.len(), 3);
+        assert_eq!(s.stops[0].len(), 3, "I is a mirror of three places");
+    }
+
+    #[test]
+    fn functions_and_dates() {
+        let env = Env { path: "/p/my_file.rs".into(), language: "rust".into(), before: "impl Foo {\n fn bar() {".into(), ..Env::default() };
+        let eval = |s: &str| eval(s, &env, &HashMap::new());
+        assert_eq!(eval("capitalize(fileNameWithoutExtension())"), "My_file");
+        assert_eq!(eval("className()"), "Foo");
+        assert_eq!(eval("methodName()"), "bar");
+        assert_eq!(eval("snakeCase(\"HelloWorld\")"), "hello_world");
+        assert_eq!(eval("concat(\"a\", \"b\")"), "ab");
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_wday) = (126, 11, 4, 9, 5, 5);
+        assert_eq!(format_tm("yyyy-MM-dd HH:mm EEE MMM 'at'", &tm), "2026-12-04 09:05 Fri Dec at");
+    }
+
+    #[test]
+    fn variable_names_follow_the_expression() {
+        assert_eq!(suggest_variable_name("getUserName()", "java", "value"), "userName");
+        assert_eq!(suggest_variable_name("items.iter()", "rust", "value"), "items");
+        assert_eq!(suggest_variable_name("new ArrayList<>()", "java", "value"), "arrayList");
+        assert_eq!(suggest_variable_name("1 + 2", "rust", "value"), "value");
+    }
+
+    #[test]
+    fn postfix_expression_is_the_whole_call_chain() {
+        let t = postfix_target("    let a = 1;\n    foo.bar(x, \"y\")[0].baz().i", "rust").unwrap();
+        assert_eq!((t.key.as_str(), t.expr.as_str(), t.statement), ("i", "foo.bar(x, \"y\")[0].baz()", true));
+        let t = postfix_target("let n = a.b().", "rust").unwrap();
+        assert_eq!((t.expr.as_str(), t.statement), ("a.b()", false));
+        assert!(postfix_target("x = 1.", "rust").is_none());
+        assert!(postfix_target("x..i", "rust").is_none());
+        assert!(is_compound("a + b") && !is_compound("a.b(c + d)") && !is_compound("a::b"));
+    }
+
+    #[test]
+    fn tab_picks_postfix_then_live() {
+        let user = User::default();
+        let row = tab_row(&site("    items.iter().if", "rust"), &user).unwrap();
+        assert_eq!((row.label.as_str(), row.postfix, row.from), ("if", true, "items.iter().if".len()));
+        assert_eq!(snippet::parse(&row.snippet).text, "if items.iter() {\n        \n    }");
+        let row = tab_row(&site("    fn", "rust"), &user).unwrap();
+        assert!(!row.postfix && row.from == 2);
+        assert!(tab_row(&site("    nothing", "rust"), &user).is_none());
+        let mut off = User::default();
+        off.postfix.disabled.push("rust.if".into());
+        assert!(tab_row(&site("    a.if", "rust"), &off).is_none());
+    }
+
+    #[test]
+    fn live_rows_rank_the_exact_abbreviation_first() {
+        let rows = live_rows(&site("    p", "rust"), &User::default(), false);
+        assert!(rows.iter().any(|r| r.label == "p" && r.boost == 5));
+        assert!(rows.iter().all(|r| r.label == "p" || r.boost == -5));
+        assert!(live_rows(&Site { in_code: false, ..site("    p", "rust") }, &User::default(), false).iter().all(|r| r.label != "p"));
+    }
+
+    #[test]
+    fn surround_lists_surrounders_then_selection_templates() {
+        let e = surround_entries(&User::default(), "java", true, false, false);
+        assert_eq!(e[0].mnemonic, Some(('1', None)));
+        assert!(e.iter().take_while(|x| !x.template).count() > 5);
+        let s = surround_snippet(&e[0], "a();\nb();", "    ", &site("", "java"));
+        assert_eq!(snippet::parse(&s).text, "if () {\n        a();\n        b();\n    }");
+        assert!(e.iter().any(|x| x.template && x.label == "C" && x.mnemonic.is_some()));
+    }
+
+    /// The tables are the web files' data: regenerate them with node and compare.
+    #[test]
+    fn tables_match_the_web_sources() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/gen_templates.mjs");
+        let Ok(out) = std::process::Command::new("node").arg(&script).arg(&root).output() else { return };
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let fresh: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let stored: serde_json::Value = serde_json::from_str(include_str!("../data/templates.json")).unwrap();
+        assert_eq!(fresh, stored, "run: node data/gen_templates.mjs ../.. > data/templates.json");
+        assert_eq!(data().live.len(), stored["live"].as_array().unwrap().len());
+    }
+}

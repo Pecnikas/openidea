@@ -1,0 +1,5643 @@
+{
+ "live": [
+  {
+   "abbrev": "fn",
+   "description": "Function",
+   "body": "fn $NAME$($PARAMS$) {\n\t$END$\n}",
+   "id": "rust.fn",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "pfn",
+   "description": "Public function",
+   "body": "pub fn $NAME$($PARAMS$) {\n\t$END$\n}",
+   "id": "rust.pfn",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "afn",
+   "description": "Async function",
+   "body": "async fn $NAME$($PARAMS$) {\n\t$END$\n}",
+   "id": "rust.afn",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "fnr",
+   "description": "Function with return type",
+   "body": "fn $NAME$($PARAMS$) -> $RET$ {\n\t$END$\n}",
+   "id": "rust.fnr",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "main",
+   "description": "main function",
+   "body": "fn main() {\n\t$END$\n}",
+   "id": "rust.main",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "test",
+   "description": "Test function",
+   "body": "#[test]\nfn $NAME$() {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "NAME",
+     "defaultValue": "\"it_works\""
+    }
+   ],
+   "id": "rust.test",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "tmod",
+   "description": "Test module",
+   "body": "#[cfg(test)]\nmod tests {\n\tuse super::*;\n\n\t#[test]\n\tfn $NAME$() {\n\t\t$END$\n\t}\n}",
+   "variables": [
+    {
+     "name": "NAME",
+     "defaultValue": "\"it_works\""
+    }
+   ],
+   "id": "rust.tmod",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "impl",
+   "description": "impl block",
+   "body": "impl $TYPE$ {\n\t$END$\n}",
+   "id": "rust.impl",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "implt",
+   "description": "Trait implementation",
+   "body": "impl $TRAIT$ for $TYPE$ {\n\t$END$\n}",
+   "id": "rust.implt",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "st",
+   "description": "Struct",
+   "body": "struct $NAME$ {\n\t$END$\n}",
+   "id": "rust.st",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "en",
+   "description": "Enum",
+   "body": "enum $NAME$ {\n\t$END$\n}",
+   "id": "rust.en",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "tr",
+   "description": "Trait",
+   "body": "trait $NAME$ {\n\t$END$\n}",
+   "id": "rust.tr",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "match",
+   "description": "match expression",
+   "body": "match $EXPR$ {\n\t$PAT$ => $END$,\n}",
+   "id": "rust.match",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "ifl",
+   "description": "if let",
+   "body": "if let $PAT$ = $EXPR$ {\n\t$END$\n}",
+   "id": "rust.ifl",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "whilel",
+   "description": "while let",
+   "body": "while let $PAT$ = $EXPR$ {\n\t$END$\n}",
+   "id": "rust.whilel",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "for",
+   "description": "for loop",
+   "body": "for $ITEM$ in $ITER$ {\n\t$END$\n}",
+   "id": "rust.for",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "loop",
+   "description": "loop",
+   "body": "loop {\n\t$END$\n}",
+   "id": "rust.loop",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "let",
+   "description": "let binding",
+   "body": "let $NAME$ = $END$;",
+   "id": "rust.let",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "letm",
+   "description": "let mut binding",
+   "body": "let mut $NAME$ = $END$;",
+   "id": "rust.letm",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "derive",
+   "description": "#[derive(...)]",
+   "body": "#[derive($TRAITS$)]",
+   "variables": [
+    {
+     "name": "TRAITS",
+     "defaultValue": "\"Debug, Clone\""
+    }
+   ],
+   "id": "rust.derive",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "p",
+   "description": "println!",
+   "body": "println!(\"$END$\");",
+   "id": "rust.p",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "pd",
+   "description": "println! with Debug",
+   "body": "println!(\"{:?}\", $END$);",
+   "id": "rust.pd",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "ep",
+   "description": "eprintln!",
+   "body": "eprintln!(\"$END$\");",
+   "id": "rust.ep",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "mod",
+   "description": "Module",
+   "body": "mod $NAME$ {\n\t$END$\n}",
+   "id": "rust.mod",
+   "group": "Rust",
+   "contexts": [
+    "rust"
+   ]
+  },
+  {
+   "abbrev": "log",
+   "description": "console.log",
+   "body": "console.log($END$);",
+   "id": "ts.log",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "logv",
+   "description": "console.log a value with its name",
+   "body": "console.log(\"$EXPR$:\", $EXPR$);",
+   "id": "ts.logv",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "fori",
+   "description": "Indexed for loop",
+   "body": "for (let $I$ = 0; $I$ < $ARR$.length; $I$++) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "I",
+     "defaultValue": "\"i\""
+    }
+   ],
+   "id": "ts.fori",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "iter",
+   "description": "for…of loop",
+   "body": "for (const $ITEM$ of $ITER$) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "ITER"
+    },
+    {
+     "name": "ITEM",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"item\""
+    }
+   ],
+   "id": "ts.iter",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "itin",
+   "description": "for…in loop",
+   "body": "for (const $KEY$ in $OBJ$) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "OBJ"
+    },
+    {
+     "name": "KEY",
+     "defaultValue": "\"key\""
+    }
+   ],
+   "id": "ts.itin",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "arrow",
+   "description": "Arrow function",
+   "body": "($PARAMS$) => {\n\t$END$\n}",
+   "id": "ts.arrow",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "fun",
+   "description": "Function",
+   "body": "function $NAME$($PARAMS$) {\n\t$END$\n}",
+   "id": "ts.fun",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "afun",
+   "description": "Async function",
+   "body": "async function $NAME$($PARAMS$) {\n\t$END$\n}",
+   "id": "ts.afun",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "imp",
+   "description": "import { … } from",
+   "body": "import { $NAMES$ } from \"$MODULE$\";$END$",
+   "variables": [
+    {
+     "name": "MODULE"
+    },
+    {
+     "name": "NAMES"
+    }
+   ],
+   "id": "ts.imp",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "impd",
+   "description": "import default",
+   "body": "import $NAME$ from \"$MODULE$\";$END$",
+   "variables": [
+    {
+     "name": "MODULE"
+    },
+    {
+     "name": "NAME"
+    }
+   ],
+   "id": "ts.impd",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "describe",
+   "description": "Test suite",
+   "body": "describe(\"$NAME$\", () => {\n\t$END$\n});",
+   "id": "ts.describe",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "it",
+   "description": "Test case",
+   "body": "it(\"$NAME$\", () => {\n\t$END$\n});",
+   "id": "ts.it",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "ita",
+   "description": "Async test case",
+   "body": "it(\"$NAME$\", async () => {\n\t$END$\n});",
+   "id": "ts.ita",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "test",
+   "description": "Test case (test)",
+   "body": "test(\"$NAME$\", () => {\n\t$END$\n});",
+   "id": "ts.test",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "cls",
+   "description": "Class",
+   "body": "class $NAME$ {\n\tconstructor($PARAMS$) {\n\t\t$END$\n\t}\n}",
+   "id": "ts.cls",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "try",
+   "description": "try / catch",
+   "body": "try {\n\t$END$\n} catch (e) {\n\t\n}",
+   "id": "ts.try",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "if",
+   "description": "if statement",
+   "body": "if ($COND$) {\n\t$END$\n}",
+   "id": "ts.if",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "ife",
+   "description": "if / else",
+   "body": "if ($COND$) {\n\t$END$\n} else {\n\t\n}",
+   "id": "ts.ife",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "const",
+   "description": "const declaration",
+   "body": "const $NAME$ = $END$;",
+   "id": "ts.const",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "useState",
+   "description": "React useState hook",
+   "body": "const [$NAME$, set$SETTER$] = useState($INIT$);$END$",
+   "id": "ts.useState",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "useEffect",
+   "description": "React useEffect hook",
+   "body": "useEffect(() => {\n\t$END$\n}, [$DEPS$]);",
+   "id": "ts.useEffect",
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "abbrev": "rfc",
+   "description": "React function component",
+   "body": "export default function $NAME$() {\n\treturn (\n\t\t<div>\n\t\t\t$END$\n\t\t</div>\n\t);\n}",
+   "id": "ts.rfc.jsx",
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "componentName(fileNameWithoutExtension())",
+     "defaultValue": "\"Component\"",
+     "skipIfDefined": true
+    }
+   ],
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "javascriptreact"
+   ]
+  },
+  {
+   "abbrev": "rfce",
+   "description": "React function component with export default",
+   "body": "function $NAME$() {\n\treturn (\n\t\t<div>\n\t\t\t$END$\n\t\t</div>\n\t);\n}\n\nexport default $NAME$;",
+   "id": "ts.rfce.jsx",
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "componentName(fileNameWithoutExtension())",
+     "defaultValue": "\"Component\"",
+     "skipIfDefined": true
+    }
+   ],
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "javascriptreact"
+   ]
+  },
+  {
+   "abbrev": "rafce",
+   "description": "React arrow function component with export default",
+   "body": "const $NAME$ = () => {\n\treturn (\n\t\t<div>\n\t\t\t$END$\n\t\t</div>\n\t);\n};\n\nexport default $NAME$;",
+   "id": "ts.rafce.jsx",
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "componentName(fileNameWithoutExtension())",
+     "defaultValue": "\"Component\"",
+     "skipIfDefined": true
+    }
+   ],
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "javascriptreact"
+   ]
+  },
+  {
+   "abbrev": "rcc",
+   "description": "React class component",
+   "body": "import React from \"react\";\n\nexport default class $NAME$ extends React.Component {\n\trender() {\n\t\treturn (\n\t\t\t<div>\n\t\t\t\t$END$\n\t\t\t</div>\n\t\t);\n\t}\n}",
+   "id": "ts.rcc.jsx",
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "componentName(fileNameWithoutExtension())",
+     "defaultValue": "\"Component\"",
+     "skipIfDefined": true
+    }
+   ],
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "javascriptreact"
+   ]
+  },
+  {
+   "abbrev": "rfc",
+   "description": "React function component with Props",
+   "body": "type Props = {};\n\nexport default function $NAME$({}: Props) {\n\treturn (\n\t\t<div>\n\t\t\t$END$\n\t\t</div>\n\t);\n}",
+   "id": "ts.rfc.tsx",
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "componentName(fileNameWithoutExtension())",
+     "defaultValue": "\"Component\"",
+     "skipIfDefined": true
+    }
+   ],
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescriptreact"
+   ]
+  },
+  {
+   "abbrev": "rfce",
+   "description": "React function component with Props and export default",
+   "body": "type Props = {};\n\nfunction $NAME$({}: Props) {\n\treturn (\n\t\t<div>\n\t\t\t$END$\n\t\t</div>\n\t);\n}\n\nexport default $NAME$;",
+   "id": "ts.rfce.tsx",
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "componentName(fileNameWithoutExtension())",
+     "defaultValue": "\"Component\"",
+     "skipIfDefined": true
+    }
+   ],
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescriptreact"
+   ]
+  },
+  {
+   "abbrev": "rafce",
+   "description": "React arrow function component with Props and export default",
+   "body": "type Props = {};\n\nconst $NAME$ = ({}: Props) => {\n\treturn (\n\t\t<div>\n\t\t\t$END$\n\t\t</div>\n\t);\n};\n\nexport default $NAME$;",
+   "id": "ts.rafce.tsx",
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "componentName(fileNameWithoutExtension())",
+     "defaultValue": "\"Component\"",
+     "skipIfDefined": true
+    }
+   ],
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescriptreact"
+   ]
+  },
+  {
+   "abbrev": "rcc",
+   "description": "React class component with Props",
+   "body": "import React from \"react\";\n\ntype Props = {};\n\nexport default class $NAME$ extends React.Component<Props> {\n\trender() {\n\t\treturn (\n\t\t\t<div>\n\t\t\t\t$END$\n\t\t\t</div>\n\t\t);\n\t}\n}",
+   "id": "ts.rcc.tsx",
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "componentName(fileNameWithoutExtension())",
+     "defaultValue": "\"Component\"",
+     "skipIfDefined": true
+    }
+   ],
+   "group": "JavaScript / TypeScript",
+   "contexts": [
+    "typescriptreact"
+   ]
+  },
+  {
+   "abbrev": "main",
+   "description": "main function with __main__ guard",
+   "body": "def main():\n\t$END$\n\n\nif __name__ == \"__main__\":\n\tmain()",
+   "id": "py.main",
+   "group": "Python",
+   "contexts": [
+    "python"
+   ]
+  },
+  {
+   "abbrev": "ifmain",
+   "description": "if __name__ == '__main__'",
+   "body": "if __name__ == \"__main__\":\n\t$END$",
+   "id": "py.ifmain",
+   "group": "Python",
+   "contexts": [
+    "python"
+   ]
+  },
+  {
+   "abbrev": "def",
+   "description": "Function",
+   "body": "def $NAME$($PARAMS$):\n\t$END$",
+   "id": "py.def",
+   "group": "Python",
+   "contexts": [
+    "python"
+   ]
+  },
+  {
+   "abbrev": "adef",
+   "description": "Async function",
+   "body": "async def $NAME$($PARAMS$):\n\t$END$",
+   "id": "py.adef",
+   "group": "Python",
+   "contexts": [
+    "python"
+   ]
+  },
+  {
+   "abbrev": "defs",
+   "description": "Method",
+   "body": "def $NAME$(self$PARAMS$):\n\t$END$",
+   "id": "py.defs",
+   "group": "Python",
+   "contexts": [
+    "python"
+   ]
+  },
+  {
+   "abbrev": "class",
+   "description": "Class",
+   "body": "class $NAME$:\n\tdef __init__(self$PARAMS$):\n\t\t$END$",
+   "id": "py.class",
+   "group": "Python",
+   "contexts": [
+    "python"
+   ]
+  },
+  {
+   "abbrev": "with",
+   "description": "with statement",
+   "body": "with $EXPR$ as $NAME$:\n\t$END$",
+   "id": "py.with",
+   "group": "Python",
+   "contexts": [
+    "python"
+   ]
+  },
+  {
+   "abbrev": "try",
+   "description": "try / except",
+   "body": "try:\n\t$END$\nexcept $EXC$ as e:\n\traise",
+   "variables": [
+    {
+     "name": "EXC",
+     "defaultValue": "\"Exception\""
+    }
+   ],
+   "id": "py.try",
+   "group": "Python",
+   "contexts": [
+    "python"
+   ]
+  },
+  {
+   "abbrev": "for",
+   "description": "for loop",
+   "body": "for $ITEM$ in $ITER$:\n\t$END$",
+   "id": "py.for",
+   "group": "Python",
+   "contexts": [
+    "python"
+   ]
+  },
+  {
+   "abbrev": "fori",
+   "description": "for i in range",
+   "body": "for $I$ in range($N$):\n\t$END$",
+   "variables": [
+    {
+     "name": "I",
+     "defaultValue": "\"i\""
+    },
+    {
+     "name": "N"
+    }
+   ],
+   "id": "py.fori",
+   "group": "Python",
+   "contexts": [
+    "python"
+   ]
+  },
+  {
+   "abbrev": "prop",
+   "description": "Property",
+   "body": "@property\ndef $NAME$(self):\n\treturn self._$NAME$$END$",
+   "id": "py.prop",
+   "group": "Python",
+   "contexts": [
+    "python"
+   ]
+  },
+  {
+   "abbrev": "p",
+   "description": "print",
+   "body": "print($END$)",
+   "id": "py.p",
+   "group": "Python",
+   "contexts": [
+    "python"
+   ]
+  },
+  {
+   "abbrev": "test",
+   "description": "pytest test function",
+   "body": "def test_$NAME$():\n\t$END$",
+   "id": "py.test",
+   "group": "Python",
+   "contexts": [
+    "python"
+   ]
+  },
+  {
+   "abbrev": "iferr",
+   "description": "if err != nil { return … }",
+   "body": "if err != nil {\n\treturn $RET$err\n}$END$",
+   "id": "go.iferr",
+   "group": "Go",
+   "contexts": [
+    "go"
+   ]
+  },
+  {
+   "abbrev": "fori",
+   "description": "Indexed for loop",
+   "body": "for $I$ := 0; $I$ < $N$; $I$++ {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "I",
+     "defaultValue": "\"i\""
+    },
+    {
+     "name": "N"
+    }
+   ],
+   "id": "go.fori",
+   "group": "Go",
+   "contexts": [
+    "go"
+   ]
+  },
+  {
+   "abbrev": "forr",
+   "description": "for range loop",
+   "body": "for $K$, $V$ := range $X$ {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "X"
+    },
+    {
+     "name": "K",
+     "defaultValue": "\"_\""
+    },
+    {
+     "name": "V",
+     "defaultValue": "\"v\""
+    }
+   ],
+   "id": "go.forr",
+   "group": "Go",
+   "contexts": [
+    "go"
+   ]
+  },
+  {
+   "abbrev": "func",
+   "description": "Function",
+   "body": "func $NAME$($PARAMS$) $RET$ {\n\t$END$\n}",
+   "id": "go.func",
+   "group": "Go",
+   "contexts": [
+    "go"
+   ]
+  },
+  {
+   "abbrev": "meth",
+   "description": "Method",
+   "body": "func ($R$ $TYPE$) $NAME$($PARAMS$) $RET$ {\n\t$END$\n}",
+   "id": "go.meth",
+   "group": "Go",
+   "contexts": [
+    "go"
+   ]
+  },
+  {
+   "abbrev": "main",
+   "description": "main function",
+   "body": "func main() {\n\t$END$\n}",
+   "id": "go.main",
+   "group": "Go",
+   "contexts": [
+    "go"
+   ]
+  },
+  {
+   "abbrev": "test",
+   "description": "Test function",
+   "body": "func Test$NAME$(t *testing.T) {\n\t$END$\n}",
+   "id": "go.test",
+   "group": "Go",
+   "contexts": [
+    "go"
+   ]
+  },
+  {
+   "abbrev": "bench",
+   "description": "Benchmark function",
+   "body": "func Benchmark$NAME$(b *testing.B) {\n\tfor i := 0; i < b.N; i++ {\n\t\t$END$\n\t}\n}",
+   "id": "go.bench",
+   "group": "Go",
+   "contexts": [
+    "go"
+   ]
+  },
+  {
+   "abbrev": "st",
+   "description": "Struct type",
+   "body": "type $NAME$ struct {\n\t$END$\n}",
+   "id": "go.st",
+   "group": "Go",
+   "contexts": [
+    "go"
+   ]
+  },
+  {
+   "abbrev": "inf",
+   "description": "Interface type",
+   "body": "type $NAME$ interface {\n\t$END$\n}",
+   "id": "go.inf",
+   "group": "Go",
+   "contexts": [
+    "go"
+   ]
+  },
+  {
+   "abbrev": "p",
+   "description": "fmt.Println",
+   "body": "fmt.Println($END$)",
+   "id": "go.p",
+   "group": "Go",
+   "contexts": [
+    "go"
+   ]
+  },
+  {
+   "abbrev": "pf",
+   "description": "fmt.Printf",
+   "body": "fmt.Printf(\"$FMT$\\n\", $END$)",
+   "id": "go.pf",
+   "group": "Go",
+   "contexts": [
+    "go"
+   ]
+  },
+  {
+   "abbrev": "go",
+   "description": "goroutine",
+   "body": "go func() {\n\t$END$\n}()",
+   "id": "go.go",
+   "group": "Go",
+   "contexts": [
+    "go"
+   ]
+  },
+  {
+   "abbrev": "fn",
+   "description": "Function",
+   "body": "fn $NAME$($PARAMS$) $RET$ {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "RET",
+     "defaultValue": "\"void\""
+    }
+   ],
+   "id": "zig.fn",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "pfn",
+   "description": "Public function",
+   "body": "pub fn $NAME$($PARAMS$) $RET$ {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "RET",
+     "defaultValue": "\"void\""
+    }
+   ],
+   "id": "zig.pfn",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "main",
+   "description": "main function",
+   "body": "pub fn main() !void {\n\t$END$\n}",
+   "id": "zig.main",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "test",
+   "description": "Test block",
+   "body": "test \"$NAME$\" {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "NAME",
+     "defaultValue": "\"it works\""
+    }
+   ],
+   "id": "zig.test",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "st",
+   "description": "Struct type",
+   "body": "pub const $NAME$ = struct {\n\t$END$\n};",
+   "id": "zig.st",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "en",
+   "description": "Enum type",
+   "body": "pub const $NAME$ = enum {\n\t$END$\n};",
+   "id": "zig.en",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "un",
+   "description": "Tagged union type",
+   "body": "pub const $NAME$ = union(enum) {\n\t$END$\n};",
+   "id": "zig.un",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "if",
+   "description": "if statement",
+   "body": "if ($COND$) {\n\t$END$\n}",
+   "id": "zig.if",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "ife",
+   "description": "if / else",
+   "body": "if ($COND$) {\n\t$END$\n} else {\n\t\n}",
+   "id": "zig.ife",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "iferr",
+   "description": "if result / error",
+   "body": "if ($EXPR$) |$VAL$| {\n\t$END$\n} else |$ERR$| {\n\t\n}",
+   "variables": [
+    {
+     "name": "VAL",
+     "defaultValue": "\"value\""
+    },
+    {
+     "name": "ERR",
+     "defaultValue": "\"err\""
+    }
+   ],
+   "id": "zig.iferr",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "while",
+   "description": "while loop",
+   "body": "while ($COND$) {\n\t$END$\n}",
+   "id": "zig.while",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "for",
+   "description": "for loop",
+   "body": "for ($ITER$) |$ITEM$| {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "ITER"
+    },
+    {
+     "name": "ITEM",
+     "defaultValue": "\"item\""
+    }
+   ],
+   "id": "zig.for",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "defer",
+   "description": "defer block",
+   "body": "defer {\n\t$END$\n}",
+   "id": "zig.defer",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "const",
+   "description": "const declaration",
+   "body": "const $NAME$ = $END$;",
+   "id": "zig.const",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "var",
+   "description": "var declaration",
+   "body": "var $NAME$ = $END$;",
+   "id": "zig.var",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "try",
+   "description": "try expression",
+   "body": "try $END$;",
+   "id": "zig.try",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "catch",
+   "description": "catch block",
+   "body": "$EXPR$ catch {\n\t$END$\n}",
+   "id": "zig.catch",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "sw",
+   "description": "switch expression",
+   "body": "switch ($EXPR$) {\n\t$END$\n}",
+   "id": "zig.sw",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "p",
+   "description": "std.debug.print",
+   "body": "std.debug.print(\"{any}\\n\", .{$END$});",
+   "id": "zig.p",
+   "group": "Zig",
+   "contexts": [
+    "zig"
+   ]
+  },
+  {
+   "abbrev": "main",
+   "description": "main function",
+   "body": "int main(int argc, char *argv[]) {\n\t$END$\n\treturn 0;\n}",
+   "id": "c.main",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "fori",
+   "description": "Indexed for loop",
+   "body": "for (int $I$ = 0; $I$ < $N$; ++$I$) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "N"
+    },
+    {
+     "name": "I",
+     "defaultValue": "\"i\""
+    }
+   ],
+   "id": "c.fori",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "if",
+   "description": "if statement",
+   "body": "if ($COND$) {\n\t$END$\n}",
+   "id": "c.if",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "ife",
+   "description": "if / else",
+   "body": "if ($COND$) {\n\t$END$\n} else {\n\t\n}",
+   "id": "c.ife",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "while",
+   "description": "while loop",
+   "body": "while ($COND$) {\n\t$END$\n}",
+   "id": "c.while",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "do",
+   "description": "do / while loop",
+   "body": "do {\n\t$END$\n} while ($COND$);",
+   "id": "c.do",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "sw",
+   "description": "switch statement",
+   "body": "switch ($EXPR$) {\n\tcase $VAL$:\n\t\t$END$\n\t\tbreak;\n\tdefault:\n\t\tbreak;\n}",
+   "id": "c.sw",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "st",
+   "description": "struct",
+   "body": "struct $NAME$ {\n\t$END$\n};",
+   "id": "c.st",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "tds",
+   "description": "typedef struct",
+   "body": "typedef struct $NAME$ {\n\t$END$\n} $NAME$;",
+   "id": "c.tds",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "en",
+   "description": "enum",
+   "body": "enum $NAME$ {\n\t$END$\n};",
+   "id": "c.en",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "inc",
+   "description": "#include <…>",
+   "body": "#include <$END$>",
+   "id": "c.inc",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "incl",
+   "description": "#include \"…\"",
+   "body": "#include \"$END$\"",
+   "id": "c.incl",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "incg",
+   "description": "Include guard",
+   "body": "#ifndef $GUARD$\n#define $GUARD$\n\n$END$\n\n#endif // $GUARD$",
+   "variables": [
+    {
+     "name": "GUARD",
+     "expression": "capitalizeAndUnderscore(fileName())",
+     "defaultValue": "\"HEADER_H\"",
+     "skipIfDefined": true
+    }
+   ],
+   "id": "c.incg",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "ifdef",
+   "description": "#ifdef … #endif",
+   "body": "#ifdef $NAME$\n$END$\n#endif",
+   "id": "c.ifdef",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "ifndef",
+   "description": "#ifndef … #endif",
+   "body": "#ifndef $NAME$\n$END$\n#endif",
+   "id": "c.ifndef",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "pf",
+   "description": "printf",
+   "body": "printf(\"$FMT$\\n\"$END$);",
+   "variables": [
+    {
+     "name": "FMT",
+     "defaultValue": "\"%d\""
+    }
+   ],
+   "id": "c.pf",
+   "group": "C / C++",
+   "contexts": [
+    "c",
+    "cpp",
+    "objective-c",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "iter",
+   "description": "Range-based for loop",
+   "body": "for ($TYPE$ $ITEM$ : $RANGE$) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "RANGE"
+    },
+    {
+     "name": "TYPE",
+     "defaultValue": "\"auto &\""
+    },
+    {
+     "name": "ITEM",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"item\""
+    }
+   ],
+   "id": "cpp.iter",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "itit",
+   "description": "Iterate with begin() / end()",
+   "body": "for (auto $IT$ = $C$.begin(); $IT$ != $C$.end(); ++$IT$) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "C"
+    },
+    {
+     "name": "IT",
+     "defaultValue": "\"it\""
+    }
+   ],
+   "id": "cpp.itit",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "ritit",
+   "description": "Iterate with rbegin() / rend()",
+   "body": "for (auto $IT$ = $C$.rbegin(); $IT$ != $C$.rend(); ++$IT$) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "C"
+    },
+    {
+     "name": "IT",
+     "defaultValue": "\"it\""
+    }
+   ],
+   "id": "cpp.ritit",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "cl",
+   "description": "class",
+   "body": "class $NAME$ {\npublic:\n\t$END$\n};",
+   "id": "cpp.cl",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "cls",
+   "description": "class with constructor and virtual destructor",
+   "body": "class $NAME$ {\npublic:\n\t$NAME$();\n\tvirtual ~$NAME$();\n\t$END$\n};",
+   "id": "cpp.cls",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "nsp",
+   "description": "namespace",
+   "body": "namespace $NAME$ {\n$END$\n} // namespace $NAME$",
+   "id": "cpp.nsp",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "tmpl",
+   "description": "template <typename T>",
+   "body": "template <typename $T$>\n$END$",
+   "variables": [
+    {
+     "name": "T",
+     "defaultValue": "\"T\""
+    }
+   ],
+   "id": "cpp.tmpl",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "lam",
+   "description": "Lambda",
+   "body": "[$CAPTURE$]($PARAMS$) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "CAPTURE",
+     "defaultValue": "\"&\""
+    }
+   ],
+   "id": "cpp.lam",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "try",
+   "description": "try / catch",
+   "body": "try {\n\t$END$\n} catch (const $EXC$ &$E$) {\n\t\n}",
+   "variables": [
+    {
+     "name": "EXC",
+     "defaultValue": "\"std::exception\""
+    },
+    {
+     "name": "E",
+     "defaultValue": "\"e\""
+    }
+   ],
+   "id": "cpp.try",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "cout",
+   "description": "std::cout",
+   "body": "std::cout << $END$ << std::endl;",
+   "id": "cpp.cout",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "cerr",
+   "description": "std::cerr",
+   "body": "std::cerr << $END$ << std::endl;",
+   "id": "cpp.cerr",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "cin",
+   "description": "std::cin",
+   "body": "std::cin >> $END$;",
+   "id": "cpp.cin",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "uptr",
+   "description": "std::make_unique",
+   "body": "auto $NAME$ = std::make_unique<$TYPE$>($END$);",
+   "id": "cpp.uptr",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "sptr",
+   "description": "std::make_shared",
+   "body": "auto $NAME$ = std::make_shared<$TYPE$>($END$);",
+   "id": "cpp.sptr",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "sc",
+   "description": "static_cast",
+   "body": "static_cast<$TYPE$>($END$)",
+   "id": "cpp.sc",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "test",
+   "description": "GoogleTest test",
+   "body": "TEST($SUITE$, $NAME$) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "SUITE",
+     "defaultValue": "\"Suite\""
+    },
+    {
+     "name": "NAME",
+     "defaultValue": "\"Works\""
+    }
+   ],
+   "id": "cpp.test",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "tc",
+   "description": "Catch2 / doctest test case",
+   "body": "TEST_CASE(\"$NAME$\") {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "NAME",
+     "defaultValue": "\"it works\""
+    }
+   ],
+   "id": "cpp.tc",
+   "group": "C++",
+   "contexts": [
+    "cpp",
+    "objective-cpp"
+   ]
+  },
+  {
+   "abbrev": "psvm",
+   "description": "main() method",
+   "body": "public static void main(String[] args) {\n\t$END$\n}",
+   "id": "java.psvm",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "main",
+   "description": "main() method",
+   "body": "public static void main(String[] args) {\n\t$END$\n}",
+   "id": "java.main",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "sout",
+   "description": "System.out.println",
+   "body": "System.out.println($END$);",
+   "id": "java.sout",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "souf",
+   "description": "System.out.printf",
+   "body": "System.out.printf(\"$END$\");",
+   "id": "java.souf",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "serr",
+   "description": "System.err.println",
+   "body": "System.err.println($END$);",
+   "id": "java.serr",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "soutm",
+   "description": "Print class and method name",
+   "body": "System.out.println(\"$CLASS$.$METHOD$\");",
+   "variables": [
+    {
+     "name": "CLASS",
+     "expression": "className()",
+     "skipIfDefined": true
+    },
+    {
+     "name": "METHOD",
+     "expression": "methodName()",
+     "skipIfDefined": true
+    }
+   ],
+   "id": "java.soutm",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "fori",
+   "description": "Indexed for loop",
+   "body": "for (int $I$ = 0; $I$ < $N$; $I$++) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "I",
+     "defaultValue": "\"i\""
+    },
+    {
+     "name": "N"
+    }
+   ],
+   "id": "java.fori",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "iter",
+   "description": "Enhanced for loop",
+   "body": "for ($TYPE$ $ITEM$ : $ITER$) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "ITER"
+    },
+    {
+     "name": "TYPE",
+     "defaultValue": "\"var\""
+    },
+    {
+     "name": "ITEM",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"item\""
+    }
+   ],
+   "id": "java.iter",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "psf",
+   "description": "public static final",
+   "body": "public static final $END$",
+   "id": "java.psf",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "psfs",
+   "description": "public static final String",
+   "body": "public static final String $END$",
+   "id": "java.psfs",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "prsf",
+   "description": "private static final",
+   "body": "private static final $END$",
+   "id": "java.prsf",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "ifn",
+   "description": "if (x == null)",
+   "body": "if ($VAR$ == null) {\n\t$END$\n}",
+   "id": "java.ifn",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "inn",
+   "description": "if (x != null)",
+   "body": "if ($VAR$ != null) {\n\t$END$\n}",
+   "id": "java.inn",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "thr",
+   "description": "throw new",
+   "body": "throw new $END$",
+   "id": "java.thr",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "try",
+   "description": "try / catch",
+   "body": "try {\n\t$END$\n} catch ($EXC$ e) {\n\tthrow new RuntimeException(e);\n}",
+   "variables": [
+    {
+     "name": "EXC",
+     "defaultValue": "\"Exception\""
+    }
+   ],
+   "id": "java.try",
+   "group": "Java",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "main",
+   "description": "main() function",
+   "body": "fun main() {\n\t$END$\n}",
+   "id": "kt.main",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "maina",
+   "description": "main(args) function",
+   "body": "fun main(args: Array<String>) {\n\t$END$\n}",
+   "id": "kt.maina",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "fun",
+   "description": "Function",
+   "body": "fun $NAME$($PARAMS$) {\n\t$END$\n}",
+   "id": "kt.fun",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "fun1",
+   "description": "Function with return type",
+   "body": "fun $NAME$($PARAMS$): $RET$ {\n\t$END$\n}",
+   "id": "kt.fun1",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "val",
+   "description": "val declaration",
+   "body": "val $NAME$ = $END$",
+   "id": "kt.val",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "var",
+   "description": "var declaration",
+   "body": "var $NAME$ = $END$",
+   "id": "kt.var",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "sout",
+   "description": "println",
+   "body": "println($END$)",
+   "id": "kt.sout",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "serr",
+   "description": "System.err.println",
+   "body": "System.err.println($END$)",
+   "id": "kt.serr",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "fori",
+   "description": "for (i in 0 until n)",
+   "body": "for ($I$ in 0 until $N$) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "I",
+     "defaultValue": "\"i\""
+    },
+    {
+     "name": "N"
+    }
+   ],
+   "id": "kt.fori",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "iter",
+   "description": "for (item in items)",
+   "body": "for ($ITEM$ in $ITER$) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "ITER"
+    },
+    {
+     "name": "ITEM",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"item\""
+    }
+   ],
+   "id": "kt.iter",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "ifn",
+   "description": "if (x == null)",
+   "body": "if ($VAR$ == null) {\n\t$END$\n}",
+   "id": "kt.ifn",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "inn",
+   "description": "if (x != null)",
+   "body": "if ($VAR$ != null) {\n\t$END$\n}",
+   "id": "kt.inn",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "cls",
+   "description": "Class",
+   "body": "class $NAME$ {\n\t$END$\n}",
+   "id": "kt.cls",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "dcls",
+   "description": "Data class",
+   "body": "data class $NAME$($PARAMS$)$END$",
+   "id": "kt.dcls",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "obj",
+   "description": "Object",
+   "body": "object $NAME$ {\n\t$END$\n}",
+   "id": "kt.obj",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "comp",
+   "description": "Companion object",
+   "body": "companion object {\n\t$END$\n}",
+   "id": "kt.comp",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "test",
+   "description": "JUnit test",
+   "body": "@Test\nfun $NAME$() {\n\t$END$\n}",
+   "id": "kt.test",
+   "group": "Kotlin",
+   "contexts": [
+    "kotlin"
+   ]
+  },
+  {
+   "abbrev": "fore",
+   "description": "foreach (iterable as value)",
+   "body": "foreach ($ITERABLE$ as $$$VALUE$) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "ITERABLE"
+    },
+    {
+     "name": "VALUE",
+     "defaultValue": "\"value\""
+    }
+   ],
+   "id": "php.fore",
+   "group": "PHP",
+   "contexts": [
+    "php"
+   ]
+  },
+  {
+   "abbrev": "forek",
+   "description": "foreach (iterable as key => value)",
+   "body": "foreach ($ITERABLE$ as $$$KEY$ => $$$VALUE$) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "ITERABLE"
+    },
+    {
+     "name": "KEY",
+     "defaultValue": "\"key\""
+    },
+    {
+     "name": "VALUE",
+     "defaultValue": "\"value\""
+    }
+   ],
+   "id": "php.forek",
+   "group": "PHP",
+   "contexts": [
+    "php"
+   ]
+  },
+  {
+   "abbrev": "pubf",
+   "description": "public function",
+   "body": "public function $NAME$($PARAMETERS$)\n{\n\t$END$\n}",
+   "id": "php.pubf",
+   "group": "PHP",
+   "contexts": [
+    "php"
+   ]
+  },
+  {
+   "abbrev": "prof",
+   "description": "protected function",
+   "body": "protected function $NAME$($PARAMETERS$)\n{\n\t$END$\n}",
+   "id": "php.prof",
+   "group": "PHP",
+   "contexts": [
+    "php"
+   ]
+  },
+  {
+   "abbrev": "prif",
+   "description": "private function",
+   "body": "private function $NAME$($PARAMETERS$)\n{\n\t$END$\n}",
+   "id": "php.prif",
+   "group": "PHP",
+   "contexts": [
+    "php"
+   ]
+  },
+  {
+   "abbrev": "pubsf",
+   "description": "public static function",
+   "body": "public static function $NAME$($PARAMETERS$)\n{\n\t$END$\n}",
+   "id": "php.pubsf",
+   "group": "PHP",
+   "contexts": [
+    "php"
+   ]
+  },
+  {
+   "abbrev": "prosf",
+   "description": "protected static function",
+   "body": "protected static function $NAME$($PARAMETERS$)\n{\n\t$END$\n}",
+   "id": "php.prosf",
+   "group": "PHP",
+   "contexts": [
+    "php"
+   ]
+  },
+  {
+   "abbrev": "prisf",
+   "description": "private static function",
+   "body": "private static function $NAME$($PARAMETERS$)\n{\n\t$END$\n}",
+   "id": "php.prisf",
+   "group": "PHP",
+   "contexts": [
+    "php"
+   ]
+  },
+  {
+   "abbrev": "thr",
+   "description": "throw new",
+   "body": "throw new $END$;",
+   "id": "php.thr",
+   "group": "PHP",
+   "contexts": [
+    "php"
+   ]
+  },
+  {
+   "abbrev": "eco",
+   "description": "echo",
+   "body": "echo \"$END$\";",
+   "id": "php.eco",
+   "group": "PHP",
+   "contexts": [
+    "php"
+   ]
+  },
+  {
+   "abbrev": "inc",
+   "description": "include",
+   "body": "include '$END$';",
+   "id": "php.inc",
+   "group": "PHP",
+   "contexts": [
+    "php"
+   ]
+  },
+  {
+   "abbrev": "inco",
+   "description": "include_once",
+   "body": "include_once '$END$';",
+   "id": "php.inco",
+   "group": "PHP",
+   "contexts": [
+    "php"
+   ]
+  },
+  {
+   "abbrev": "rqr",
+   "description": "require",
+   "body": "require '$END$';",
+   "id": "php.rqr",
+   "group": "PHP",
+   "contexts": [
+    "php"
+   ]
+  },
+  {
+   "abbrev": "rqro",
+   "description": "require_once",
+   "body": "require_once '$END$';",
+   "id": "php.rqro",
+   "group": "PHP",
+   "contexts": [
+    "php"
+   ]
+  },
+  {
+   "abbrev": "sel",
+   "description": "select all rows from a table",
+   "body": "select *\nfrom $table$$END$;",
+   "variables": [
+    {
+     "name": "table",
+     "expression": "dbObjectName()"
+    }
+   ],
+   "id": "sql.sel",
+   "group": "SQL",
+   "contexts": [
+    "sql-query"
+   ]
+  },
+  {
+   "abbrev": "selw",
+   "description": "select specific rows from a table",
+   "body": "select *\nfrom $table$ $alias$\nwhere $alias$.$END$;",
+   "variables": [
+    {
+     "name": "table",
+     "expression": "complete()"
+    },
+    {
+     "name": "alias",
+     "expression": "complete()",
+     "defaultValue": "\"alias\""
+    }
+   ],
+   "id": "sql.selw",
+   "group": "SQL",
+   "contexts": [
+    "sql-query"
+   ]
+  },
+  {
+   "abbrev": "selc",
+   "description": "select the number of specific rows in a table",
+   "body": "select count(*)\nfrom $table$ $alias$\nwhere $alias$.$END$;",
+   "variables": [
+    {
+     "name": "table",
+     "expression": "complete()"
+    },
+    {
+     "name": "alias",
+     "expression": "complete()",
+     "defaultValue": "\"alias\""
+    }
+   ],
+   "id": "sql.selc",
+   "group": "SQL",
+   "contexts": [
+    "sql-query"
+   ]
+  },
+  {
+   "abbrev": "lim",
+   "description": "select a limited number of rows from a table",
+   "body": "select *\nfrom $table$\nlimit $size$$END$;",
+   "variables": [
+    {
+     "name": "table",
+     "expression": "dbObjectName()"
+    },
+    {
+     "name": "size",
+     "defaultValue": "\"100\""
+    }
+   ],
+   "id": "sql.lim",
+   "group": "SQL",
+   "contexts": [
+    "sql-query"
+   ]
+  },
+  {
+   "abbrev": "ins",
+   "description": "insert rows into a table",
+   "body": "insert into $table$ ($columns$)\nvalues ($END$);",
+   "variables": [
+    {
+     "name": "table",
+     "expression": "dbObjectName()"
+    },
+    {
+     "name": "columns",
+     "expression": "dbColumns()"
+    }
+   ],
+   "id": "sql.ins",
+   "group": "SQL",
+   "contexts": [
+    "sql-statement"
+   ]
+  },
+  {
+   "abbrev": "upd",
+   "description": "update values in a table",
+   "body": "update $table$\nset $col$ = $value$\nwhere $END$;",
+   "variables": [
+    {
+     "name": "table",
+     "expression": "dbObjectName()"
+    },
+    {
+     "name": "col",
+     "expression": "complete()"
+    },
+    {
+     "name": "value"
+    }
+   ],
+   "id": "sql.upd",
+   "group": "SQL",
+   "contexts": [
+    "sql-statement"
+   ]
+  },
+  {
+   "abbrev": "del",
+   "description": "delete specific rows from a table",
+   "body": "delete\nfrom $table$\nwhere $END$;",
+   "variables": [
+    {
+     "name": "table",
+     "expression": "dbObjectName()"
+    }
+   ],
+   "id": "sql.del",
+   "group": "SQL",
+   "contexts": [
+    "sql-statement"
+   ]
+  },
+  {
+   "abbrev": "tab",
+   "description": "new table definition",
+   "body": "create table $table$\n(\n    $col$ $type$ $null$$END$\n);",
+   "variables": [
+    {
+     "name": "table",
+     "defaultValue": "\"new_table\""
+    },
+    {
+     "name": "col",
+     "defaultValue": "\"col\""
+    },
+    {
+     "name": "type",
+     "defaultValue": "\"int\""
+    },
+    {
+     "name": "null",
+     "defaultValue": "\"not null\""
+    }
+   ],
+   "id": "sql.tab",
+   "group": "SQL",
+   "contexts": [
+    "sql-statement"
+   ]
+  },
+  {
+   "abbrev": "view",
+   "description": "new view definition",
+   "body": "create view $view$ as\nselect *\nfrom $table$$END$;",
+   "variables": [
+    {
+     "name": "view",
+     "defaultValue": "\"new_view\""
+    },
+    {
+     "name": "table",
+     "expression": "dbObjectName()"
+    }
+   ],
+   "id": "sql.view",
+   "group": "SQL",
+   "contexts": [
+    "sql-statement"
+   ]
+  },
+  {
+   "abbrev": "col",
+   "description": "new column definition",
+   "body": "$col$ $type$ $null$$END$",
+   "variables": [
+    {
+     "name": "col",
+     "defaultValue": "\"col\""
+    },
+    {
+     "name": "type",
+     "defaultValue": "\"int\""
+    },
+    {
+     "name": "null",
+     "defaultValue": "\"not null\""
+    }
+   ],
+   "id": "sql.col",
+   "group": "SQL",
+   "contexts": [
+    "sql-code"
+   ]
+  },
+  {
+   "abbrev": "todo",
+   "description": "TODO comment",
+   "body": "$C$TODO: $END$$CE$",
+   "scope": "any",
+   "variables": [
+    {
+     "name": "C",
+     "expression": "commentStart()",
+     "skipIfDefined": true
+    },
+    {
+     "name": "CE",
+     "expression": "commentEnd()",
+     "skipIfDefined": true
+    }
+   ],
+   "id": "any.todo",
+   "group": "General",
+   "contexts": [
+    "any"
+   ]
+  },
+  {
+   "abbrev": "fixme",
+   "description": "FIXME comment",
+   "body": "$C$FIXME: $END$$CE$",
+   "scope": "any",
+   "variables": [
+    {
+     "name": "C",
+     "expression": "commentStart()",
+     "skipIfDefined": true
+    },
+    {
+     "name": "CE",
+     "expression": "commentEnd()",
+     "skipIfDefined": true
+    }
+   ],
+   "id": "any.fixme",
+   "group": "General",
+   "contexts": [
+    "any"
+   ]
+  },
+  {
+   "abbrev": "hack",
+   "description": "HACK comment",
+   "body": "$C$HACK: $END$$CE$",
+   "scope": "any",
+   "variables": [
+    {
+     "name": "C",
+     "expression": "commentStart()",
+     "skipIfDefined": true
+    },
+    {
+     "name": "CE",
+     "expression": "commentEnd()",
+     "skipIfDefined": true
+    }
+   ],
+   "id": "any.hack",
+   "group": "General",
+   "contexts": [
+    "any"
+   ]
+  },
+  {
+   "abbrev": "date",
+   "description": "Current date",
+   "body": "$D$$END$",
+   "scope": "any",
+   "variables": [
+    {
+     "name": "D",
+     "expression": "date()",
+     "skipIfDefined": true
+    }
+   ],
+   "id": "any.date",
+   "group": "General",
+   "contexts": [
+    "any"
+   ]
+  },
+  {
+   "abbrev": "T",
+   "id": "surround.html.tag",
+   "description": "Surround with <tag></tag>",
+   "body": "<$TAG$>$SELECTION$</$TAG$>$END$",
+   "variables": [
+    {
+     "name": "TAG",
+     "defaultValue": "\"div\""
+    }
+   ],
+   "group": "Surround",
+   "contexts": [
+    "html",
+    "xml",
+    "axaml",
+    "vue",
+    "svelte",
+    "markdown",
+    "mdx"
+   ]
+  },
+  {
+   "abbrev": "C",
+   "id": "surround.java.callable",
+   "description": "Surround with Callable",
+   "body": "java.util.concurrent.Callable<$RET$> callable = new java.util.concurrent.Callable<$RET$>() {\n\tpublic $RET$ call() throws Exception {\n\t\t$SELECTION$\n\t\t$END$\n\t}\n};",
+   "variables": [
+    {
+     "name": "RET",
+     "defaultValue": "\"Object\""
+    }
+   ],
+   "group": "Surround",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "RL",
+   "id": "surround.java.readLock",
+   "description": "Surround with ReadWriteLock.readLock",
+   "body": "$LOCK$.readLock().lock();\ntry {\n\t$SELECTION$\n} finally {\n\t$LOCK$.readLock().unlock();\n}$END$",
+   "variables": [
+    {
+     "name": "LOCK"
+    }
+   ],
+   "group": "Surround",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "WL",
+   "id": "surround.java.writeLock",
+   "description": "Surround with ReadWriteLock.writeLock",
+   "body": "$LOCK$.writeLock().lock();\ntry {\n\t$SELECTION$\n} finally {\n\t$LOCK$.writeLock().unlock();\n}$END$",
+   "variables": [
+    {
+     "name": "LOCK"
+    }
+   ],
+   "group": "Surround",
+   "contexts": [
+    "java"
+   ]
+  },
+  {
+   "abbrev": "I",
+   "id": "surround.java.iterate",
+   "description": "Iterate Iterable or array",
+   "body": "for ($ELEMENT_TYPE$ $VAR$ : $SELECTION$) {\n\t$END$\n}",
+   "variables": [
+    {
+     "name": "ELEMENT_TYPE",
+     "defaultValue": "\"var\""
+    },
+    {
+     "name": "VAR",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"item\""
+    }
+   ],
+   "group": "Surround",
+   "contexts": [
+    "java"
+   ]
+  }
+ ],
+ "postfix": [
+  {
+   "key": "if",
+   "description": "if (expr)",
+   "body": "if ($EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "id": "ts.if",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "else",
+   "description": "if (!expr)",
+   "body": "if (!$EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "wrapCompound": true,
+   "id": "ts.else",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "not",
+   "description": "!expr",
+   "body": "!$EXPR$$END$",
+   "wrapCompound": true,
+   "id": "ts.not",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "const",
+   "description": "const name = expr",
+   "body": "const $NAME$ = $EXPR$;$END$",
+   "statement": true,
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"value\""
+    }
+   ],
+   "id": "ts.const",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "var",
+   "description": "const name = expr",
+   "body": "const $NAME$ = $EXPR$;$END$",
+   "statement": true,
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"value\""
+    }
+   ],
+   "id": "ts.var",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "let",
+   "description": "let name = expr",
+   "body": "let $NAME$ = $EXPR$;$END$",
+   "statement": true,
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"value\""
+    }
+   ],
+   "id": "ts.let",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "return",
+   "description": "return expr",
+   "body": "return $EXPR$;$END$",
+   "statement": true,
+   "id": "ts.return",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "log",
+   "description": "console.log(expr)",
+   "body": "console.log($EXPR$);$END$",
+   "statement": true,
+   "id": "ts.log",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "await",
+   "description": "await expr",
+   "body": "await $EXPR$$END$",
+   "wrapCompound": true,
+   "id": "ts.await",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "par",
+   "description": "(expr)",
+   "body": "($EXPR$)$END$",
+   "id": "ts.par",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "for",
+   "description": "for (const item of expr)",
+   "body": "for (const $ITEM$ of $EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "variables": [
+    {
+     "name": "ITEM",
+     "defaultValue": "\"item\""
+    }
+   ],
+   "id": "ts.for",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "forin",
+   "description": "for (const key in expr)",
+   "body": "for (const $KEY$ in $EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "variables": [
+    {
+     "name": "KEY",
+     "defaultValue": "\"key\""
+    }
+   ],
+   "id": "ts.forin",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "fori",
+   "description": "for (let i = 0; i < expr; i++)",
+   "body": "for (let $I$ = 0; $I$ < $EXPR$; $I$++) {\n\t$END$\n}",
+   "statement": true,
+   "variables": [
+    {
+     "name": "I",
+     "defaultValue": "\"i\""
+    }
+   ],
+   "id": "ts.fori",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "nn",
+   "description": "if (expr != null)",
+   "body": "if ($EXPR$ != null) {\n\t$END$\n}",
+   "statement": true,
+   "id": "ts.nn",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "notnull",
+   "description": "if (expr != null)",
+   "body": "if ($EXPR$ != null) {\n\t$END$\n}",
+   "statement": true,
+   "id": "ts.notnull",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "null",
+   "description": "if (expr == null)",
+   "body": "if ($EXPR$ == null) {\n\t$END$\n}",
+   "statement": true,
+   "id": "ts.null",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "try",
+   "description": "try { expr } catch",
+   "body": "try {\n\t$EXPR$;$END$\n} catch (e) {\n\t\n}",
+   "statement": true,
+   "id": "ts.try",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "cast",
+   "description": "(expr as Type)",
+   "body": "($EXPR$ as $TYPE$)$END$",
+   "id": "ts.cast",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "typeof",
+   "description": "typeof expr",
+   "body": "typeof $EXPR$$END$",
+   "wrapCompound": true,
+   "id": "ts.typeof",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "throw",
+   "description": "throw expr",
+   "body": "throw $EXPR$;$END$",
+   "statement": true,
+   "id": "ts.throw",
+   "langs": [
+    "typescript",
+    "typescriptreact",
+    "javascript",
+    "javascriptreact",
+    "vue",
+    "svelte"
+   ]
+  },
+  {
+   "key": "if",
+   "description": "if expr",
+   "body": "if $EXPR$ {\n\t$END$\n}",
+   "statement": true,
+   "id": "rust.if",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "else",
+   "description": "if !expr",
+   "body": "if !$EXPR$ {\n\t$END$\n}",
+   "statement": true,
+   "wrapCompound": true,
+   "id": "rust.else",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "not",
+   "description": "!expr",
+   "body": "!$EXPR$$END$",
+   "wrapCompound": true,
+   "id": "rust.not",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "let",
+   "description": "let name = expr;",
+   "body": "let $NAME$ = $EXPR$;$END$",
+   "statement": true,
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"value\""
+    }
+   ],
+   "id": "rust.let",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "letm",
+   "description": "let mut name = expr;",
+   "body": "let mut $NAME$ = $EXPR$;$END$",
+   "statement": true,
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"value\""
+    }
+   ],
+   "id": "rust.letm",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "match",
+   "description": "match expr",
+   "body": "match $EXPR$ {\n\t$PAT$ => $END$,\n}",
+   "statement": true,
+   "id": "rust.match",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "while",
+   "description": "while expr",
+   "body": "while $EXPR$ {\n\t$END$\n}",
+   "statement": true,
+   "id": "rust.while",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "for",
+   "description": "for item in expr",
+   "body": "for $ITEM$ in $EXPR$ {\n\t$END$\n}",
+   "statement": true,
+   "variables": [
+    {
+     "name": "ITEM",
+     "defaultValue": "\"item\""
+    }
+   ],
+   "id": "rust.for",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "return",
+   "description": "return expr;",
+   "body": "return $EXPR$;$END$",
+   "statement": true,
+   "id": "rust.return",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "println",
+   "description": "println!(\"{:?}\", expr)",
+   "body": "println!(\"{:?}\", $EXPR$);$END$",
+   "statement": true,
+   "id": "rust.println",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "dbg",
+   "description": "dbg!(expr)",
+   "body": "dbg!($EXPR$)$END$",
+   "id": "rust.dbg",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "ok",
+   "description": "Ok(expr)",
+   "body": "Ok($EXPR$)$END$",
+   "id": "rust.ok",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "err",
+   "description": "Err(expr)",
+   "body": "Err($EXPR$)$END$",
+   "id": "rust.err",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "some",
+   "description": "Some(expr)",
+   "body": "Some($EXPR$)$END$",
+   "id": "rust.some",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "box",
+   "description": "Box::new(expr)",
+   "body": "Box::new($EXPR$)$END$",
+   "id": "rust.box",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "ref",
+   "description": "&expr",
+   "body": "&$EXPR$$END$",
+   "wrapCompound": true,
+   "id": "rust.ref",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "refm",
+   "description": "&mut expr",
+   "body": "&mut $EXPR$$END$",
+   "wrapCompound": true,
+   "id": "rust.refm",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "par",
+   "description": "(expr)",
+   "body": "($EXPR$)$END$",
+   "id": "rust.par",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "iflet",
+   "description": "if let Some(x) = expr",
+   "body": "if let Some($ITEM$) = $EXPR$ {\n\t$END$\n}",
+   "statement": true,
+   "variables": [
+    {
+     "name": "ITEM",
+     "defaultValue": "\"item\""
+    }
+   ],
+   "id": "rust.iflet",
+   "langs": [
+    "rust"
+   ]
+  },
+  {
+   "key": "if",
+   "description": "if expr:",
+   "body": "if $EXPR$:\n\t$END$",
+   "statement": true,
+   "id": "py.if",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "ifn",
+   "description": "if expr is None:",
+   "body": "if $EXPR$ is None:\n\t$END$",
+   "statement": true,
+   "id": "py.ifn",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "ifnn",
+   "description": "if expr is not None:",
+   "body": "if $EXPR$ is not None:\n\t$END$",
+   "statement": true,
+   "id": "py.ifnn",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "nn",
+   "description": "if expr is not None:",
+   "body": "if $EXPR$ is not None:\n\t$END$",
+   "statement": true,
+   "id": "py.nn",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "null",
+   "description": "if expr is None:",
+   "body": "if $EXPR$ is None:\n\t$END$",
+   "statement": true,
+   "id": "py.null",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "not",
+   "description": "not expr",
+   "body": "not $EXPR$$END$",
+   "wrapCompound": true,
+   "id": "py.not",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "var",
+   "description": "name = expr",
+   "body": "$NAME$ = $EXPR$$END$",
+   "statement": true,
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"value\""
+    }
+   ],
+   "id": "py.var",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "return",
+   "description": "return expr",
+   "body": "return $EXPR$$END$",
+   "statement": true,
+   "id": "py.return",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "print",
+   "description": "print(expr)",
+   "body": "print($EXPR$)$END$",
+   "statement": true,
+   "id": "py.print",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "for",
+   "description": "for item in expr:",
+   "body": "for $ITEM$ in $EXPR$:\n\t$END$",
+   "statement": true,
+   "variables": [
+    {
+     "name": "ITEM",
+     "defaultValue": "\"item\""
+    }
+   ],
+   "id": "py.for",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "fori",
+   "description": "for i in range(expr):",
+   "body": "for $I$ in range($EXPR$):\n\t$END$",
+   "statement": true,
+   "variables": [
+    {
+     "name": "I",
+     "defaultValue": "\"i\""
+    }
+   ],
+   "id": "py.fori",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "while",
+   "description": "while expr:",
+   "body": "while $EXPR$:\n\t$END$",
+   "statement": true,
+   "id": "py.while",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "len",
+   "description": "len(expr)",
+   "body": "len($EXPR$)$END$",
+   "id": "py.len",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "par",
+   "description": "(expr)",
+   "body": "($EXPR$)$END$",
+   "id": "py.par",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "await",
+   "description": "await expr",
+   "body": "await $EXPR$$END$",
+   "wrapCompound": true,
+   "id": "py.await",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "try",
+   "description": "try: expr except",
+   "body": "try:\n\t$EXPR$$END$\nexcept Exception as e:\n\traise",
+   "statement": true,
+   "id": "py.try",
+   "langs": [
+    "python"
+   ]
+  },
+  {
+   "key": "if",
+   "description": "if expr {}",
+   "body": "if $EXPR$ {\n\t$END$\n}",
+   "statement": true,
+   "id": "go.if",
+   "langs": [
+    "go"
+   ]
+  },
+  {
+   "key": "else",
+   "description": "if !expr {}",
+   "body": "if !$EXPR$ {\n\t$END$\n}",
+   "statement": true,
+   "wrapCompound": true,
+   "id": "go.else",
+   "langs": [
+    "go"
+   ]
+  },
+  {
+   "key": "not",
+   "description": "!expr",
+   "body": "!$EXPR$$END$",
+   "wrapCompound": true,
+   "id": "go.not",
+   "langs": [
+    "go"
+   ]
+  },
+  {
+   "key": "var",
+   "description": "name := expr",
+   "body": "$NAME$ := $EXPR$$END$",
+   "statement": true,
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"value\""
+    }
+   ],
+   "id": "go.var",
+   "langs": [
+    "go"
+   ]
+  },
+  {
+   "key": "return",
+   "description": "return expr",
+   "body": "return $EXPR$$END$",
+   "statement": true,
+   "id": "go.return",
+   "langs": [
+    "go"
+   ]
+  },
+  {
+   "key": "print",
+   "description": "fmt.Println(expr)",
+   "body": "fmt.Println($EXPR$)$END$",
+   "statement": true,
+   "id": "go.print",
+   "langs": [
+    "go"
+   ]
+  },
+  {
+   "key": "for",
+   "description": "for _, v := range expr",
+   "body": "for _, $ITEM$ := range $EXPR$ {\n\t$END$\n}",
+   "statement": true,
+   "variables": [
+    {
+     "name": "ITEM",
+     "defaultValue": "\"v\""
+    }
+   ],
+   "id": "go.for",
+   "langs": [
+    "go"
+   ]
+  },
+  {
+   "key": "fori",
+   "description": "for i := 0; i < expr; i++",
+   "body": "for $I$ := 0; $I$ < $EXPR$; $I$++ {\n\t$END$\n}",
+   "statement": true,
+   "variables": [
+    {
+     "name": "I",
+     "defaultValue": "\"i\""
+    }
+   ],
+   "id": "go.fori",
+   "langs": [
+    "go"
+   ]
+  },
+  {
+   "key": "nn",
+   "description": "if expr != nil",
+   "body": "if $EXPR$ != nil {\n\t$END$\n}",
+   "statement": true,
+   "id": "go.nn",
+   "langs": [
+    "go"
+   ]
+  },
+  {
+   "key": "null",
+   "description": "if expr == nil",
+   "body": "if $EXPR$ == nil {\n\t$END$\n}",
+   "statement": true,
+   "id": "go.null",
+   "langs": [
+    "go"
+   ]
+  },
+  {
+   "key": "par",
+   "description": "(expr)",
+   "body": "($EXPR$)$END$",
+   "id": "go.par",
+   "langs": [
+    "go"
+   ]
+  },
+  {
+   "key": "len",
+   "description": "len(expr)",
+   "body": "len($EXPR$)$END$",
+   "id": "go.len",
+   "langs": [
+    "go"
+   ]
+  },
+  {
+   "key": "if",
+   "description": "if (expr)",
+   "body": "if ($EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "id": "zig.if",
+   "langs": [
+    "zig"
+   ]
+  },
+  {
+   "key": "not",
+   "description": "!expr",
+   "body": "!$EXPR$$END$",
+   "wrapCompound": true,
+   "id": "zig.not",
+   "langs": [
+    "zig"
+   ]
+  },
+  {
+   "key": "const",
+   "description": "const name = expr;",
+   "body": "const $NAME$ = $EXPR$;$END$",
+   "statement": true,
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"value\""
+    }
+   ],
+   "id": "zig.const",
+   "langs": [
+    "zig"
+   ]
+  },
+  {
+   "key": "var",
+   "description": "var name = expr;",
+   "body": "var $NAME$ = $EXPR$;$END$",
+   "statement": true,
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"value\""
+    }
+   ],
+   "id": "zig.var",
+   "langs": [
+    "zig"
+   ]
+  },
+  {
+   "key": "return",
+   "description": "return expr;",
+   "body": "return $EXPR$;$END$",
+   "statement": true,
+   "id": "zig.return",
+   "langs": [
+    "zig"
+   ]
+  },
+  {
+   "key": "try",
+   "description": "try expr;",
+   "body": "try $EXPR$;$END$",
+   "statement": true,
+   "id": "zig.try",
+   "langs": [
+    "zig"
+   ]
+  },
+  {
+   "key": "defer",
+   "description": "defer expr;",
+   "body": "defer $EXPR$;$END$",
+   "statement": true,
+   "id": "zig.defer",
+   "langs": [
+    "zig"
+   ]
+  },
+  {
+   "key": "nn",
+   "description": "if (expr) |item|",
+   "body": "if ($EXPR$) |$ITEM$| {\n\t$END$\n}",
+   "statement": true,
+   "variables": [
+    {
+     "name": "ITEM",
+     "defaultValue": "\"item\""
+    }
+   ],
+   "id": "zig.nn",
+   "langs": [
+    "zig"
+   ]
+  },
+  {
+   "key": "null",
+   "description": "if (expr == null)",
+   "body": "if ($EXPR$ == null) {\n\t$END$\n}",
+   "statement": true,
+   "id": "zig.null",
+   "langs": [
+    "zig"
+   ]
+  },
+  {
+   "key": "switch",
+   "description": "switch (expr)",
+   "body": "switch ($EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "id": "zig.switch",
+   "langs": [
+    "zig"
+   ]
+  },
+  {
+   "key": "print",
+   "description": "std.debug.print(\"{any}\\n\", .{expr})",
+   "body": "std.debug.print(\"{any}\\n\", .{$EXPR$});$END$",
+   "statement": true,
+   "id": "zig.print",
+   "langs": [
+    "zig"
+   ]
+  },
+  {
+   "key": "par",
+   "description": "(expr)",
+   "body": "($EXPR$)$END$",
+   "id": "zig.par",
+   "langs": [
+    "zig"
+   ]
+  },
+  {
+   "key": "if",
+   "description": "if (expr)",
+   "body": "if ($EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "id": "java.if",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "else",
+   "description": "if (!expr)",
+   "body": "if (!$EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "wrapCompound": true,
+   "id": "java.else",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "not",
+   "description": "!expr",
+   "body": "!$EXPR$$END$",
+   "wrapCompound": true,
+   "id": "java.not",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "var",
+   "description": "T name = expr;",
+   "body": "var $NAME$ = $EXPR$;$END$",
+   "statement": true,
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"value\""
+    }
+   ],
+   "action": "refactor.extractVariable",
+   "id": "java.var",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "return",
+   "description": "return expr;",
+   "body": "return $EXPR$;$END$",
+   "statement": true,
+   "id": "java.return",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "sout",
+   "description": "System.out.println(expr)",
+   "body": "System.out.println($EXPR$);$END$",
+   "statement": true,
+   "id": "java.sout",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "for",
+   "description": "for (var item : expr)",
+   "body": "for (var $ITEM$ : $EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "variables": [
+    {
+     "name": "ITEM",
+     "defaultValue": "\"item\""
+    }
+   ],
+   "id": "java.for",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "fori",
+   "description": "for (int i = 0; i < expr; i++)",
+   "body": "for (int $I$ = 0; $I$ < $EXPR$; $I$++) {\n\t$END$\n}",
+   "statement": true,
+   "variables": [
+    {
+     "name": "I",
+     "defaultValue": "\"i\""
+    }
+   ],
+   "id": "java.fori",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "nn",
+   "description": "if (expr != null)",
+   "body": "if ($EXPR$ != null) {\n\t$END$\n}",
+   "statement": true,
+   "id": "java.nn",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "null",
+   "description": "if (expr == null)",
+   "body": "if ($EXPR$ == null) {\n\t$END$\n}",
+   "statement": true,
+   "id": "java.null",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "while",
+   "description": "while (expr)",
+   "body": "while ($EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "id": "java.while",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "par",
+   "description": "(expr)",
+   "body": "($EXPR$)$END$",
+   "id": "java.par",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "cast",
+   "description": "((Type) expr)",
+   "body": "(($TYPE$) $EXPR$)$END$",
+   "wrapCompound": true,
+   "id": "java.cast",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "try",
+   "description": "try { expr } catch",
+   "body": "try {\n\t$EXPR$;$END$\n} catch (Exception e) {\n\tthrow new RuntimeException(e);\n}",
+   "statement": true,
+   "id": "java.try",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "throw",
+   "description": "throw expr;",
+   "body": "throw $EXPR$;$END$",
+   "statement": true,
+   "id": "java.throw",
+   "langs": [
+    "java"
+   ]
+  },
+  {
+   "key": "if",
+   "description": "if (expr)",
+   "body": "if ($EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "id": "kt.if",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "else",
+   "description": "if (!expr)",
+   "body": "if (!$EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "wrapCompound": true,
+   "id": "kt.else",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "not",
+   "description": "!expr",
+   "body": "!$EXPR$$END$",
+   "wrapCompound": true,
+   "id": "kt.not",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "val",
+   "description": "val name = expr",
+   "body": "val $NAME$ = $EXPR$$END$",
+   "statement": true,
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"value\""
+    }
+   ],
+   "id": "kt.val",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "var",
+   "description": "var name = expr",
+   "body": "var $NAME$ = $EXPR$$END$",
+   "statement": true,
+   "variables": [
+    {
+     "name": "NAME",
+     "expression": "suggestVariableName()",
+     "defaultValue": "\"value\""
+    }
+   ],
+   "id": "kt.var",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "return",
+   "description": "return expr",
+   "body": "return $EXPR$$END$",
+   "statement": true,
+   "id": "kt.return",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "sout",
+   "description": "println(expr)",
+   "body": "println($EXPR$)$END$",
+   "statement": true,
+   "id": "kt.sout",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "for",
+   "description": "for (item in expr)",
+   "body": "for ($ITEM$ in $EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "variables": [
+    {
+     "name": "ITEM",
+     "defaultValue": "\"item\""
+    }
+   ],
+   "id": "kt.for",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "fori",
+   "description": "for (i in 0 until expr)",
+   "body": "for ($I$ in 0 until $EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "variables": [
+    {
+     "name": "I",
+     "defaultValue": "\"i\""
+    }
+   ],
+   "id": "kt.fori",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "nn",
+   "description": "if (expr != null)",
+   "body": "if ($EXPR$ != null) {\n\t$END$\n}",
+   "statement": true,
+   "id": "kt.nn",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "null",
+   "description": "if (expr == null)",
+   "body": "if ($EXPR$ == null) {\n\t$END$\n}",
+   "statement": true,
+   "id": "kt.null",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "let",
+   "description": "expr?.let { }",
+   "body": "$EXPR$?.let {\n\t$END$\n}",
+   "wrapCompound": true,
+   "id": "kt.let",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "while",
+   "description": "while (expr)",
+   "body": "while ($EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "id": "kt.while",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "par",
+   "description": "(expr)",
+   "body": "($EXPR$)$END$",
+   "id": "kt.par",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "cast",
+   "description": "(expr as Type)",
+   "body": "($EXPR$ as $TYPE$)$END$",
+   "id": "kt.cast",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "try",
+   "description": "try { expr } catch",
+   "body": "try {\n\t$EXPR$$END$\n} catch (e: Exception) {\n\tthrow e\n}",
+   "statement": true,
+   "id": "kt.try",
+   "langs": [
+    "kotlin"
+   ]
+  },
+  {
+   "key": "when",
+   "description": "when (expr)",
+   "body": "when ($EXPR$) {\n\t$END$\n}",
+   "statement": true,
+   "id": "kt.when",
+   "langs": [
+    "kotlin"
+   ]
+  }
+ ],
+ "surrounders": {
+  "java": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "java.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "java.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "java.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "java.3"
+   },
+   {
+    "description": "for",
+    "body": "for ($INIT$; $COND$; $UPDATE$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "java.4"
+   },
+   {
+    "description": "try / catch",
+    "body": "try {\n\t$SELECTION$\n} catch ($EXC$ e) {\n\t$END$\n}",
+    "variables": [
+     {
+      "name": "EXC",
+      "defaultValue": "\"Exception\""
+     }
+    ],
+    "kind": "statement",
+    "id": "java.5"
+   },
+   {
+    "description": "try / finally",
+    "body": "try {\n\t$SELECTION$\n} finally {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "java.6"
+   },
+   {
+    "description": "try / catch / finally",
+    "body": "try {\n\t$SELECTION$\n} catch ($EXC$ e) {\n\t$END$\n} finally {\n}",
+    "variables": [
+     {
+      "name": "EXC",
+      "defaultValue": "\"Exception\""
+     }
+    ],
+    "kind": "statement",
+    "id": "java.7"
+   },
+   {
+    "description": "synchronized",
+    "body": "synchronized ($LOCK$) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "LOCK",
+      "defaultValue": "\"this\""
+     }
+    ],
+    "kind": "statement",
+    "id": "java.8"
+   },
+   {
+    "description": "Runnable",
+    "body": "Runnable $NAME$ = new Runnable() {\n\tpublic void run() {\n\t\t$SELECTION$\n\t}\n};$END$",
+    "variables": [
+     {
+      "name": "NAME",
+      "defaultValue": "\"runnable\""
+     }
+    ],
+    "kind": "statement",
+    "id": "java.9"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "java.10"
+   },
+   {
+    "description": "//region...//endregion Comments",
+    "body": "//region $DESC$\n$SELECTION$\n//endregion$END$",
+    "variables": [
+     {
+      "name": "DESC",
+      "defaultValue": "\"Description\""
+     }
+    ],
+    "kind": "statement",
+    "id": "java.11"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "java.12"
+   },
+   {
+    "description": "((Type)expr)",
+    "body": "(($TYPE$) $SELECTION$)$END$",
+    "kind": "expression",
+    "id": "java.13"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "java.14"
+   }
+  ],
+  "kotlin": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "kotlin.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "kotlin.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "kotlin.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$)$END$",
+    "kind": "statement",
+    "id": "kotlin.3"
+   },
+   {
+    "description": "for",
+    "body": "for ($ITEM$ in $ITER$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "kotlin.4"
+   },
+   {
+    "description": "try / catch",
+    "body": "try {\n\t$SELECTION$\n} catch (e: $EXC$) {\n\t$END$\n}",
+    "variables": [
+     {
+      "name": "EXC",
+      "defaultValue": "\"Exception\""
+     }
+    ],
+    "kind": "statement",
+    "id": "kotlin.5"
+   },
+   {
+    "description": "try / finally",
+    "body": "try {\n\t$SELECTION$\n} finally {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "kotlin.6"
+   },
+   {
+    "description": "try / catch / finally",
+    "body": "try {\n\t$SELECTION$\n} catch (e: $EXC$) {\n\t$END$\n} finally {\n}",
+    "variables": [
+     {
+      "name": "EXC",
+      "defaultValue": "\"Exception\""
+     }
+    ],
+    "kind": "statement",
+    "id": "kotlin.7"
+   },
+   {
+    "description": "{ } (function literal)",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "kotlin.8"
+   },
+   {
+    "description": "run { }",
+    "body": "run {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "kotlin.9"
+   },
+   {
+    "description": "//region...//endregion Comments",
+    "body": "//region $DESC$\n$SELECTION$\n//endregion$END$",
+    "variables": [
+     {
+      "name": "DESC",
+      "defaultValue": "\"Description\""
+     }
+    ],
+    "kind": "statement",
+    "id": "kotlin.10"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "kotlin.11"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "kotlin.12"
+   }
+  ],
+  "python": [
+   {
+    "description": "if",
+    "body": "if $COND$:\n\t$SELECTION$\n$END$",
+    "kind": "statement",
+    "id": "python.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if $COND$:\n\t$SELECTION$\nelse:\n\t$END$",
+    "kind": "statement",
+    "id": "python.1"
+   },
+   {
+    "description": "while",
+    "body": "while $COND$:\n\t$SELECTION$\n$END$",
+    "kind": "statement",
+    "id": "python.2"
+   },
+   {
+    "description": "for",
+    "body": "for $ITEM$ in $ITER$:\n\t$SELECTION$\n$END$",
+    "kind": "statement",
+    "id": "python.3"
+   },
+   {
+    "description": "try / except",
+    "body": "try:\n\t$SELECTION$\nexcept $EXC$:\n\t$END$",
+    "variables": [
+     {
+      "name": "EXC",
+      "defaultValue": "\"Exception\""
+     }
+    ],
+    "kind": "statement",
+    "id": "python.4"
+   },
+   {
+    "description": "try / finally",
+    "body": "try:\n\t$SELECTION$\nfinally:\n\t$END$",
+    "kind": "statement",
+    "id": "python.5"
+   },
+   {
+    "description": "try / except / finally",
+    "body": "try:\n\t$SELECTION$\nexcept $EXC$:\n\t$END$\nfinally:\n\tpass",
+    "variables": [
+     {
+      "name": "EXC",
+      "defaultValue": "\"Exception\""
+     }
+    ],
+    "kind": "statement",
+    "id": "python.6"
+   },
+   {
+    "description": "with",
+    "body": "with $EXPR$:\n\t$SELECTION$\n$END$",
+    "kind": "statement",
+    "id": "python.7"
+   },
+   {
+    "description": "def",
+    "body": "def $NAME$():\n\t$SELECTION$\n$END$",
+    "kind": "statement",
+    "id": "python.8"
+   },
+   {
+    "description": "# region...# endregion Comments",
+    "body": "# region $DESC$\n$SELECTION$\n# endregion$END$",
+    "variables": [
+     {
+      "name": "DESC",
+      "defaultValue": "\"Description\""
+     }
+    ],
+    "kind": "statement",
+    "id": "python.9"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "python.10"
+   },
+   {
+    "description": "not (expr)",
+    "body": "not ($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "python.11"
+   }
+  ],
+  "go": [
+   {
+    "description": "if",
+    "body": "if $COND$ {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "go.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if $COND$ {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "go.1"
+   },
+   {
+    "description": "for",
+    "body": "for $COND$ {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "go.2"
+   },
+   {
+    "description": "func",
+    "body": "func() {\n\t$SELECTION$\n}()$END$",
+    "kind": "statement",
+    "id": "go.3"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "go.4"
+   },
+   {
+    "description": "// region...// endregion Comments",
+    "body": "// region $DESC$\n$SELECTION$\n// endregion$END$",
+    "variables": [
+     {
+      "name": "DESC",
+      "defaultValue": "\"Description\""
+     }
+    ],
+    "kind": "statement",
+    "id": "go.5"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "go.6"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "go.7"
+   }
+  ],
+  "zig": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "zig.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "zig.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "zig.2"
+   },
+   {
+    "description": "for",
+    "body": "for ($ITER$) |$ITEM$| {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "ITEM",
+      "defaultValue": "\"item\""
+     }
+    ],
+    "kind": "statement",
+    "id": "zig.3"
+   },
+   {
+    "description": "defer",
+    "body": "defer {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "zig.4"
+   },
+   {
+    "description": "test",
+    "body": "test \"$NAME$\" {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "NAME",
+      "defaultValue": "\"name\""
+     }
+    ],
+    "kind": "statement",
+    "id": "zig.5"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "zig.6"
+   },
+   {
+    "description": "//region...//endregion Comments",
+    "body": "//region $DESC$\n$SELECTION$\n//endregion$END$",
+    "variables": [
+     {
+      "name": "DESC",
+      "defaultValue": "\"Description\""
+     }
+    ],
+    "kind": "statement",
+    "id": "zig.7"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "zig.8"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "zig.9"
+   }
+  ],
+  "rust": [
+   {
+    "description": "if",
+    "body": "if $COND$ {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "rust.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if $COND$ {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "rust.1"
+   },
+   {
+    "description": "if let",
+    "body": "if let $PAT$ = $EXPR$ {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "rust.2"
+   },
+   {
+    "description": "while",
+    "body": "while $COND$ {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "rust.3"
+   },
+   {
+    "description": "loop",
+    "body": "loop {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "rust.4"
+   },
+   {
+    "description": "for",
+    "body": "for $ITEM$ in $ITER$ {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "rust.5"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "rust.6"
+   },
+   {
+    "description": "unsafe { }",
+    "body": "unsafe {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "rust.7"
+   },
+   {
+    "description": "// region...// endregion Comments",
+    "body": "// region $DESC$\n$SELECTION$\n// endregion$END$",
+    "variables": [
+     {
+      "name": "DESC",
+      "defaultValue": "\"Description\""
+     }
+    ],
+    "kind": "statement",
+    "id": "rust.8"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "rust.9"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "rust.10"
+   }
+  ],
+  "typescript": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "js.3"
+   },
+   {
+    "description": "for",
+    "body": "for (let $I$ = 0; $I$ < $N$; $I$++) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "I",
+      "defaultValue": "\"i\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.4"
+   },
+   {
+    "description": "for...in",
+    "body": "for (const $KEY$ in $OBJ$) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "KEY",
+      "defaultValue": "\"key\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.5"
+   },
+   {
+    "description": "for...of",
+    "body": "for (const $ITEM$ of $ITER$) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "ITEM",
+      "defaultValue": "\"item\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.6"
+   },
+   {
+    "description": "try / catch",
+    "body": "try {\n\t$SELECTION$\n} catch (e) {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.7"
+   },
+   {
+    "description": "try / finally",
+    "body": "try {\n\t$SELECTION$\n} finally {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.8"
+   },
+   {
+    "description": "try / catch / finally",
+    "body": "try {\n\t$SELECTION$\n} catch (e) {\n\t$END$\n} finally {\n}",
+    "kind": "statement",
+    "id": "js.9"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.10"
+   },
+   {
+    "description": "function",
+    "body": "function $NAME$() {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.11"
+   },
+   {
+    "description": "//region...//endregion Comments",
+    "body": "//region $DESC$\n$SELECTION$\n//endregion$END$",
+    "variables": [
+     {
+      "name": "DESC",
+      "defaultValue": "\"Description\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.12"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "js.13"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "js.14"
+   }
+  ],
+  "typescriptreact": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "js.3"
+   },
+   {
+    "description": "for",
+    "body": "for (let $I$ = 0; $I$ < $N$; $I$++) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "I",
+      "defaultValue": "\"i\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.4"
+   },
+   {
+    "description": "for...in",
+    "body": "for (const $KEY$ in $OBJ$) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "KEY",
+      "defaultValue": "\"key\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.5"
+   },
+   {
+    "description": "for...of",
+    "body": "for (const $ITEM$ of $ITER$) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "ITEM",
+      "defaultValue": "\"item\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.6"
+   },
+   {
+    "description": "try / catch",
+    "body": "try {\n\t$SELECTION$\n} catch (e) {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.7"
+   },
+   {
+    "description": "try / finally",
+    "body": "try {\n\t$SELECTION$\n} finally {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.8"
+   },
+   {
+    "description": "try / catch / finally",
+    "body": "try {\n\t$SELECTION$\n} catch (e) {\n\t$END$\n} finally {\n}",
+    "kind": "statement",
+    "id": "js.9"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.10"
+   },
+   {
+    "description": "function",
+    "body": "function $NAME$() {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.11"
+   },
+   {
+    "description": "//region...//endregion Comments",
+    "body": "//region $DESC$\n$SELECTION$\n//endregion$END$",
+    "variables": [
+     {
+      "name": "DESC",
+      "defaultValue": "\"Description\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.12"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "js.13"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "js.14"
+   }
+  ],
+  "javascript": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "js.3"
+   },
+   {
+    "description": "for",
+    "body": "for (let $I$ = 0; $I$ < $N$; $I$++) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "I",
+      "defaultValue": "\"i\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.4"
+   },
+   {
+    "description": "for...in",
+    "body": "for (const $KEY$ in $OBJ$) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "KEY",
+      "defaultValue": "\"key\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.5"
+   },
+   {
+    "description": "for...of",
+    "body": "for (const $ITEM$ of $ITER$) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "ITEM",
+      "defaultValue": "\"item\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.6"
+   },
+   {
+    "description": "try / catch",
+    "body": "try {\n\t$SELECTION$\n} catch (e) {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.7"
+   },
+   {
+    "description": "try / finally",
+    "body": "try {\n\t$SELECTION$\n} finally {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.8"
+   },
+   {
+    "description": "try / catch / finally",
+    "body": "try {\n\t$SELECTION$\n} catch (e) {\n\t$END$\n} finally {\n}",
+    "kind": "statement",
+    "id": "js.9"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.10"
+   },
+   {
+    "description": "function",
+    "body": "function $NAME$() {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.11"
+   },
+   {
+    "description": "//region...//endregion Comments",
+    "body": "//region $DESC$\n$SELECTION$\n//endregion$END$",
+    "variables": [
+     {
+      "name": "DESC",
+      "defaultValue": "\"Description\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.12"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "js.13"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "js.14"
+   }
+  ],
+  "javascriptreact": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "js.3"
+   },
+   {
+    "description": "for",
+    "body": "for (let $I$ = 0; $I$ < $N$; $I$++) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "I",
+      "defaultValue": "\"i\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.4"
+   },
+   {
+    "description": "for...in",
+    "body": "for (const $KEY$ in $OBJ$) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "KEY",
+      "defaultValue": "\"key\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.5"
+   },
+   {
+    "description": "for...of",
+    "body": "for (const $ITEM$ of $ITER$) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "ITEM",
+      "defaultValue": "\"item\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.6"
+   },
+   {
+    "description": "try / catch",
+    "body": "try {\n\t$SELECTION$\n} catch (e) {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.7"
+   },
+   {
+    "description": "try / finally",
+    "body": "try {\n\t$SELECTION$\n} finally {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.8"
+   },
+   {
+    "description": "try / catch / finally",
+    "body": "try {\n\t$SELECTION$\n} catch (e) {\n\t$END$\n} finally {\n}",
+    "kind": "statement",
+    "id": "js.9"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.10"
+   },
+   {
+    "description": "function",
+    "body": "function $NAME$() {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.11"
+   },
+   {
+    "description": "//region...//endregion Comments",
+    "body": "//region $DESC$\n$SELECTION$\n//endregion$END$",
+    "variables": [
+     {
+      "name": "DESC",
+      "defaultValue": "\"Description\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.12"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "js.13"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "js.14"
+   }
+  ],
+  "vue": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "js.3"
+   },
+   {
+    "description": "for",
+    "body": "for (let $I$ = 0; $I$ < $N$; $I$++) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "I",
+      "defaultValue": "\"i\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.4"
+   },
+   {
+    "description": "for...in",
+    "body": "for (const $KEY$ in $OBJ$) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "KEY",
+      "defaultValue": "\"key\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.5"
+   },
+   {
+    "description": "for...of",
+    "body": "for (const $ITEM$ of $ITER$) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "ITEM",
+      "defaultValue": "\"item\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.6"
+   },
+   {
+    "description": "try / catch",
+    "body": "try {\n\t$SELECTION$\n} catch (e) {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.7"
+   },
+   {
+    "description": "try / finally",
+    "body": "try {\n\t$SELECTION$\n} finally {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.8"
+   },
+   {
+    "description": "try / catch / finally",
+    "body": "try {\n\t$SELECTION$\n} catch (e) {\n\t$END$\n} finally {\n}",
+    "kind": "statement",
+    "id": "js.9"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.10"
+   },
+   {
+    "description": "function",
+    "body": "function $NAME$() {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.11"
+   },
+   {
+    "description": "//region...//endregion Comments",
+    "body": "//region $DESC$\n$SELECTION$\n//endregion$END$",
+    "variables": [
+     {
+      "name": "DESC",
+      "defaultValue": "\"Description\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.12"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "js.13"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "js.14"
+   }
+  ],
+  "svelte": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "js.3"
+   },
+   {
+    "description": "for",
+    "body": "for (let $I$ = 0; $I$ < $N$; $I$++) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "I",
+      "defaultValue": "\"i\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.4"
+   },
+   {
+    "description": "for...in",
+    "body": "for (const $KEY$ in $OBJ$) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "KEY",
+      "defaultValue": "\"key\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.5"
+   },
+   {
+    "description": "for...of",
+    "body": "for (const $ITEM$ of $ITER$) {\n\t$SELECTION$\n}$END$",
+    "variables": [
+     {
+      "name": "ITEM",
+      "defaultValue": "\"item\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.6"
+   },
+   {
+    "description": "try / catch",
+    "body": "try {\n\t$SELECTION$\n} catch (e) {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.7"
+   },
+   {
+    "description": "try / finally",
+    "body": "try {\n\t$SELECTION$\n} finally {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "js.8"
+   },
+   {
+    "description": "try / catch / finally",
+    "body": "try {\n\t$SELECTION$\n} catch (e) {\n\t$END$\n} finally {\n}",
+    "kind": "statement",
+    "id": "js.9"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.10"
+   },
+   {
+    "description": "function",
+    "body": "function $NAME$() {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "js.11"
+   },
+   {
+    "description": "//region...//endregion Comments",
+    "body": "//region $DESC$\n$SELECTION$\n//endregion$END$",
+    "variables": [
+     {
+      "name": "DESC",
+      "defaultValue": "\"Description\""
+     }
+    ],
+    "kind": "statement",
+    "id": "js.12"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "js.13"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "js.14"
+   }
+  ],
+  "c": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "c.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "c.3"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.4"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.5"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.6"
+   }
+  ],
+  "cpp": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "c.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "c.3"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.4"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.5"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.6"
+   }
+  ],
+  "csharp": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "c.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "c.3"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.4"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.5"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.6"
+   }
+  ],
+  "swift": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "c.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "c.3"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.4"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.5"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.6"
+   }
+  ],
+  "scala": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "c.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "c.3"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.4"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.5"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.6"
+   }
+  ],
+  "dart": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "c.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "c.3"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.4"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.5"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.6"
+   }
+  ],
+  "php": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "c.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "c.3"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.4"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.5"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.6"
+   }
+  ],
+  "objective-c": [
+   {
+    "description": "if",
+    "body": "if ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.0"
+   },
+   {
+    "description": "if / else",
+    "body": "if ($COND$) {\n\t$SELECTION$\n} else {\n\t$END$\n}",
+    "kind": "statement",
+    "id": "c.1"
+   },
+   {
+    "description": "while",
+    "body": "while ($COND$) {\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.2"
+   },
+   {
+    "description": "do / while",
+    "body": "do {\n\t$SELECTION$\n} while ($COND$);$END$",
+    "kind": "statement",
+    "id": "c.3"
+   },
+   {
+    "description": "{ }",
+    "body": "{\n\t$SELECTION$\n}$END$",
+    "kind": "statement",
+    "id": "c.4"
+   },
+   {
+    "description": "(expr)",
+    "body": "($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.5"
+   },
+   {
+    "description": "!(expr)",
+    "body": "!($SELECTION$)$END$",
+    "kind": "expression",
+    "id": "c.6"
+   }
+  ]
+ }
+}

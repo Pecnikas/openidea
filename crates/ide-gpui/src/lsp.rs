@@ -247,6 +247,8 @@ pub struct Provider {
     listed: Rc<RefCell<Listed>>,
     shown: Cell<bool>,
     resolving: Slot,
+    /// Insert Live Template (cmd-J): the next list holds the templates only.
+    pub templates_only: Cell<bool>,
 }
 
 /// The last completion answer: what a resolve needs to turn an item back into the host's.
@@ -271,6 +273,7 @@ impl Provider {
         if open {
             self.shown.set(true);
         } else if self.shown.replace(false) {
+            self.templates_only.set(false);
             *self.listed.borrow_mut() = Listed::default();
             self.extras.0.borrow_mut().clear();
         }
@@ -298,6 +301,7 @@ impl Provider {
             listed: Rc::default(),
             shown: Cell::new(false),
             resolving: Slot::default(),
+            templates_only: Cell::new(false),
         })
     }
 
@@ -365,6 +369,35 @@ impl Provider {
     }
 }
 
+/// What the templates add to the list at `offset`: live templates by the word before it, postfix templates after a dot.
+fn template_rows(
+    view: &WeakEntity<DocView>,
+    config: &Path,
+    text: &Rope,
+    offset: usize,
+    only_templates: bool,
+    cx: &mut AsyncApp,
+) -> Vec<crate::templates::Row> {
+    use crate::templates as t;
+    let Ok((language, path, unit, in_code)) = view.read_with(cx, |v, cx| {
+        (v.language.clone(), v.path.to_string_lossy().into_owned(), v.indent.unit(), !v.state.read(cx).in_string_or_comment(offset))
+    }) else {
+        return Vec::new();
+    };
+    let user = t::User::load(config);
+    let before = text_before(text, offset);
+    let site = t::Site { before: &before, language: &language, path: &path, in_code, unit: &unit };
+    let after_dot = t::word_before(before.rsplit('\n').next().unwrap_or("")).map_or(before.ends_with('.'), |w| before[..before.len() - w.len()].ends_with('.'));
+    if only_templates || (!after_dot && user.live.show_in_completion) {
+        t::live_rows(&site, &user, false)
+    } else if after_dot {
+        t::postfix_rows(&site, &user)
+    } else {
+        Vec::new()
+    }
+
+}
+
 fn word_start(text: &Rope, offset: usize) -> usize {
     let len: usize =
         text.chars_at(offset).reversed().take_while(|c| c.is_alphanumeric() || *c == '_').map(char::len_utf8).sum();
@@ -385,12 +418,13 @@ fn filter_label<'a>(label: &'a str, filter: Option<&'a str>) -> &'a str {
     }
 }
 
-/// The items `typed` matches, best first: match score plus boost (preselect 99, deprecated -20), then sort text.
-fn rank(items: Vec<CompletionItem>, typed: &str) -> Vec<CompletionItem> {
+/// The items each matches its own typed text, best first: match score plus boost (preselect 99, deprecated -20, a
+/// template's own), then sort text.
+fn rank(items: Vec<(i32, String, CompletionItem)>) -> Vec<CompletionItem> {
     let mut hits: Vec<(i32, CompletionItem)> = items
         .into_iter()
-        .filter_map(|i| {
-            let m = crate::fuzzy::fuzzy(typed, filter_label(&i.label, i.filter_text.as_deref()))?;
+        .filter_map(|(extra, typed, i)| {
+            let m = crate::fuzzy::fuzzy(&typed, filter_label(&i.label, i.filter_text.as_deref()))?;
             let boost = if i.preselect {
                 99
             } else if i.deprecated {
@@ -398,12 +432,44 @@ fn rank(items: Vec<CompletionItem>, typed: &str) -> Vec<CompletionItem> {
             } else {
                 0
             };
-            Some((m.score + boost, i))
+            Some((m.score + boost + extra, i))
         })
         .collect();
     let key = |i: &CompletionItem| i.sort_text.clone().unwrap_or_else(|| i.label.clone()).to_lowercase();
     hits.sort_by(|(a, x), (b, y)| b.cmp(a).then_with(|| key(x).cmp(&key(y))));
     hits.into_iter().map(|(_, i)| i).collect()
+}
+
+/// A template row as a snippet item that replaces `from` bytes before the caret.
+fn template_item(row: &crate::templates::Row, text: &Rope, offset: usize) -> CompletionItem {
+    let range = ide_core::Range { start: pos_at(text, offset - row.from), end: pos_at(text, offset) };
+    CompletionItem {
+        label: row.label.clone(),
+        label_detail: None,
+        label_description: Some(row.description.clone()).filter(|d| !d.is_empty()),
+        detail: None,
+        kind: Some(ide_lsp::types::CompletionKind::Snippet),
+        documentation: None,
+        sort_text: None,
+        filter_text: None,
+        preselect: false,
+        deprecated: false,
+        insert_text: row.snippet.clone(),
+        is_snippet: true,
+        replace_range: Some(range),
+        replace_range_tab: None,
+        additional_edits: Vec::new(),
+        commit_characters: Vec::new(),
+        data: None,
+        command: None,
+        server: ide_core::ServerId(0),
+    }
+}
+
+/// The text of up to 300 lines before `offset`: what the templates read (class and function names are scanned back from it).
+pub fn text_before(text: &Rope, offset: usize) -> String {
+    let from = text.line_start_offset(text.offset_to_point(offset).row.saturating_sub(300));
+    text.slice(from..offset).to_string()
 }
 
 /// Bold letters of the label the typed text matched, as the web marks them.
@@ -596,16 +662,35 @@ impl CompletionProvider for Provider {
             .trigger_character
             .filter(|_| trigger.trigger_kind == lsp_types::CompletionTriggerKind::TRIGGER_CHARACTER)
             .filter(|t| t.chars().count() == 1 && !t.chars().all(char::is_alphanumeric));
-        let ask = self.ask(&self.completion, text.len(), cx, move |host, w, id, doc| async move {
-            ide_host::ops::lsp::lsp_completion(&host, &w, id, doc, pos, character).await
+        let only_templates = self.templates_only.get();
+        let ask = (!only_templates).then(|| {
+            self.ask(&self.completion, text.len(), cx, move |host, w, id, doc| async move {
+                ide_host::ops::lsp::lsp_completion(&host, &w, id, doc, pos, character).await
+            })
         });
         let parens = self.parens();
         let extras_cell = self.extras.clone();
         let listed_cell = self.listed.clone();
-        cx.spawn(async move |_| {
-            let mut list = ask.await?;
+        let (view, config) = (self.view.clone(), self.backend.dirs.config.clone());
+        cx.spawn(async move |cx| {
+            let asked = match ask {
+                Some(task) => task.await,
+                None => Ok(ide_lsp::types::CompletionList { is_incomplete: false, items: Vec::new() }),
+            };
+            let rows = template_rows(&view, &config, &text, offset, only_templates, cx);
+            let mut list = match asked {
+                Ok(list) => list,
+                Err(e) if rows.is_empty() => return Err(e),
+                Err(_) => ide_lsp::types::CompletionList { is_incomplete: false, items: Vec::new() },
+            };
+            // A server snippet named like a template would be listed twice; the template wins.
+            let own: std::collections::HashSet<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+            list.items.retain(|i| i.kind != Some(ide_lsp::types::CompletionKind::Snippet) || !own.contains(i.label.as_str()));
             let typed = text.slice(word_start(&text, offset)..offset).to_string();
-            list.items = rank(std::mem::take(&mut list.items), &typed);
+            let mut all: Vec<(i32, String, CompletionItem)> =
+                std::mem::take(&mut list.items).into_iter().map(|i| (0, typed.clone(), i)).collect();
+            all.extend(rows.iter().map(|r| (r.boost, r.typed.clone(), template_item(r, &text, offset))));
+            list.items = rank(all);
             let extras: Vec<Extra> = list
                 .items
                 .iter()
