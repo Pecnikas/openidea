@@ -259,6 +259,11 @@ struct Listed {
 }
 
 impl Provider {
+    /// Code Completion > Insert parentheses automatically.
+    fn parens(&self) -> bool {
+        ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window).editor.completion.insert_parentheses
+    }
+
     /// Drops the last completion list (server data, a text snapshot) once its menu has been shown and is gone.
     pub fn menu_is_open(&self, open: bool) {
         if open {
@@ -469,7 +474,7 @@ fn call_parens(item: &CompletionItem, text: &Rope, range: &Range<usize>) -> Opti
 }
 
 /// What accepting `item` replaces and inserts, with the tab stops of the inserted text.
-fn insertion(item: &CompletionItem, text: &Rope, offset: usize) -> (Range<usize>, Snippet) {
+fn insertion(item: &CompletionItem, text: &Rope, offset: usize, parens: bool) -> (Range<usize>, Snippet) {
     let range = item
         .replace_range
         .map_or(word_start(text, offset)..offset, |r| offset_of(text, r.start)..offset_of(text, r.end));
@@ -478,7 +483,7 @@ fn insertion(item: &CompletionItem, text: &Rope, offset: usize) -> (Range<usize>
         let bare_call = item.kind.is_some_and(|k| CALLABLE.contains(&k))
             && item.insert_text.ends_with("()")
             && !item.insert_text.contains('$');
-        if bare_call && s.stops.is_empty() {
+        if parens && bare_call && s.stops.is_empty() {
             let at = s.text.len() - 1;
             s.stops = vec![vec![at..at], vec![at + 1..at + 1]];
         }
@@ -486,7 +491,7 @@ fn insertion(item: &CompletionItem, text: &Rope, offset: usize) -> (Range<usize>
     } else {
         let mut text_in = item.insert_text.clone();
         let mut stops = Vec::new();
-        if let Some(inside) = call_parens(item, text, &range) {
+        if let Some(inside) = call_parens(item, text, &range).filter(|_| parens) {
             text_in.push_str("()");
             if inside {
                 let at = text_in.len() - 1;
@@ -498,8 +503,8 @@ fn insertion(item: &CompletionItem, text: &Rope, offset: usize) -> (Range<usize>
     (range, snippet)
 }
 
-fn lsp_item(item: &CompletionItem, text: &Rope, offset: usize, index: usize) -> lsp_types::CompletionItem {
-    let (range, snippet) = insertion(item, text, offset);
+fn lsp_item(item: &CompletionItem, text: &Rope, offset: usize, index: usize, parens: bool) -> lsp_types::CompletionItem {
+    let (range, snippet) = insertion(item, text, offset, parens);
     let range = lsp_types::Range::new(text.offset_to_position(range.start), text.offset_to_position(range.end));
     let new_text = snippet.text;
     lsp_types::CompletionItem {
@@ -586,6 +591,7 @@ impl CompletionProvider for Provider {
         let ask = self.ask(&self.completion, text.len(), cx, move |host, w, id, doc| async move {
             ide_host::ops::lsp::lsp_completion(&host, &w, id, doc, pos, character).await
         });
+        let parens = self.parens();
         let extras_cell = self.extras.clone();
         let listed_cell = self.listed.clone();
         cx.spawn(async move |_| {
@@ -597,11 +603,11 @@ impl CompletionProvider for Provider {
                 .iter()
                 .enumerate()
                 .map(|(index, i)| {
-                    let (range, snippet) = insertion(i, &text, offset);
+                    let (range, snippet) = insertion(i, &text, offset, parens);
                     Extra { index, start: range.start, snippet, edits: i.additional_edits.clone() }
                 })
                 .collect();
-            let items = list.items.iter().enumerate().map(|(n, i)| lsp_item(i, &text, offset, n)).collect();
+            let items = list.items.iter().enumerate().map(|(n, i)| lsp_item(i, &text, offset, n, parens)).collect();
             *extras_cell.0.borrow_mut() = extras;
             *listed_cell.borrow_mut() = Listed { text: Some(text), offset, items: list.items };
             Ok(lsp_types::CompletionResponse::Array(items))
@@ -626,14 +632,14 @@ impl CompletionProvider for Provider {
         let ask = self.ask(&self.resolving, text.len(), cx, move |host, w, _, doc| async move {
             ide_host::ops::lsp::lsp_resolve_completion(&host, &w, doc, asked).await
         });
-        let extras = self.extras.clone();
+        let (extras, parens) = (self.extras.clone(), self.parens());
         cx.spawn(async move |_| {
             let mut resolved = ask.await?;
             if resolved.documentation.is_none() {
                 resolved.documentation = host_item.documentation.clone();
             }
             extras.resolved(index, resolved.additional_edits.clone());
-            Ok(lsp_item(&resolved, &text, offset, index))
+            Ok(lsp_item(&resolved, &text, offset, index, parens))
         })
     }
 
@@ -955,6 +961,34 @@ mod tests {
     }
 
     #[test]
+    fn parentheses_follow_the_setting() {
+        let item = ide_lsp::types::CompletionItem {
+            label: "len".into(),
+            label_detail: None,
+            label_description: None,
+            detail: Some("fn(&self) -> usize".into()),
+            kind: Some(ide_lsp::types::CompletionKind::Method),
+            documentation: None,
+            sort_text: None,
+            filter_text: None,
+            preselect: false,
+            deprecated: false,
+            insert_text: "len".into(),
+            is_snippet: false,
+            replace_range: None,
+            replace_range_tab: None,
+            additional_edits: Vec::new(),
+            commit_characters: Vec::new(),
+            command: None,
+            data: None,
+            server: ide_core::ServerId(0),
+        };
+        let text = Rope::from("x.le");
+        assert_eq!(super::insertion(&item, &text, 4, true).1.text, "len()");
+        assert_eq!(super::insertion(&item, &text, 4, false).1.text, "len");
+    }
+
+    #[test]
     fn hover_carries_the_diagnostics() {
         let md = lsp_types::Hover {
             contents: lsp_types::HoverContents::Markup(lsp_types::MarkupContent {
@@ -995,7 +1029,7 @@ mod tests {
             data: None,
             server: ide_core::ServerId(0),
         };
-        let got = super::lsp_item(&item, &Rope::from("x.le"), 4, 0);
+        let got = super::lsp_item(&item, &Rope::from("x.le"), 4, 0, true);
         assert_eq!(got.kind, Some(lsp_types::CompletionItemKind::METHOD));
         assert_eq!(got.deprecated, Some(true));
         assert_eq!(got.commit_characters, Some(vec![".".to_owned()]));
