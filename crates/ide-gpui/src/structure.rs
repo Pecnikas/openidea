@@ -27,7 +27,13 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { alphabetical: false, by_visibility: false, show_fields: true, show_non_public: true, show_inherited: false }
+        Self {
+            alphabetical: false,
+            by_visibility: false,
+            show_fields: true,
+            show_non_public: true,
+            show_inherited: false,
+        }
     }
 }
 

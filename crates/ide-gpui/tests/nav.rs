@@ -127,7 +127,8 @@ fn a_method_with_a_super_method_gets_an_up_arrow_that_leads_there(cx: &mut TestA
 
 #[gpui_kit::test]
 fn find_usages_of_a_file_lists_the_files_that_import_it(cx: &mut TestAppContext) {
-    let (mut rig, _) = rig_fake(cx, &[("util.fkt", b"x\n"), ("main.fkt", b"import util\nuse(util)\n"), ("other.fkt", b"y\n")]);
+    let (mut rig, _) =
+        rig_fake(cx, &[("util.fkt", b"x\n"), ("main.fkt", b"import util\nuse(util)\n"), ("other.fkt", b"y\n")]);
     open(&mut rig, "util.fkt");
     let (tree, path) = (rig.ws.read_with(&rig.cx, |w, _| w.tree().clone()), rig.project().join("util.fkt"));
     rig.cx.update(|window, cx| tree.update(cx, |t, cx| t.find_usages(path, window, cx)));
@@ -137,7 +138,10 @@ fn find_usages_of_a_file_lists_the_files_that_import_it(cx: &mut TestAppContext)
         panel.read_with(cx, |p, _| !p.groups().is_empty())
     });
     let found: Vec<(String, u32)> = panel.read_with(&rig.cx, |p, _| {
-        p.groups().iter().flat_map(|g| g.hits.iter().map(|h| (g.path.file_name().unwrap().to_string_lossy().into_owned(), h.line))).collect()
+        p.groups()
+            .iter()
+            .flat_map(|g| g.hits.iter().map(|h| (g.path.file_name().unwrap().to_string_lossy().into_owned(), h.line)))
+            .collect()
     });
     assert_eq!(found, [("main.fkt".to_owned(), 0)], "the import line of the importing file, not the other files");
 }

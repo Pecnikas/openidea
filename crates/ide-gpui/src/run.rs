@@ -1772,10 +1772,8 @@ impl Render for ConfigForm {
             .child(div().flex().flex_row().flex_wrap().gap_x_3().children(FLAGS.iter().filter_map(
                 |&(flag, id, label)| {
                     (!compound && (flag != Flag::Watch || self.is_test)).then(|| {
-                        check(id, label, self.flag(flag)).on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| this.toggle(flag, cx)),
-                        )
+                        check(id, label, self.flag(flag))
+                            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| this.toggle(flag, cx)))
                     })
                 },
             )))

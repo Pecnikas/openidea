@@ -109,3 +109,20 @@ fn the_preview_has_syntax_colours_and_the_web_match_colour(cx: &mut TestAppConte
     let expected = rig.cx.update(|_, cx| ide_gpui::theme::palette(cx).search_match);
     assert_eq!(rig.cx.update(|_, cx| SearchPanel::hit_color(cx)), expected);
 }
+
+#[gpui_kit::test]
+fn the_search_context_button_limits_the_matches_to_comments(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"// needle\nfn needle() {}\n")]);
+    let panel = popup_panel(&mut rig, false);
+    rig.cx.simulate_input("needle");
+    rig.cx.executor().advance_clock(DEBOUNCE);
+    let lines = |p: &SearchPanel| p.groups().iter().flat_map(|g| g.hits.iter().map(|h| h.line)).collect::<Vec<_>>();
+    let p = panel.clone();
+    rig.until("both lines", move |cx| p.read_with(cx, |p, _| lines(p) == [0, 1] && !p.is_running()));
+    rig.cx.update(|window, _| window.refresh());
+    let button = rig.cx.debug_bounds("search-context").expect("the Search Context button");
+    rig.cx.simulate_click(button.center(), gpui_kit::Modifiers::default());
+    rig.cx.executor().advance_clock(DEBOUNCE);
+    let p = panel.clone();
+    rig.until("the comment only", move |cx| p.read_with(cx, |p, _| lines(p) == [0] && !p.is_running()));
+}

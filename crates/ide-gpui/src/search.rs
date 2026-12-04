@@ -84,6 +84,15 @@ pub fn module_root(file: &Path, root: &Path) -> PathBuf {
         .to_path_buf()
 }
 
+pub const CONTEXTS: [(SearchContext, &str); 6] = [
+    (SearchContext::Any, "Anywhere"),
+    (SearchContext::InComments, "In Comments"),
+    (SearchContext::InStringLiterals, "In String Literals"),
+    (SearchContext::ExceptComments, "Except Comments"),
+    (SearchContext::ExceptStringLiterals, "Except String Literals"),
+    (SearchContext::ExceptCommentsAndStringLiterals, "Except Comments and String Literals"),
+];
+
 pub enum PanelEvent {
     Opened,
 }
@@ -143,6 +152,7 @@ pub struct SearchPanel {
     popup: bool,
     replacing: bool,
     preserve_case: bool,
+    context: SearchContext,
     scope: Scope,
     named: Named,
     directory: Entity<InputState>,
@@ -234,6 +244,7 @@ impl SearchPanel {
             popup: false,
             replacing: false,
             preserve_case: false,
+            context: SearchContext::Any,
             scope: Scope::Project,
             named: Named::Project,
             directory,
@@ -304,6 +315,13 @@ impl SearchPanel {
         cx.notify();
     }
 
+    pub fn next_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let at = CONTEXTS.iter().position(|c| c.0 == self.context).unwrap_or(0);
+        self.context = CONTEXTS[(at + 1) % CONTEXTS.len()].0;
+        self.changed(window, cx);
+        cx.notify();
+    }
+
     pub fn directory_input(&self) -> &Entity<InputState> {
         &self.directory
     }
@@ -346,10 +364,10 @@ impl SearchPanel {
                 o.include.read(cx).value().to_string(),
                 o.replace.read(cx).value().to_string(),
                 o.directory.read(cx).value().to_string(),
-                (o.regex, o.case, o.word, o.scope, o.named, o.preserve_case),
+                (o.regex, o.case, o.word, o.scope, o.named, o.preserve_case, o.context),
             )
         };
-        (self.regex, self.case, self.word, self.scope, self.named, self.preserve_case) = o;
+        (self.regex, self.case, self.word, self.scope, self.named, self.preserve_case, self.context) = o;
         for (input, value) in
             [(&self.query, text), (&self.include, include), (&self.replace, replace), (&self.directory, dir)]
         {
@@ -500,7 +518,7 @@ impl SearchPanel {
             exclude: list(&self.exclude),
             scope: self.scope_for(cx),
             max_matches: MAX_MATCHES,
-            context: SearchContext::Any,
+            context: self.context,
             include_excluded: false,
             skip_large_files: false,
         }
@@ -938,7 +956,18 @@ impl SearchPanel {
                     .children(toggles)
                     .when(!self.popup, |d| d.child(action)),
             )
-            .child(div().flex().flex_row().gap_1().children(scopes))
+            .child(
+                div().flex().flex_row().gap_1().children(scopes).child(
+                    div().debug_selector(|| "search-context".to_owned()).child(
+                        Button::new("search-context")
+                            .ghost()
+                            .small()
+                            .selected(self.context != SearchContext::Any)
+                            .label(CONTEXTS.iter().find(|c| c.0 == self.context).map_or("", |c| c.1))
+                            .on_click(cx.listener(|this, _, window, cx| this.next_context(window, cx))),
+                    ),
+                ),
+            )
             .when(self.scope == Scope::Directory, |d| d.child(Input::new(&self.directory)))
             .when(self.scope == Scope::Named, |d| {
                 d.child(
