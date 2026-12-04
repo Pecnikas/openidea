@@ -109,8 +109,7 @@ impl RenderOnce for MenuItem {
             .rounded(cx.theme().radius.half())
             .hover(|this| this.bg(cx.theme().accent.opacity(0.8)))
             .when(self.selected, |this| {
-                this.bg(cx.theme().tokens.accent)
-                    .text_color(cx.theme().accent_foreground)
+                this.bg(cx.theme().tokens.list_active)
             })
             .children(options.icon.map(|icon| icon(&item.action, cx)))
             .child(

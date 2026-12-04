@@ -47,3 +47,44 @@ fn selected_item_is_resolved_and_a_commit_character_accepts_it(cx: &mut TestAppC
     rig.cx.run_until_parked();
     assert_eq!(state.read_with(&rig.cx, |s, _| s.text().to_string()), "use late::alpha;\n.alpha.");
 }
+
+#[gpui_kit::test]
+fn the_list_shows_whole_rows_without_a_strip_below(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("a.txt", b"x\n")]);
+    let file = rig.project().join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", move |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |v, cx| v.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| s.focus(window, cx));
+    let items = |n: usize| {
+        (0..n)
+            .map(|i| lsp_types::CompletionItem { label: format!("item{i:02}"), ..Default::default() })
+            .collect::<Vec<_>>()
+    };
+    let height = |rig: &mut common::Rig| {
+        rig.cx.run_until_parked();
+        rig.cx.update(|window, _| window.refresh());
+        rig.cx.run_until_parked();
+        rig.cx.debug_bounds("completion-menu").expect("the menu").size.height
+    };
+    state.update(&mut rig.cx, |s, cx| s.present_completion_items(0, "", items(12), cx));
+    let full = height(&mut rig);
+    state.update(&mut rig.cx, |s, cx| s.present_completion_items(0, "", items(3), cx));
+    let three = height(&mut rig);
+    state.update(&mut rig.cx, |s, cx| s.present_completion_items(0, "", items(12), cx));
+    height(&mut rig);
+    let full = height(&mut rig);
+    let row = |rig: &mut common::Rig, i: usize| {
+        let name: &'static str = Box::leak(format!("completion-row-{i}").into_boxed_str());
+        rig.cx.debug_bounds(name).unwrap_or_else(|| panic!("no row {i}"))
+    };
+    rig.cx.simulate_keystrokes("up");
+    height(&mut rig);
+    let pitch = row(&mut rig, 6).origin.y - row(&mut rig, 5).origin.y;
+    let padding = three - pitch * 3.;
+    assert_eq!(full - padding, pitch * 11., "the list is 11 whole rows high");
+    let (menu, last) = (rig.cx.debug_bounds("completion-menu").unwrap(), row(&mut rig, 11));
+    assert!(last.bottom() <= menu.bottom() - padding / 2., "the last row is cut");
+}

@@ -10,7 +10,7 @@ use gpui_base::TestSupportExt as _;
 use gpui_base::input::CompletionHighlighter;
 use lsp_types::{CompletionItem, CompletionItemKind};
 
-/// OpenIDEA: rows the menu shows before it scrolls (web: 11 rows and 8 px of padding).
+/// OpenIDEA: rows the menu shows before it scrolls (web: 11 rows, the padding is the popover's).
 const VISIBLE_ROWS: f32 = 11.;
 const ROW_GAP: Pixels = px(2.);
 const POPOVER_GAP: Pixels = px(4.);
@@ -154,7 +154,7 @@ impl RenderOnce for CompletionMenuItem {
 
         MenuItemElement::new(self.ix)
             .aria_label(item.label.clone())
-            .selected(self.selected)
+            .when(self.selected, |this| this.bg(cx.theme().tokens.list_active))
             .text_sm()
             .py_0()
             .px_2()
@@ -167,6 +167,10 @@ impl RenderOnce for CompletionMenuItem {
             })
             .child(
                 h_flex()
+                    .debug_selector({
+                        let ix = self.ix;
+                        move || format!("completion-row-{ix}")
+                    })
                     .w_full()
                     .gap_3()
                     .justify_between()
@@ -511,7 +515,9 @@ impl Render for CompletionMenu {
             d.row_height = row_height;
             d.kind_icon = options.kind_icon;
         });
-        let max_height = (row_height + ROW_GAP) * VISIBLE_ROWS + px(8.);
+        // The popover pads itself; the list shows whole rows of the measured slot, so no row peeks in at the edge.
+        let pitch = self.list.read(cx).row_pitch().unwrap_or(row_height + ROW_GAP);
+        let max_height = pitch * VISIBLE_ROWS;
         let list = self.list.clone();
         let menu = cx.weak_entity();
 
@@ -542,6 +548,7 @@ impl Render for CompletionMenu {
                     .when(vertical_layout, |this| this.flex_col())
                     .child(
                         editor_popover("completion-menu", cx)
+                            .debug_selector(|| "completion-menu".into())
                             .popover_style(cx)
                             .text_sm()
                             // Each virtual row includes the menu's inter-item gap.

@@ -261,6 +261,11 @@ where
     }
 
     /// Scroll to the item at the given index.
+    /// OpenIDEA: the measured height of a row slot, once the list has been laid out.
+    pub fn row_pitch(&self) -> Option<Pixels> {
+        self.rows_cache.entries_sizes.iter().map(|s| s.height).max().filter(|h| *h > px(0.))
+    }
+
     pub fn scroll_to_item(
         &mut self,
         ix: IndexPath,
