@@ -117,7 +117,7 @@ impl SyncDialog {
         let options = PushOptions {
             tags: self.tags,
             no_verify: !self.hooks,
-            force_with_lease: self.force,
+            force_with_lease: self.force && !self.protected_target(cx),
             target: (!target.is_empty() && target != plan.target).then_some(target),
         };
         if !options.force_with_lease {
@@ -138,6 +138,14 @@ impl SyncDialog {
             ],
         };
         self.git.update(cx, |g, cx| g.ask(prompt, window, cx));
+    }
+
+    /// The web offers no force push to a protected branch.
+    fn protected_target(&self, cx: &App) -> bool {
+        let Some(plan) = &self.plan else { return false };
+        let target = self.target.read(cx).value().trim().to_owned();
+        let target = if target.is_empty() { plan.target.as_str() } else { target.as_str() };
+        super::rewrite::is_protected(&plan.protected, target)
     }
 
     fn push_now(&mut self, plan: PushPlan, options: PushOptions, cx: &mut Context<Self>) {
@@ -162,13 +170,16 @@ impl SyncDialog {
         on: bool,
         cx: &mut Context<Self>,
         set: fn(&mut Self, bool),
+        disabled: bool,
     ) -> impl IntoElement {
-        div().debug_selector(move || id.to_owned()).child(Checkbox::new(id).label(label).checked(on).on_click(
-            cx.listener(move |this, value: &bool, _, cx| {
-                set(this, *value);
-                cx.notify();
-            }),
-        ))
+        div().debug_selector(move || id.to_owned()).child(
+            Checkbox::new(id).label(label).checked(on).disabled(disabled).on_click(cx.listener(
+                move |this, value: &bool, _, cx| {
+                    set(this, *value);
+                    cx.notify();
+                },
+            )),
+        )
     }
 }
 
@@ -202,6 +213,7 @@ impl Render for SyncDialog {
                             .child(div().text_color(p.fg_muted).child(c.author.clone()))
                     })
                     .collect();
+                let protected = self.protected_target(cx);
                 let title = match &self.plan {
                     Some(plan) => format!("Push {} commit(s) to {}", plan.commits.len(), plan.remote),
                     None => "Push".to_owned(),
@@ -232,11 +244,16 @@ impl Render for SyncDialog {
                             .child("Target branch")
                             .child(div().flex_1().child(Input::new(&self.target))),
                     )
-                    .child(self.check("push-dialog-tags", "Push tags", self.tags, cx, |d, v| d.tags = v))
-                    .child(self.check("push-dialog-hooks", "Run Git hooks", self.hooks, cx, |d, v| d.hooks = v))
-                    .child(
-                        self.check("push-dialog-force", "Force push (with lease)", self.force, cx, |d, v| d.force = v),
-                    )
+                    .child(self.check("push-dialog-tags", "Push tags", self.tags, cx, |d, v| d.tags = v, false))
+                    .child(self.check("push-dialog-hooks", "Run Git hooks", self.hooks, cx, |d, v| d.hooks = v, false))
+                    .child(self.check(
+                        "push-dialog-force",
+                        "Force push (with lease)",
+                        self.force && !protected,
+                        cx,
+                        |d, v| d.force = v,
+                        protected,
+                    ))
                     .child(
                         div()
                             .flex()
@@ -264,9 +281,14 @@ impl Render for SyncDialog {
                 .flex_col()
                 .gap_2()
                 .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.fg_strong).child("Update Project"))
-                .child(
-                    self.check("update-dialog-rebase", "Rebase instead of merge", self.rebase, cx, |d, v| d.rebase = v),
-                )
+                .child(self.check(
+                    "update-dialog-rebase",
+                    "Rebase instead of merge",
+                    self.rebase,
+                    cx,
+                    |d, v| d.rebase = v,
+                    false,
+                ))
                 .child(
                     div()
                         .flex()

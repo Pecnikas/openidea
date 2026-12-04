@@ -594,6 +594,7 @@ impl Git {
                 target: target.selection.target,
                 set_upstream: target.set_upstream,
                 commits,
+                protected: host.global_settings.effective().vcs.git.protected_branches.clone(),
             })
         })
     }
@@ -1064,6 +1065,8 @@ pub struct PushPlan {
     pub target: String,
     pub set_upstream: bool,
     pub commits: Vec<Commit>,
+    /// Settings > Version Control > Git > Protected branches.
+    pub protected: String,
 }
 
 #[derive(Clone, Default)]

@@ -475,8 +475,12 @@ fn a_forced_push_asks_first_and_a_new_push_dialog_starts_without_force(cx: &mut 
 
     rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.open_push(window, cx)));
     rig.until("the plan", |cx| dialog.read_with(cx, |d, _| d.plan().is_some()));
-    rig.cx.update(|_, cx| dialog.update(cx, |d, cx| d.set_options(false, true, true, false, cx)));
-    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.run_push(window, cx)));
+    rig.cx.update(|window, cx| {
+        let target = dialog.read(cx).target().clone();
+        target.update(cx, |t, cx| t.set_value("feature", window, cx));
+        dialog.update(cx, |d, cx| d.set_options(false, true, true, false, cx));
+        dialog.update(cx, |d, cx| d.run_push(window, cx));
+    });
     rig.cx.run_until_parked();
     overlay.read_with(&rig.cx, |o, _| assert_eq!(o.title(), Some("Force Push")));
     assert!(git_cli(&bare, &["branch", "--list"]).trim().is_empty(), "nothing is pushed before the answer");
@@ -550,4 +554,29 @@ fn closing_the_push_dialog_leaves_the_focus_in_the_workspace(cx: &mut TestAppCon
         (area.tabs().len(), area.diff_tab().is_some())
     });
     assert_eq!((files, diff), (1, false), "cmd-w closes the diff tab in front, not the file behind it");
+}
+
+#[gpui_kit::test]
+fn a_protected_branch_is_never_force_pushed(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let bare = rig.dir.path().join("remote.git");
+    git_cli(rig.dir.path(), &["init", "--bare", bare.to_str().unwrap()]);
+    git_cli(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    commit_file(&dir, "c1.txt", "1\n", "second");
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(&mut rig, &git, "a commit to push", |g| g.info.is_some());
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.sync_dialog().clone());
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.open_push(window, cx)));
+    rig.until("the plan", |cx| dialog.read_with(cx, |d, _| d.plan().is_some()));
+    rig.cx.update(|window, cx| {
+        let target = dialog.read(cx).target().clone();
+        target.update(cx, |t, cx| t.set_value("main", window, cx));
+        dialog.update(cx, |d, cx| d.set_options(false, true, true, false, cx));
+        dialog.update(cx, |d, cx| d.run_push(window, cx));
+    });
+    rig.cx.run_until_parked();
+    overlay.read_with(&rig.cx, |o, _| assert_eq!(o.title(), None, "no force confirmation for a protected branch"));
+    wait(&mut rig, &git, "the push", |_| git_cli(&bare, &["branch", "--list", "main"]).contains("main"));
 }
