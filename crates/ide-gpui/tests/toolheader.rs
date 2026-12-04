@@ -46,3 +46,20 @@ fn a_middle_click_on_the_header_hides_the_window(cx: &mut TestAppContext) {
     press(&mut rig, at, MouseButton::Middle, 1);
     assert!(rig.cx.debug_bounds("island-Terminal").is_none());
 }
+
+#[gpui_kit::test]
+fn cmd_3_shows_find_and_cmd_0_shows_commit_and_the_tooltips_carry_the_keys(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("cmd-3");
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("island-Find").is_some());
+    rig.cx.simulate_keystrokes("cmd-0");
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("island-Commit").is_some());
+    assert_eq!(ToolId::Search.shortcut(), Some("\u{2318}3"));
+    assert_eq!(ToolId::Commit.shortcut(), Some("\u{2318}0"));
+}

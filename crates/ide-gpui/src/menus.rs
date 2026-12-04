@@ -18,6 +18,8 @@ actions!(
     menu,
     [
         ViewProject,
+        ViewFind,
+        ViewCommit,
         ViewGit,
         ViewProblems,
         ViewStructure,
@@ -88,6 +90,8 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     let (run, configured, running) = ws.run_state(cx);
     let in_repo = ws.in_repo(cx);
     on!(true, ViewProject, |this, _, cx| this.show_tool(ToolId::Project, cx));
+    on!(true, ViewFind, |this, _, cx| this.show_tool(ToolId::Search, cx));
+    on!(true, ViewCommit, |this, _, cx| this.show_tool(ToolId::Commit, cx));
     on!(true, ViewGit, |this, _, cx| this.show_tool(ToolId::Git, cx));
     on!(true, ViewProblems, |this, _, cx| this.show_tool(ToolId::Problems, cx));
     on!(true, ViewStructure, |this, _, cx| this.show_tool(ToolId::Structure, cx));

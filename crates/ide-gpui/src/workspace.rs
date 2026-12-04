@@ -172,11 +172,18 @@ impl ToolId {
     pub const PINNED: [ToolId; 6] =
         [ToolId::Project, ToolId::Commit, ToolId::Structure, ToolId::Terminal, ToolId::Problems, ToolId::Git];
 
-    fn shortcut(self) -> Option<&'static str> {
+    pub fn shortcut(self) -> Option<&'static str> {
         match self {
             ToolId::Project => Some("\u{2318}1"),
+            ToolId::Search => Some("\u{2318}3"),
+            ToolId::Run => Some("\u{2318}4"),
+            ToolId::Debug => Some("\u{2318}5"),
             ToolId::Problems => Some("\u{2318}6"),
-            _ => None,
+            ToolId::Structure => Some("\u{2318}7"),
+            ToolId::Git => Some("\u{2318}9"),
+            ToolId::Commit => Some("\u{2318}0"),
+            ToolId::Terminal => Some("\u{2325}F12"),
+            ToolId::Build => None,
         }
     }
 }

@@ -126,8 +126,10 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-w", CloseTab, ws),
         KeyBinding::new("cmd-shift-t", ReopenClosedTab, ws),
         KeyBinding::new("cmd-q", Quit, ws),
-        // toolwindow.project, run, debug, problems, git, terminal
+        // toolwindow.project, find, commit, run, debug, problems, git, terminal
         KeyBinding::new("cmd-1", ViewProject, ws),
+        KeyBinding::new("cmd-3", ViewFind, ws),
+        KeyBinding::new("cmd-0", ViewCommit, ws),
         KeyBinding::new("cmd-4", ViewRun, ws),
         KeyBinding::new("cmd-5", ViewDebug, ws),
         KeyBinding::new("cmd-6", ViewProblems, ws),
