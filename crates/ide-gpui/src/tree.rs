@@ -571,6 +571,10 @@ impl Tree {
         }
     }
 
+    pub fn open_options(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.open_menu(Pop::Options(at), cx);
+    }
+
     pub fn collapse_all(&mut self, cx: &mut Context<Self>) {
         self.expanded.clear();
         self.expanded.extend(self.root.clone());
@@ -1268,45 +1272,6 @@ impl Focusable for Tree {
 impl Render for Tree {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
-        let header_button = |id: &'static str, icon: &'static str, cx: &App| {
-            div()
-                .id(id)
-                .debug_selector(move || id.to_owned())
-                .size(px(24.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(metrics::CONTROL_RADIUS)
-                .cursor_pointer()
-                .hover(|d| d.bg(p.toolbar_hover))
-                .child(icons::icon(icon, px(16.), cx))
-        };
-        let toolbar = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_end()
-            .gap(px(2.))
-            .px(px(8.))
-            .h(px(28.))
-            .when(!self.autoscroll, |d| {
-                d.child(header_button("tree-locate", "locate", cx).on_click(cx.listener(|this, _, window, cx| {
-                    if let Some(path) = this.editors.read(cx).active().map(|v| v.read(cx).path.clone()) {
-                        this.select_opened(&path, window, cx);
-                    }
-                })))
-            })
-            .child(
-                header_button("tree-expand", "expand-all", cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.expand_selected(window, cx))),
-            )
-            .child(
-                header_button("tree-collapse", "collapse-all", cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
-            )
-            .child(header_button("tree-options-button", "settings", cx).on_click(
-                cx.listener(|this, event: &ClickEvent, _, cx| this.open_menu(Pop::Options(event.position()), cx)),
-            ));
         let root = self.root_label().zip(self.root.clone()).map(|((name, path), root)| {
             let open = self.expanded.contains(&root);
             let selected = self.is_selected(&root);
@@ -1489,7 +1454,6 @@ impl Render for Tree {
             .size_full()
             .flex()
             .flex_col()
-            .child(toolbar)
             .children(root)
             .children(query)
             .child(list)

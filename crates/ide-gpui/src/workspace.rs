@@ -1270,6 +1270,61 @@ impl Workspace {
 
     fn header(&self, tool: ToolId, cx: &mut Context<Self>) -> Div {
         let p = *theme::palette(cx);
+        let button = |id: SharedString, icon: &'static str, tip: &'static str, cx: &App| {
+            div()
+                .id(id.clone())
+                .debug_selector(move || id.to_string())
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(metrics::CONTROL_RADIUS)
+                .cursor_pointer()
+                .hover(|d| d.bg(p.toolbar_hover))
+                .child(icons::icon(icon, metrics::ICON, cx))
+                .tooltip(theme::tooltip(tip))
+        };
+        let project = tool == ToolId::Project;
+        let (tree, autoscroll) = (self.tree.clone(), self.tree.read(cx).autoscroll());
+        let title = div().id("tree-title").debug_selector(|| "tree-title".into()).flex().flex_row().items_center().gap(px(4.)).child(tool.label()).when(project, |d| {
+            let tree = tree.clone();
+            d.cursor_pointer()
+                .child(icons::icon_tinted("chevron-down", px(12.), Some(p.fg_muted), cx))
+                .on_click(move |e, _, cx| tree.update(cx, |t, cx| t.open_options(e.position(), cx)))
+        });
+        let actions = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.))
+            .when(project, |d| {
+                let (locate, expand, collapse, options) = (tree.clone(), tree.clone(), tree.clone(), tree.clone());
+                d.when(!autoscroll, |d| {
+                    d.child(button("tree-locate".into(), "locate", "Select Opened File", cx).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            if let Some(path) = this.editors.read(cx).active().map(|v| v.read(cx).path.clone()) {
+                                locate.update(cx, |t, cx| t.select_opened(&path, window, cx));
+                            }
+                        },
+                    )))
+                })
+                .child(
+                    button("tree-expand".into(), "expand-all", "Expand Selected", cx)
+                        .on_click(move |_, window, cx| expand.update(cx, |t, cx| t.expand_selected(window, cx))),
+                )
+                .child(
+                    button("tree-collapse".into(), "collapse-all", "Collapse All", cx)
+                        .on_click(move |_, _, cx| collapse.update(cx, |t, cx| t.collapse_all(cx))),
+                )
+                .child(button("tree-options-button".into(), "settings", "Options", cx).on_click(
+                    move |e, _, cx| options.update(cx, |t, cx| t.open_options(e.position(), cx)),
+                ))
+            })
+            .child(
+                button(format!("hide-{}", tool.label()).into(), "hide", "Hide", cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(tool, cx))),
+            )
+            .when(project, |d| d.opacity(0.).group_hover("island", |s| s.opacity(1.)));
         div()
             .h(metrics::HEADER)
             .flex_none()
@@ -1282,27 +1337,15 @@ impl Workspace {
             .text_size(metrics::FS_UI)
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.fg_strong)
-            .child(tool.label())
-            .child(
-                div()
-                    .id(SharedString::from(format!("hide-{}", tool.label())))
-                    .size(px(24.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(metrics::CONTROL_RADIUS)
-                    .cursor_pointer()
-                    .hover(|d| d.bg(p.toolbar_hover))
-                    .child(icons::icon("hide", metrics::ICON, cx))
-                    .tooltip(theme::tooltip("Hide"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(tool, cx))),
-            )
+            .child(title)
+            .child(actions)
     }
 
     fn island(&self, tool: ToolId, cx: &mut Context<Self>) -> Div {
         let p = *theme::palette(cx);
         div()
             .debug_selector(move || format!("island-{}", tool.label()))
+            .group("island")
             .size_full()
             .flex()
             .flex_col()
