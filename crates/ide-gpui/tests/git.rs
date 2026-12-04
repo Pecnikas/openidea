@@ -513,16 +513,16 @@ fn a_resolution_is_not_reused_when_the_file_conflicts_again(cx: &mut TestAppCont
     wait(&mut rig, &git, "a resolved", |g| ide_gpui::git::ConflictsDialog::conflicted(g).len() == 1);
     rig.until("b selected", |cx| {
         cx.update(|window, _| window.refresh());
-        dialog.read_with(cx, |d, _| {
-            d.selected().is_some_and(|s| s.ends_with("b.txt")) && d.result().is_some()
-        })
+        dialog.read_with(cx, |d, _| d.selected().is_some_and(|s| s.ends_with("b.txt")) && d.result().is_some())
     });
 
     git_cli(&dir, &["checkout", "-m", "--", "a.txt"]);
     refresh(&mut rig, &git);
     wait(&mut rig, &git, "a conflicts again", |g| ide_gpui::git::ConflictsDialog::conflicted(g).len() == 2);
     rig.cx.update(|window, cx| dialog.update(cx, |d, cx| d.select(a.clone(), window, cx)));
-    rig.until("a loaded", |cx| dialog.read_with(cx, |d, _| d.selected().is_some_and(|s| s.ends_with("a.txt")) && d.result().is_some()));
+    rig.until("a loaded", |cx| {
+        dialog.read_with(cx, |d, _| d.selected().is_some_and(|s| s.ends_with("a.txt")) && d.result().is_some())
+    });
     let result = dialog.read_with(&rig.cx, |d, cx| d.result().unwrap().read(cx).value().to_string());
     assert!(result.contains("<<<<<<<"), "the old resolution came back: {result}");
 }
