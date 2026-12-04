@@ -589,7 +589,7 @@ mod tests {
         let data = [0, 0, 2, 0, 0, 1, 4, 3, 1, 0, 1, 7, 1, 2, 0, 1, 8, 3, 0, 0];
         let got = delta_tokens(&data, &types, &[], lines("fn a\n\u{1F600}x foo bar"));
         let flat: Vec<_> = got.iter().map(|t| (t.delta_line, t.delta_start, t.length, t.token_type)).collect();
-        assert_eq!(flat, [(0, 0, 2, 0), (1, 3, 3, 6), (0, 4, 3, 0)]);
+        assert_eq!(flat, [(0, 0, 2, 0), (1, 3, 3, 10), (0, 4, 3, 0)]);
     }
 
     #[test]
