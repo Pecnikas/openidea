@@ -120,8 +120,12 @@ impl Default for Options {
     }
 }
 
-/// `2026/11/11 22:43 (UTC), 1.5 KB`: what File Details shows beside a file (no modification time: the size only).
+/// `2026/11/11 22:43, 1.5 KB` in the local zone: what File Details shows beside a file (no modification time: the size only).
 pub fn file_details(size: u64, mtime_ms: f64) -> String {
+    file_details_in(size, mtime_ms, &jiff::tz::TimeZone::system())
+}
+
+fn file_details_in(size: u64, mtime_ms: f64, zone: &jiff::tz::TimeZone) -> String {
     let mut value = size as f64;
     let mut unit = 0;
     while unit < 4 && (value * 10.).round() / 10. >= 1024. {
@@ -136,9 +140,8 @@ pub fn file_details(size: u64, mtime_ms: f64) -> String {
     if mtime_ms <= 0. {
         return size;
     }
-    let minutes = (mtime_ms / 60_000.).floor() as i64;
-    let day = crate::git::date(mtime_ms).replace('-', "/");
-    format!("{day} {:02}:{:02}, {size}", minutes.rem_euclid(1440) / 60, minutes.rem_euclid(60))
+    let Ok(stamp) = jiff::Timestamp::from_millisecond(mtime_ms as i64) else { return size };
+    format!("{}, {size}", stamp.to_zoned(zone.clone()).strftime("%Y/%m/%d %H:%M"))
 }
 
 fn open_with_system(path: &Path) -> std::io::Result<()> {
@@ -1726,12 +1729,15 @@ mod folder_tests {
 
 #[cfg(test)]
 mod details_tests {
-    use super::file_details;
+    use super::file_details_in;
     use core::prelude::v1::test;
 
     #[test]
     fn details_are_date_time_and_size() {
-        assert_eq!(file_details(1536, 1_700_000_000_000.), "2023/11/14 22:13, 1.5 KB");
-        assert_eq!(file_details(12, 0.), "12 B");
+        let utc = jiff::tz::TimeZone::UTC;
+        let plus3 = jiff::tz::TimeZone::fixed(jiff::tz::offset(3));
+        assert_eq!(file_details_in(1536, 1_700_000_000_000., &utc), "2023/11/14 22:13, 1.5 KB");
+        assert_eq!(file_details_in(1536, 1_700_000_000_000., &plus3), "2023/11/15 01:13, 1.5 KB");
+        assert_eq!(file_details_in(12, 0., &utc), "12 B");
     }
 }

@@ -54,7 +54,9 @@ pub struct RevisionBrowser {
     query: Entity<InputState>,
     all_files: Option<Vec<String>>,
     /// The rows of the last render, kept while the query, the folders and the file list stay as they were.
-    shown: std::cell::RefCell<Option<(String, usize, usize, usize, Rc<Vec<(String, usize)>>)>>,
+    shown: std::cell::RefCell<Option<(String, u64, Rc<Vec<(String, usize)>>)>>,
+    /// Counts every change of the folders, the expanded set and the file list.
+    version: u64,
     searching: Option<Task<()>>,
     selected: Option<String>,
     source: Option<(Entity<EditorState>, String)>,
@@ -85,6 +87,7 @@ impl RevisionBrowser {
             query,
             all_files: None,
             shown: Default::default(),
+            version: 0,
             searching: None,
             selected: None,
             source: None,
@@ -120,9 +123,8 @@ impl RevisionBrowser {
     /// The paths shown, with their depth; a search shows the matching files flat.
     pub fn rows(&self, cx: &App) -> Rc<Vec<(String, usize)>> {
         let query = self.query.read(cx).value().trim().to_lowercase();
-        let key = (self.dirs.len(), self.expanded.len(), self.all_files.as_ref().map_or(0, Vec::len));
-        if let Some((q, a, b, c, rows)) = self.shown.borrow().as_ref() {
-            if *q == query && (*a, *b, *c) == key {
+        if let Some((q, v, rows)) = self.shown.borrow().as_ref() {
+            if *q == query && *v == self.version {
                 return rows.clone();
             }
         }
@@ -132,7 +134,7 @@ impl RevisionBrowser {
             let files = self.all_files.iter().flatten();
             files.filter(|p| p.to_lowercase().contains(&query)).map(|p| (p.clone(), 0)).collect()
         });
-        *self.shown.borrow_mut() = Some((query, key.0, key.1, key.2, rows.clone()));
+        *self.shown.borrow_mut() = Some((query, self.version, rows.clone()));
         rows
     }
 
@@ -147,6 +149,7 @@ impl RevisionBrowser {
                 match result {
                     Ok(children) => {
                         this.dirs.insert(dir, children);
+                        this.version += 1;
                     }
                     Err(e) => this.error = Some(e.message),
                 }
@@ -161,6 +164,7 @@ impl RevisionBrowser {
         if !is_dir(path) {
             return;
         }
+        self.version += 1;
         if !self.expanded.remove(path) {
             self.expanded.insert(path.to_owned());
             if !self.dirs.contains_key(path) {
@@ -185,7 +189,10 @@ impl RevisionBrowser {
             let result = task.await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok(files) => this.all_files = Some(files),
+                    Ok(files) => {
+                        this.all_files = Some(files);
+                        this.version += 1;
+                    }
                     Err(e) => this.error = Some(e.message),
                 }
                 this.searching = None;

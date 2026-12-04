@@ -330,3 +330,20 @@ fn cmd_shift_e_lists_the_recent_places_newest_first(cx: &mut TestAppContext) {
     });
     rig.cx.executor().advance_clock(std::time::Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn cmd_shift_e_works_with_the_focus_outside_the_editor(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"    x\n"), ("b.fk", b"y\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    open(&mut rig, "a.fk");
+    open(&mut rig, "b.fk");
+    let quick = rig.ws.read_with(&rig.cx, |w, _| w.quick().clone());
+    let focus = rig.ws.read_with(&rig.cx, |w, cx| gpui::Focusable::focus_handle(w, cx));
+    rig.cx.update(|window, cx| window.focus(&focus, cx));
+    rig.cx.simulate_keystrokes("cmd-shift-e");
+    rig.until("the list", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        quick.read_with(cx, |q, _| q.is_open())
+    });
+    rig.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+}

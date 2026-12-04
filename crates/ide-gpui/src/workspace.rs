@@ -1621,6 +1621,9 @@ impl Render for Workspace {
             .bg(p.frame)
             .text_color(p.fg)
             .text_size(metrics::FS_UI)
+            .on_action(cx.listener(|this, _: &crate::lsp::RecentLocations, _, cx| {
+                this.editors.update(cx, |a, cx| a.recent_locations(cx))
+            }))
             .on_action(cx.listener(|this, _: &Save, _, cx| this.editors.update(cx, |a, cx| a.save_active(cx))))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| this.editors.update(cx, |a, cx| a.save_all(cx))))
             .on_action(
