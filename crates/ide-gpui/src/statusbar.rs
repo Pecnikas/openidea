@@ -7,7 +7,8 @@ use crate::editor::{DocView, EditorArea};
 use crate::git::GitBar;
 use crate::icons;
 use crate::indent::Indent;
-use crate::lsp::{self, Intel};
+use crate::lsp::Intel;
+use crate::workspace::ToolId;
 use crate::prompt::{Choice, Level, Overlay, Prompt};
 use crate::quick::Mode;
 use crate::theme::{self, metrics};
@@ -43,6 +44,7 @@ const LINE_ENDINGS: [(&str, &str, LineEnding); 3] = [
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Item {
+    Servers,
     Tasks,
     Caret,
     LineEnding,
@@ -57,6 +59,7 @@ impl Item {
     pub fn priority(self) -> u32 {
         match self {
             Item::Tasks => 0,
+            Item::Servers => 90,
             Item::Caret => 20,
             Item::LineEnding => 30,
             Item::Encoding => 40,
@@ -66,11 +69,16 @@ impl Item {
         }
     }
 
-    const ALL: [Item; 7] =
-        [Item::Tasks, Item::Caret, Item::LineEnding, Item::Encoding, Item::Indent, Item::ReadOnly, Item::Branch];
+    const ALL: [Item; 8] = [
+        Item::Servers,
+        Item::Tasks, Item::Caret, Item::LineEnding, Item::Encoding, Item::Indent,
+        Item::ReadOnly,
+        Item::Branch,
+    ];
 
     fn name(self) -> &'static str {
         match self {
+            Item::Servers => "servers",
             Item::Tasks => "tasks",
             Item::Caret => "caret",
             Item::LineEnding => "line-ending",
@@ -240,13 +248,14 @@ impl StatusBar {
                 v.map(|v| crate::outline::indent_label(v.indent.tab_size.min(255) as u8, v.indent.insert_spaces))
             }
             Item::ReadOnly => v.map(|_| String::new()),
+            Item::Servers => Some(String::new()),
             Item::Branch => (self.branch.read(cx).git().read(cx).repo == crate::git::RepoState::Repo).then(String::new),
         }
     }
 
     fn width(&self, item: Item, label: &str) -> f32 {
         match item {
-            Item::ReadOnly => 30.,
+            Item::ReadOnly | Item::Servers => 30.,
             Item::Branch => 140.,
             _ => label.chars().count() as f32 * 7. + 16.,
         }
@@ -405,7 +414,16 @@ impl StatusBar {
                 let fraction = current.map_or(0., |t| if t.done { 1. } else { t.fraction.unwrap_or(0.) });
                 d.child(div().child(label.clone())).child(progress(fraction, px(80.), &p))
             })
-            .when(!matches!(item, Item::ReadOnly | Item::Tasks), |d| d.child(label))
+            .when(item == Item::Servers, |d| {
+                let (errors, warnings) = self.intel.read(cx).counts();
+                let (name, tint) = match (errors, warnings) {
+                    (0, 0) => ("check", None),
+                    (0, _) => ("warning", Some(p.warning)),
+                    _ => ("error", Some(p.wave_error)),
+                };
+                d.child(icons::icon_tinted(name, px(14.), tint, cx))
+            })
+            .when(!matches!(item, Item::ReadOnly | Item::Tasks | Item::Servers), |d| d.child(label))
             .on_click(cx.listener(move |this, _, window, cx| match item {
                 Item::Caret => {
                     this.close(cx);
@@ -434,6 +452,22 @@ impl StatusBar {
                 .debug_selector(move || sel.clone())
         };
         Some(match item {
+            Item::Servers => {
+                let (errors, warnings) = self.intel.read(cx).counts();
+                let servers = self.intel.read(cx).server_lines();
+                frame(260., cx)
+                    .child(
+                        row("servers-problems".into(), format!("{errors} errors, {warnings} warnings"), false, cx)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.close(cx);
+                                this.intel.update(cx, |i, cx| i.show(ToolId::Problems, cx));
+                            })),
+                    )
+                    .children(servers.into_iter().enumerate().map(|(i, text)| {
+                        div().id(("server", i)).debug_selector(move || format!("server-{i}")).px(px(8.)).py(px(4.)).child(text)
+                    }))
+                    .into_any_element()
+            }
             Item::LineEnding => {
                 let current = v?.line_ending.clone();
                 let frame = frame(240., cx);
@@ -673,7 +707,6 @@ impl Render for StatusBar {
             .child(crumb_row)
             .child(div().flex_1().min_w_0())
             .children(restricted.then(|| div().px(px(4.)).flex_none().text_color(p.warning).child("Restricted mode")))
-            .child(div().min_w_0().overflow_hidden().px(px(4.)).child(lsp::status_item(&self.intel, cx)))
             .children(more)
             .children(shown)
             .child(bell)

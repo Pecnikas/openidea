@@ -118,3 +118,13 @@ fn notifications_are_balloons_that_fade_and_a_log_behind_the_bell(cx: &mut TestA
     rig.cx.run_until_parked();
     assert!(overlay.read_with(&rig.cx, |o, _| o.log_open() && o.unread() == 0 && o.log().len() == 2));
 }
+
+#[gpui_kit::test]
+fn the_language_server_state_is_an_icon_with_a_popup(cx: &mut TestAppContext) {
+    let (mut rig, _) = open(cx);
+    assert!(rig.cx.debug_bounds("lsp-status").is_none(), "no status text any more");
+    click(&mut rig, "status-servers");
+    assert!(rig.cx.debug_bounds("server-0").is_some(), "a line per server");
+    click(&mut rig, "servers-problems");
+    assert!(rig.cx.debug_bounds("server-0").is_none(), "the popup closes");
+}
