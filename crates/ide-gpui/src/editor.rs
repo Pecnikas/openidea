@@ -118,6 +118,8 @@ pub struct DocView {
     host_undo: bool,
     /// F1 or ctrl-J asked for the hover: the diagnostic goes into it (the pointer gets the kit's popover instead).
     pub(crate) key_hover: bool,
+    plain_tab: bool,
+    away: u64,
     pub(crate) quick: crate::quickdoc::QuickDoc,
     pub(crate) rename: Option<crate::rename::Session>,
     pub(crate) rename_old: Option<(String, usize)>,
@@ -303,6 +305,8 @@ impl DocView {
             refactor: None,
             host_undo: false,
             key_hover: false,
+            plain_tab: false,
+            away: 0,
             quick: Default::default(),
             rename: None,
             rename_old: None,
@@ -1348,14 +1352,14 @@ impl DocView {
         let last = before[..before.len() - row.typed.len() - 1].chars().next_back().map_or(1, char::len_utf8);
         let offset = text.offset_to_offset_utf16(dot - last) as u32;
         let (language, unit) = (self.language.clone(), unit);
-        let rev = self.decor.rev;
+        let (rev, away) = (self.decor.rev, self.away);
         let len = text.len();
         let task = provider.ask(&provider.action, len, cx, move |host, w, _, doc| async move {
             ide_host::ops::doc::doc_selection_ranges(&host, &w, doc, offset).await
         });
         let done = move |this: &mut Self, ranges: Vec<ide_core::Range>, window: &mut Window, cx: &mut Context<Self>| {
-            if this.decor.rev != rev || this.state.read(cx).selected_range() != range {
-                return;
+            if this.decor.rev != rev || this.state.read(cx).selected_range() != range || this.away != away || !this.focused(window, cx) {
+                return this.plain_tab(window, cx);
             }
             let rope = this.state.read(cx).text().clone();
             let before = lsp::text_before(&rope, range.start);
@@ -1371,7 +1375,7 @@ impl DocView {
             let site = t::Site { before: &before, language: &language, path: &path, in_code: true, unit: &unit };
             let mut rows = t::tab_postfix(&site, &user, &spans);
             match rows.len() {
-                0 => {}
+                0 => this.plain_tab(window, cx),
                 1 => this.apply_row(&rows[0].1, range.start, window, cx),
                 _ => {
                     let at = this.state.read(cx).range_to_bounds(&(range.start..range.start)).unwrap_or_default();
@@ -1407,6 +1411,14 @@ impl DocView {
         })
         .detach();
         true
+    }
+
+    /// The Tab whose expansion was dropped: it indents where the caret is now, if this editor still has the keys.
+    fn plain_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.focused(window, cx) {
+            self.plain_tab = true;
+            window.dispatch_action(IndentInline.boxed_clone(), cx);
+        }
     }
 
     fn apply_row(&mut self, row: &crate::templates::Row, caret: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1934,7 +1946,9 @@ impl Render for DocView {
                 if !this.focused(w, cx) {
                     return;
                 }
-                if this.snippet_step(true, cx) || this.expand_template(w, cx) {
+                if std::mem::take(&mut this.plain_tab) {
+                    this.rename_key(true, w, cx);
+                } else if this.snippet_step(true, cx) || this.expand_template(w, cx) {
                     cx.stop_propagation();
                 } else {
                     this.rename_key(true, w, cx);
@@ -2518,6 +2532,9 @@ impl EditorArea {
     /// Shows tab `index` of the active group.
     pub fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.cur().tabs.len() {
+            if let Some(old) = self.active().cloned() {
+                old.update(cx, |v, _| v.away += 1);
+            }
             self.cur_mut().active = index;
             self.cur_mut().diff_front = false;
             self.reveal = true;

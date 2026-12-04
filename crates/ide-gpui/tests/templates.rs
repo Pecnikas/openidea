@@ -85,6 +85,63 @@ fn postfix_tab_wraps_a_call_chain(cx: &mut TestAppContext) {
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
 
+fn type_postfix_key(rig: &mut Rig, state: &Entity<EditorState>) {
+    rig.cx.simulate_keystrokes("i t e m s . i t e r ( ) . i f");
+    let s = state.clone();
+    rig.until("the menu", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        s.read_with(cx, |s, _| s.completion_menu_state().open)
+    });
+    rig.cx.simulate_keystrokes("escape");
+}
+
+#[gpui_kit::test]
+fn a_key_typed_before_the_postfix_answer_drops_the_expansion_and_tab_indents(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"")]);
+    let state = open(&mut rig);
+    type_postfix_key(&mut rig, &state);
+    rig.cx.simulate_keystrokes("tab x");
+    let s = state.clone();
+    rig.until("the plain Tab", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        s.read_with(cx, |s, _| s.text().to_string().ends_with("    "))
+    });
+    rig.cx.run_until_parked();
+    assert_eq!(text(&rig, &state).0, "items.iter().ifx    ");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
+fn a_tab_switched_before_the_postfix_answer_leaves_both_editors_alone(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b""), ("b.rs", b"")]);
+    let other = rig.project().join("b.rs");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(other, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the first tab", move |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let second = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let second = second.read_with(&rig.cx, |v, _| v.state.clone());
+    let file = rig.project().join("a.rs");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the second tab", move |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 2));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| s.focus(window, cx));
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    type_postfix_key(&mut rig, &state);
+    rig.cx.simulate_keystrokes("tab");
+    let editors = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
+    rig.cx.update(|_, cx| editors.update(cx, |e, cx| e.activate(0, cx)));
+    for _ in 0..40 {
+        rig.cx.executor().advance_clock(Duration::from_millis(30));
+        rig.cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(text(&rig, &state).0, "items.iter().if");
+    assert_eq!(text(&rig, &second).0, "");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
 #[gpui_kit::test]
 fn the_completion_list_offers_templates_and_postfix_rows(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("a.rs", b"")]);
