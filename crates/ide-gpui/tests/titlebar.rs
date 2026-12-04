@@ -65,3 +65,27 @@ fn the_build_button_left_of_the_run_widget_starts_a_build(cx: &mut TestAppContex
     rig.cx.simulate_click(button.center(), Modifiers::default());
     rig.until("the build to start", |cx| build.read_with(cx, |b, _| b.is_running() || b.status().is_some()));
 }
+
+#[gpui_kit::test]
+fn the_gear_menu_switches_the_theme_and_stores_it(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.run_until_parked();
+    let dark = |rig: &mut common::Rig| rig.cx.update(|_, cx| cx.global::<ide_gpui::theme::Setting>().is_dark(false));
+    let before = dark(&mut rig);
+    let other = if before { "gear-menu-0-0" } else { "gear-menu-0-1" };
+    let gear = rig.cx.debug_bounds("title-gear").expect("the gear button");
+    rig.cx.simulate_click(gear.center(), Modifiers::default());
+    assert!(rig.ws.read_with(&rig.cx, |w, _| w.gear_open()));
+    rig.cx.run_until_parked();
+    let sub = rig.cx.debug_bounds("gear-menu-sub-0").expect("the Theme row");
+    rig.cx.simulate_mouse_move(sub.center(), None, Modifiers::default());
+    rig.cx.run_until_parked();
+    let item = rig.cx.debug_bounds(other).expect("the theme row");
+    rig.cx.simulate_click(item.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    assert_ne!(dark(&mut rig), before);
+    let want = if before { "light" } else { "dark" };
+    rig.until("the stored theme", |cx| {
+        cx.update(|_, cx| ide_gpui::backend::Backend::appearance(cx).is_some_and(|a| a.theme == want))
+    });
+}

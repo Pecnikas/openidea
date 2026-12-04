@@ -16,6 +16,7 @@ use crate::term::{Feed, TermView, pipe};
 use crate::testtree::{self, TestEvt, TestPanel};
 use crate::theme::{self, metrics};
 use crate::workspace::{ToolId, Workspace};
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::WindowExt as _;
@@ -43,6 +44,7 @@ struct RunTab {
     config: RunConfig,
     serial: usize,
     exit: Option<Option<i32>>,
+    stopping: bool,
     tests: Option<(testtree::Feed, Entity<TestPanel>, Subscription)>,
 }
 
@@ -299,6 +301,24 @@ impl Run {
 
     pub fn is_running(&self, config_id: &str) -> bool {
         self.tabs.iter().any(|t| t.config.id == config_id && t.exit.is_none())
+    }
+
+    /// The process is asked to start and has no id yet.
+    pub fn is_starting(&self, config_id: &str) -> bool {
+        self.tabs.iter().any(|t| t.config.id == config_id && t.exit.is_none() && t.id.get().is_none())
+    }
+
+    /// Stop was asked and the process has not exited: the next stop kills it.
+    pub fn is_stopping(&self, config_id: &str) -> bool {
+        self.tabs.iter().any(|t| t.config.id == config_id && t.exit.is_none() && t.stopping)
+    }
+
+    /// Stops the running instances of the selected configuration and starts it again, without asking.
+    pub fn rerun_selected(&mut self, cx: &mut Context<Self>) {
+        match self.selected_config().cloned() {
+            Some(config) => self.restart(config, cx),
+            None => self.run_selected(cx),
+        }
     }
 
     fn trusted(&self, cx: &App) -> bool {
@@ -696,7 +716,7 @@ impl Run {
             (feed, panel, sub)
         });
         let feed = tests.as_ref().map(|t| t.0.clone());
-        let tab = RunTab { view: view.clone(), id: id.clone(), config: config.clone(), serial, exit: None, tests };
+        let tab = RunTab { view: view.clone(), id: id.clone(), config: config.clone(), serial, exit: None, stopping: false, tests };
         // A finished run of the same configuration is replaced; a running one is left alone.
         let reuse = self.tabs.iter().position(|t| t.config.id == config.id && t.exit.is_some());
         match reuse {
@@ -830,7 +850,9 @@ impl Run {
 
     pub fn stop(&mut self, tab: usize, cx: &mut Context<Self>) {
         if let Some(id) = self.tabs.get(tab).filter(|t| t.exit.is_none()).and_then(|t| t.id.get()) {
+            self.tabs[tab].stopping = true;
             self.backend.call(cx, move |host, w| async move { ops::run::run_stop(&host, &w, id) }).detach();
+            cx.notify();
         }
     }
 
@@ -1644,24 +1666,62 @@ impl Render for RunBar {
             .child(icons::icon_tinted("chevron-down", px(14.), Some(p.fg_muted), cx))
             .tooltip(theme::tooltip("Run/Debug Configurations"))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Chooser, cx)));
-        let run_tip = name.as_ref().map_or("Run".to_string(), |n| format!("Run '{n}'"));
-        let debug_tip = name.as_ref().map_or("Debug".to_string(), |n| format!("Debug '{n}'"));
+        let starting = selected.as_ref().is_some_and(|c| run.is_starting(&c.id));
+        let stopping = selected.as_ref().is_some_and(|c| run.is_stopping(&c.id));
+        let paused = self.debugger.read(cx).is_stopped();
+        let quoted = name.clone().unwrap_or_default();
+        let run_tip = name.as_ref().map_or("Run (\u{2303}R)".to_string(), |n| format!("Run '{n}' (\u{2303}R)"));
+        let debug_tip = name.as_ref().map_or("Debug (\u{2303}D)".to_string(), |n| format!("Debug '{n}' (\u{2303}D)"));
         let go = selected.is_some();
-        let run_button = enabled(
-            go,
-            self.icon_button("run-start", "run", run_tip, Some(if go { p.success } else { p.fg_icon }), cx),
-        )
-        .when(go, |d| d.on_click(cx.listener(|this, _, _, cx| this.start(cx))));
+        let spinner = |id: &'static str| {
+            div()
+                .id(id)
+                .size(metrics::TITLEBAR_BUTTON)
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(gpui_kit::component::spinner::Spinner::new().with_size(gpui_kit::component::Size::Small))
+        };
+        let run_button = if starting {
+            spinner("run-starting").debug_selector(|| "run-starting".into()).into_any_element()
+        } else if running {
+            let tip = format!("Rerun '{quoted}' (\u{2303}R)");
+            enabled(!stopping, self.icon_button("run-rerun", "rerun", tip, Some(p.success), cx))
+                .debug_selector(|| "run-rerun".into())
+                .when(!stopping, |d| d.on_click(cx.listener(|this, _, _, cx| {
+                    this.show_output(cx);
+                    this.run.update(cx, |run, cx| run.rerun_selected(cx));
+                })))
+                .into_any_element()
+        } else {
+            enabled(
+                go,
+                self.icon_button("run-start", "run", run_tip, Some(if go { p.success } else { p.fg_icon }), cx),
+            )
+            .debug_selector(|| "run-start".into())
+            .when(go, |d| d.on_click(cx.listener(|this, _, _, cx| this.start(cx))))
+            .into_any_element()
+        };
+        let resume_button = paused.then(|| {
+            let debugger = self.debugger.clone();
+            self.icon_button("run-resume", "resume", "Resume Program (\u{2325}\u{2318}R)".into(), None, cx)
+                .debug_selector(|| "run-resume".into())
+                .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.resume(cx)))
+        });
         let debug_button = div().debug_selector(|| "run-debug".into()).child(
-            enabled(go, self.icon_button("run-debug", "debug", debug_tip, None, cx)).when(go, |d| {
-                // Not a listener: the debugger reads this bar, which must not be in an update then.
-                let debugger = self.debugger.clone();
-                d.on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.start(cx)))
-            }),
+            enabled(go && !running && !starting, self.icon_button("run-debug", "debug", debug_tip, None, cx))
+                .when(go && !running && !starting, |d| {
+                    // Not a listener: the debugger reads this bar, which must not be in an update then.
+                    let debugger = self.debugger.clone();
+                    d.on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.start(cx)))
+                }),
         );
         let stop_button = running.then(|| {
+            let tip = if stopping { "Kill process".to_string() } else { format!("Stop '{quoted}' (\u{2318}F2)") };
             div()
                 .id("run-stop-bar")
+                .debug_selector(|| "run-stop-bar".into())
                 .size(metrics::TITLEBAR_BUTTON)
                 .flex_none()
                 .flex()
@@ -1671,8 +1731,15 @@ impl Render for RunBar {
                 .rounded(metrics::TAB_RADIUS)
                 .bg(p.danger)
                 .cursor_pointer()
-                .child(icons::icon_tinted("stop", metrics::ICON, Some(p.on_accent), cx))
-                .tooltip(theme::tooltip(format!("Stop '{}'", name.clone().unwrap_or_default())))
+                .child(if stopping {
+                    gpui_kit::component::spinner::Spinner::new()
+                        .with_size(gpui_kit::component::Size::XSmall)
+                        .color(p.on_accent)
+                        .into_any_element()
+                } else {
+                    icons::icon_tinted("stop", metrics::ICON, Some(p.on_accent), cx)
+                })
+                .tooltip(theme::tooltip(tip))
                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
         });
         let more = self
@@ -1738,6 +1805,7 @@ impl Render for RunBar {
             .items_center()
             .gap(px(2.))
             .child(chooser)
+            .children(resume_button)
             .child(run_button)
             .child(debug_button)
             .children(stop_button)

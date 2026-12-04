@@ -240,6 +240,7 @@ pub struct Workspace {
     pinned: std::collections::HashSet<ToolId>,
     more: Option<Point<Pixels>>,
     stripe_menu: Option<(ToolId, Point<Pixels>)>,
+    gear: Option<Point<Pixels>>,
     /// x, y, width, height of the window while it is not zoomed or full screen.
     window_place: Option<[f32; 4]>,
     /// The project whose editor session is kept up to date; none while it loads.
@@ -503,6 +504,7 @@ impl Workspace {
             pinned: ToolId::PINNED.into_iter().collect(),
             more: None,
             stripe_menu: None,
+            gear: None,
             window_place: None,
             bottom: None,
             session_root: None,
@@ -822,6 +824,29 @@ impl Workspace {
     }
 
     /// The stripe button menu's Hide: the button goes under More Tool Windows and the window closes.
+    /// Switches the theme in every window and stores it as `appearance.theme`, as the web does; an explicit choice ends "Sync with OS".
+    pub fn choose_theme(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut setting = cx.global::<theme::Setting>().clone();
+        setting.theme = id.to_owned();
+        setting.sync_with_os = false;
+        theme::set_setting(setting, window.appearance() == WindowAppearance::Dark, cx);
+        let id = serde_json::Value::from(id).to_string();
+        self.backend
+            .call(cx, move |host, w| async move {
+                use ide_host::ops::project::settings_set;
+                use ide_workspace::SettingsScope::Global;
+                settings_set(&host, &w, Global, "appearance.theme".into(), id)?;
+                settings_set(&host, &w, Global, "appearance.syncWithOs".into(), "false".into()).map(drop)
+            })
+            .detach();
+        self.gear = None;
+        cx.notify();
+    }
+
+    pub fn gear_open(&self) -> bool {
+        self.gear.is_some()
+    }
+
     pub fn hide_stripe_button(&mut self, tool: ToolId, cx: &mut Context<Self>) {
         self.pinned.remove(&tool);
         let slot = self.slot(tool);
@@ -1669,6 +1694,15 @@ impl Render for Workspace {
                 .child(
                     self.title_button("search-everywhere", "search", "Search Everywhere", cx)
                         .on_click(cx.listener(|this, _, window, cx| this.quick_open(Mode::Files, window, cx))),
+                )
+                .child(
+                    self.title_button("title-gear", "settings", "IDE and Project Settings", cx)
+                        .debug_selector(|| "title-gear".into())
+                        .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                            // The submenu opens to the right of the menu: keep both inside the window.
+                            this.gear = if this.gear.is_some() { None } else { Some(e.position() - point(px(320.), px(0.))) };
+                            cx.notify();
+                        })),
                 ),
         );
         let strip = |buttons: Vec<_>| div().flex().flex_col().gap(px(10.)).children(buttons);
@@ -1713,6 +1747,34 @@ impl Render for Workspace {
                 move |_, cx| {
                     close.update(cx, |w, cx| {
                         w.more = None;
+                        cx.notify();
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
+        let gear_menu = self.gear.map(|at| {
+            let current = cx.global::<theme::Setting>().clone();
+            let shown = if current.is_dark(false) { "dark" } else { "light" };
+            let themes = vec![
+                crate::ctxpop::Row::item(0, "Islands Light").active(shown == "light"),
+                crate::ctxpop::Row::item(1, "Islands Dark").active(shown == "dark"),
+            ];
+            let (pick, close) = (me.clone(), me.clone());
+            crate::ctxpop::menu(
+                "gear-menu",
+                at,
+                &[crate::ctxpop::Row::Sub { label: "Theme".into(), rows: themes }],
+                move |id| {
+                    let ws = pick.clone();
+                    Box::new(move |_, window, cx| {
+                        ws.update(cx, |w, cx| w.choose_theme(["light", "dark"][id], window, cx))
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |w, cx| {
+                        w.gear = None;
                         cx.notify();
                     })
                 },
@@ -1832,6 +1894,7 @@ impl Render for Workspace {
             )
             .child(self.status_bar.clone())
             .children(more_menu)
+            .children(gear_menu)
             .children(stripe_menu)
             .child(self.quick.clone())
             .child(self.everywhere.clone())

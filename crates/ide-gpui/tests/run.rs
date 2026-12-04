@@ -1145,3 +1145,39 @@ fn the_confirm_rerun_setting_off_restarts_without_a_question(cx: &mut TestAppCon
     let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
     assert!(overlay.read_with(&rig.cx, |o, _| o.title().is_none()), "no question");
 }
+
+#[gpui_kit::test]
+fn the_run_widget_offers_rerun_while_active_kill_while_stopping_and_resume_while_paused(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    let config = sh("Stubborn", "trap '' INT TERM; while :; do sleep 1; done");
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.save(config.clone(), cx)));
+    let r = run.clone();
+    rig.until("the saved configuration", |cx| {
+        r.read_with(cx, |r, _| r.selected_config().is_some_and(|c| c.name == "Stubborn"))
+    });
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("run-start").is_some());
+    let saved = run.read_with(&rig.cx, |r, _| r.selected_config().cloned().unwrap());
+    let id = saved.id.clone();
+    start(&mut rig, saved);
+    rig.until("Rerun instead of Run", |cx| {
+        cx.update(|window, _| window.refresh());
+        cx.debug_bounds("run-rerun").is_some() && cx.debug_bounds("run-start").is_none()
+    });
+    assert!(rig.cx.debug_bounds("run-resume").is_none());
+    let r = run.clone();
+    rig.until("the process", |cx| r.read_with(cx, |r, _| r.run_id(0).is_some()));
+    click(&mut rig, "run-stop-bar");
+    assert!(run.read_with(&rig.cx, |r, _| r.is_stopping(&id)), "the first stop waits for the shutdown");
+    click(&mut rig, "run-stop-bar");
+    wait_exit(&mut rig, &run, 0);
+
+    let debugger = rig.ws.read_with(&rig.cx, |w, _| w.debugger().clone());
+    rig.cx.update(|_, cx| debugger.update(cx, |d, cx| d.stand_at("/x.rs".into(), 1, cx)));
+    rig.until("Resume", |cx| {
+        cx.update(|window, _| window.refresh());
+        cx.debug_bounds("run-resume").is_some()
+    });
+}
