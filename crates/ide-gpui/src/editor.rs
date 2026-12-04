@@ -103,6 +103,8 @@ pub struct DocView {
     mirrored: usize,
     hints: Hints,
     pub(crate) diags: Vec<Diag>,
+    /// The widget's counts of `diags`, set when they are replaced.
+    pub(crate) inspections: [usize; 4],
     pub(crate) grown: Vec<Vec<crate::actions::Sel>>,
     pub(crate) chord: crate::carets::Chord,
     pub(crate) block: Option<crate::carets::Block>,
@@ -286,6 +288,7 @@ impl DocView {
             mirrored: 0,
             hints,
             diags: Vec::new(),
+            inspections: [0; 4],
             grown: Vec::new(),
             chord: Default::default(),
             block: None,
@@ -453,6 +456,7 @@ impl DocView {
         let items = self.intel.read(cx).diagnostics_for(&self.path);
         // The host analysed the text it held; with edits still on their way the columns can be a few off until it reports again.
         self.diags = lsp::diags_in(self.state.read(cx).text(), &items);
+        self.inspections = deco_ui::inspection_counts(&self.diags);
         self.push_diags(cx);
         decor::stripe(self, cx);
     }

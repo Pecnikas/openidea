@@ -80,3 +80,32 @@ fn a_warning_from_the_build_and_the_server_is_counted_once(cx: &mut TestAppConte
     let intel = rig.ws.read_with(&rig.cx, |w, _| w.intel().clone());
     assert_eq!(rig.cx.read(|cx| ide_gpui::problems::counts(intel.read(cx))), (0, 1));
 }
+
+#[gpui_kit::test]
+fn the_counts_with_thousands_of_problems_are_read_not_recomputed(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"l0\n")]);
+    let path = rig.project().join("a.txt");
+    let items: Vec<Diagnostic> = (0..5000)
+        .map(|i| Diagnostic {
+            range: Range::new(Pos::new(i, 0), Pos::new(i, 2)),
+            severity: if i % 2 == 0 { Severity::Warning } else { Severity::Error },
+            message: format!("problem number {i} with a message of some length").into(),
+            source: None,
+            code: None,
+            unnecessary: false,
+            deprecated: false,
+            server: None,
+        })
+        .collect();
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let event = IdeEvent::Diagnostics { path: path.into(), source: "test".into(), items };
+    rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
+    let intel = rig.ws.read_with(&rig.cx, |w, _| w.intel().clone());
+    let start = std::time::Instant::now();
+    let mut seen = (0, 0);
+    for _ in 0..2000 {
+        seen = intel.read_with(&rig.cx, |i, _| ide_gpui::problems::counts(i));
+    }
+    assert_eq!(seen, (2500, 2500));
+    assert!(start.elapsed() < std::time::Duration::from_millis(250), "2000 reads took {:?}", start.elapsed());
+}

@@ -256,7 +256,7 @@ pub fn inspection_counts(diags: &[crate::lsp::Diag]) -> [usize; 4] {
 
 fn inspection(view: &DocView, cx: &mut Context<DocView>) -> AnyElement {
     let p = *theme::palette(cx);
-    let [errors, warnings, weak, typos] = inspection_counts(&view.diags);
+    let [errors, warnings, weak, typos] = view.inspections;
     let counts = [(errors, p.danger), (warnings, p.warning), (weak, p.fg_subtle), (typos, p.success)];
     let arrow = |id: &'static str, name: &'static str, forward: bool, cx: &mut Context<DocView>| {
         div()

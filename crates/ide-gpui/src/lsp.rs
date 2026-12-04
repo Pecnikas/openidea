@@ -901,8 +901,18 @@ struct Server {
 #[derive(Default)]
 pub struct Intel {
     diagnostics: BTreeMap<PathBuf, HashMap<String, Vec<ide_core::Diagnostic>>>,
+    /// Errors and warnings of each file with each problem once, kept up to date when its diagnostics change.
+    tally: BTreeMap<PathBuf, (usize, usize)>,
     servers: BTreeMap<u32, Server>,
     warnings: Vec<String>,
+}
+
+fn tally_of(list: &[ide_core::Diagnostic]) -> (usize, usize) {
+    list.iter().fold((0, 0), |(e, w), d| match d.severity {
+        Severity::Error => (e + 1, w),
+        Severity::Warning => (e, w + 1),
+        _ => (e, w),
+    })
 }
 
 impl Intel {
@@ -925,6 +935,10 @@ impl Intel {
                 }
                 if by_source.is_empty() {
                     self.diagnostics.remove(&path);
+                    self.tally.remove(&path);
+                } else {
+                    let tally = tally_of(&self.diagnostics_for(&path));
+                    self.tally.insert(path.clone(), tally);
                 }
                 cx.emit(IntelEvent::Diagnostics(path));
             }
@@ -964,13 +978,9 @@ impl Intel {
         self.diagnostics.keys().map(|p| (p.clone(), self.diagnostics_for(p))).collect()
     }
 
+    /// Errors and warnings over every file, each problem once.
     pub fn counts(&self) -> (usize, usize) {
-        let all = self.diagnostics.keys().flat_map(|p| self.diagnostics_for(p));
-        all.fold((0, 0), |(e, w), d| match d.severity {
-            Severity::Error => (e + 1, w),
-            Severity::Warning => (e, w + 1),
-            _ => (e, w),
-        })
+        self.tally.values().fold((0, 0), |(e, w), t| (e + t.0, w + t.1))
     }
 
     /// One line per language server: its name and state.

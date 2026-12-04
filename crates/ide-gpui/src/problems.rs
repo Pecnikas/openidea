@@ -26,12 +26,7 @@ pub fn distinct(files: Vec<(PathBuf, Vec<Diagnostic>)>) -> Vec<(PathBuf, Vec<Dia
 
 /// Errors and warnings over every file, each problem once.
 pub fn counts(intel: &Intel) -> (usize, usize) {
-    let all = distinct(intel.files()).into_iter().flat_map(|(_, list)| list);
-    all.fold((0, 0), |(e, w), d| match d.severity {
-        Severity::Error => (e + 1, w),
-        Severity::Warning => (e, w + 1),
-        _ => (e, w),
-    })
+    intel.counts()
 }
 
 /// Rows drawn; the rest is counted in the header.
