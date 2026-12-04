@@ -895,6 +895,10 @@ impl DocView {
         self.state.read(cx).text().to_string()
     }
 
+    pub fn ligatures(&self) -> bool {
+        self.features.0.iter().any(|(_, on)| *on == 1)
+    }
+
     /// A per-file indent chosen in the status bar; the text stays as it is.
     pub fn set_indent(&mut self, indent: crate::indent::Indent, cx: &mut Context<Self>) {
         self.indent = indent;
@@ -1325,6 +1329,11 @@ impl DocView {
     fn on_backend(&mut self, event: &BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
         decor::backend_event(self, event, cx);
         self.refactoring_event(event, cx);
+        if matches!(event, BackendEvent::Ide(IdeEvent::SettingsChanged { .. })) {
+            let settings = ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window);
+            self.features = theme::code_features(settings.editor.ligatures);
+            cx.notify();
+        }
         let ours = match event {
             BackendEvent::Ide(IdeEvent::DocPatched { doc, .. }) => *doc == self.doc,
             BackendEvent::Edited { doc, client, .. } | BackendEvent::Snapshot { doc, client, .. } => {
@@ -2037,6 +2046,11 @@ impl EditorArea {
     }
 
     /// Every open document once.
+    /// The shortcuts of the empty-editor hints, looked up only while a group has no tab.
+    pub fn hints_looked_up(&self) -> bool {
+        !self.hint_keys.is_empty()
+    }
+
     pub fn tabs(&self) -> &[Entity<DocView>] {
         &self.tabs
     }
@@ -3624,13 +3638,13 @@ const HINT_FALLBACKS: [Option<&str>; 5] = [Some("Double \u{21E7}"), None, None, 
 
 impl Render for EditorArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.hint_keys = EMPTY_HINTS
+        self.hint_keys = if self.groups.iter().any(|g| g.tabs.is_empty()) { EMPTY_HINTS
             .iter()
             .zip(HINT_FALLBACKS)
             .map(|((_, make), fallback)| {
                 make.and_then(|m| crate::ctxmenu::shortcut(window, m().as_ref(), None)).or(fallback.map(str::to_owned))
             })
-            .collect();
+            .collect() } else { Vec::new() };
         self.sync_mirrors(window, cx);
         self.nav_tick(cx);
         let mut live = HashMap::new();

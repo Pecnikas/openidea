@@ -246,6 +246,8 @@ pub struct Provider {
     pub extras: Rc<Extras>,
     completion: Slot,
     hover: Slot,
+    /// F1 asks on its own slot: a pointer resting on another word must not cancel it.
+    pub help: Slot,
     definition: Slot,
     pub action: Slot,
     definitions: Rc<RefCell<Vec<Location>>>,
@@ -302,6 +304,7 @@ impl Provider {
             extras: Rc::default(),
             completion: Slot::default(),
             hover: Slot::default(),
+            help: Slot::default(),
             definition: Slot::default(),
             action: Slot::default(),
             definitions: Rc::default(),
@@ -766,8 +769,20 @@ impl HoverProvider for Provider {
         _: &mut Window,
         cx: &mut App,
     ) -> Task<Result<Option<lsp_types::Hover>>> {
+        self.hover_in(&self.hover, text, offset, cx)
+    }
+}
+
+impl Provider {
+    pub fn hover_in(
+        &self,
+        slot: &Slot,
+        text: &Rope,
+        offset: usize,
+        cx: &mut App,
+    ) -> Task<Result<Option<lsp_types::Hover>>> {
         let (text, pos) = (text.clone(), pos_at(text, offset));
-        let ask = self.ask(&self.hover, text.len(), cx, move |host, w, id, doc| async move {
+        let ask = self.ask(slot, text.len(), cx, move |host, w, id, doc| async move {
             ide_host::ops::lsp::lsp_hover(&host, &w, id, doc, pos).await
         });
         // A stopped debug session answers first with the value of the word; any failure falls back to the server.

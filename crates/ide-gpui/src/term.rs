@@ -914,12 +914,13 @@ impl Run {
         cx: &mut App,
     ) {
         let (family, size, line_height, cell_width) = font;
+        let features = crate::theme::code_features(false);
         for (row, col, text, style, wide) in std::mem::take(&mut self.done) {
             let font = Font {
                 family: family.clone(),
                 weight: if style.bold { FontWeight::BOLD } else { FontWeight::NORMAL },
                 style: if style.italic { FontStyle::Italic } else { FontStyle::Normal },
-                features: crate::theme::code_features(false),
+                features: features.clone(),
                 ..Font::default()
             };
             let run = TextRun {

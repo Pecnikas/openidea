@@ -109,17 +109,16 @@ impl QuickDoc {
         window: &mut Window,
         cx: &mut App,
     ) {
-        use gpui_kit::component::input::HoverProvider as _;
         let (text, cursor) = {
             let s = state.read(cx);
             (s.text().clone(), s.cursor())
         };
         let at = (text.len(), cursor);
-        let task = provider.hover(&text, cursor, window, cx);
+        let task = provider.hover_in(&provider.help, &text, cursor, cx);
         let state = state.clone();
         let weak = view.downgrade();
         let task = cx.spawn(async move |cx| {
-            let answer = task.await.ok().flatten();
+            let Ok(answer) = task.await else { return };
             let _ = weak.update(cx, |this, cx| {
                 let now = state.read(cx);
                 if (now.text().len(), now.cursor()) != at {

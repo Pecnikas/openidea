@@ -258,3 +258,31 @@ fn cmd_e_opens_recent_files_with_the_tool_windows_at_the_left(cx: &mut TestAppCo
     rig.cx.run_until_parked();
     assert_eq!(rig.ws.read_with(&rig.cx, |w, _| w.open_tools().1), Some(ToolId::Terminal));
 }
+
+#[gpui_kit::test]
+fn the_ligature_setting_reaches_open_tabs_and_empty_hints_are_looked_up_only_when_shown(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"x\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    let editors = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
+    assert!(editors.read_with(&rig.cx, |e, _| e.hints_looked_up()), "an empty editor shows its hints");
+    open(&mut rig, "a.fk");
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    assert!(!editors.read_with(&rig.cx, |e, _| e.hints_looked_up()), "with a file open nothing is looked up");
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    assert!(!view.read_with(&rig.cx, |v, _| v.ligatures()));
+    let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
+    ide_host::ops::project::settings_set(
+        &backend.host,
+        &backend.window,
+        ide_workspace::settings::SettingsScope::Global,
+        "editor.ligatures".into(),
+        "true".into(),
+    )
+    .unwrap();
+    backend.emit(ide_core::IdeEvent::SettingsChanged { key: "editor.ligatures".into() });
+    rig.cx.run_until_parked();
+    assert!(view.read_with(&rig.cx, |v, _| v.ligatures()), "an open tab follows the setting");
+}
