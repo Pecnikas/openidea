@@ -87,6 +87,8 @@ mod cmd {
     pub const OPTIMIZE_IMPORTS: usize = 34;
     pub const SAFE_DELETE: usize = 35;
     pub const ASSOCIATED_APP: usize = 36;
+    pub const NEW_PACKAGE: usize = 100;
+    pub const NEW_PY_PACKAGE: usize = 101;
 }
 
 /// The toggles of the options menu, kept in the UI state file under `tree`.
@@ -181,6 +183,7 @@ impl Render for TreeDrag {
 struct Inline {
     dir: PathBuf,
     folder: bool,
+    package: Option<PackageKind>,
     input: Entity<InputState>,
     _subscription: Subscription,
 }
@@ -264,6 +267,89 @@ pub fn folder_kind(rel: &str, roots: &[SourceFolder], excluded: bool) -> icons::
         })
     };
     if !rel.is_empty() && builds(rel) { icons::FolderKind::Module } else { icons::FolderKind::Plain }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PackageKind {
+    Jvm,
+    Python,
+}
+
+fn within(rel: &str, dir: &str) -> bool {
+    dir.is_empty() || rel == dir || rel.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
+}
+
+/// `Jvm` inside a Java or Kotlin source or test root, `Python` inside a Python module: which package kind New offers
+/// for the folder `rel` (project-tree/packages.ts `packageKindAt`).
+pub fn package_kind(rel: &str, roots: &[SourceFolder]) -> Option<PackageKind> {
+    use ide_workspace::roots::RootKind;
+    let root = roots.iter().filter(|r| within(rel, &r.path)).max_by_key(|r| r.path.len());
+    if root.is_some_and(|r| r.kind == RootKind::Excluded) {
+        return None;
+    }
+    let name = |b: &str| b.rsplit('/').next().unwrap_or(b).to_owned();
+    if let Some(r) = root.filter(|r| matches!(r.kind, RootKind::Source | RootKind::Test)) {
+        let build = r.detected_from.as_deref().map(name).unwrap_or_default();
+        let jvm_build =
+            matches!(build.as_str(), "Gradle" | "pom.xml" | "build.gradle" | "build.gradle.kts" | ".classpath");
+        let jvm_dir = matches!(r.path.rsplit('/').next(), Some("java" | "kotlin" | "scala" | "groovy"));
+        if jvm_build || jvm_dir {
+            return Some(PackageKind::Jvm);
+        }
+    }
+    const PY_BUILD: [&str; 5] = ["pyproject.toml", "setup.py", "setup.cfg", "Pipfile", "requirements.txt"];
+    let (mut python, mut other) = (None::<usize>, None::<usize>);
+    for r in roots {
+        let Some(from) = r.detected_from.as_deref() else { continue };
+        if PY_BUILD.contains(&name(from).as_str()) {
+            let dir = from.rsplit_once('/').map_or("", |(d, _)| d);
+            if within(rel, dir) {
+                python = python.max(Some(dir.len()));
+            }
+        } else if within(rel, &r.path) {
+            other = other.max(Some(r.path.len()));
+        }
+    }
+    python.filter(|p| other.is_none_or(|o| *p >= o)).map(|_| PackageKind::Python)
+}
+
+const JAVA_KEYWORDS: &str = "abstract assert boolean break byte case catch char class const continue default do double else enum extends false final finally float for goto if implements import instanceof int interface long native new null package private protected public return short static strictfp super switch synchronized this throw throws transient true try void volatile while";
+const PY_KEYWORDS: &str = "False None True and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield";
+
+/// The folders of a dotted package name (`com.acme.util` is `com/acme/util`), or the error shown.
+pub fn package_segments(raw: &str, kind: PackageKind) -> Result<Vec<String>, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("Name cannot be empty".into());
+    }
+    let keywords = if kind == PackageKind::Jvm { JAVA_KEYWORDS } else { PY_KEYWORDS };
+    let ident = |s: &str| {
+        let mut c = s.chars();
+        let ok = |ch: char, first: bool| {
+            ch == '_'
+                || ch.is_ascii_alphabetic()
+                || (!first && ch.is_ascii_digit())
+                || (kind == PackageKind::Jvm && ch == '$')
+        };
+        c.next().is_some_and(|ch| ok(ch, true)) && c.all(|ch| ok(ch, false)) && !keywords.split(' ').any(|k| k == s)
+    };
+    let segments: Vec<String> = name.split('.').map(str::to_owned).collect();
+    if segments.iter().all(|s| ident(s)) { Ok(segments) } else { Err(format!("Not a valid package name: '{name}'")) }
+}
+
+/// The New entries of a folder: a package replaces Directory in a JVM source root, a Python package comes after it.
+fn new_rows(kind: Option<PackageKind>) -> Vec<MenuRow> {
+    use cmd::*;
+    let mut rows = vec![MenuRow::item(NEW_FILE, "File")];
+    rows.push(if kind == Some(PackageKind::Jvm) {
+        MenuRow::item(NEW_PACKAGE, "Package")
+    } else {
+        MenuRow::item(NEW_DIR, "Directory")
+    });
+    if kind == Some(PackageKind::Python) {
+        rows.push(MenuRow::item(NEW_PY_PACKAGE, "Python Package"));
+    }
+    rows
 }
 
 /// The status a folder shows: that of the most important change below it.
@@ -806,7 +892,21 @@ impl Tree {
         .or_else(|| self.root.clone())
     }
 
+    fn package_kind_here(&self) -> Option<PackageKind> {
+        let root = self.root.as_deref()?;
+        let rel = self.target_dir()?.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
+        package_kind(&rel, &self.roots)
+    }
+
     pub fn new_item(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_new(folder, None, window, cx);
+    }
+
+    pub fn new_package(&mut self, kind: PackageKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_new(true, Some(kind), window, cx);
+    }
+
+    fn begin_new(&mut self, folder: bool, package: Option<PackageKind>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dir) = self.target_dir().or_else(|| self.root.clone()) else { return };
         let input = cx.new(|cx| InputState::new(window, cx));
         let subscription = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
@@ -815,7 +915,7 @@ impl Tree {
                 if let Some(inline) = this.inline.take() {
                     window.focus(&this.focus, cx);
                     this.rebuild();
-                    this.create(inline.dir.clone(), name, inline.folder, window, cx);
+                    this.create(inline.dir.clone(), name, inline.folder, inline.package, window, cx);
                 }
             }
             InputEvent::Blur => {
@@ -831,19 +931,36 @@ impl Tree {
             self.load(dir.clone(), window, cx);
         }
         let focus = input.read(cx).focus_handle(cx);
-        self.inline = Some(Inline { dir, folder, input, _subscription: subscription });
+        self.inline = Some(Inline { dir, folder, package, input, _subscription: subscription });
         self.rebuild();
         window.focus(&focus, cx);
         cx.notify();
     }
 
-    fn create(&mut self, dir: PathBuf, name: String, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Err(message) = valid_name(&name) {
-            return self.overlay.update(cx, |o, cx| o.notify(Level::Error, message, cx));
+    fn create(
+        &mut self,
+        dir: PathBuf,
+        name: String,
+        folder: bool,
+        package: Option<PackageKind>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = match package {
+            Some(kind) => match package_segments(&name, kind) {
+                Ok(segments) => segments.join("/"),
+                Err(message) => return self.overlay.update(cx, |o, cx| o.notify(Level::Error, message, cx)),
+            },
+            None => name,
+        };
+        if package.is_none() {
+            if let Err(message) = valid_name(&name) {
+                return self.overlay.update(cx, |o, cx| o.notify(Level::Error, message, cx));
+            }
         }
         let path = dir.join(&name);
         let task = self.backend.call(cx, {
-            let path = path.clone();
+            let (path, dir) = (path.clone(), dir.clone());
             move |host, w| async move {
                 if path.exists() {
                     return Err(ide_core::IdeError::new(
@@ -851,7 +968,16 @@ impl Tree {
                         format!("{} already exists", path.display()),
                     ));
                 }
-                if folder { ops::fs::fs_create_dir(path) } else { ops::fs::fs_create_file(&host, &w, path) }
+                if !folder {
+                    return ops::fs::fs_create_file(&host, &w, path);
+                }
+                ops::fs::fs_create_dir(path.clone())?;
+                if package == Some(PackageKind::Python) {
+                    for made in path.ancestors().take_while(|p| *p != dir) {
+                        ops::fs::fs_create_file(&host, &w, made.join("__init__.py")).ok();
+                    }
+                }
+                Ok(())
             }
         });
         self.after(task, dir.clone(), window, cx, move |this, window, cx| {
@@ -1009,10 +1135,7 @@ impl Tree {
         let inside = self.root.is_some();
         let _ = cx;
         let mut rows = vec![
-            MenuRow::Sub {
-                label: "New".into(),
-                rows: vec![MenuRow::item(NEW_FILE, "File"), MenuRow::item(NEW_DIR, "Directory")],
-            },
+            MenuRow::Sub { label: "New".into(), rows: new_rows(self.package_kind_here()) },
             MenuRow::Sep,
             MenuRow::item(CUT, "Cut").when(!sel.is_empty()),
             MenuRow::item(COPY, "Copy").when(!sel.is_empty()),
@@ -1141,9 +1264,7 @@ impl Tree {
         let (at, rows, prefix) = match self.menu.as_ref()? {
             Pop::Item(at) => (*at, self.item_rows(cx), "tree-menu"),
             Pop::Options(at) => (*at, self.option_rows(), "tree-options"),
-            Pop::New(at) => {
-                (*at, vec![MenuRow::item(cmd::NEW_FILE, "File"), MenuRow::item(cmd::NEW_DIR, "Directory")], "tree-new")
-            }
+            Pop::New(at) => (*at, new_rows(self.package_kind_here()), "tree-new"),
         };
         let (pick, close) = (cx.entity(), cx.entity());
         Some(
@@ -1177,6 +1298,8 @@ impl Tree {
         let joined = |list: Vec<String>| ClipboardItem::new_string(list.join("\n"));
         match command {
             NEW_FILE | NEW_DIR => self.new_item(command == NEW_DIR, window, cx),
+            NEW_PACKAGE => self.new_package(PackageKind::Jvm, window, cx),
+            NEW_PY_PACKAGE => self.new_package(PackageKind::Python, window, cx),
             CUT | COPY => self.clip = Some((paths, command == CUT)),
             PASTE => self.paste(window, cx),
             P_ABS => cx.write_to_clipboard(joined(paths.iter().map(|p| p.display().to_string()).collect())),
@@ -1724,6 +1847,42 @@ mod folder_tests {
         assert_eq!(dirs[Path::new("/p/a")], ChangeKind::Modified);
         assert_eq!(dirs[Path::new("/p")], ChangeKind::Modified);
         assert_eq!(dirs[Path::new("/p/c")], ChangeKind::Added);
+    }
+}
+
+#[cfg(test)]
+mod package_tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use ide_workspace::roots::RootKind;
+
+    fn root(path: &str, kind: RootKind, from: Option<&str>) -> SourceFolder {
+        SourceFolder { path: path.into(), kind, detected_from: from.map(str::to_owned) }
+    }
+
+    #[test]
+    fn new_offers_a_package_by_the_kind_of_the_folder() {
+        let roots = [
+            root("src/main/java", RootKind::Source, Some("pom.xml")),
+            root("", RootKind::Source, Some("pyproject.toml")),
+            root("web", RootKind::Source, Some("web/package.json")),
+            root("src/main/java/gen", RootKind::Excluded, None),
+        ];
+        assert_eq!(package_kind("src/main/java/com", &roots), Some(PackageKind::Jvm));
+        assert_eq!(package_kind("lib", &roots), Some(PackageKind::Python));
+        assert_eq!(package_kind("web/src", &roots), None);
+        assert_eq!(package_kind("src/main/java/gen", &roots), None);
+        let labels = |k| new_rows(k).len();
+        assert_eq!((labels(None), labels(Some(PackageKind::Jvm)), labels(Some(PackageKind::Python))), (2, 2, 3));
+    }
+
+    #[test]
+    fn package_names_are_dotted_identifiers() {
+        assert_eq!(package_segments("com.acme", PackageKind::Jvm), Ok(vec!["com".into(), "acme".into()]));
+        assert!(package_segments("a.native", PackageKind::Jvm).is_err());
+        assert!(package_segments("a.native", PackageKind::Python).is_ok());
+        assert!(package_segments("a..b", PackageKind::Python).is_err());
+        assert!(package_segments(" ", PackageKind::Python).is_err());
     }
 }
 

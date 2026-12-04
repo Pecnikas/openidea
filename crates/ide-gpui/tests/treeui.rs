@@ -401,3 +401,18 @@ fn a_row_dragged_onto_a_folder_moves_into_it(cx: &mut TestAppContext) {
     rig.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     rig.until("the file inside sub", |r| r.project.join("sub/a.txt").is_file() && !r.project.join("a.txt").exists());
 }
+
+#[gpui_kit::test]
+fn a_python_package_makes_a_folder_and_an_init_file_in_each_new_level(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.update(|window, cx| {
+        rig.ws.update(cx, |w, cx| {
+            w.tree().update(cx, |t, cx| t.new_package(ide_gpui::tree::PackageKind::Python, window, cx))
+        })
+    });
+    let input = rig.tree().read_with(&rig.cx, |t, _| t.inline_input()).expect("the name editor");
+    rig.cx.update(|window, cx| input.update(cx, |s, cx| s.set_value("pkg.inner".to_owned(), window, cx)));
+    rig.cx.simulate_keystrokes("enter");
+    rig.until("the package", |r| r.project.join("pkg/inner/__init__.py").is_file());
+    assert!(rig.project.join("pkg/__init__.py").is_file());
+}
