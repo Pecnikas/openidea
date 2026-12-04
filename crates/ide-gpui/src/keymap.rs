@@ -139,6 +139,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-r", NoAction, Some("Terminal")),
         KeyBinding::new("ctrl-d", NoAction, Some("Terminal")),
         KeyBinding::new("cmd-f2", StopSelected, ws),
+        KeyBinding::new("cmd-f9", BuildProject, ws),
         KeyBinding::new("cmd-f2", StopDebug, ws),
         // debug.toggleBreakpoint, stepOver, stepInto, stepOut, resume, runToCursor
         KeyBinding::new("cmd-f8", ToggleBreakpoint, ws),

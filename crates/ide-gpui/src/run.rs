@@ -22,7 +22,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::select::{Select, SelectItem, SelectState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -57,6 +57,7 @@ pub struct Run {
     serial: usize,
     /// Exits that arrived before `run_start` returned the id.
     early: Vec<(RunId, Option<i32>)>,
+    restarting: Vec<RunConfig>,
     key: Option<(PathBuf, bool)>,
     templates: Vec<RunConfig>,
     soft_wrap: bool,
@@ -108,6 +109,7 @@ impl Run {
             active: 0,
             serial: 0,
             early: Vec::new(),
+            restarting: Vec::new(),
             key: None,
             templates: Vec::new(),
             soft_wrap: false,
@@ -299,6 +301,9 @@ impl Run {
         let project_changed = self.key.as_ref().map(|k| &k.0) != key.as_ref().map(|k| &k.0);
         self.key = key;
         if project_changed {
+            self.configs.clear();
+            self.templates.clear();
+            self.selected = None;
             while !self.tabs.is_empty() {
                 self.close_tab(0, cx);
             }
@@ -317,9 +322,13 @@ impl Run {
         }
         self.message = None;
         let task = self.backend.call_trusted(cx, |host, w| async move { ops::run::run_configs(&host, &w).await });
+        let asked = self.key.clone();
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
+                if this.key != asked {
+                    return;
+                }
                 match result {
                     Ok(configs) => {
                         let keep = this.selected.clone().filter(|id| configs.iter().any(|c| &c.id == id));
@@ -339,9 +348,15 @@ impl Run {
 
     fn load_templates(&mut self, cx: &mut Context<Self>) {
         let task = self.backend.call_trusted(cx, |host, w| async move { ops::run::run_templates(&host, &w).await });
+        let asked = self.key.clone();
         cx.spawn(async move |this, cx| {
             if let Ok(templates) = task.await {
-                this.update(cx, |this, _| this.templates = templates).ok();
+                this.update(cx, |this, _| {
+                    if this.key == asked {
+                        this.templates = templates
+                    }
+                })
+                .ok();
             }
         })
         .detach();
@@ -422,6 +437,9 @@ impl Run {
         }
     }
 
+    /// What the web does before a process starts (`startRun`): saves the editors, runs the before launch
+    /// steps, starts the members of a compound and asks before stopping a running instance. What this window
+    /// cannot do yet is refused with a message.
     pub fn start(&mut self, config: RunConfig, cx: &mut Context<Self>) {
         if !self.trusted(cx) {
             self.message = Some(RESTRICTED.into());
@@ -429,6 +447,116 @@ impl Run {
             cx.notify();
             return;
         }
+        if let Err(why) = self.supported(&config, 0) {
+            self.tell(why, cx);
+            return;
+        }
+        let editors = self.workspace.read_with(cx, |w, _| w.editors().clone()).ok();
+        let Some(editors) = editors.filter(|e| !e.read(cx).dirty(cx).is_empty()) else {
+            return self.prepared(config, cx);
+        };
+        let run = cx.entity();
+        editors.update(cx, |e, cx| e.save_all_then(move |_, cx| run.update(cx, |r, cx| r.prepared(config, cx)), cx));
+    }
+
+    fn supported(&self, config: &RunConfig, depth: usize) -> Result<(), String> {
+        let name = &config.name;
+        if depth > 8 {
+            return Err(format!("The compound '{name}' includes itself."));
+        }
+        if let Some(step) = config.extras.before_launch.iter().find(|t| t.kind != "command") {
+            return Err(format!(
+                "The before launch step '{}' of '{name}' is not supported here yet; it was not started.",
+                step.kind
+            ));
+        }
+        if config.args.iter().any(|a| a == runtypes::CLASSPATH || a == runtypes::TEST_CLASSPATH) {
+            return Err(format!(
+                "'{name}' needs the module classpath (${{classpath}}), which this window cannot resolve yet; it was not started."
+            ));
+        }
+        if config.kind == "compound" {
+            for id in &config.extras.compound {
+                let member = self.configs.iter().find(|c| &c.id == id);
+                member
+                    .ok_or_else(|| format!("A configuration of '{name}' no longer exists."))
+                    .and_then(|m| self.supported(m, depth + 1))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn prepared(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+        let steps: Vec<String> = config.extras.before_launch.iter().map(|t| t.target.clone()).collect();
+        let root = self.key.as_ref().map(|k| k.0.clone()).unwrap_or_default();
+        if steps.is_empty() {
+            return self.proceed(config, cx);
+        }
+        let task = cx.background_spawn(async move { before_launch(&root, &steps) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(()) => this.proceed(config, cx),
+                Err(why) => this.tell(why, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn proceed(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+        if config.kind == "compound" {
+            let members: Vec<RunConfig> = config
+                .extras
+                .compound
+                .iter()
+                .filter_map(|id| self.configs.iter().find(|c| &c.id == id))
+                .cloned()
+                .collect();
+            return members.into_iter().for_each(|m| self.start(m, cx));
+        }
+        if !config.allow_parallel && self.is_running(&config.id) {
+            return self.ask_rerun(config, cx);
+        }
+        self.launch(config, cx);
+    }
+
+    fn ask_rerun(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+        let (Some(handle), Ok(overlay)) = (self.window.get(), self.workspace.read_with(cx, |w, _| w.overlay().clone()))
+        else {
+            return self.restart(config, cx);
+        };
+        let run = cx.entity();
+        let prompt = Prompt {
+            title: format!("\"{}\" is running", config.name),
+            body: "Stop it and run it again?".into(),
+            input: None,
+            choices: vec![
+                Choice::new("Stop and Rerun", move |_, _, cx| run.update(cx, |r, cx| r.restart(config, cx))).primary(),
+                Choice::cancel(),
+            ],
+        };
+        cx.spawn(async move |_, cx| {
+            handle.update(cx, |_, window, cx| overlay.update(cx, |o, cx| o.ask(prompt, window, cx))).ok();
+        })
+        .detach();
+    }
+
+    /// Stops the running instances and starts again once they are gone (they may hold a port or a lock).
+    fn restart(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+        for i in 0..self.tabs.len() {
+            if self.tabs[i].config.id == config.id {
+                self.stop(i, cx);
+            }
+        }
+        if self.is_running(&config.id) {
+            self.restarting.push(config);
+        } else {
+            self.launch(config, cx);
+        }
+    }
+
+    fn launch(&mut self, config: RunConfig, cx: &mut Context<Self>) {
         let pty = config.extras.emulate_terminal;
         let id = Rc::new(Cell::new(None::<RunId>));
         let (sink, feed) = pipe();
@@ -567,6 +695,11 @@ impl Run {
         if let Some((feed, ..)) = &tab.tests {
             feed.lock().unwrap().finish(code);
         }
+        let id = tab.config.id.clone();
+        if let Some(at) = self.restarting.iter().position(|c| c.id == id).filter(|_| !self.is_running(&id)) {
+            let config = self.restarting.remove(at);
+            self.launch(config, cx);
+        }
         cx.emit(());
         cx.notify();
     }
@@ -590,10 +723,31 @@ impl Run {
         }
         self.stop(index, cx);
         self.tabs.remove(index);
+        if index < self.active {
+            self.active -= 1;
+        }
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
         cx.emit(());
         cx.notify();
     }
+}
+
+fn one_line(text: &str) -> String {
+    text.replace(['\n', '\r', '\t'], "")
+}
+
+fn before_launch(root: &Path, steps: &[String]) -> Result<(), String> {
+    for step in steps {
+        let mut shell =
+            if cfg!(windows) { std::process::Command::new("cmd") } else { std::process::Command::new("sh") };
+        shell.arg(if cfg!(windows) { "/C" } else { "-c" }).arg(step).current_dir(root);
+        let out = shell.output().map_err(|e| format!("Cannot run the before launch step '{step}': {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            return Err(format!("The before launch step '{step}' failed ({}): {}", out.status, err.trim()));
+        }
+    }
+    Ok(())
 }
 
 /// One word of a command line, quoted when splitting it again would not give it back.
@@ -1086,29 +1240,166 @@ impl RunBar {
         let base = if blank { None } else { self.run.read(cx).selected_config().cloned() };
         let templates = self.run.read(cx).templates.clone();
         let all = self.run.read(cx).configs().to_vec();
-        let root = self.workspace.read_with(cx, |w, _| w.project().map(|p| p.root.clone())).ok().flatten();
-        let backend = self.run.read(cx).backend.clone();
-        let form = cx.new(|cx| {
-            let mut form = ConfigForm::new(base, templates, all, backend, false, window, cx);
-            form.root = root;
-            form
-        });
-        self.form = Some(form.clone());
+        let bar = cx.entity();
         let run = self.run.clone();
+        let workspace = self.workspace.clone();
+        let dialog_state = cx.new(|cx| ConfigDialog::new(bar, workspace, run.clone(), base, window, cx));
+        self.form = Some(dialog_state.read(cx).form.clone());
+        let _ = (templates, all);
         window.open_dialog(cx, move |dialog, _, _| {
-            let (save_form, save_run) = (form.clone(), run.clone());
-            dialog.title("Run configuration").child(form.clone()).footer(
+            let (state, save_run) = (dialog_state.clone(), run.clone());
+            dialog.title("Run/Debug Configurations").width(px(860.)).child(dialog_state.clone()).footer(
                 DialogFooter::new()
                     .child(Button::new("cfg-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(Button::new("cfg-save").primary().label("Save").on_click(move |_, window, cx| {
-                        let config = save_form.read(cx).config(cx);
-                        if save_form.read(cx).is_complete(cx) {
+                        let form = state.read(cx).form.clone();
+                        let config = form.read(cx).config(cx);
+                        if form.read(cx).is_complete(cx) {
                             save_run.update(cx, |run, cx| run.save(config, cx));
                             window.close_dialog(cx);
                         }
                     })),
             )
         });
+    }
+}
+
+/// The Run/Debug Configurations dialog: the configurations at the left, the form of the chosen one at the right.
+struct ConfigDialog {
+    bar: Entity<RunBar>,
+    workspace: WeakEntity<Workspace>,
+    run: Entity<Run>,
+    form: Entity<ConfigForm>,
+    chosen: Option<String>,
+}
+
+impl ConfigDialog {
+    fn new(
+        bar: Entity<RunBar>,
+        workspace: WeakEntity<Workspace>,
+        run: Entity<Run>,
+        base: Option<RunConfig>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let chosen = base.as_ref().map(|c| c.id.clone());
+        let form = Self::form_for(&workspace, &run, base, window, cx);
+        Self { bar, workspace, run, form, chosen }
+    }
+
+    fn form_for(
+        workspace: &WeakEntity<Workspace>,
+        run: &Entity<Run>,
+        base: Option<RunConfig>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ConfigForm> {
+        let (templates, all, backend) = {
+            let r = run.read(cx);
+            (r.templates.clone(), r.configs().to_vec(), r.backend.clone())
+        };
+        let root = workspace.read_with(cx, |w, _| w.project().map(|p| p.root.clone())).ok().flatten();
+        let form = cx.new(|cx| {
+            let mut form = ConfigForm::new(base, templates, all, backend, false, window, cx);
+            form.root = root;
+            form
+        });
+        form
+    }
+
+    fn show(&mut self, base: Option<RunConfig>, window: &mut Window, cx: &mut Context<Self>) {
+        self.chosen = base.as_ref().map(|c| c.id.clone());
+        self.form = Self::form_for(&self.workspace, &self.run, base, window, cx);
+        let form = self.form.clone();
+        self.bar.update(cx, |b, _| b.form = Some(form));
+        cx.notify();
+    }
+
+    fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut config) =
+            self.chosen.as_ref().and_then(|id| self.run.read(cx).configs().iter().find(|c| &c.id == id).cloned())
+        else {
+            return;
+        };
+        config.id = format!(
+            "user:{:x}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        );
+        config.name = format!("{} copy", config.name);
+        config.detected = false;
+        self.show(Some(config), window, cx);
+    }
+
+    fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.chosen.clone() else { return };
+        let next = self.run.read(cx).configs().iter().find(|c| c.id != id).cloned();
+        self.run.update(cx, |r, cx| r.delete(&id, cx));
+        self.show(next, window, cx);
+    }
+}
+
+impl Render for ConfigDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let configs = self.run.read(cx).configs().to_vec();
+        let tool = |id: &'static str, icon: &'static str, tip: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .p(px(4.))
+                .rounded(metrics::CONTROL_RADIUS)
+                .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(p.toolbar_hover)))
+                .when(!enabled, |d| d.opacity(0.4))
+                .child(icons::icon(icon, px(14.), cx))
+                .tooltip(theme::tooltip(tip))
+        };
+        let has = self.chosen.is_some();
+        let list = div()
+            .w(px(220.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_1()
+                    .child(
+                        tool("cfg-add", "plus", "Add New Configuration", true)
+                            .on_click(cx.listener(|this, _, window, cx| this.show(None, window, cx))),
+                    )
+                    .child(
+                        tool("cfg-remove", "minus", "Remove Configuration", has)
+                            .on_click(cx.listener(|this, _, window, cx| this.remove(window, cx))),
+                    )
+                    .child(
+                        tool("cfg-copy", "copy", "Copy Configuration", has)
+                            .on_click(cx.listener(|this, _, window, cx| this.copy(window, cx))),
+                    ),
+            )
+            .children(configs.into_iter().enumerate().map(|(i, c)| {
+                let on = self.chosen.as_ref() == Some(&c.id);
+                let id = format!("cfg-list-{i}");
+                div()
+                    .id(SharedString::from(id.clone()))
+                    .debug_selector(move || id.clone())
+                    .px(px(6.))
+                    .py(px(3.))
+                    .rounded(metrics::CONTROL_RADIUS)
+                    .cursor_pointer()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .when(on, |d| d.bg(p.tab_selected))
+                    .when(!on, |d| d.hover(|d| d.bg(p.toolbar_hover)))
+                    .child(icons::icon(config_icon(&c.kind, c.is_test), px(14.), cx))
+                    .child(div().min_w_0().child(c.name.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| this.show(Some(c.clone()), window, cx)))
+            }));
+        div().flex().flex_row().gap_3().child(list).child(div().flex_1().min_w_0().child(self.form.clone()))
     }
 }
 
@@ -1161,7 +1452,8 @@ impl RunBar {
 }
 
 impl Render for RunBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.run.read(cx).window.set(Some(window.window_handle()));
         self.run.update(cx, |run, cx| run.sync(cx));
         self.debugger.update(cx, |d, cx| d.sync(cx));
         let p = *theme::palette(cx);
@@ -1406,10 +1698,13 @@ pub struct ConfigForm {
     pub env_files: Entity<InputState>,
     pub stdin_file: Entity<InputState>,
     pub output_file: Entity<InputState>,
-    pub compound: Entity<InputState>,
+    members: Vec<String>,
     pub adapter: Entity<SelectState<Vec<Adapter>>>,
     params: Params,
     pub texts: BTreeMap<&'static str, Entity<InputState>>,
+    areas: BTreeMap<&'static str, Entity<TextareaState>>,
+    env_base: BTreeMap<String, String>,
+    args_base: Vec<String>,
     template: bool,
     pub env_editor: Option<Entity<EnvEditor>>,
     backend: Backend,
@@ -1475,12 +1770,6 @@ impl ConfigForm {
             window,
             cx,
         );
-        let compound = text(
-            x.map(|x| x.compound.join(" ")).unwrap_or_default(),
-            "Configuration ids, separated by spaces",
-            window,
-            cx,
-        );
         let current_adapter = b.and_then(|c| c.debug_adapter.clone()).unwrap_or_default();
         let items = adapter_items(&current_adapter);
         let at = items.iter().position(|a| a.0 == current_adapter).map(IndexPath::new);
@@ -1507,6 +1796,9 @@ impl ConfigForm {
             env_editor: None,
             params: Params::new(),
             texts: BTreeMap::new(),
+            areas: BTreeMap::new(),
+            env_base: b.map(|c| c.env.clone()).unwrap_or_default(),
+            args_base: b.map(|c| c.args.clone()).unwrap_or_default(),
             typed: false,
             kind,
             before_launch: x.map(|x| x.before_launch.clone()).unwrap_or_default(),
@@ -1522,6 +1814,7 @@ impl ConfigForm {
             local: x.is_some_and(|x| x.local),
             root: None,
             launch_kind: LAUNCH_KINDS[0],
+            members: x.map(|x| x.compound.clone()).unwrap_or_default(),
             base,
             templates,
             name,
@@ -1532,7 +1825,6 @@ impl ConfigForm {
             env_files,
             stdin_file,
             output_file,
-            compound,
             adapter,
             stop_command,
             launch_target,
@@ -1593,7 +1885,7 @@ impl ConfigForm {
             Browse::Stdin => (&self.stdin_file, false),
         };
         let current = state.read(cx).value().to_string();
-        let value = if append && !current.trim().is_empty() { format!("{current}, {shown}") } else { shown };
+        let value = if append && !current.trim().is_empty() { format!("{current};{shown}") } else { shown };
         state.update(cx, |s, cx| s.set_value(value, window, cx));
     }
 
@@ -1654,6 +1946,8 @@ impl ConfigForm {
         let x = &t.extras;
         set(&self.command, t.command.clone(), window, cx);
         set(&self.args, join_args(&t.args), window, cx);
+        self.args_base = t.args.clone();
+        self.env_base = t.env.clone();
         set(&self.cwd, t.cwd.as_ref().map(|p| p.0.display().to_string()).unwrap_or_default(), window, cx);
         set(&self.env, format_env(&t.env), window, cx);
         set(&self.env_files, x.env_files.join(";"), window, cx);
@@ -1684,25 +1978,39 @@ impl ConfigForm {
     /// The type's own fields start from `params`; `None` leaves the command and arguments fields.
     fn load_params(&mut self, params: Option<Params>, window: &mut Window, cx: &mut Context<Self>) {
         self.texts.clear();
+        self.areas.clear();
         self.typed = params.is_some();
         self.params = params.unwrap_or_default();
         let Some(ty) = runtypes::type_for(&self.kind).filter(|_| self.typed) else { return };
         for field in ty.fields.iter().filter(|f| matches!(f.control, Control::Text | Control::Area)) {
             let value = self.params.get(field.key).cloned().unwrap_or_default();
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.label).default_value(value));
-            self.texts.insert(field.key, input);
+            if field.control == Control::Area {
+                let area = cx.new(|cx| TextareaState::new(window, cx).placeholder(field.label).default_value(value));
+                self.areas.insert(field.key, area);
+            } else {
+                let input = cx.new(|cx| InputState::new(window, cx).placeholder(field.label).default_value(value));
+                self.texts.insert(field.key, input);
+            }
         }
     }
 
     /// The type's params as the fields show them now; keys the form has no field for are kept.
     pub fn current_params(&self, cx: &App) -> Params {
         let mut params = self.params.clone();
-        for (key, input) in &self.texts {
-            let value = input.read(cx).value().to_string();
+        let shown = self
+            .texts
+            .iter()
+            .map(|(k, input)| (*k, input.read(cx).value().to_string()))
+            .chain(self.areas.iter().map(|(k, area)| (*k, area.read(cx).value().to_string())));
+        for (key, value) in shown {
+            // A one-line field shows its text without line breaks and tabs; untouched, it keeps the stored one.
+            if self.params.get(key).is_some_and(|old| one_line(old) == value) {
+                continue;
+            }
             if value.is_empty() {
-                params.remove(*key);
+                params.remove(key);
             } else {
-                params.insert((*key).to_owned(), value);
+                params.insert(key.to_owned(), value);
             }
         }
         params
@@ -1717,20 +2025,20 @@ impl ConfigForm {
     }
 
     pub fn set_param(&mut self, key: &str, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        match self.texts.iter().find(|(k, _)| **k == key) {
-            Some((_, input)) => input.update(cx, |s, cx| s.set_value(value.to_owned(), window, cx)),
-            None if value.is_empty() => {
-                self.params.remove(key);
-            }
-            None => {
-                self.params.insert(key.to_owned(), value.to_owned());
-            }
+        if let Some(input) = self.texts.get(key) {
+            input.update(cx, |s, cx| s.set_value(value.to_owned(), window, cx));
+        } else if let Some(area) = self.areas.get(key) {
+            area.update(cx, |s, cx| s.set_value(value.to_owned(), window, cx));
+        } else if value.is_empty() {
+            self.params.remove(key);
+        } else {
+            self.params.insert(key.to_owned(), value.to_owned());
         }
         cx.notify();
     }
 
     pub fn open_env(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let env = parse_env(&self.env.read(cx).value());
+        let env = self.env_value(cx);
         let (include, backend) = (self.include_system_env, self.backend.clone());
         let editor = cx.new(|cx| EnvEditor::new(&env, include, &backend, window, cx));
         self.env_editor = Some(editor.clone());
@@ -1759,6 +2067,7 @@ impl ConfigForm {
         cx: &mut Context<Self>,
     ) {
         self.env.update(cx, |s, cx| s.set_value(format_env(env), window, cx));
+        self.env_base = env.clone();
         self.include_system_env = include;
         cx.notify();
     }
@@ -1846,13 +2155,24 @@ impl ConfigForm {
         }
     }
 
+    /// The environment the field shows; untouched, the stored one with its line breaks.
+    fn env_value(&self, cx: &App) -> BTreeMap<String, String> {
+        match self.env.read(cx).value().to_string() {
+            shown if shown == one_line(&format_env(&self.env_base)) => self.env_base.clone(),
+            shown => parse_env(&shown),
+        }
+    }
+
     /// The configuration the fields describe; everything the form does not show stays as it was.
     pub fn config(&self, cx: &App) -> RunConfig {
         let value = |s: &Entity<InputState>| s.read(cx).value().to_string();
         let optional = |s: &Entity<InputState>| Some(value(s).trim().to_owned()).filter(|t| !t.is_empty());
-        let env = parse_env(&value(&self.env));
+        let env = self.env_value(cx);
         let cwd = optional(&self.cwd).map(Into::into);
-        let args = split_args(&value(&self.args));
+        let args = match value(&self.args) {
+            shown if shown == one_line(&join_args(&self.args_base)) => self.args_base.clone(),
+            shown => split_args(&shown),
+        };
         let (name, command) = (value(&self.name).trim().to_owned(), value(&self.command).trim().to_owned());
         let blank = RunConfig {
             id: format!(
@@ -1886,7 +2206,7 @@ impl ConfigForm {
             value(&self.env_files).split(';').map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned).collect();
         x.stdin_file = optional(&self.stdin_file);
         x.output_file = optional(&self.output_file);
-        x.compound = value(&self.compound).split_whitespace().map(str::to_owned).collect();
+        x.compound = self.members.clone();
         x.before_launch = self.before_launch.clone();
         x.emulate_terminal = self.emulate_terminal;
         x.include_system_env = self.include_system_env;
@@ -1991,7 +2311,14 @@ impl Render for ConfigForm {
                 let key = field.key;
                 let id = format!("cfg-p-{key}");
                 let body = match field.control {
-                    Control::Text | Control::Area => row(field.label, &self.texts[key]).into_any_element(),
+                    Control::Text => row(field.label, &self.texts[key]).into_any_element(),
+                    Control::Area => div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(div().w(px(130.)).flex_none().text_color(muted).child(field.label))
+                        .child(div().flex_1().child(Textarea::new(&self.areas[key]).h(px(96.))))
+                        .into_any_element(),
                     Control::Select(options) => div()
                         .flex()
                         .flex_row()
@@ -2041,6 +2368,31 @@ impl Render for ConfigForm {
                         .on_click(cx.listener(move |this, _, _, cx| this.remove_step(i, cx))),
                 )
         });
+        let candidates = self.all.iter().filter(|c| Some(&c.id) != self.base.as_ref().map(|b| &b.id));
+        let missing = self.members.iter().filter(|m| !self.all.iter().any(|c| &c.id == *m));
+        let members = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(div().w(px(130.)).flex_none().text_color(muted).child("Configurations"))
+            .children(
+                candidates
+                    .map(|c| (c.id.clone(), c.name.clone()))
+                    .chain(missing.map(|m| (m.clone(), m.clone())))
+                    .enumerate()
+                    .map(|(i, (id, name))| {
+                        let on = self.members.contains(&id);
+                        chip(format!("cfg-member-{i}"), &name, on).on_click(cx.listener(move |this, _, _, cx| {
+                            match this.members.iter().position(|m| *m == id) {
+                                Some(at) => drop(this.members.remove(at)),
+                                None => this.members.push(id.clone()),
+                            }
+                            cx.notify();
+                        }))
+                    }),
+            );
         let launch_kinds = LAUNCH_KINDS.iter().map(|&k| {
             chip(format!("cfg-launch-{k}"), k, self.launch_kind == k).on_click(cx.listener(move |this, _, _, cx| {
                 this.launch_kind = k;
@@ -2102,12 +2454,13 @@ impl Render for ConfigForm {
                     )
                     .child(row("Stop command", &self.stop_command))
             })
-            .when(compound, |d| d.child(row("Configurations", &self.compound)).children(error("compound")))
+            .when(compound, |d| d.child(members).children(error("compound")))
             .child(
                 div()
                     .flex()
                     .flex_row()
-                    .gap_3()
+                    .flex_wrap()
+                    .gap_x_3()
                     .child(check("cfg-parallel", "Allow multiple instances", self.allow_parallel).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {

@@ -137,3 +137,31 @@ fn show_inherited_lists_the_members_of_the_supertype_after_the_own_ones(cx: &mut
     rig.cx.run_until_parked();
     assert_eq!(rows(&rig), ["Base", "run", "Derived", "other"]);
 }
+
+#[gpui_kit::test]
+fn an_edit_that_changes_the_outline_while_inherited_rows_show_does_not_panic(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"class Base\n  fn run()\nclass Derived < Base\n  fn other()\n")]);
+    let file = rig.project().join("a.fk");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let view = {
+        let ws = rig.ws.clone();
+        rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.active_editor(cx).is_some()));
+        rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap()
+    };
+    wait(&mut rig, "the outline", |cx| view.read_with(cx, |v, _| v.decor.outline.len() == 4));
+    let button = rig.cx.debug_bounds("stripe-Structure").expect("the Structure stripe button");
+    rig.cx.simulate_click(button.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.structure());
+    let toggle = rig.cx.debug_bounds("structure-inherited").expect("the Show Inherited toggle");
+    rig.cx.simulate_click(toggle.center(), Modifiers::default());
+    wait(&mut rig, "the inherited member", |cx| panel.read_with(cx, |p, cx| p.rows(cx).len() == 5));
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.focus(window, cx);
+        s.set_cursor_position(Position::new(4, 0), window, cx);
+    });
+    rig.cx.simulate_keystrokes("space space f n space x ( ) enter");
+    wait(&mut rig, "the new outline", |cx| view.read_with(cx, |v, _| v.decor.outline.len() == 5));
+    wait(&mut rig, "the reloaded rows", |cx| panel.read_with(cx, |p, cx| p.rows(cx).len() == 6));
+}

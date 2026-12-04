@@ -26,6 +26,7 @@ actions!(
         ViewDebug,
         RunSelected,
         StopSelected,
+        BuildProject,
         NewConfiguration,
         EditConfiguration,
         DeleteConfiguration,
@@ -97,6 +98,10 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
         let bar = this.run_bar().clone();
         window.defer(cx, move |_, cx| bar.update(cx, |b, cx| b.start(cx)))
     });
+    on!(project == Some(true), BuildProject, |this, _, cx| {
+        this.show_tool(ToolId::Build, cx);
+        this.build().update(cx, |b, cx| b.start(ide_build::compile::BuildKind::Build, cx));
+    });
     on!(running, StopSelected, |this, _, cx| this.run_bar().update(cx, |b, cx| b.stop(cx)));
     on!(project == Some(true), NewConfiguration, |this, window, cx| {
         let bar = this.run_bar().clone();
@@ -165,6 +170,7 @@ pub fn menus() -> Vec<Menu> {
     let mut run = vec![
         MenuItem::action("Run", RunSelected),
         MenuItem::action("Stop", StopSelected),
+        MenuItem::action("Build Project", BuildProject),
         MenuItem::separator(),
         MenuItem::action("New Configuration\u{2026}", NewConfiguration),
         MenuItem::action("Edit Configuration\u{2026}", EditConfiguration),

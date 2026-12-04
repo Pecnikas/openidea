@@ -205,6 +205,8 @@ impl Git {
         self.history = key_history(&self.backend, self.key.as_deref());
         self.favorites = self.key.as_deref().and_then(|r| load_json(&keyed_file(&self.backend, r, "branch-favorites")));
         self.compare = None;
+        self.update_info = None;
+        (self.filter.range, self.filter.branch, self.filter.author, self.filter.path) = (None, None, None, None);
         self.info = None;
         self.branches.clear();
         self.diff = None;
@@ -594,6 +596,7 @@ impl Git {
                 target: target.selection.target,
                 set_upstream: target.set_upstream,
                 commits,
+                protected: host.global_settings.effective().vcs.git.protected_branches.clone(),
             })
         })
     }
@@ -1064,6 +1067,8 @@ pub struct PushPlan {
     pub target: String,
     pub set_upstream: bool,
     pub commits: Vec<Commit>,
+    /// Settings > Version Control > Git > Protected branches.
+    pub protected: String,
 }
 
 #[derive(Clone, Default)]

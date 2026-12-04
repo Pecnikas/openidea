@@ -479,10 +479,16 @@ impl LogPanel {
         };
         match action {
             0 => cx.write_to_clipboard(ClipboardItem::new_string(id)),
-            1 => git.update(cx, |g, cx| g.cherry_pick(id, cx)),
+            1 => {
+                let ids = self.selection_of(&id);
+                git.update(cx, |g, cx| g.cherry_pick(ids, cx))
+            }
             2 => git.update(cx, |g, cx| g.ask_new_branch(Some(id), window, cx)),
             3 => git.update(cx, |g, cx| g.confirm_reset(id, window, cx)),
-            4 => git.update(cx, |g, cx| g.revert_commit(id, cx)),
+            4 => {
+                let ids = self.selection_of(&id);
+                git.update(cx, |g, cx| g.revert_commits(ids, cx))
+            }
             5 => git.update(cx, |g, cx| g.confirm_rebase_onto(id, window, cx)),
             6 | 7 => {
                 let target = {
@@ -869,7 +875,7 @@ impl LogPanel {
                     .on_click(cx.listener(|this, _, _, cx| {
                         let ids = this.git.read(cx).selected.iter().cloned().collect::<Vec<_>>();
                         let ids = ids.first().map(|id| this.selection_of(id)).unwrap_or_default();
-                        this.git.update(cx, |g, cx| ids.into_iter().for_each(|id| g.cherry_pick(id, cx)));
+                        this.git.update(cx, |g, cx| g.cherry_pick(ids, cx));
                     })),
             )
             .child(Button::new("git-filter-sort").ghost().small().label("Sort").on_click(cx.listener(

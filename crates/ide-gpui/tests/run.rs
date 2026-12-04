@@ -390,10 +390,9 @@ fn the_form_picks_a_type_and_edits_the_before_launch_steps(cx: &mut TestAppConte
     click(&mut rig, "cfg-launch-command");
     rig.cx.update(|window, cx| {
         let f = form.read(cx);
-        let (name, target, compound) = (f.name.clone(), f.launch_target.clone(), f.compound.clone());
+        let (name, target) = (f.name.clone(), f.launch_target.clone());
         name.update(cx, |s, cx| s.set_value("Both".to_owned(), window, cx));
         target.update(cx, |s, cx| s.set_value("echo before".to_owned(), window, cx));
-        compound.update(cx, |s, cx| s.set_value("a b".to_owned(), window, cx));
     });
     click(&mut rig, "cfg-step-add");
     let config = form.read_with(&rig.cx, |f, cx| {
@@ -401,14 +400,14 @@ fn the_form_picks_a_type_and_edits_the_before_launch_steps(cx: &mut TestAppConte
         assert_eq!(
             errors.keys().copied().collect::<Vec<&str>>(),
             ["compound"],
-            "a compound needs no command, only members that exist"
+            "a compound needs no command, only members"
         );
-        assert_eq!(errors["compound"], "Some configurations no longer exist");
+        assert_eq!(errors["compound"], "Add at least one configuration");
         f.config(cx)
     });
     assert!(rig.cx.debug_bounds("cfg-error-compound").is_some());
     assert!(rig.cx.debug_bounds("cfg-error-command").is_none(), "a compound has no command field");
-    assert_eq!((config.kind.as_str(), config.extras.compound.clone()), ("compound", vec!["a".to_owned(), "b".into()]));
+    assert_eq!((config.kind.as_str(), config.extras.compound.clone()), ("compound", Vec::<String>::new()));
     assert_eq!(config.extras.before_launch.len(), 1);
     assert_eq!(config.extras.before_launch[0].kind, "command");
     click(&mut rig, "cfg-step-remove-0");
@@ -650,7 +649,7 @@ fn the_form_browses_for_a_folder_and_files_and_writes_them_project_relative(cx: 
         });
         let f = form.read(cx);
         assert_eq!(f.cwd.read(cx).value().as_ref(), "sub");
-        assert_eq!(f.env_files.read(cx).value().as_ref(), "a.env, b.env");
+        assert_eq!(f.config(cx).extras.env_files, ["a.env", "b.env"]);
     });
 }
 
@@ -781,4 +780,316 @@ fn a_template_fills_a_new_configuration_of_its_type(cx: &mut TestAppContext) {
     click(&mut rig, "cfg-kind-npm");
     assert_eq!(fresh.read_with(&rig.cx, |f, cx| f.param("packageManager", cx)), "yarn");
     assert_eq!(fresh.read_with(&rig.cx, |f, cx| f.config(cx).env.get("MODE").cloned()), Some("dev".to_owned()));
+}
+
+fn run_toml(rig: &Rig) -> String {
+    std::fs::read_to_string(rig.project().join(".openidea/run.toml")).unwrap_or_default()
+}
+
+fn rename_and_save(rig: &mut Rig, form: &Entity<ide_gpui::run::ConfigForm>, name: &str) {
+    let run = run(rig);
+    rig.cx.update(|window, cx| {
+        let field = form.read(cx).name.clone();
+        field.update(cx, |s, cx| s.set_value(name.to_owned(), window, cx));
+        let config = form.read(cx).config(cx);
+        run.update(cx, |r, cx| r.save(config, cx));
+    });
+    rig.until("the renamed configuration", |cx| {
+        run.read_with(cx, |r, _| r.selected_config().is_some_and(|c| c.name == name))
+    });
+}
+
+#[gpui_kit::test]
+fn saving_a_renamed_configuration_keeps_its_newlines_and_tabs(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let mut config = sh("Script", "");
+    config.command = "cd app\n\tmake".into();
+    config.args = vec![];
+    config.env = [("KEY".to_owned(), "line1\nline2".to_owned())].into();
+    config.extras.params =
+        [("mode", "text"), ("script", "cd app\n\tmake")].map(|(k, v)| (k.to_owned(), v.to_owned())).into();
+    saved(&mut rig, config);
+    let before = run_toml(&rig);
+    let form = open_form(&mut rig, false);
+    rename_and_save(&mut rig, &form, "Script 2");
+    assert_eq!(run_toml(&rig), before.replace("name = \"Script\"", "name = \"Script 2\""));
+}
+
+#[gpui_kit::test]
+fn another_project_never_shows_or_saves_the_configurations_of_the_first(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let first = rig.project();
+    let other = rig.dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let ws = rig.ws.clone();
+    let open = |rig: &mut Rig, path: &std::path::Path| {
+        let path = path.to_path_buf();
+        let root = path.clone();
+        rig.cx.update(|window, cx| ws.update(cx, |w, cx| w.open_project(path, None, window, cx)));
+        let ws = ws.clone();
+        rig.until("the project", move |cx| {
+            ws.read_with(cx, |w, _| w.project().is_some_and(|p| p.root.ends_with(root.file_name().unwrap())))
+        });
+    };
+    open(&mut rig, &other);
+    rig.trust();
+    saved(&mut rig, sh("Beta", "true"));
+    for dir in 0..200 {
+        let dir = other.join(format!("slow{dir}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        (0..100).for_each(|file| std::fs::write(dir.join(format!("f{file}.txt")), "").unwrap());
+    }
+    open(&mut rig, &first);
+    saved(&mut rig, sh("Alpha", "true"));
+    let alpha = run_toml(&rig);
+    let run = run(&rig);
+    rig.cx.update(|window, cx| ws.update(cx, |w, cx| w.open_project(other.clone(), None, window, cx)));
+    let (r, w) = (run.clone(), ws.clone());
+    rig.until("the configurations of the other project", |cx| {
+        if !w.read_with(cx, |w, _| w.project().is_some_and(|p| p.root.ends_with("other"))) {
+            return false;
+        }
+        let names: Vec<String> = r.read_with(cx, |r, _| r.configs().iter().map(|c| c.name.clone()).collect());
+        assert!(!names.contains(&"Alpha".to_owned()), "{names:?}");
+        names.contains(&"Beta".to_owned())
+    });
+    assert_eq!(run_toml(&rig), alpha);
+}
+
+fn java(kind: &str, args: &[&str], params: &[(&str, &str)]) -> RunConfig {
+    let mut config = sh("Jvm", "");
+    config.kind = kind.into();
+    config.command = "/jdk17/bin/java".into();
+    config.args = args.iter().map(|a| (*a).to_owned()).collect();
+    config.extras.params = params.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
+    config
+}
+
+#[gpui_kit::test]
+fn a_jvm_configuration_keeps_its_jre_when_saved(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let args = ["-cp", "${classpath}", "a.B"];
+    saved(
+        &mut rig,
+        java("application", &args, &[("mainClass", "a.B"), ("classpath", "${classpath}"), ("jre", "/jdk17")]),
+    );
+    let before = run_toml(&rig);
+    let form = open_form(&mut rig, false);
+    rename_and_save(&mut rig, &form, "Jvm 2");
+    assert_eq!(run_toml(&rig), before.replace("name = \"Jvm\"", "name = \"Jvm 2\""));
+    let mut jar = java("jar-application", &["-jar", "x.jar"], &[("jarPath", "x.jar"), ("jre", "/jdk17/bin/java")]);
+    jar.id = "test:jar".into();
+    jar.name = "Jar".into();
+    saved(&mut rig, jar);
+    let before = run_toml(&rig);
+    let form = open_form(&mut rig, false);
+    rename_and_save(&mut rig, &form, "Jar 2");
+    assert_eq!(run_toml(&rig), before.replace("name = \"Jar\"", "name = \"Jar 2\""));
+}
+
+#[gpui_kit::test]
+fn a_new_main_class_forgets_the_module_unless_one_is_chosen(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let args = ["-cp", "${classpath}", "a.B"];
+    let mut config = java("application", &args, &[("mainClass", "a.B"), ("classpath", "${classpath}")]);
+    config.extras.module = Some("svc".into());
+    saved(&mut rig, config);
+    let form = open_form(&mut rig, false);
+    rig.cx.update(|window, cx| form.update(cx, |f, cx| f.set_param("mainClass", "c.D", window, cx)));
+    assert_eq!(form.read_with(&rig.cx, |f, cx| f.config(cx).extras.module), None);
+    rig.cx.update(|window, cx| form.update(cx, |f, cx| f.set_param("module", "app", window, cx)));
+    assert_eq!(form.read_with(&rig.cx, |f, cx| f.config(cx).extras.module).as_deref(), Some("app"));
+    rig.cx.update(|window, cx| form.update(cx, |f, cx| f.set_param("module", ".", window, cx)));
+    assert_eq!(form.read_with(&rig.cx, |f, cx| f.config(cx).extras.module).as_deref(), Some(""));
+}
+
+#[gpui_kit::test]
+fn a_compound_keeps_member_ids_with_spaces_and_chips_toggle_members(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let mut member = sh("Member", "true");
+    member.id = "user:a b".into();
+    saved(&mut rig, member);
+    let mut compound = sh("All", "");
+    compound.kind = "compound".into();
+    compound.command = String::new();
+    compound.args = vec![];
+    compound.extras.compound = vec!["user:a b".into()];
+    saved(&mut rig, compound);
+    let before = run_toml(&rig);
+    let form = open_form(&mut rig, false);
+    assert!(form.read_with(&rig.cx, |f, cx| f.errors(cx).is_empty()));
+    rename_and_save(&mut rig, &form, "All 2");
+    assert_eq!(run_toml(&rig), before.replace("name = \"All\"", "name = \"All 2\""));
+    let form = open_form(&mut rig, false);
+    click(&mut rig, "cfg-member-0");
+    assert!(form.read_with(&rig.cx, |f, cx| f.config(cx).extras.compound.is_empty()));
+    click(&mut rig, "cfg-member-0");
+    assert_eq!(form.read_with(&rig.cx, |f, cx| f.config(cx).extras.compound), ["user:a b"]);
+}
+
+#[gpui_kit::test]
+fn closing_a_tab_left_of_the_active_one_keeps_the_active_run(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    for name in ["one", "two", "three"] {
+        start(&mut rig, sh(name, "true"));
+    }
+    show_run(&mut rig);
+    click(&mut rig, "run-tab-1");
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.active_tab()), 1);
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.close_tab(0, cx)));
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.active_tab()), 0);
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.tab_name(0).map(str::to_owned)).as_deref(), Some("two"));
+}
+
+fn wait_notice(rig: &mut Rig, needle: &str) {
+    let ws = rig.ws.clone();
+    rig.until(needle, |cx| {
+        ws.read_with(cx, |w, cx| w.overlay().read(cx).notice().is_some_and(|n| n.1.contains(needle)))
+    });
+}
+
+fn tabs(rig: &Rig) -> usize {
+    run(rig).read_with(&rig.cx, |r, _| r.tab_count())
+}
+
+#[gpui_kit::test]
+fn a_run_saves_the_open_editors_first(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("a.txt", b"hello\n")]);
+    rig.trust();
+    let file = rig.project().join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.active_editor(cx).is_some()));
+    let state = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx).unwrap().read(cx).state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.insert("X".to_owned(), window, cx)));
+    rig.cx.run_until_parked();
+    let run = run(&rig);
+    start(&mut rig, sh("cat", "cat a.txt"));
+    wait_text(&mut rig, &run, 0, "Xhello");
+}
+
+#[gpui_kit::test]
+fn a_second_run_asks_before_it_stops_the_first_unless_parallel_runs_are_allowed(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    start(&mut rig, sh("srv", "sleep 30"));
+    let first = run.read_with(&rig.cx, |r, _| r.run_id(0));
+    rig.until("the first run", |cx| run.read_with(cx, |r, _| r.run_id(0).is_some()));
+    let first = first.or_else(|| run.read_with(&rig.cx, |r, _| r.run_id(0)));
+    start(&mut rig, sh("srv", "sleep 30"));
+    rig.cx.run_until_parked();
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    assert!(overlay.read_with(&rig.cx, |o, _| o.title().is_some_and(|t| t.contains("srv"))));
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Stop and Rerun", window, cx)));
+    let r = run.clone();
+    rig.until("the second run", |cx| r.read_with(cx, |r, _| r.run_id(0).is_some_and(|id| Some(id) != first)));
+    assert_eq!(tabs(&rig), 1);
+    let mut parallel = sh("par", "sleep 30");
+    parallel.allow_parallel = true;
+    start(&mut rig, parallel.clone());
+    start(&mut rig, parallel);
+    assert_eq!(tabs(&rig), 3);
+}
+
+#[gpui_kit::test]
+fn a_compound_starts_its_members(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    saved(&mut rig, sh("one", "true"));
+    saved(&mut rig, sh("two", "true"));
+    let mut all = sh("all", "");
+    all.kind = "compound".into();
+    all.command = String::new();
+    all.args = vec![];
+    all.extras.compound = vec!["test:one".into(), "test:two".into()];
+    saved(&mut rig, all.clone());
+    start(&mut rig, all);
+    assert_eq!(tabs(&rig), 2);
+}
+
+#[gpui_kit::test]
+fn before_launch_commands_run_first_and_a_failing_one_stops_the_run(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let step =
+        |target: &str| ide_run::BeforeLaunchTask { kind: "command".into(), target: target.into(), project_dir: None };
+    let mut bad = sh("bad", "true");
+    bad.extras.before_launch = vec![step("exit 3")];
+    start(&mut rig, bad);
+    wait_notice(&mut rig, "exit 3");
+    assert_eq!(tabs(&rig), 0);
+    let mut good = sh("good", "true");
+    good.extras.before_launch = vec![step("touch ran.marker")];
+    start(&mut rig, good);
+    let r = run(&rig);
+    rig.until("the run", |cx| r.read_with(cx, |r, _| r.tab_count() == 1));
+    assert!(rig.project().join("ran.marker").exists());
+    let mut other = sh("other", "true");
+    other.extras.before_launch =
+        vec![ide_run::BeforeLaunchTask { kind: "build".into(), target: String::new(), project_dir: None }];
+    start(&mut rig, other);
+    wait_notice(&mut rig, "before launch");
+}
+
+#[gpui_kit::test]
+fn a_module_classpath_is_refused_with_a_message(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    start(&mut rig, java("application", &["-cp", "${classpath}", "a.B"], &[]));
+    wait_notice(&mut rig, "classpath");
+    assert_eq!(tabs(&rig), 0);
+}
+
+#[gpui_kit::test]
+fn cmd_f9_in_the_editor_builds_the_project(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("a.txt", b"hello\n")]);
+    rig.trust();
+    let file = rig.project().join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.active_editor(cx).is_some()));
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("cmd-f9");
+    let build = rig.ws.read_with(&rig.cx, |w, _| w.build().clone());
+    rig.until("the build", |cx| build.read_with(cx, |b, _| b.status().is_some()));
+}
+
+#[gpui_kit::test]
+fn the_dialog_lists_the_configurations_and_adds_copies_and_removes(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    saved(&mut rig, sh("One", "true"));
+    saved(&mut rig, sh("Two", "true"));
+    let form = open_form(&mut rig, false);
+    for button in ["cfg-list-0", "cfg-list-1", "cfg-add", "cfg-copy", "cfg-remove"] {
+        assert!(rig.cx.debug_bounds(button).is_some(), "{button}");
+    }
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    let name = |rig: &Rig| {
+        bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone())
+            .read_with(&rig.cx, |f, cx| f.name.read(cx).value().to_string())
+    };
+    let _ = form;
+    click(&mut rig, "cfg-list-0");
+    let first = name(&rig);
+    click(&mut rig, "cfg-list-1");
+    assert_ne!(name(&rig), first);
+    click(&mut rig, "cfg-copy");
+    assert!(name(&rig).ends_with(" copy"));
+    click(&mut rig, "cfg-add");
+    assert_eq!(name(&rig), "");
+    click(&mut rig, "cfg-list-0");
+    click(&mut rig, "cfg-remove");
+    let run = run(&rig);
+    rig.until("one left", |cx| run.read_with(cx, |r, _| r.configs().len() == 1));
+    assert!(rig.cx.debug_bounds("cfg-sysenv").is_some());
 }

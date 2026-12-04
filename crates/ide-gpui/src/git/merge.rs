@@ -232,6 +232,14 @@ impl ConflictsDialog {
         }
     }
 
+    /// The file is about to be resolved on disk: its edited text must not come back for a later conflict.
+    fn settle(&mut self, path: &PathBuf, text: &str) {
+        self.kept.remove(path);
+        if let Some(l) = self.loaded.as_mut().filter(|l| &l.path == path) {
+            l.start = text.to_owned();
+        }
+    }
+
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.keep(cx);
         self.open = false;
@@ -334,12 +342,14 @@ impl ConflictsDialog {
             return cx.notify();
         }
         let path = loaded.path.clone();
-        self.kept.remove(&path);
+        self.settle(&path, &text);
         self.git.update(cx, |g, cx| g.apply_merge(path, text, cx));
     }
 
     pub fn accept(&mut self, side: ConflictSide, cx: &mut Context<Self>) {
         let Some(path) = self.selected.clone() else { return };
+        let text = self.text(cx);
+        self.settle(&path, &text);
         self.git.update(cx, |g, cx| g.accept_side(vec![path], side, cx));
     }
 
@@ -355,6 +365,7 @@ impl ConflictsDialog {
             None => {
                 self.selected = None;
                 self.loaded = None;
+                self.kept.clear();
             }
         }
     }

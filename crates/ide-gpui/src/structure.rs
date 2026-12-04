@@ -411,7 +411,7 @@ impl StructurePanel {
 
     fn inherited_row(&self, t: usize, k: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = *theme::palette(cx);
-        let m = self.inherited[&t][k].clone();
+        let Some(m) = self.inherited.get(&t).and_then(|l| l.get(k)).cloned() else { return div().into_any_element() };
         let editors = self.editors.clone();
         let (path, at) = (m.path.clone(), m.at);
         let depth = self.editors.read(cx).active().map_or(0, |v| depth(&v.read(cx).decor.outline, t) + 1);
@@ -508,6 +508,9 @@ impl Render for StructurePanel {
         let Some(view) = active else {
             return div().p(px(12.)).text_color(p.fg_muted).child("No structure to show").into_any_element();
         };
+        if self.options.show_inherited {
+            self.load_inherited(&view, window, cx);
+        }
         let (rows, current, header) = {
             let v = view.read(cx);
             let outline = &v.decor.outline;
@@ -520,9 +523,6 @@ impl Render for StructurePanel {
                 .collect();
             (rows, current, v.path.file_name().map(|n| n.to_string_lossy().to_string()))
         };
-        if self.options.show_inherited {
-            self.load_inherited(&view, window, cx);
-        }
         if self.followed != current {
             if let Some(at) = current.and_then(|c| rows.iter().position(|r| matches!(r, Shown::Node(n) if *n == c))) {
                 self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);

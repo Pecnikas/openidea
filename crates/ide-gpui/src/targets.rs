@@ -560,7 +560,16 @@ pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
                     }
                     ("cargo", "cargo", args, false, None)
                 }
-                _ => ("cargo", "cargo", vec!["test".into(), target.path.join("::")], true, None),
+                Kind::Suite => {
+                    ("cargo", "cargo", vec!["test".into(), "--".into(), target.path.join("::") + "::"], true, None)
+                }
+                Kind::Test => (
+                    "cargo",
+                    "cargo",
+                    vec!["test".into(), "--".into(), target.path.join("::"), "--exact".into()],
+                    true,
+                    None,
+                ),
             },
             "go" => match target.kind {
                 Kind::Main => ("go", "go", vec!["run".into(), ".".into()], false, Some(dir)),
@@ -734,10 +743,9 @@ mod tests {
     #[test]
     fn a_test_runs_through_cargo_with_its_module_path() {
         let t = find("src/lib.rs", "mod tests {\n    #[test]\n    fn adds() {}\n}\n");
-        let c = config(&t[1], Path::new("/p/src/lib.rs"), "src/lib.rs").unwrap();
-        assert_eq!(
-            (c.command.as_str(), c.args.clone(), c.is_test),
-            ("cargo", vec!["test".into(), "tests::adds".into()], true)
-        );
+        let args = |t: &Target| config(t, Path::new("/p/src/lib.rs"), "src/lib.rs").unwrap().args;
+        assert_eq!(args(&t[1]), ["test", "--", "tests::adds", "--exact"]);
+        assert_eq!(args(&t[0]), ["test", "--", "tests::"], "a module runs its own tests, not `more_tests`");
+        assert!(config(&t[1], Path::new("/p/src/lib.rs"), "src/lib.rs").unwrap().is_test);
     }
 }
