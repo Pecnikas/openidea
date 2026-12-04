@@ -34,6 +34,15 @@ pub fn counts(intel: &Intel) -> (usize, usize) {
     })
 }
 
+/// The number on the File tab: errors and warnings of that file, as the web counts them (no hints or infos).
+pub fn in_file_count(all: &[(PathBuf, Vec<Diagnostic>)], file: &Path) -> usize {
+    all.iter()
+        .filter(|(f, _)| f == file)
+        .flat_map(|(_, d)| d)
+        .filter(|d| matches!(d.severity, Severity::Error | Severity::Warning))
+        .count()
+}
+
 /// Rows drawn; the rest is counted in the header.
 const MAX_ROWS: usize = 500;
 
@@ -307,7 +316,7 @@ impl Render for ProblemsPanel {
             (distinct(intel.files()), counts(intel))
         };
         let active = self.editors.read(cx).active().map(|v| v.read(cx).path.clone());
-        let in_file = active.as_ref().map_or(0, |a| all.iter().filter(|(f, _)| f == a).map(|(_, d)| d.len()).sum());
+        let in_file = active.as_deref().map_or(0, |a| in_file_count(&all, a));
         let files = arrange(all, self.tab, active.as_deref(), &self.options);
         let o = self.options;
         let tab = |id: &'static str, label: String, mine: Tab, count: usize, cx: &mut Context<Self>| {
@@ -503,6 +512,21 @@ mod tests {
             deprecated: false,
             server: None,
         }
+    }
+
+    #[test]
+    fn the_file_tab_counts_errors_and_warnings_only() {
+        let file = PathBuf::from("/p/main.rs");
+        let all = vec![(
+            file.clone(),
+            vec![
+                diag(1, 0, Severity::Error, "e"),
+                diag(2, 0, Severity::Warning, "w"),
+                diag(3, 0, Severity::Hint, "h"),
+                diag(4, 0, Severity::Info, "i"),
+            ],
+        )];
+        assert_eq!(in_file_count(&all, &file), 2);
     }
 
     #[test]
