@@ -85,6 +85,7 @@ pub struct Run {
     window: Rc<Cell<Option<AnyWindowHandle>>>,
     find: Option<(Entity<InputState>, Subscription)>,
     find_open: bool,
+    more_at: Option<Point<Pixels>>,
     _events: Subscription,
 }
 
@@ -138,6 +139,7 @@ impl Run {
             window: Rc::new(Cell::new(None)),
             find: None,
             find_open: false,
+            more_at: None,
             _events: events,
         }
     }
@@ -1198,7 +1200,41 @@ impl Render for Run {
             .child(
                 self.tool("run-clear", "trash", "Clear All", false, has, None, cx)
                     .on_click(cx.listener(|this, _, _, cx| this.clear(this.active, cx))),
+            )
+            .child(
+                self.tool("run-more-actions", "more-horizontal", "More Actions", self.more_at.is_some(), true, None, cx)
+                    .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                        this.more_at = Some(e.position() + point(px(10.), px(0.)));
+                        cx.notify();
+                    })),
             );
+        let more_menu = self.more_at.map(|at| {
+            let (pick, close) = (cx.entity(), cx.entity());
+            let rows = [crate::ctxpop::Row::item(0, "Edit Configurations\u{2026}").when(has)];
+            crate::ctxpop::menu(
+                "run-more-menu",
+                at,
+                &rows,
+                move |_| {
+                    let run = pick.clone();
+                    Box::new(move |_, window, cx| {
+                        run.update(cx, |r, cx| {
+                            r.more_at = None;
+                            cx.notify()
+                        });
+                        window.dispatch_action(crate::menus::EditConfiguration.boxed_clone(), cx);
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |r, cx| {
+                        r.more_at = None;
+                        cx.notify()
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
         div()
             .size_full()
             .flex()
@@ -1249,6 +1285,7 @@ impl Render for Run {
                             })),
                     ),
             )
+            .children(more_menu)
     }
 }
 

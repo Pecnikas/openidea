@@ -301,6 +301,9 @@ fn the_toolbar_clears_finds_wraps_and_the_tabs_reorder(cx: &mut TestAppContext) 
     let view = run.read_with(&rig.cx, |r, _| r.view(1).unwrap().clone());
     assert!(view.update(&mut rig.cx, |v, cx| v.find("alpha", true, cx)));
 
+    click(&mut rig, "run-more-actions");
+    assert!(rig.cx.debug_bounds("run-more-menu-0").is_some(), "the More Actions menu");
+    rig.cx.simulate_keystrokes("escape");
     click(&mut rig, "run-clear");
     assert!(!text(&rig, &run, 1).contains("alpha-output"), "{:?}", text(&rig, &run, 1));
     click(&mut rig, "run-stop");
