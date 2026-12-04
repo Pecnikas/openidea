@@ -29,6 +29,7 @@ pub mod icons;
 pub mod indent;
 pub mod keymap;
 pub mod lane;
+pub mod javarun;
 pub mod launch;
 pub mod lens;
 pub mod links;

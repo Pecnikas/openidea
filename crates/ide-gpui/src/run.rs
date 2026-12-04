@@ -470,11 +470,6 @@ impl Run {
                 step.kind
             ));
         }
-        if config.args.iter().any(|a| a == runtypes::CLASSPATH || a == runtypes::TEST_CLASSPATH) {
-            return Err(format!(
-                "'{name}' needs the module classpath (${{classpath}}), which this window cannot resolve yet; it was not started."
-            ));
-        }
         if config.kind == "compound" {
             for id in &config.extras.compound {
                 let member = self.configs.iter().find(|c| &c.id == id);
@@ -505,6 +500,26 @@ impl Run {
     }
 
     fn proceed(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+        if !crate::javarun::needs_resolve(&config) {
+            return self.ready(config, cx);
+        }
+        let root = self.key.as_ref().map(|k| PathBuf::from(&k.0)).unwrap_or_default();
+        let task = self
+            .backend
+            .call_trusted(cx, move |host, w| async move { crate::javarun::resolve(&host, &w, &root, config).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(Ok(config)) => this.ready(config, cx),
+                Ok(Err(why)) => this.tell(why, cx),
+                Err(e) => this.tell(format!("Cannot resolve the classpath: {}", e.message), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn ready(&mut self, config: RunConfig, cx: &mut Context<Self>) {
         if config.kind == "compound" {
             let members: Vec<RunConfig> = config
                 .extras

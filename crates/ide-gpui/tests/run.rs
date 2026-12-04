@@ -1040,11 +1040,11 @@ fn before_launch_commands_run_first_and_a_failing_one_stops_the_run(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn a_module_classpath_is_refused_with_a_message(cx: &mut TestAppContext) {
+fn a_module_classpath_of_an_unknown_module_is_refused_with_a_message(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     rig.trust();
     start(&mut rig, java("application", &["-cp", "${classpath}", "a.B"], &[]));
-    wait_notice(&mut rig, "classpath");
+    wait_notice(&mut rig, "Cannot determine the module for main class 'a.B'");
     assert_eq!(tabs(&rig), 0);
 }
 
