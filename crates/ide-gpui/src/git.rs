@@ -165,7 +165,7 @@ impl Git {
             branches: Vec::new(),
             diff: None,
             shown: None,
-            mode: DiffMode::Unified,
+            mode: DiffMode::Split,
             log: Vec::new(),
             log_more: false,
             filter: LogFilter::default(),

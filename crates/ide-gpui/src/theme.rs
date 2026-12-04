@@ -219,6 +219,12 @@ palette! {
     vcs_added: h(0x73bd79), h(0x067d17);
     /// Deleted files (`--vcs-deleted`).
     vcs_deleted: h(0x6f737a), h(0x6c707e);
+    /// Changed lines on the diff lane (`--diff-modified-stripe`).
+    diff_modified_stripe: h(0x43698d), h(0xb6d2f2);
+    /// Added lines on the diff lane (`--diff-inserted-stripe`).
+    diff_inserted_stripe: h(0x447152), h(0xaadeaa);
+    /// Removed lines on the diff lane (`--diff-deleted-stripe`).
+    diff_deleted_stripe: h(0x656e76), h(0xc8c8c8);
     /// Untracked files (`--vcs-untracked`).
     vcs_untracked: h(0xe88f89), h(0xb23247);
     /// Ignored files (`--vcs-ignored`).

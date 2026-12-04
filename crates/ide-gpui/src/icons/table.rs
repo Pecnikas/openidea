@@ -31,6 +31,8 @@ pub static NAMES: &[(&str, &str)] = &[
     ("current-branch-label", "expui/vcs/currentBranchLabel"),
     ("debug", "expui/run/debug"),
     ("diff", "expui/vcs/diff"),
+    ("diff-side-by-side", "expui/diff/sideBySide"),
+    ("diff-unified", "expui/diff/unified"),
     ("error", "expui/status/error"),
     ("evaluate-expression", "expui/run/evaluateExpression"),
     ("exception", "expui/nodes/exception"),

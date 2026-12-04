@@ -362,13 +362,14 @@ impl DiffTab {
     fn action(
         &self,
         id: &'static str,
-        label: &'static str,
+        icon: &'static str,
+        tip: &'static str,
         cx: &mut Context<Self>,
         run: fn(&mut Self, &mut Context<Self>),
     ) -> impl IntoElement {
-        div().debug_selector(move || id.to_owned()).child(
-            Button::new(id).ghost().small().label(label).on_click(cx.listener(move |this, _, _, cx| run(this, cx))),
-        )
+        crate::find::icon_button(id, icon, tip.into(), false, cx)
+            .debug_selector(move || id.to_owned())
+            .on_click(cx.listener(move |this, _, _, cx| run(this, cx)))
     }
 
     /// The overview lane: one mark per change, as long as the change is of the file, a click shows it.
@@ -386,9 +387,9 @@ impl DiffTab {
             .border_color(border)
             .children(self.marks.iter().copied().enumerate().map(|(i, m)| {
                 let color = match m.kind {
-                    MarkKind::Added => p.vcs_added,
-                    MarkKind::Removed => p.vcs_deleted,
-                    MarkKind::Changed => p.vcs_modified,
+                    MarkKind::Added => p.diff_inserted_stripe,
+                    MarkKind::Removed => p.diff_deleted_stripe,
+                    MarkKind::Changed => p.diff_modified_stripe,
                 };
                 let top = (m.new_line - 1) as f32 / m.total as f32;
                 div()
@@ -409,18 +410,14 @@ impl DiffTab {
     fn mode_button(
         &self,
         id: &'static str,
-        label: &'static str,
+        icon: &'static str,
+        tip: &'static str,
         mode: DiffMode,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        div().debug_selector(move || id.to_owned()).child(
-            Button::new(id)
-                .ghost()
-                .small()
-                .selected(self.mode == mode)
-                .label(label)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx))),
-        )
+        crate::find::icon_button(id, icon, tip.into(), self.mode == mode, cx)
+            .debug_selector(move || id.to_owned())
+            .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
     }
 }
 
@@ -458,10 +455,10 @@ impl Render for DiffTab {
                     .border_b_1()
                     .border_color(p.border)
                     .text_size(metrics::FS_SMALL)
-                    .child(self.mode_button("diff-unified", "Unified", DiffMode::Unified, cx))
-                    .child(self.mode_button("diff-split", "Side by side", DiffMode::Split, cx))
-                    .child(self.action("diff-previous", "Previous change", cx, Self::previous_change))
-                    .child(self.action("diff-next", "Next change", cx, Self::next_change))
+                    .child(self.action("diff-previous", "arrow-up", "Previous Difference", cx, Self::previous_change))
+                    .child(self.action("diff-next", "arrow-down", "Next Difference", cx, Self::next_change))
+                    .child(self.mode_button("diff-split", "diff-side-by-side", "Side-by-side Viewer", DiffMode::Split, cx))
+                    .child(self.mode_button("diff-unified", "diff-unified", "Unified Viewer", DiffMode::Unified, cx))
                     .child(self.toggle(
                         "diff-ignore-whitespace",
                         "Ignore whitespace",
@@ -470,7 +467,17 @@ impl Render for DiffTab {
                         Self::set_ignore_whitespace,
                     ))
                     .child(self.toggle("diff-words", "Highlight words", self.words, cx, Self::set_words))
-                    .child(self.toggle("diff-fold", "Collapse unchanged", self.folded, cx, Self::set_folded))
+                    .child(
+                        crate::find::icon_button(
+                            "diff-fold",
+                            "collapse-all",
+                            "Collapse Unchanged Fragments".into(),
+                            self.folded,
+                            cx,
+                        )
+                        .debug_selector(|| "diff-fold".to_owned())
+                        .on_click(cx.listener(|this, _, _, cx| this.set_folded(!this.folded, cx))),
+                    )
                     .child(div().flex_1())
                     .child(div().debug_selector(|| "diff-open-file".to_owned()).child(
                         Button::new("diff-open-file").ghost().small().label("Open file").on_click(

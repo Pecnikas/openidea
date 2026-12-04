@@ -600,3 +600,20 @@ fn the_branch_widget_shows_ahead_as_an_arrow_icon_and_not_as_text(cx: &mut TestA
     bounds(&mut rig, "git-outgoing");
     assert!(rig.cx.debug_bounds("git-incoming").is_none());
 }
+
+#[gpui_kit::test]
+fn the_diff_tab_opens_side_by_side_with_icon_buttons(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::DiffMode;
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("a.txt"), "changed\n").unwrap();
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(&mut rig, &git, "the change", |g| g.changes.len() == 1);
+    let path = dir.join("a.txt");
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.open_diff(path, cx)));
+    let tab = diff_tab(&rig);
+    rig.cx.run_until_parked();
+    assert_eq!(tab.read_with(&rig.cx, |t, cx| t.state().read(cx).mode()), DiffMode::Split);
+    let unified = bounds(&mut rig, "diff-unified");
+    assert!(unified.size.width <= gpui_kit::px(26.), "an icon button, not a text one: {unified:?}");
+}
