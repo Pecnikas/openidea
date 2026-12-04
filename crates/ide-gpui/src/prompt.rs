@@ -4,7 +4,7 @@
 use crate::theme::{self, metrics};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::rc::Rc;
@@ -78,6 +78,7 @@ pub struct Overlay {
     ticker: Option<Task<()>>,
     prompt: Option<Prompt>,
     input: Option<Entity<InputState>>,
+    area: Option<Entity<TextareaState>>,
     notice: Option<(Level, String)>,
     focus: FocusHandle,
     restore: Option<FocusHandle>,
@@ -92,6 +93,7 @@ impl Overlay {
             ticker: None,
             prompt: None,
             input: None,
+            area: None,
             notice: None,
             focus: cx.focus_handle(),
             restore: None,
@@ -99,6 +101,7 @@ impl Overlay {
     }
 
     pub fn ask(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
+        self.area = None;
         self.restore = window.focused(cx).filter(|f| *f != self.focus);
         self.input = prompt.input.as_ref().map(|initial| {
             let state = cx.new(|cx| InputState::new(window, cx).default_value(initial.clone()));
@@ -116,6 +119,21 @@ impl Overlay {
         }
         self.prompt = Some(prompt);
         cx.notify();
+    }
+
+    /// A question whose answer is a message of several lines: Enter adds a line, a button answers.
+    pub fn ask_message(&mut self, prompt: Prompt, initial: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore = window.focused(cx).filter(|f| *f != self.focus);
+        let state = cx.new(|cx| TextareaState::new(window, cx).default_value(initial.to_owned()));
+        state.update(cx, |s, cx| s.focus(window, cx));
+        self.area = Some(state);
+        self.input = None;
+        self.prompt = Some(prompt);
+        cx.notify();
+    }
+
+    pub fn area(&self) -> Option<&Entity<TextareaState>> {
+        self.area.as_ref()
     }
 
     pub fn notify(&mut self, level: Level, text: impl Into<String>, cx: &mut Context<Self>) {
@@ -270,6 +288,7 @@ impl Overlay {
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prompt = None;
         self.input = None;
+        self.area = None;
         if let Some(handle) = self.restore.take() {
             window.focus(&handle, cx);
         }
@@ -279,7 +298,11 @@ impl Overlay {
     /// Picks the answer with this label; its action runs after the prompt is gone.
     pub fn choose(&mut self, label: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut prompt) = self.prompt.take() else { return };
-        let text = self.input.take().map(|state| state.read(cx).value().to_string());
+        let text = match (self.input.take(), self.area.take()) {
+            (Some(state), _) => Some(state.read(cx).value().to_string()),
+            (None, Some(area)) => Some(area.read(cx).value().to_string()),
+            _ => None,
+        };
         if let Some(handle) = self.restore.take() {
             window.focus(&handle, cx);
         }
@@ -429,6 +452,7 @@ impl Render for Overlay {
                             )
                             .child(div().text_color(p.fg_secondary).child(prompt.body.clone()))
                             .children(self.input.as_ref().map(Input::new))
+                            .children(self.area.as_ref().map(|a| Textarea::new(a).h(px(120.))))
                             .child(div().flex().flex_row().justify_end().gap_2().children(buttons)),
                     ),
             )

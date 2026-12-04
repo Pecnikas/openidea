@@ -115,6 +115,8 @@ pub struct LogPanel {
     text: Entity<InputState>,
     paths: Entity<InputState>,
     paths_open: bool,
+    /// Commits picked with cmd/ctrl-click or shift-click next to the one shown.
+    picks: Vec<String>,
     range_open: bool,
     range_error: Option<&'static str>,
     from: Entity<InputState>,
@@ -174,6 +176,7 @@ impl LogPanel {
             text,
             paths,
             paths_open: false,
+            picks: Vec::new(),
             range_open: false,
             range_error: None,
             from,
@@ -358,7 +361,39 @@ impl LogPanel {
         cx.notify();
     }
 
+    /// The commits an action of the menu applies to: the picked ones when `id` is among them.
+    pub fn selection_of(&self, id: &str) -> Vec<String> {
+        if self.picks.iter().any(|p| p == id) { self.picks.clone() } else { vec![id.to_owned()] }
+    }
+
+    pub fn pick(&mut self, id: String, shift: bool, toggle: bool, cx: &mut Context<Self>) {
+        let (shown, ids): (Option<String>, Vec<String>) = {
+            let g = self.git.read(cx);
+            (g.selected.clone(), g.log.iter().map(|c| c.id.clone()).collect())
+        };
+        if toggle {
+            if self.picks.is_empty() {
+                self.picks.extend(shown);
+            }
+            match self.picks.iter().position(|p| *p == id) {
+                Some(i) => {
+                    self.picks.remove(i);
+                }
+                None => self.picks.push(id),
+            }
+        } else if let (true, Some(from)) = (shift, shown.and_then(|s| ids.iter().position(|i| *i == s))) {
+            if let Some(to) = ids.iter().position(|i| *i == id) {
+                self.picks = ids[from.min(to)..=from.max(to)].to_vec();
+            }
+        } else {
+            self.picks.clear();
+            self.git.update(cx, |g, cx| g.show_commit(id, cx));
+        }
+        cx.notify();
+    }
+
     fn commit_rows(&self, id: &str, cx: &App) -> Vec<Row> {
+        let many = self.selection_of(id).len() > 1;
         let git = self.git.read(cx);
         let commit = git.log.iter().find(|c| c.id == id);
         let on_head = git.branch_name();
@@ -384,6 +419,11 @@ impl LogPanel {
             Row::item(4, "Revert Commit"),
             Row::item(5, format!("Rebase '{}' onto Selected Commit\u{2026}", on_head.unwrap_or("HEAD")))
                 .when(on_head.is_some()),
+            Row::Sep,
+            Row::item(9, "Create Patch\u{2026}"),
+            Row::item(10, "New Tag\u{2026}"),
+            Row::item(11, if many { "Drop Commits" } else { "Drop Commit" }),
+            Row::item(12, "Squash Commits\u{2026}").when(many),
             Row::Sep,
             Row::item(6, "Go to Parent Commit").when(commit.is_some_and(|c| !c.parents.is_empty())),
             Row::item(7, "Go to Child Commit"),
@@ -431,6 +471,19 @@ impl LogPanel {
                 }
             }
             8 => git.update(cx, |g, cx| g.checkout(id, cx)),
+            9 => {
+                let ids = self.selection_of(&id);
+                git.update(cx, |g, cx| g.ask_patch(ids, window, cx))
+            }
+            10 => git.update(cx, |g, cx| g.ask_new_tag(id, window, cx)),
+            11 => {
+                let ids = self.selection_of(&id);
+                git.update(cx, |g, cx| g.drop_commits(ids, window, cx))
+            }
+            12 => {
+                let ids = self.selection_of(&id);
+                git.update(cx, |g, cx| g.squash_commits(ids, window, cx))
+            }
             n => {
                 if let Some(branch) = heads.get(n - 100) {
                     let branch = branch.clone();
@@ -518,7 +571,7 @@ impl LogPanel {
         let p = *theme::palette(cx);
         let git = self.git.read(cx);
         let c = git.log.get(i)?;
-        let selected = git.selected.as_deref() == Some(c.id.as_str());
+        let selected = git.selected.as_deref() == Some(c.id.as_str()) || self.picks.contains(&c.id);
         let head = c.refs.iter().any(|r| r == "HEAD");
         let cell = self.graph_cell(git.graph.get(i).cloned(), head, graph_width, cx);
         let chips = self.chips(&c.refs, remotes, cx);
@@ -561,7 +614,10 @@ impl LogPanel {
                 )
                 .child(div().w(px(self.author_width)).flex_none().truncate().child(author))
                 .child(div().w(px(self.date_width)).flex_none().truncate().text_color(p.fg_muted).child(when))
-                .on_click(cx.listener(move |this, _, _, cx| this.git.update(cx, |g, cx| g.show_commit(id.clone(), cx))))
+                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    let m = e.modifiers();
+                    this.pick(id.clone(), m.shift, m.platform || m.control, cx)
+                }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {

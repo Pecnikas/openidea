@@ -11,6 +11,7 @@ mod log;
 mod merge;
 mod mutate;
 mod panel;
+mod rewrite;
 mod sync;
 
 pub use branchmenu::rows as branch_menu_rows;
