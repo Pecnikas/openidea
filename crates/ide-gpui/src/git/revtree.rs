@@ -11,6 +11,7 @@ use gpui_kit::*;
 use ide_host::ops::vcs::commands as vcs;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::Duration;
 
 /// A directory of the tree ends with `/`.
@@ -52,6 +53,8 @@ pub struct RevisionBrowser {
     error: Option<String>,
     query: Entity<InputState>,
     all_files: Option<Vec<String>>,
+    /// The rows of the last render, kept while the query, the folders and the file list stay as they were.
+    shown: std::cell::RefCell<Option<(String, usize, usize, usize, Rc<Vec<(String, usize)>>)>>,
     searching: Option<Task<()>>,
     selected: Option<String>,
     source: Option<(Entity<EditorState>, String)>,
@@ -81,6 +84,7 @@ impl RevisionBrowser {
             error: None,
             query,
             all_files: None,
+            shown: Default::default(),
             searching: None,
             selected: None,
             source: None,
@@ -114,13 +118,22 @@ impl RevisionBrowser {
     }
 
     /// The paths shown, with their depth; a search shows the matching files flat.
-    pub fn rows(&self, cx: &App) -> Vec<(String, usize)> {
+    pub fn rows(&self, cx: &App) -> Rc<Vec<(String, usize)>> {
         let query = self.query.read(cx).value().trim().to_lowercase();
-        if query.is_empty() {
-            return visible(&self.dirs, &self.expanded);
+        let key = (self.dirs.len(), self.expanded.len(), self.all_files.as_ref().map_or(0, Vec::len));
+        if let Some((q, a, b, c, rows)) = self.shown.borrow().as_ref() {
+            if *q == query && (*a, *b, *c) == key {
+                return rows.clone();
+            }
         }
-        let files = self.all_files.iter().flatten();
-        files.filter(|p| p.to_lowercase().contains(&query)).map(|p| (p.clone(), 0)).collect()
+        let rows = Rc::new(if query.is_empty() {
+            visible(&self.dirs, &self.expanded)
+        } else {
+            let files = self.all_files.iter().flatten();
+            files.filter(|p| p.to_lowercase().contains(&query)).map(|p| (p.clone(), 0)).collect()
+        });
+        *self.shown.borrow_mut() = Some((query, key.0, key.1, key.2, rows.clone()));
+        rows
     }
 
     fn load_dir(&mut self, dir: String, cx: &mut Context<Self>) {

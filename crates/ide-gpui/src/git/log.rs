@@ -17,6 +17,7 @@ use gpui_kit::*;
 use ide_vcs::{Branch, ChangeKind, LogOrder};
 use std::collections::HashSet;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Duration;
 
 actions!(git_log, [FocusLogFilter]);
@@ -137,6 +138,13 @@ impl Col {
     }
 }
 
+struct PaneCache {
+    version: u64,
+    collapsed: HashSet<String>,
+    list: Rc<Vec<Branch>>,
+    rows: Rc<Vec<BRow>>,
+}
+
 struct ColDrag(Col);
 
 struct Ghost;
@@ -164,6 +172,8 @@ pub struct LogPanel {
     from: Entity<InputState>,
     to: Entity<InputState>,
     collapsed: HashSet<String>,
+    /// The rows of the branches pane, rebuilt when the branches or the folded folders change.
+    pane: Option<PaneCache>,
     menu: Option<Menu>,
     author_width: f32,
     date_width: f32,
@@ -236,6 +246,7 @@ impl LogPanel {
             from,
             to,
             collapsed: HashSet::new(),
+            pane: None,
             menu: None,
             browser: None,
             show_author: true,
@@ -1072,13 +1083,25 @@ impl LogPanel {
             })
     }
 
-    fn branches(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn branches(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
-        let (active, list) = {
+        let (active, version) = {
             let git = self.git.read(cx);
-            (git.filter.branch.clone(), git.branches.clone())
+            (git.filter.branch.clone(), git.branches_version)
         };
-        let rows = branch_rows(&list, &self.collapsed);
+        let stale = self.pane.as_ref().is_none_or(|c| c.version != version || c.collapsed != self.collapsed);
+        if stale {
+            let list = self.git.read(cx).branches.clone();
+            let rows = branch_rows(&list, &self.collapsed);
+            self.pane = Some(PaneCache {
+                version,
+                collapsed: self.collapsed.clone(),
+                list: Rc::new(list),
+                rows: Rc::new(rows),
+            });
+        }
+        let cache = self.pane.as_ref().expect("the pane cache was just filled");
+        let (list, rows) = (cache.list.clone(), cache.rows.clone());
         let count = rows.len();
         let rows_list = uniform_list(
             "git-bpane",

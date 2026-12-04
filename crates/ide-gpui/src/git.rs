@@ -90,6 +90,8 @@ pub struct Git {
     pub history: Vec<String>,
     pub info: Option<BranchInfo>,
     pub branches: Vec<Branch>,
+    /// Counts the changes of `branches`, so a view can keep what it derived from them.
+    pub branches_version: u64,
     pub diff: Option<DiffView>,
     shown: Option<Shown>,
     pub mode: DiffMode,
@@ -163,6 +165,7 @@ impl Git {
             history: Vec::new(),
             info: None,
             branches: Vec::new(),
+            branches_version: 0,
             diff: None,
             shown: None,
             mode: DiffMode::Split,
@@ -208,6 +211,7 @@ impl Git {
         (self.filter.range, self.filter.branch, self.filter.author, self.filter.path) = (None, None, None, None);
         self.info = None;
         self.branches.clear();
+        self.branches_version += 1;
         self.diff = None;
         self.shown = None;
         self.log.clear();
@@ -287,6 +291,7 @@ impl Git {
                         this.repo = RepoState::Repo;
                         this.revision += 1;
                         (this.changes, this.info, this.branches) = (changes, Some(info), branches);
+                        this.branches_version += 1;
                         if edits == this.lists_edits {
                             this.lists = lists;
                         }
@@ -298,6 +303,7 @@ impl Git {
                     Err(e) if e.kind == ErrorKind::Unavailable && e.message.contains("not a git repository") => {
                         this.repo = RepoState::NotRepo;
                         (this.changes, this.info, this.branches) = (Vec::new(), None, Vec::new());
+                        this.branches_version += 1;
                         (this.diff, this.shown) = (None, None);
                     }
                     Err(e) => this.output = e.message,
