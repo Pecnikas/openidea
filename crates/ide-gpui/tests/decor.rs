@@ -397,3 +397,19 @@ fn the_hunk_popup_opens_the_diff_of_the_file(cx: &mut TestAppContext) {
     let area = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
     assert!(area.read_with(&rig.cx, |a, _| a.diff_tab().is_some_and(|(_, front)| front)));
 }
+
+#[gpui_kit::test]
+fn the_branch_widget_is_as_wide_as_its_name(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"x\n")]);
+    let dir = rig.project();
+    git_cli(&dir, &["init", "-q", "-b", "a-rather-long-branch-name-for-the-widget"]);
+    for args in
+        [["config", "user.name", "T"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]]
+    {
+        git_cli(&dir, &args);
+    }
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-q", "-m", "first"]);
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.status_bar().clone());
+    wait(&mut rig, "the long name", |cx| cx.update(|window, cx| bar.read(cx).branch_width(window, cx) > 220.));
+}

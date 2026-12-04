@@ -17,9 +17,9 @@ use crate::workspace::Workspace;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_core::{DocId, IdeEvent, TaskId};
+use ide_core::{IdeEvent, TaskId};
 use ide_text::LineEnding;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 const DONE_LINGER: Duration = Duration::from_millis(600);
@@ -137,7 +137,6 @@ pub struct StatusBar {
     branch: Entity<GitBar>,
     backend: Backend,
     tasks: Vec<Task>,
-    boms: HashMap<DocId, bool>,
     search: Entity<InputState>,
     open: Option<Item>,
     more: bool,
@@ -156,10 +155,6 @@ impl StatusBar {
         cx: &mut Context<Self>,
     ) -> Self {
         let subscription = cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, _, cx| {
-            if let BackendEvent::Ide(IdeEvent::DocEncoding { doc, has_bom, .. }) = event {
-                this.boms.insert(*doc, *has_bom);
-                cx.notify();
-            }
             if let BackendEvent::Ide(IdeEvent::Task { id, title, message, fraction, done, cancellable }) = event {
                 this.upsert(
                     Task {
@@ -183,7 +178,6 @@ impl StatusBar {
         })
         .detach();
         Self {
-            boms: HashMap::new(),
             search,
             workspace,
             editors,
@@ -248,49 +242,23 @@ impl StatusBar {
 
     pub fn toggle(&mut self, item: Item, cx: &mut Context<Self>) {
         self.open = if self.open == Some(item) { None } else { Some(item) };
-        if self.open == Some(Item::Encoding) {
-            self.fetch_bom(cx);
-        }
         cx.notify();
-    }
-
-    /// The host sends the BOM only with the document, so the first look at the popup reads it.
-    fn fetch_bom(&mut self, cx: &mut Context<Self>) {
-        let Some(doc) = self.view(cx).map(|v| v.read(cx).doc).filter(|d| !self.boms.contains_key(d)) else { return };
-        let task = self.backend.call(cx, move |host, w| async move {
-            ide_host::ops::doc::doc_snapshot(&host, &w, doc).await.map(|i| i.has_bom)
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(bom) = task.await {
-                this.update(cx, |this, cx| {
-                    this.boms.entry(doc).or_insert(bom);
-                    cx.notify();
-                })
-                .ok();
-            }
-        })
-        .detach();
-    }
-
-    /// Whether the active file has a UTF-8 BOM, as far as the host has told.
-    pub fn bom(&self, cx: &App) -> Option<bool> {
-        self.boms.get(&self.view(cx)?.read(cx).doc).copied()
     }
 
     fn set_bom(&mut self, has_bom: bool, cx: &mut Context<Self>) {
         self.open = None;
-        let Some(doc) = self.view(cx).map(|v| v.read(cx).doc) else { return };
+        let Some(view) = self.view(cx) else { return };
+        let doc = view.read(cx).doc;
         let task = self.backend.call(cx, move |host, w| async move {
             ide_host::ops::doc::commands::doc_set_bom(&host, &w, doc, has_bom).await
         });
         let overlay = self.overlay.clone();
         cx.spawn(async move |this, cx| match task.await {
             Ok(enc) => {
-                this.update(cx, |this, cx| {
-                    this.boms.insert(doc, enc.has_bom);
+                view.update(cx, |v, cx| {
+                    v.has_bom = enc.has_bom;
                     cx.notify();
-                })
-                .ok();
+                });
             }
             Err(e) => overlay
                 .update(cx, |o, cx| o.notify(Level::Error, format!("Cannot change the UTF-8 BOM: {}", e.message), cx)),
@@ -333,7 +301,7 @@ impl StatusBar {
                     .iter()
                     .find(|(k, _)| *k == lower)
                     .map_or_else(|| v.encoding.clone(), |(_, l)| (*l).to_owned());
-                if self.boms.get(&v.doc) == Some(&true) { format!("{name} BOM") } else { name }
+                if v.has_bom { format!("{name} BOM") } else { name }
             }),
             Item::Indent => {
                 v.map(|v| crate::outline::indent_label(v.indent.tab_size.min(255) as u8, v.indent.insert_spaces))
@@ -344,10 +312,23 @@ impl StatusBar {
         }
     }
 
-    fn width(&self, item: Item, label: &str, window: &Window) -> f32 {
+    /// The width the branch widget takes: padding, gap and icon of its button around the measured name.
+    pub fn branch_width(&self, window: &Window, cx: &App) -> f32 {
+        let info = self.branch.read(cx).git().read(cx).info.clone().unwrap_or_default();
+        let mut label = info.head.unwrap_or_else(|| "detached HEAD".into());
+        if info.ahead > 0 {
+            label.push_str(&format!(" \u{2191}{}", info.ahead));
+        }
+        if info.behind > 0 {
+            label.push_str(&format!(" \u{2193}{}", info.behind));
+        }
+        text_width(window, &label) + 16. + 6. + f32::from(crate::theme::metrics::ICON)
+    }
+
+    fn width(&self, item: Item, label: &str, window: &Window, cx: &App) -> f32 {
         match item {
             Item::ReadOnly | Item::Servers => 30.,
-            Item::Branch => 140.,
+            Item::Branch => self.branch_width(window, cx),
             _ => text_width(window, label) + 16.,
         }
     }
@@ -587,7 +568,7 @@ impl StatusBar {
                 let current = v?.encoding.to_lowercase();
                 let read_only = v?.read_only;
                 let query = self.search.read(cx).value().trim().to_lowercase();
-                let has_bom = self.boms.get(&v?.doc) == Some(&true);
+                let has_bom = v?.has_bom;
                 let frame = frame(240., cx)
                     .child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("Change File Encoding"))
                     .child(div().px(px(8.)).pb(px(4.)).child(Input::new(&self.search)));
@@ -779,7 +760,7 @@ impl Render for StatusBar {
             .on_click(cx.listener(|this, _, _, cx| this.overlay.update(cx, |o, cx| o.toggle_log(cx))));
         let labelled: Vec<(Item, String)> =
             Item::ALL.into_iter().filter_map(|i| Some((i, self.label(i, cx)?))).collect();
-        let widths: Vec<(Item, f32)> = labelled.iter().map(|(i, l)| (*i, self.width(*i, l, window))).collect();
+        let widths: Vec<(Item, f32)> = labelled.iter().map(|(i, l)| (*i, self.width(*i, l, window, cx))).collect();
         let available = f32::from(window.viewport_size().width) - crumb_width - 140.;
         let hidden = overflowing(&widths, available, 4., 30.);
         let mut shown = Vec::new();

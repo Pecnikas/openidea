@@ -88,6 +88,7 @@ pub struct DocView {
     pub state: Entity<EditorState>,
     pub language: String,
     pub encoding: String,
+    pub has_bom: bool,
     pub line_ending: String,
     pub read_only: bool,
     /// Why the editor cannot be typed in, when the file is not simply read-only by choice.
@@ -263,6 +264,7 @@ impl DocView {
             state,
             language,
             encoding: info.encoding,
+            has_bom: info.has_bom,
             line_ending: info.line_ending.name().to_owned(),
             read_only: info.read_only || info.too_large,
             note: if info.too_large {
@@ -1343,7 +1345,8 @@ impl DocView {
             BackendEvent::Ide(IdeEvent::DocDiskConflict { doc, deleted, .. }) if *doc == self.doc => {
                 self.conflict = Some(*deleted);
             }
-            BackendEvent::Ide(IdeEvent::DocEncoding { doc, encoding, line_ending, .. }) if *doc == self.doc => {
+            BackendEvent::Ide(IdeEvent::DocEncoding { doc, encoding, line_ending, has_bom }) if *doc == self.doc => {
+                self.has_bom = *has_bom;
                 self.encoding = encoding.clone();
                 self.line_ending = line_ending.clone();
             }
