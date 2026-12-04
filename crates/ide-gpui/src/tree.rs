@@ -75,6 +75,7 @@ mod cmd {
     pub const SORT_TYPE: usize = 23;
     pub const SORT_MODIFIED: usize = 24;
     pub const GIT_ROLLBACK: usize = 25;
+    pub const USAGES: usize = 26;
 }
 
 enum Pop {
@@ -92,6 +93,8 @@ struct Inline {
 
 pub enum TreeEvent {
     Open(PathBuf),
+    /// Where other files use a file: shown in the Find window.
+    Usages(String, Vec<(PathBuf, ide_core::Range)>),
     Git(GitCommand, Vec<PathBuf>),
     Terminal(PathBuf),
     Run(Box<ide_run::RunConfig>),
@@ -889,6 +892,7 @@ impl Tree {
             MenuRow::Sep,
             MenuRow::item(OPEN, "Jump to Source").hint("F4").when(single),
             MenuRow::Sep,
+            MenuRow::item(USAGES, "Find Usages").hint("\u{2325}F7").when(file),
             MenuRow::item(RENAME, "Rename\u{2026}").hint("\u{21E7}F6").when(single),
             MenuRow::Sub {
                 label: "Refactor".into(),
@@ -1037,6 +1041,11 @@ impl Tree {
                     self.activate(i, window, cx)
                 }
             }
+            USAGES => {
+                if let Some(path) = paths.into_iter().next() {
+                    self.find_usages(path, window, cx);
+                }
+            }
             RENAME => self.rename_selected(window, cx),
             DELETE => self.delete_selected(window, cx),
             BESIDE => {
@@ -1153,6 +1162,28 @@ impl Tree {
         self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
+    pub fn find_usages(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let title = format!("Usages of {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            let info = ops::doc::doc_open(&host, &w, path).await?;
+            let found = ops::lsp::lsp_file_references(&host, &w, ide_core::RequestId::next(), info.id).await;
+            ops::doc::doc_close(&host, &w, info.id).await.ok();
+            found
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(found) => {
+                    let places = found.into_iter().map(|l| (l.path.to_path_buf(), l.range)).collect();
+                    cx.emit(TreeEvent::Usages(title, places));
+                }
+                Err(e) => this.overlay.update(cx, |o, cx| o.notify(Level::Error, e.message, cx)),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn transfer(&mut self, paths: Vec<PathBuf>, dir: PathBuf, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         if cut && paths.iter().any(|p| self.blocked_by_unsaved(p, cx)) {
             return;
@@ -1169,7 +1200,11 @@ impl Tree {
                 let (from, to) = (from.clone(), to.clone());
                 move |host, w| async move {
                     if cut {
-                        ops::fs::fs_rename(&host, &w, from, to).await
+                        let moves = vec![ide_core::FileMove { from: from.into(), to: to.into() }];
+                        let request = ide_core::RequestId::next();
+                        let edit = ops::refactor::refactor_file_move_edits(&host, &w, request, moves.clone()).await;
+                        let edit = edit.map(|e| e.edit).unwrap_or_default();
+                        ops::refactor::refactor_move_files(&host, &w, moves, edit, "Move".into()).await.map(|_| ())
                     } else {
                         ops::fs::fs_copy(&host, &w, from, to).await
                     }

@@ -306,6 +306,9 @@ impl Workspace {
         let subscriptions = vec![
             cx.subscribe_in(&tree, window, |this, _, event: &TreeEvent, window, cx| match event {
                 TreeEvent::Open(path) => this.open_file(path.clone(), None, window, cx),
+                TreeEvent::Usages(title, places) => {
+                    this.intel.update(cx, |i, cx| i.references(title.clone(), places.clone(), cx));
+                }
                 TreeEvent::Git(command, paths) => {
                     let (git, paths) = (this.git(cx), paths.clone());
                     let command = *command;
