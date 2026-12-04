@@ -340,9 +340,10 @@ impl Overlay {
 impl Render for Overlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.activation.is_none() {
-            self.activation = Some(cx.observe_window_activation(window, |this, window, _| {
-                this.window_active = window.is_window_active()
-            }));
+            self.activation =
+                Some(cx.observe_window_activation(window, |this, window, _| {
+                    this.window_active = window.is_window_active()
+                }));
         }
         let p = *theme::palette(cx);
         let card = |e: &Entry, cx: &mut Context<Self>| {
@@ -395,9 +396,10 @@ impl Render for Overlay {
                 let id = e.id;
                 let actions = e.actions.iter().enumerate().map(|(i, (label, run))| {
                     let run = run.clone();
-                    Button::new(("log-action", i + id as usize * 100)).small().label(*label).on_click(cx.listener(
-                        move |_, _, window, cx| run(window, cx),
-                    ))
+                    Button::new(("log-action", i + id as usize * 100))
+                        .small()
+                        .label(*label)
+                        .on_click(cx.listener(move |_, _, window, cx| run(window, cx)))
                 });
                 div()
                     .id(("log-entry", id as usize))

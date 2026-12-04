@@ -1484,14 +1484,12 @@ impl Workspace {
                         .on_click(move |e, _, cx| options.update(cx, |t, cx| t.open_options(e.position(), cx))),
                 )
             })
-            .child(
-                button(format!("options-{}", tool.label()).into(), "more", "Options", cx).on_click(cx.listener(
-                    move |this, e: &ClickEvent, _, cx| {
-                        this.options_menu = Some((tool, e.position()));
-                        cx.notify();
-                    },
-                )),
-            )
+            .child(button(format!("options-{}", tool.label()).into(), "more", "Options", cx).on_click(cx.listener(
+                move |this, e: &ClickEvent, _, cx| {
+                    this.options_menu = Some((tool, e.position()));
+                    cx.notify();
+                },
+            )))
             .child(
                 button(format!("hide-{}", tool.label()).into(), "hide", "Hide", cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_tool(tool, cx))),
@@ -1744,7 +1742,8 @@ impl Render for Workspace {
                         .debug_selector(|| "title-gear".into())
                         .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                             // The submenu opens to the right of the menu: keep both inside the window.
-                            this.gear = if this.gear.is_some() { None } else { Some(e.position() - point(px(320.), px(0.))) };
+                            this.gear =
+                                if this.gear.is_some() { None } else { Some(e.position() - point(px(320.), px(0.))) };
                             cx.notify();
                         })),
                 ),
@@ -1953,23 +1952,26 @@ impl Render for Workspace {
         }
         root.child(title)
             .children(banner)
-            .child(
-                div().flex_1().min_h_0().flex().flex_row().child(left_strip).child(
-                    div().flex_1().min_w_0().pr(metrics::ISLAND_GAP).children(maximized).when(self.maximized.is_none(), |d| d.child(
-                        h_resizable("side-split")
-                            .with_state(&self.side_split)
-                            .child(
-                                resizable_panel()
-                                    .visible(side.is_some())
-                                    .size(px(260.))
-                                    .size_range(px(120.)..px(700.))
-                                    .fixed()
-                                    .children(side),
-                            )
-                            .child(resizable_panel().child(center)),
-                    )),
+            .child(div().flex_1().min_h_0().flex().flex_row().child(left_strip).child(
+                div().flex_1().min_w_0().pr(metrics::ISLAND_GAP).children(maximized).when(
+                    self.maximized.is_none(),
+                    |d| {
+                        d.child(
+                            h_resizable("side-split")
+                                .with_state(&self.side_split)
+                                .child(
+                                    resizable_panel()
+                                        .visible(side.is_some())
+                                        .size(px(260.))
+                                        .size_range(px(120.)..px(700.))
+                                        .fixed()
+                                        .children(side),
+                                )
+                                .child(resizable_panel().child(center)),
+                        )
+                    },
                 ),
-            )
+            ))
             .child(self.status_bar.clone())
             .children(more_menu)
             .children(gear_menu)

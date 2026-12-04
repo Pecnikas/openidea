@@ -194,7 +194,8 @@ fn the_log_clears_per_entry_and_all_shows_the_time_and_the_balloon_clock_waits_f
     let time = overlay.read_with(&rig.cx, |o, _| o.log()[0].time.clone());
     assert_eq!(time.len(), 5, "HH:MM");
     let (first, second) = overlay.read_with(&rig.cx, |o, _| (o.log()[0].id, o.log()[1].id));
-    let close = rig.cx.debug_bounds(Box::leak(format!("log-close-{first}").into_boxed_str())).expect("a close per entry");
+    let close =
+        rig.cx.debug_bounds(Box::leak(format!("log-close-{first}").into_boxed_str())).expect("a close per entry");
     rig.cx.simulate_click(close.center(), Modifiers::default());
     rig.cx.run_until_parked();
     assert_eq!(overlay.read_with(&rig.cx, |o, _| o.log().iter().map(|e| e.id).collect::<Vec<_>>()), [second]);

@@ -470,14 +470,14 @@ impl Tree {
                 new: true,
             });
         }
-        let mut entries: Vec<&FileEntry> =
-            self.children
-                .get(dir)
-                .into_iter()
-                .flatten()
-                .filter(|e| self.show_hidden || !self.ignored.is_ignored_name(&e.name))
-                .filter(|e| self.show_excluded || !e.excluded)
-                .collect();
+        let mut entries: Vec<&FileEntry> = self
+            .children
+            .get(dir)
+            .into_iter()
+            .flatten()
+            .filter(|e| self.show_hidden || !self.ignored.is_ignored_name(&e.name))
+            .filter(|e| self.show_excluded || !e.excluded)
+            .collect();
         let is_dir = |e: &FileEntry| e.kind == EntryKind::Dir || e.target_kind == Some(EntryKind::Dir);
         let extension = |e: &FileEntry| e.name.rsplit_once('.').map(|(_, x)| x.to_lowercase()).unwrap_or_default();
         entries.sort_by(|a, b| {
@@ -1417,7 +1417,10 @@ impl Render for Tree {
                                 if mods.shift || (mods.platform || mods.control) {
                                     this.click_select(i, mods);
                                     cx.notify();
-                                } else if event.click_count() >= 2 || this.single_click_open || this.rows.get(i).is_some_and(|r| r.dir) {
+                                } else if event.click_count() >= 2
+                                    || this.single_click_open
+                                    || this.rows.get(i).is_some_and(|r| r.dir)
+                                {
                                     this.activate(i, window, cx);
                                 } else {
                                     this.click_select(i, mods);

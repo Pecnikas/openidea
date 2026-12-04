@@ -16,9 +16,9 @@ use crate::term::{Feed, TermView, pipe};
 use crate::testtree::{self, TestEvt, TestPanel};
 use crate::theme::{self, metrics};
 use crate::workspace::{ToolId, Workspace};
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::IndexPath;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -716,7 +716,15 @@ impl Run {
             (feed, panel, sub)
         });
         let feed = tests.as_ref().map(|t| t.0.clone());
-        let tab = RunTab { view: view.clone(), id: id.clone(), config: config.clone(), serial, exit: None, stopping: false, tests };
+        let tab = RunTab {
+            view: view.clone(),
+            id: id.clone(),
+            config: config.clone(),
+            serial,
+            exit: None,
+            stopping: false,
+            tests,
+        };
         // A finished run of the same configuration is replaced; a running one is left alone.
         let reuse = self.tabs.iter().position(|t| t.config.id == config.id && t.exit.is_some());
         match reuse {
@@ -1689,19 +1697,18 @@ impl Render for RunBar {
             let tip = format!("Rerun '{quoted}' (\u{2303}R)");
             enabled(!stopping, self.icon_button("run-rerun", "rerun", tip, Some(p.success), cx))
                 .debug_selector(|| "run-rerun".into())
-                .when(!stopping, |d| d.on_click(cx.listener(|this, _, _, cx| {
-                    this.show_output(cx);
-                    this.run.update(cx, |run, cx| run.rerun_selected(cx));
-                })))
+                .when(!stopping, |d| {
+                    d.on_click(cx.listener(|this, _, _, cx| {
+                        this.show_output(cx);
+                        this.run.update(cx, |run, cx| run.rerun_selected(cx));
+                    }))
+                })
                 .into_any_element()
         } else {
-            enabled(
-                go,
-                self.icon_button("run-start", "run", run_tip, Some(if go { p.success } else { p.fg_icon }), cx),
-            )
-            .debug_selector(|| "run-start".into())
-            .when(go, |d| d.on_click(cx.listener(|this, _, _, cx| this.start(cx))))
-            .into_any_element()
+            enabled(go, self.icon_button("run-start", "run", run_tip, Some(if go { p.success } else { p.fg_icon }), cx))
+                .debug_selector(|| "run-start".into())
+                .when(go, |d| d.on_click(cx.listener(|this, _, _, cx| this.start(cx))))
+                .into_any_element()
         };
         let resume_button = paused.then(|| {
             let debugger = self.debugger.clone();
@@ -1710,12 +1717,14 @@ impl Render for RunBar {
                 .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.resume(cx)))
         });
         let debug_button = div().debug_selector(|| "run-debug".into()).child(
-            enabled(go && !running && !starting, self.icon_button("run-debug", "debug", debug_tip, None, cx))
-                .when(go && !running && !starting, |d| {
+            enabled(go && !running && !starting, self.icon_button("run-debug", "debug", debug_tip, None, cx)).when(
+                go && !running && !starting,
+                |d| {
                     // Not a listener: the debugger reads this bar, which must not be in an update then.
                     let debugger = self.debugger.clone();
                     d.on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.start(cx)))
-                }),
+                },
+            ),
         );
         let stop_button = running.then(|| {
             let tip = if stopping { "Kill process".to_string() } else { format!("Stop '{quoted}' (\u{2318}F2)") };
