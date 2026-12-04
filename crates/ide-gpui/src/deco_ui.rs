@@ -126,11 +126,12 @@ pub fn sticky_columns(view: &DocView, cx: &App) -> Option<StickyColumns> {
     let at = s.text().line_start_offset(s.visible_row_range()?.start);
     let text_x = s.range_to_bounds(&(at..at))?.left();
     let numbers = s.gutter_column_span(GutterColumn::LineNumbers)?;
-    let gutter_right = [GutterColumn::FoldIcons, GutterColumn::Decorations, GutterColumn::Icons, GutterColumn::LineNumbers]
-        .into_iter()
-        .filter_map(|c| s.gutter_column_span(c))
-        .map(|(x, w)| x + w)
-        .fold(px(0.), Pixels::max);
+    let gutter_right =
+        [GutterColumn::FoldIcons, GutterColumn::Decorations, GutterColumn::Icons, GutterColumn::LineNumbers]
+            .into_iter()
+            .filter_map(|c| s.gutter_column_span(c))
+            .map(|(x, w)| x + w)
+            .fold(px(0.), Pixels::max);
     Some(StickyColumns { numbers: (numbers.0 - left, numbers.1), code: text_x.max(gutter_right) - left })
 }
 
@@ -188,22 +189,16 @@ fn sticky(view: &mut DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                     }),
                 )
                 .child(
-                    div()
-                        .w(columns.code)
-                        .flex_none()
-                        .relative()
-                        .border_r_1()
-                        .border_color(p.border_gutter)
-                        .child(
-                            div()
-                                .absolute()
-                                .left(columns.numbers.0)
-                                .w(columns.numbers.1)
-                                .text_right()
-                                .text_size(metrics::FS_CODE - px(1.))
-                                .text_color(p.line_number)
-                                .child((row + 1).to_string()),
-                        ),
+                    div().w(columns.code).flex_none().relative().border_r_1().border_color(p.border_gutter).child(
+                        div()
+                            .absolute()
+                            .left(columns.numbers.0)
+                            .w(columns.numbers.1)
+                            .text_right()
+                            .text_size(metrics::FS_CODE - px(1.))
+                            .text_color(p.line_number)
+                            .child((row + 1).to_string()),
+                    ),
                 )
                 .child(
                     div()

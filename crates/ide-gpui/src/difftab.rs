@@ -363,7 +363,12 @@ impl Render for DiffTab {
             )
             .child(match message {
                 Some(text) => div().p_2().text_color(p.fg_muted).child(text).into_any_element(),
-                None => div().flex_1().min_h_0().font_features(theme::code_features(false)).child(Diff::new(&self.state)).into_any_element(),
+                None => div()
+                    .flex_1()
+                    .min_h_0()
+                    .font_features(theme::code_features(false))
+                    .child(Diff::new(&self.state))
+                    .into_any_element(),
             })
     }
 }

@@ -580,7 +580,11 @@ fn apply_hunks(view: &mut DocView, hunks: Vec<LineHunk>, cx: &mut Context<DocVie
     };
     let spans: Vec<Range<usize>> = hunks.iter().map(|h| hunk_span(&text, h)).collect();
     view.decor.gutter.set(
-        hunks.iter().zip(&spans).map(|(h, s)| GutterDecoration::new(s.clone()).with_color(gutter_color(&p, h.kind))).collect(),
+        hunks
+            .iter()
+            .zip(&spans)
+            .map(|(h, s)| GutterDecoration::new(s.clone()).with_color(gutter_color(&p, h.kind)))
+            .collect(),
         cx,
     );
     view.decor.ruler.set(

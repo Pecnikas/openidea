@@ -247,13 +247,22 @@ fn the_outline_feeds_breadcrumbs_sticky_lines_and_the_status_path(cx: &mut TestA
         let s = v.state.read(cx);
         let at = s.text().line_start_offset(s.visible_row_range().unwrap().start);
         let code_x = s.range_to_bounds(&(at..at)).unwrap().left();
-        (ide_gpui::deco_ui::sticky_columns(v, cx).unwrap(), ide_gpui::deco_ui::pinned(v, cx), code_x, s.input_bounds().left())
+        (
+            ide_gpui::deco_ui::sticky_columns(v, cx).unwrap(),
+            ide_gpui::deco_ui::pinned(v, cx),
+            code_x,
+            s.input_bounds().left(),
+        )
     });
     assert_eq!(cols.code, code_x - left);
     assert!(cols.code > gpui_kit::px(40.), "the gutter is not empty");
     assert!(cols.numbers.0 + cols.numbers.1 <= cols.code);
     let header = pinned.iter().find(|p| p.text.contains("fn open")).expect("the method header");
-    assert!(header.runs.iter().any(|(r, st)| &header.text[r.clone()] == "fn" && st.color.is_some()), "{:?}", header.runs);
+    assert!(
+        header.runs.iter().any(|(r, st)| &header.text[r.clone()] == "fn" && st.color.is_some()),
+        "{:?}",
+        header.runs
+    );
     // The indentation widget reads the file.
     view.read_with(&rig.cx, |v, _| assert_eq!(v.decor.indent, (4, true)));
 }
