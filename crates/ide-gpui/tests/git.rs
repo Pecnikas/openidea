@@ -756,3 +756,48 @@ fn a_file_changed_outside_the_editor_shows_up_as_a_change(cx: &mut TestAppContex
         git.read_with(cx, |g, _| ["a.txt", "new.txt"].iter().all(|n| g.changes.iter().any(|c| c.path.ends_with(n))))
     });
 }
+
+fn show_log(rig: &mut Rig, git: &Entity<Git>, select: bool) {
+    rig.cx.update(|_, cx| {
+        rig.ws.update(cx, |w, cx| {
+            w.show_tool(ide_gpui::workspace::ToolId::Git, cx);
+            w.git_bar().update(cx, |b, cx| b.toggle(cx));
+        });
+        git.update(cx, |g, cx| g.load_log(true, cx));
+    });
+    wait(rig, git, "the log", |g| !g.log.is_empty());
+    if select {
+        let id = git.read_with(&rig.cx, |g, _| g.log[0].id.clone());
+        rig.cx.update(|_, cx| git.update(cx, |g, cx| g.show_commit(id, cx)));
+        wait(rig, git, "the diff", |g| g.diff.is_some());
+    }
+    rig.cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn with_a_commit_selected_the_table_keeps_its_share_and_the_details_do_not_cover_the_filters(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    show_log(&mut rig, &git, true);
+    let list = rig.cx.debug_bounds("git-log-column").expect("the table");
+    let details = rig.cx.debug_bounds("git-details-pane").expect("the details");
+    let filters = rig.cx.debug_bounds("git-filter-bar").expect("the filter bar");
+    assert!(list.size.width > details.size.width, "commits 54%, details 28%: {list:?} {details:?}");
+    assert!(filters.right() <= details.left() + gpui_kit::px(1.), "{filters:?} {details:?}");
+}
+
+#[gpui_kit::test]
+fn a_commit_with_three_labels_keeps_its_message_and_stays_out_of_the_author_column(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    for name in [
+        "feature/a-rather-long-branch-name-one",
+        "feature/a-rather-long-branch-name-two",
+        "feature/a-rather-long-branch-name-three",
+    ] {
+        git_cli(&dir, &["branch", name]);
+    }
+    show_log(&mut rig, &git, false);
+    let summary = rig.cx.debug_bounds("git-row-summary-0").expect("the message is laid out");
+    assert!(summary.size.width >= gpui_kit::px(60.), "{summary:?}");
+}

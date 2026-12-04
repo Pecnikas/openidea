@@ -19,6 +19,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 pub const ROW: f32 = 26.;
+/// `--log-subject-min` of the web, 10ch.
+const SUBJECT_MIN: f32 = 70.;
 pub const LANE: f32 = 14.;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -478,12 +480,22 @@ impl LogPanel {
                     div()
                         .flex_1()
                         .min_w_0()
+                        .overflow_hidden()
                         .flex()
                         .flex_row()
                         .items_center()
                         .gap(px(4.))
-                        .children(chips)
-                        .child(div().truncate().child(summary)),
+                        .child(
+                            div().flex().flex_row().gap(px(4.)).max_w(relative(0.7)).overflow_hidden().children(chips),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(SUBJECT_MIN))
+                                .truncate()
+                                .debug_selector(move || format!("git-row-summary-{i}"))
+                                .child(summary),
+                        ),
                 )
                 .child(div().w(px(self.author_width)).flex_none().truncate().child(author))
                 .child(div().w(px(self.date_width)).flex_none().truncate().text_color(p.fg_muted).child(when))
@@ -592,6 +604,8 @@ impl LogPanel {
             .gap_1()
             .px_2()
             .h(px(32.))
+            .overflow_hidden()
+            .debug_selector(|| "git-filter-bar".to_owned())
             .border_b_1()
             .border_color(p.border)
             .child(div().flex_1().min_w(px(80.)).child(Input::new(&self.text)))
@@ -666,8 +680,10 @@ impl LogPanel {
         div()
             .size_full()
             .min_w_0()
+            .overflow_hidden()
             .flex()
             .flex_col()
+            .debug_selector(|| "git-log-column".to_owned())
             .child(self.filter_bar(cx))
             .child(self.header(graph_width, cx))
             .child(if empty {
@@ -800,9 +816,11 @@ impl LogPanel {
         let pane = div()
             .id("git-details")
             .w(relative(0.28))
-            .min_w(px(160.))
+            .min_w(relative(0.15))
             .flex_none()
             .h_full()
+            .overflow_hidden()
+            .debug_selector(|| "git-details-pane".to_owned())
             .border_l_1()
             .border_color(p.border)
             .p_2();
@@ -1030,12 +1048,28 @@ impl Render for LogPanel {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .flex_row()
-                .child(self.branches(cx))
-                .child(div().flex_1().min_w_0().h_full().child(self.commit_list(cx)))
-                .child(self.details(cx))
+                .flex_col()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_row()
+                        .child(self.branches(cx))
+                        .child(div().flex_1().min_w(relative(0.25)).h_full().child(self.commit_list(cx)))
+                        .child(self.details(cx)),
+                )
                 .when(has_diff, |d| {
-                    d.child(div().w(relative(0.35)).flex_none().h_full().flex().child(self.diff_view(cx)))
+                    d.child(
+                        div()
+                            .h(relative(0.5))
+                            .flex_none()
+                            .w_full()
+                            .flex()
+                            .border_t_1()
+                            .border_color(cx.theme().border)
+                            .child(self.diff_view(cx)),
+                    )
                 }),
         )
         .children(menu)
