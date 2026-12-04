@@ -46,6 +46,23 @@ pub fn split_line(query: &str) -> (&str, Option<u32>) {
     }
 }
 
+/// The usages popup's "Show Preview" option, kept for the next popup (web: `openidea.usages.popupPreview.v1`, off).
+#[derive(Default)]
+struct PreviewOn(bool);
+
+impl Global for PreviewOn {}
+
+/// Lines of the file shown around the selected usage.
+const PREVIEW_CONTEXT: usize = 4;
+
+/// The lines `(number, text)` around `line` (0-based) of `text`, and the index of `line` among them.
+pub fn preview_lines(text: &str, line: usize) -> (Vec<(usize, String)>, usize) {
+    let first = line.saturating_sub(PREVIEW_CONTEXT);
+    let lines: Vec<_> =
+        text.lines().enumerate().skip(first).take(line - first + PREVIEW_CONTEXT + 1).map(|(n, t)| (n + 1, t.to_owned())).collect();
+    (lines, line - first)
+}
+
 pub struct QuickOpen {
     input: Entity<InputState>,
     mode: Mode,
@@ -56,6 +73,7 @@ pub struct QuickOpen {
     /// The symbols of the file Structure filters.
     all: Vec<(Item, &'static str)>,
     selected: usize,
+    preview: Option<(Vec<(usize, String)>, usize)>,
     active: Option<PathBuf>,
     generation: u64,
     task: Option<Task<()>>,
@@ -92,6 +110,7 @@ impl QuickOpen {
             icons: Vec::new(),
             all: Vec::new(),
             selected: 0,
+            preview: None,
             active: None,
             generation: 0,
             task: None,
@@ -109,6 +128,32 @@ impl QuickOpen {
 
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    /// The code around the selected item of a list, when the preview is on: numbered lines and the index of the item's own.
+    pub fn preview(&self) -> Option<&(Vec<(usize, String)>, usize)> {
+        self.preview.as_ref()
+    }
+
+    pub fn toggle_preview(&mut self, cx: &mut Context<Self>) {
+        let on = !cx.default_global::<PreviewOn>().0;
+        cx.global_mut::<PreviewOn>().0 = on;
+        self.load_preview(cx);
+        cx.notify();
+    }
+
+    fn load_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview = None;
+        if self.mode != Mode::List || !cx.default_global::<PreviewOn>().0 {
+            return;
+        }
+        let Some(item) = self.items.get(self.selected).filter(|i| i.find.is_none()) else { return };
+        let Some(pos) = item.pos else { return };
+        let small = std::fs::metadata(&item.path).is_ok_and(|m| m.len() < 2_000_000);
+        self.preview = small
+            .then(|| std::fs::read_to_string(&item.path).ok())
+            .flatten()
+            .map(|text| preview_lines(&text, pos.line as usize));
     }
 
     pub fn generation(&self) -> u64 {
@@ -144,6 +189,7 @@ impl QuickOpen {
         self.show(Mode::List, None, window, cx);
         self.title = title;
         self.items = items;
+        self.load_preview(cx);
         cx.notify();
     }
 
@@ -245,6 +291,7 @@ impl QuickOpen {
         let n = self.items.len() as isize;
         if n > 0 {
             self.selected = (self.selected as isize + delta).rem_euclid(n) as usize;
+            self.load_preview(cx);
             cx.notify();
         }
     }
@@ -280,6 +327,7 @@ impl Render for QuickOpen {
             self.input.update(cx, |i, cx| i.focus(window, cx));
         }
         let p = *theme::palette(cx);
+        let preview_on = cx.default_global::<PreviewOn>().0;
         let rows = self.items.iter().enumerate().take(12).map(|(i, item)| {
             div()
                 .id(("quick", i))
@@ -325,9 +373,54 @@ impl Render for QuickOpen {
                     .bg(p.popup)
                     .text_color(p.fg)
                     .shadow_lg()
-                    .child(div().text_size(metrics::FS_SMALL).text_color(p.fg_secondary).child(self.title.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .text_size(metrics::FS_SMALL)
+                            .text_color(p.fg_secondary)
+                            .child(self.title.clone())
+                            .when(self.mode == Mode::List, |d| {
+                                d.child(
+                                    div()
+                                        .id("quick-preview")
+                                        .debug_selector(|| "quick-preview".to_owned())
+                                        .px_2()
+                                        .rounded(metrics::CONTROL_RADIUS)
+                                        .cursor_pointer()
+                                        .when(preview_on, |d| d.bg(p.selected))
+                                        .hover(|d| d.bg(p.hover))
+                                        .child("Show Preview")
+                                        .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx))),
+                                )
+                            }),
+                    )
                     .child(Input::new(&self.input))
-                    .children(rows),
+                    .children(rows)
+                    .children(self.preview.as_ref().map(|(lines, mark)| {
+                        div()
+                            .id("quick-preview-pane")
+                            .mt_1()
+                            .p_1()
+                            .rounded(metrics::CONTROL_RADIUS)
+                            .border_1()
+                            .border_color(p.border_popup)
+                            .font_family(theme::CODE_FONT)
+                            .text_size(metrics::FS_SMALL)
+                            .overflow_hidden()
+                            .children(lines.iter().enumerate().map(|(i, (n, text))| {
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_2()
+                                    .whitespace_nowrap()
+                                    .when(i == *mark, |d| d.bg(p.selected_inactive))
+                                    .child(div().w(px(32.)).flex_none().text_color(p.fg_subtle).child(n.to_string()))
+                                    .child(text.clone())
+                            }))
+                    })),
             )
             .into_any_element()
     }
@@ -335,7 +428,17 @@ impl Render for QuickOpen {
 
 #[cfg(test)]
 mod tests {
-    use super::split_line;
+    use super::{preview_lines, split_line};
+    use core::prelude::v1::test;
+
+    #[test]
+    fn the_preview_takes_the_lines_around_the_usage() {
+        let text = (1..=20).map(|n| format!("l{n}\n")).collect::<String>();
+        let (lines, at) = preview_lines(&text, 10);
+        assert_eq!((lines.first().unwrap().0, lines.last().unwrap().0, at), (7, 15, 4));
+        let (lines, at) = preview_lines(&text, 1);
+        assert_eq!((lines.first().unwrap().0, lines.len(), at), (1, 6, 1));
+    }
 
     #[test]
     fn a_line_follows_the_name() {

@@ -124,3 +124,26 @@ fn a_method_with_a_super_method_gets_an_up_arrow_that_leads_there(cx: &mut TestA
         }
     });
 }
+
+#[gpui_kit::test]
+fn the_usages_popup_shows_the_code_around_the_selected_usage(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"class Base\n  fn run()\nclass Derived < Base\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    open(&mut rig, "a.fk");
+    let state = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap().read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
+    let quick = rig.ws.read_with(&rig.cx, |w, _| w.quick().clone());
+    rig.cx.simulate_keystrokes("cmd-alt-f7");
+    rig.until("the usages", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        quick.read_with(cx, |q, _| q.is_open())
+    });
+    assert!(quick.read_with(&rig.cx, |q, _| q.preview().is_none()), "the preview is off until asked for");
+    rig.cx.run_until_parked();
+    let toggle = rig.cx.debug_bounds("quick-preview").expect("the Show Preview button");
+    rig.cx.simulate_click(toggle.center(), gpui_kit::Modifiers::default());
+    rig.cx.simulate_keystrokes("down");
+    let (lines, at) = quick.read_with(&rig.cx, |q, _| q.preview().cloned()).expect("a preview");
+    assert_eq!(lines[at].1, "class Base");
+    assert_eq!(lines.len(), 3);
+}
