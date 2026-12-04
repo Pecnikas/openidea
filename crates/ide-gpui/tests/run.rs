@@ -390,10 +390,9 @@ fn the_form_picks_a_type_and_edits_the_before_launch_steps(cx: &mut TestAppConte
     click(&mut rig, "cfg-launch-command");
     rig.cx.update(|window, cx| {
         let f = form.read(cx);
-        let (name, target, compound) = (f.name.clone(), f.launch_target.clone(), f.compound.clone());
+        let (name, target) = (f.name.clone(), f.launch_target.clone());
         name.update(cx, |s, cx| s.set_value("Both".to_owned(), window, cx));
         target.update(cx, |s, cx| s.set_value("echo before".to_owned(), window, cx));
-        compound.update(cx, |s, cx| s.set_value("a b".to_owned(), window, cx));
     });
     click(&mut rig, "cfg-step-add");
     let config = form.read_with(&rig.cx, |f, cx| {
@@ -401,14 +400,14 @@ fn the_form_picks_a_type_and_edits_the_before_launch_steps(cx: &mut TestAppConte
         assert_eq!(
             errors.keys().copied().collect::<Vec<&str>>(),
             ["compound"],
-            "a compound needs no command, only members that exist"
+            "a compound needs no command, only members"
         );
-        assert_eq!(errors["compound"], "Some configurations no longer exist");
+        assert_eq!(errors["compound"], "Add at least one configuration");
         f.config(cx)
     });
     assert!(rig.cx.debug_bounds("cfg-error-compound").is_some());
     assert!(rig.cx.debug_bounds("cfg-error-command").is_none(), "a compound has no command field");
-    assert_eq!((config.kind.as_str(), config.extras.compound.clone()), ("compound", vec!["a".to_owned(), "b".into()]));
+    assert_eq!((config.kind.as_str(), config.extras.compound.clone()), ("compound", Vec::<String>::new()));
     assert_eq!(config.extras.before_launch.len(), 1);
     assert_eq!(config.extras.before_launch[0].kind, "command");
     click(&mut rig, "cfg-step-remove-0");
@@ -903,4 +902,45 @@ fn a_new_main_class_forgets_the_module_unless_one_is_chosen(cx: &mut TestAppCont
     assert_eq!(form.read_with(&rig.cx, |f, cx| f.config(cx).extras.module).as_deref(), Some("app"));
     rig.cx.update(|window, cx| form.update(cx, |f, cx| f.set_param("module", ".", window, cx)));
     assert_eq!(form.read_with(&rig.cx, |f, cx| f.config(cx).extras.module).as_deref(), Some(""));
+}
+
+#[gpui_kit::test]
+fn a_compound_keeps_member_ids_with_spaces_and_chips_toggle_members(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let mut member = sh("Member", "true");
+    member.id = "user:a b".into();
+    saved(&mut rig, member);
+    let mut compound = sh("All", "");
+    compound.kind = "compound".into();
+    compound.command = String::new();
+    compound.args = vec![];
+    compound.extras.compound = vec!["user:a b".into()];
+    saved(&mut rig, compound);
+    let before = run_toml(&rig);
+    let form = open_form(&mut rig, false);
+    assert!(form.read_with(&rig.cx, |f, cx| f.errors(cx).is_empty()));
+    rename_and_save(&mut rig, &form, "All 2");
+    assert_eq!(run_toml(&rig), before.replace("name = \"All\"", "name = \"All 2\""));
+    let form = open_form(&mut rig, false);
+    click(&mut rig, "cfg-member-0");
+    assert!(form.read_with(&rig.cx, |f, cx| f.config(cx).extras.compound.is_empty()));
+    click(&mut rig, "cfg-member-0");
+    assert_eq!(form.read_with(&rig.cx, |f, cx| f.config(cx).extras.compound), ["user:a b"]);
+}
+
+#[gpui_kit::test]
+fn closing_a_tab_left_of_the_active_one_keeps_the_active_run(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    for name in ["one", "two", "three"] {
+        start(&mut rig, sh(name, "true"));
+    }
+    show_run(&mut rig);
+    click(&mut rig, "run-tab-1");
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.active_tab()), 1);
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.close_tab(0, cx)));
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.active_tab()), 0);
+    assert_eq!(run.read_with(&rig.cx, |r, _| r.tab_name(0).map(str::to_owned)).as_deref(), Some("two"));
 }

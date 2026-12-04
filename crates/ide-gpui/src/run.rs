@@ -603,6 +603,9 @@ impl Run {
         }
         self.stop(index, cx);
         self.tabs.remove(index);
+        if index < self.active {
+            self.active -= 1;
+        }
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
         cx.emit(());
         cx.notify();
@@ -1423,7 +1426,7 @@ pub struct ConfigForm {
     pub env_files: Entity<InputState>,
     pub stdin_file: Entity<InputState>,
     pub output_file: Entity<InputState>,
-    pub compound: Entity<InputState>,
+    members: Vec<String>,
     pub adapter: Entity<SelectState<Vec<Adapter>>>,
     params: Params,
     pub texts: BTreeMap<&'static str, Entity<InputState>>,
@@ -1495,12 +1498,6 @@ impl ConfigForm {
             window,
             cx,
         );
-        let compound = text(
-            x.map(|x| x.compound.join(" ")).unwrap_or_default(),
-            "Configuration ids, separated by spaces",
-            window,
-            cx,
-        );
         let current_adapter = b.and_then(|c| c.debug_adapter.clone()).unwrap_or_default();
         let items = adapter_items(&current_adapter);
         let at = items.iter().position(|a| a.0 == current_adapter).map(IndexPath::new);
@@ -1545,6 +1542,7 @@ impl ConfigForm {
             local: x.is_some_and(|x| x.local),
             root: None,
             launch_kind: LAUNCH_KINDS[0],
+            members: x.map(|x| x.compound.clone()).unwrap_or_default(),
             base,
             templates,
             name,
@@ -1555,7 +1553,6 @@ impl ConfigForm {
             env_files,
             stdin_file,
             output_file,
-            compound,
             adapter,
             stop_command,
             launch_target,
@@ -1937,7 +1934,7 @@ impl ConfigForm {
             value(&self.env_files).split(';').map(str::trim).filter(|p| !p.is_empty()).map(str::to_owned).collect();
         x.stdin_file = optional(&self.stdin_file);
         x.output_file = optional(&self.output_file);
-        x.compound = value(&self.compound).split_whitespace().map(str::to_owned).collect();
+        x.compound = self.members.clone();
         x.before_launch = self.before_launch.clone();
         x.emulate_terminal = self.emulate_terminal;
         x.include_system_env = self.include_system_env;
@@ -2099,6 +2096,31 @@ impl Render for ConfigForm {
                         .on_click(cx.listener(move |this, _, _, cx| this.remove_step(i, cx))),
                 )
         });
+        let candidates = self.all.iter().filter(|c| Some(&c.id) != self.base.as_ref().map(|b| &b.id));
+        let missing = self.members.iter().filter(|m| !self.all.iter().any(|c| &c.id == *m));
+        let members = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(div().w(px(130.)).flex_none().text_color(muted).child("Configurations"))
+            .children(
+                candidates
+                    .map(|c| (c.id.clone(), c.name.clone()))
+                    .chain(missing.map(|m| (m.clone(), m.clone())))
+                    .enumerate()
+                    .map(|(i, (id, name))| {
+                        let on = self.members.contains(&id);
+                        chip(format!("cfg-member-{i}"), &name, on).on_click(cx.listener(move |this, _, _, cx| {
+                            match this.members.iter().position(|m| *m == id) {
+                                Some(at) => drop(this.members.remove(at)),
+                                None => this.members.push(id.clone()),
+                            }
+                            cx.notify();
+                        }))
+                    }),
+            );
         let launch_kinds = LAUNCH_KINDS.iter().map(|&k| {
             chip(format!("cfg-launch-{k}"), k, self.launch_kind == k).on_click(cx.listener(move |this, _, _, cx| {
                 this.launch_kind = k;
@@ -2160,7 +2182,7 @@ impl Render for ConfigForm {
                     )
                     .child(row("Stop command", &self.stop_command))
             })
-            .when(compound, |d| d.child(row("Configurations", &self.compound)).children(error("compound")))
+            .when(compound, |d| d.child(members).children(error("compound")))
             .child(
                 div()
                     .flex()
