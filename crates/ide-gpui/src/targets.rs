@@ -560,10 +560,16 @@ pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
                     }
                     ("cargo", "cargo", args, false, None)
                 }
-                Kind::Suite => ("cargo", "cargo", vec!["test".into(), "--".into(), target.path.join("::") + "::"], true, None),
-                Kind::Test => {
-                    ("cargo", "cargo", vec!["test".into(), "--".into(), target.path.join("::"), "--exact".into()], true, None)
+                Kind::Suite => {
+                    ("cargo", "cargo", vec!["test".into(), "--".into(), target.path.join("::") + "::"], true, None)
                 }
+                Kind::Test => (
+                    "cargo",
+                    "cargo",
+                    vec!["test".into(), "--".into(), target.path.join("::"), "--exact".into()],
+                    true,
+                    None,
+                ),
             },
             "go" => match target.kind {
                 Kind::Main => ("go", "go", vec!["run".into(), ".".into()], false, Some(dir)),

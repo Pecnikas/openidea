@@ -872,7 +872,10 @@ fn a_jvm_configuration_keeps_its_jre_when_saved(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     rig.trust();
     let args = ["-cp", "${classpath}", "a.B"];
-    saved(&mut rig, java("application", &args, &[("mainClass", "a.B"), ("classpath", "${classpath}"), ("jre", "/jdk17")]));
+    saved(
+        &mut rig,
+        java("application", &args, &[("mainClass", "a.B"), ("classpath", "${classpath}"), ("jre", "/jdk17")]),
+    );
     let before = run_toml(&rig);
     let form = open_form(&mut rig, false);
     rename_and_save(&mut rig, &form, "Jvm 2");
@@ -1016,11 +1019,8 @@ fn a_compound_starts_its_members(cx: &mut TestAppContext) {
 fn before_launch_commands_run_first_and_a_failing_one_stops_the_run(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     rig.trust();
-    let step = |target: &str| ide_run::BeforeLaunchTask {
-        kind: "command".into(),
-        target: target.into(),
-        project_dir: None,
-    };
+    let step =
+        |target: &str| ide_run::BeforeLaunchTask { kind: "command".into(), target: target.into(), project_dir: None };
     let mut bad = sh("bad", "true");
     bad.extras.before_launch = vec![step("exit 3")];
     start(&mut rig, bad);
@@ -1033,7 +1033,8 @@ fn before_launch_commands_run_first_and_a_failing_one_stops_the_run(cx: &mut Tes
     rig.until("the run", |cx| r.read_with(cx, |r, _| r.tab_count() == 1));
     assert!(rig.project().join("ran.marker").exists());
     let mut other = sh("other", "true");
-    other.extras.before_launch = vec![ide_run::BeforeLaunchTask { kind: "build".into(), target: String::new(), project_dir: None }];
+    other.extras.before_launch =
+        vec![ide_run::BeforeLaunchTask { kind: "build".into(), target: String::new(), project_dir: None }];
     start(&mut rig, other);
     wait_notice(&mut rig, "before launch");
 }
@@ -1060,4 +1061,35 @@ fn cmd_f9_in_the_editor_builds_the_project(cx: &mut TestAppContext) {
     rig.cx.simulate_keystrokes("cmd-f9");
     let build = rig.ws.read_with(&rig.cx, |w, _| w.build().clone());
     rig.until("the build", |cx| build.read_with(cx, |b, _| b.status().is_some()));
+}
+
+#[gpui_kit::test]
+fn the_dialog_lists_the_configurations_and_adds_copies_and_removes(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    saved(&mut rig, sh("One", "true"));
+    saved(&mut rig, sh("Two", "true"));
+    let form = open_form(&mut rig, false);
+    for button in ["cfg-list-0", "cfg-list-1", "cfg-add", "cfg-copy", "cfg-remove"] {
+        assert!(rig.cx.debug_bounds(button).is_some(), "{button}");
+    }
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    let name = |rig: &Rig| {
+        bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone())
+            .read_with(&rig.cx, |f, cx| f.name.read(cx).value().to_string())
+    };
+    let _ = form;
+    click(&mut rig, "cfg-list-0");
+    let first = name(&rig);
+    click(&mut rig, "cfg-list-1");
+    assert_ne!(name(&rig), first);
+    click(&mut rig, "cfg-copy");
+    assert!(name(&rig).ends_with(" copy"));
+    click(&mut rig, "cfg-add");
+    assert_eq!(name(&rig), "");
+    click(&mut rig, "cfg-list-0");
+    click(&mut rig, "cfg-remove");
+    let run = run(&rig);
+    rig.until("one left", |cx| run.read_with(cx, |r, _| r.configs().len() == 1));
+    assert!(rig.cx.debug_bounds("cfg-sysenv").is_some());
 }

@@ -456,9 +456,7 @@ impl Run {
             return self.prepared(config, cx);
         };
         let run = cx.entity();
-        editors.update(cx, |e, cx| {
-            e.save_all_then(move |_, cx| run.update(cx, |r, cx| r.prepared(config, cx)), cx)
-        });
+        editors.update(cx, |e, cx| e.save_all_then(move |_, cx| run.update(cx, |r, cx| r.prepared(config, cx)), cx));
     }
 
     fn supported(&self, config: &RunConfig, depth: usize) -> Result<(), String> {
@@ -508,8 +506,13 @@ impl Run {
 
     fn proceed(&mut self, config: RunConfig, cx: &mut Context<Self>) {
         if config.kind == "compound" {
-            let members: Vec<RunConfig> =
-                config.extras.compound.iter().filter_map(|id| self.configs.iter().find(|c| &c.id == id)).cloned().collect();
+            let members: Vec<RunConfig> = config
+                .extras
+                .compound
+                .iter()
+                .filter_map(|id| self.configs.iter().find(|c| &c.id == id))
+                .cloned()
+                .collect();
             return members.into_iter().for_each(|m| self.start(m, cx));
         }
         if !config.allow_parallel && self.is_running(&config.id) {
@@ -519,8 +522,7 @@ impl Run {
     }
 
     fn ask_rerun(&mut self, config: RunConfig, cx: &mut Context<Self>) {
-        let (Some(handle), Ok(overlay)) =
-            (self.window.get(), self.workspace.read_with(cx, |w, _| w.overlay().clone()))
+        let (Some(handle), Ok(overlay)) = (self.window.get(), self.workspace.read_with(cx, |w, _| w.overlay().clone()))
         else {
             return self.restart(config, cx);
         };
@@ -736,7 +738,8 @@ fn one_line(text: &str) -> String {
 
 fn before_launch(root: &Path, steps: &[String]) -> Result<(), String> {
     for step in steps {
-        let mut shell = if cfg!(windows) { std::process::Command::new("cmd") } else { std::process::Command::new("sh") };
+        let mut shell =
+            if cfg!(windows) { std::process::Command::new("cmd") } else { std::process::Command::new("sh") };
         shell.arg(if cfg!(windows) { "/C" } else { "-c" }).arg(step).current_dir(root);
         let out = shell.output().map_err(|e| format!("Cannot run the before launch step '{step}': {e}"))?;
         if !out.status.success() {
@@ -1237,29 +1240,166 @@ impl RunBar {
         let base = if blank { None } else { self.run.read(cx).selected_config().cloned() };
         let templates = self.run.read(cx).templates.clone();
         let all = self.run.read(cx).configs().to_vec();
-        let root = self.workspace.read_with(cx, |w, _| w.project().map(|p| p.root.clone())).ok().flatten();
-        let backend = self.run.read(cx).backend.clone();
-        let form = cx.new(|cx| {
-            let mut form = ConfigForm::new(base, templates, all, backend, false, window, cx);
-            form.root = root;
-            form
-        });
-        self.form = Some(form.clone());
+        let bar = cx.entity();
         let run = self.run.clone();
+        let workspace = self.workspace.clone();
+        let dialog_state = cx.new(|cx| ConfigDialog::new(bar, workspace, run.clone(), base, window, cx));
+        self.form = Some(dialog_state.read(cx).form.clone());
+        let _ = (templates, all);
         window.open_dialog(cx, move |dialog, _, _| {
-            let (save_form, save_run) = (form.clone(), run.clone());
-            dialog.title("Run configuration").child(form.clone()).footer(
+            let (state, save_run) = (dialog_state.clone(), run.clone());
+            dialog.title("Run/Debug Configurations").width(px(860.)).child(dialog_state.clone()).footer(
                 DialogFooter::new()
                     .child(Button::new("cfg-cancel").label("Cancel").on_click(|_, window, cx| window.close_dialog(cx)))
                     .child(Button::new("cfg-save").primary().label("Save").on_click(move |_, window, cx| {
-                        let config = save_form.read(cx).config(cx);
-                        if save_form.read(cx).is_complete(cx) {
+                        let form = state.read(cx).form.clone();
+                        let config = form.read(cx).config(cx);
+                        if form.read(cx).is_complete(cx) {
                             save_run.update(cx, |run, cx| run.save(config, cx));
                             window.close_dialog(cx);
                         }
                     })),
             )
         });
+    }
+}
+
+/// The Run/Debug Configurations dialog: the configurations at the left, the form of the chosen one at the right.
+struct ConfigDialog {
+    bar: Entity<RunBar>,
+    workspace: WeakEntity<Workspace>,
+    run: Entity<Run>,
+    form: Entity<ConfigForm>,
+    chosen: Option<String>,
+}
+
+impl ConfigDialog {
+    fn new(
+        bar: Entity<RunBar>,
+        workspace: WeakEntity<Workspace>,
+        run: Entity<Run>,
+        base: Option<RunConfig>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let chosen = base.as_ref().map(|c| c.id.clone());
+        let form = Self::form_for(&workspace, &run, base, window, cx);
+        Self { bar, workspace, run, form, chosen }
+    }
+
+    fn form_for(
+        workspace: &WeakEntity<Workspace>,
+        run: &Entity<Run>,
+        base: Option<RunConfig>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ConfigForm> {
+        let (templates, all, backend) = {
+            let r = run.read(cx);
+            (r.templates.clone(), r.configs().to_vec(), r.backend.clone())
+        };
+        let root = workspace.read_with(cx, |w, _| w.project().map(|p| p.root.clone())).ok().flatten();
+        let form = cx.new(|cx| {
+            let mut form = ConfigForm::new(base, templates, all, backend, false, window, cx);
+            form.root = root;
+            form
+        });
+        form
+    }
+
+    fn show(&mut self, base: Option<RunConfig>, window: &mut Window, cx: &mut Context<Self>) {
+        self.chosen = base.as_ref().map(|c| c.id.clone());
+        self.form = Self::form_for(&self.workspace, &self.run, base, window, cx);
+        let form = self.form.clone();
+        self.bar.update(cx, |b, _| b.form = Some(form));
+        cx.notify();
+    }
+
+    fn copy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut config) =
+            self.chosen.as_ref().and_then(|id| self.run.read(cx).configs().iter().find(|c| &c.id == id).cloned())
+        else {
+            return;
+        };
+        config.id = format!(
+            "user:{:x}",
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
+        );
+        config.name = format!("{} copy", config.name);
+        config.detected = false;
+        self.show(Some(config), window, cx);
+    }
+
+    fn remove(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.chosen.clone() else { return };
+        let next = self.run.read(cx).configs().iter().find(|c| c.id != id).cloned();
+        self.run.update(cx, |r, cx| r.delete(&id, cx));
+        self.show(next, window, cx);
+    }
+}
+
+impl Render for ConfigDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let configs = self.run.read(cx).configs().to_vec();
+        let tool = |id: &'static str, icon: &'static str, tip: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .debug_selector(move || id.to_owned())
+                .p(px(4.))
+                .rounded(metrics::CONTROL_RADIUS)
+                .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(p.toolbar_hover)))
+                .when(!enabled, |d| d.opacity(0.4))
+                .child(icons::icon(icon, px(14.), cx))
+                .tooltip(theme::tooltip(tip))
+        };
+        let has = self.chosen.is_some();
+        let list = div()
+            .w(px(220.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_1()
+                    .child(
+                        tool("cfg-add", "plus", "Add New Configuration", true)
+                            .on_click(cx.listener(|this, _, window, cx| this.show(None, window, cx))),
+                    )
+                    .child(
+                        tool("cfg-remove", "minus", "Remove Configuration", has)
+                            .on_click(cx.listener(|this, _, window, cx| this.remove(window, cx))),
+                    )
+                    .child(
+                        tool("cfg-copy", "copy", "Copy Configuration", has)
+                            .on_click(cx.listener(|this, _, window, cx| this.copy(window, cx))),
+                    ),
+            )
+            .children(configs.into_iter().enumerate().map(|(i, c)| {
+                let on = self.chosen.as_ref() == Some(&c.id);
+                let id = format!("cfg-list-{i}");
+                div()
+                    .id(SharedString::from(id.clone()))
+                    .debug_selector(move || id.clone())
+                    .px(px(6.))
+                    .py(px(3.))
+                    .rounded(metrics::CONTROL_RADIUS)
+                    .cursor_pointer()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .when(on, |d| d.bg(p.tab_selected))
+                    .when(!on, |d| d.hover(|d| d.bg(p.toolbar_hover)))
+                    .child(icons::icon(config_icon(&c.kind, c.is_test), px(14.), cx))
+                    .child(div().min_w_0().child(c.name.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| this.show(Some(c.clone()), window, cx)))
+            }));
+        div().flex().flex_row().gap_3().child(list).child(div().flex_1().min_w_0().child(self.form.clone()))
     }
 }
 
@@ -2319,7 +2459,8 @@ impl Render for ConfigForm {
                 div()
                     .flex()
                     .flex_row()
-                    .gap_3()
+                    .flex_wrap()
+                    .gap_x_3()
                     .child(check("cfg-parallel", "Allow multiple instances", self.allow_parallel).on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
