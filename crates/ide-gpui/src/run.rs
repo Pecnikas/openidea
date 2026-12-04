@@ -1056,7 +1056,12 @@ impl RunBar {
         let base = if blank { None } else { self.run.read(cx).selected_config().cloned() };
         let templates = self.run.read(cx).templates.clone();
         let all = self.run.read(cx).configs().to_vec();
-        let form = cx.new(|cx| ConfigForm::new(base, templates, all, window, cx));
+        let root = self.workspace.read_with(cx, |w, _| w.project().map(|p| p.root.clone())).ok().flatten();
+        let form = cx.new(|cx| {
+            let mut form = ConfigForm::new(base, templates, all, window, cx);
+            form.root = root;
+            form
+        });
         self.form = Some(form.clone());
         let run = self.run.clone();
         window.open_dialog(cx, move |dialog, _, _| {
@@ -1239,6 +1244,14 @@ impl Render for RunBar {
 const KINDS: [&str; 6] = ["shell", "program", "cargo", "npm", "python", "compound"];
 const LAUNCH_KINDS: [&str; 6] = ["build", "run", "command", "tool", "maven", "gradle"];
 
+/// The fields of the configuration dialog that have a Browse button.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Browse {
+    Cwd,
+    EnvFiles,
+    Stdin,
+}
+
 pub struct ConfigForm {
     base: Option<RunConfig>,
     kind: String,
@@ -1255,6 +1268,7 @@ pub struct ConfigForm {
     pub compound: Entity<InputState>,
     pub launch_target: Entity<InputState>,
     launch_kind: &'static str,
+    root: Option<PathBuf>,
     before_launch: Vec<ide_run::BeforeLaunchTask>,
     allow_parallel: bool,
     emulate_terminal: bool,
@@ -1318,6 +1332,7 @@ impl ConfigForm {
             allow_parallel: b.is_some_and(|c| c.allow_parallel),
             emulate_terminal: x.is_some_and(|x| x.emulate_terminal),
             include_system_env: x.is_none_or(|x| x.include_system_env),
+            root: None,
             launch_kind: LAUNCH_KINDS[0],
             base,
             templates,
@@ -1343,6 +1358,41 @@ impl ConfigForm {
     }
 
     /// Picks the configuration type of a new configuration; a stored template of that type fills the fields in.
+    /// A file or folder chosen with a Browse button, written project relative when it lies inside the project.
+    pub fn picked(&mut self, field: Browse, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = match self.root.as_deref().and_then(|r| path.strip_prefix(r).ok()) {
+            Some(rel) if rel.as_os_str().is_empty() => String::new(),
+            Some(rel) => rel.display().to_string(),
+            None => path.display().to_string(),
+        };
+        let (state, append) = match field {
+            Browse::Cwd => (&self.cwd, false),
+            Browse::EnvFiles => (&self.env_files, true),
+            Browse::Stdin => (&self.stdin_file, false),
+        };
+        let current = state.read(cx).value().to_string();
+        let value = if append && !current.trim().is_empty() { format!("{current}, {shown}") } else { shown };
+        state.update(cx, |s, cx| s.set_value(value, window, cx));
+    }
+
+    fn browse(&mut self, field: Browse, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: field != Browse::Cwd,
+            directories: field == Browse::Cwd,
+            multiple: field == Browse::EnvFiles,
+            prompt: Some("Select".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = chosen.await {
+                this.update_in(cx, |this, window, cx| {
+                    paths.iter().for_each(|p| this.picked(field, p, window, cx));
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     pub fn set_kind(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.kind = kind.to_owned();
         if let Some(t) = self.templates.iter().find(|t| t.kind == kind).cloned() {
@@ -1490,6 +1540,28 @@ impl Render for ConfigForm {
         let muted = cx.theme().muted_foreground;
         let errors = self.errors(cx);
         let danger = cx.theme().danger;
+        let browse_row = |label: &'static str, state: &Entity<InputState>, field: Browse, cx: &mut Context<Self>| {
+            let id = format!("cfg-browse-{field:?}");
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(div().w(px(130.)).flex_none().text_color(muted).child(label))
+                .child(div().flex_1().child(Input::new(state)))
+                .child(
+                    div()
+                        .id(SharedString::from(id.clone()))
+                        .debug_selector(move || id.clone())
+                        .cursor_pointer()
+                        .p(px(3.))
+                        .rounded(metrics::CONTROL_RADIUS)
+                        .hover(|d| d.bg(p.toolbar_hover))
+                        .child(icons::icon("folder", px(14.), cx))
+                        .tooltip(theme::tooltip("Browse\u{2026}"))
+                        .on_click(cx.listener(move |this, _, window, cx| this.browse(field, window, cx))),
+                )
+        };
         let row = |label: &'static str, state: &Entity<InputState>| {
             div()
                 .flex()
@@ -1527,6 +1599,9 @@ impl Render for ConfigForm {
             div().debug_selector(move || id.to_owned()).child(Checkbox::new(id).label(label).checked(on))
         };
         let compound = self.kind == "compound";
+        let cwd_row = browse_row("Working dir", &self.cwd, Browse::Cwd, cx);
+        let env_files_row = browse_row(".env files", &self.env_files, Browse::EnvFiles, cx);
+        let stdin_row = browse_row("Redirect input", &self.stdin_file, Browse::Stdin, cx);
         let kinds = KINDS.iter().map(|&k| {
             chip(format!("cfg-kind-{k}"), k, self.kind == k).when(self.base.is_none(), |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| this.set_kind(k, window, cx)))
@@ -1569,10 +1644,10 @@ impl Render for ConfigForm {
                 d.child(row(command_label, &self.command))
                     .children(error("command"))
                     .child(row(args_label, &self.args))
-                    .child(row("Working dir", &self.cwd))
+                    .child(cwd_row)
                     .child(row("Environment", &self.env))
-                    .child(row(".env files", &self.env_files))
-                    .child(row("Redirect input", &self.stdin_file))
+                    .child(env_files_row)
+                    .child(stdin_row)
                     .child(row("Save output to", &self.output_file))
             })
             .when(compound, |d| d.child(row("Configurations", &self.compound)).children(error("compound")))

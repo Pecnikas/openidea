@@ -597,3 +597,27 @@ fn the_run_widget_shows_a_status_dot_on_the_icon_while_the_configuration_runs(cx
         cx.debug_bounds("run-status-dot").is_some()
     });
 }
+
+#[gpui_kit::test]
+fn the_form_browses_for_a_folder_and_files_and_writes_them_project_relative(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.edit(true, window, cx)));
+    rig.cx.run_until_parked();
+    for button in ["cfg-browse-Cwd", "cfg-browse-EnvFiles", "cfg-browse-Stdin"] {
+        assert!(rig.cx.debug_bounds(button).is_some(), "{button}");
+    }
+    let form = bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone());
+    let root = rig.project().canonicalize().unwrap();
+    rig.cx.update(|window, cx| {
+        form.update(cx, |f, cx| {
+            f.picked(ide_gpui::run::Browse::Cwd, &root.join("sub"), window, cx);
+            f.picked(ide_gpui::run::Browse::EnvFiles, &root.join("a.env"), window, cx);
+            f.picked(ide_gpui::run::Browse::EnvFiles, &root.join("b.env"), window, cx);
+        });
+        let f = form.read(cx);
+        assert_eq!(f.cwd.read(cx).value().as_ref(), "sub");
+        assert_eq!(f.env_files.read(cx).value().as_ref(), "a.env, b.env");
+    });
+}
