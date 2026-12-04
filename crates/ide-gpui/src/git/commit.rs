@@ -177,6 +177,8 @@ pub struct CommitPanel {
     built: Option<(u64, u64, bool, usize, usize)>,
     selected: Vec<String>,
     menu: Option<Menu>,
+    view_menu: Option<Point<Pixels>>,
+    preview: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -218,6 +220,8 @@ impl CommitPanel {
             built: None,
             selected: Vec::new(),
             menu: None,
+            view_menu: None,
+            preview: false,
             _subscriptions: subscriptions,
         }
     }
@@ -367,8 +371,31 @@ impl CommitPanel {
             }
         } else {
             self.selected = vec![key.to_owned()];
+            if self.preview
+                && let Some(TreeRow { item: Item::File { path, .. }, .. }) = self.rows.iter().find(|r| r.key == key)
+            {
+                self.open_diff(path.clone(), cx);
+            }
         }
         cx.notify();
+    }
+
+    /// Preview Diff: a single click on a file shows its diff beside the changes.
+    pub fn set_preview(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.preview = on;
+        cx.notify();
+    }
+
+    pub fn preview(&self) -> bool {
+        self.preview
+    }
+
+    pub fn by_dir(&self) -> bool {
+        self.by_dir
+    }
+
+    pub fn view_menu_open(&self) -> bool {
+        self.view_menu.is_some()
     }
 
     pub fn selected(&self) -> &[String] {
@@ -696,6 +723,44 @@ impl CommitPanel {
             .into_any_element()
     }
 
+    fn view_menu_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.view_menu?;
+        let rows = vec![
+            MenuRow::item(0, "Group By Directory").active(self.by_dir),
+            MenuRow::Sep,
+            MenuRow::item(1, "Show Diff Preview").active(self.preview),
+        ];
+        let (pick, close) = (cx.entity(), cx.entity());
+        Some(
+            ctxpop::menu(
+                "commit-view-menu",
+                at,
+                &rows,
+                move |id| {
+                    let panel = pick.clone();
+                    Box::new(move |_, _, cx| {
+                        panel.update(cx, |p, cx| {
+                            p.view_menu = None;
+                            if id == 0 {
+                                p.set_by_dir(!p.by_dir, cx);
+                            } else {
+                                p.set_preview(!p.preview, cx);
+                            }
+                        })
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |p, cx| {
+                        p.view_menu = None;
+                        cx.notify()
+                    })
+                },
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+
     fn menu_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let (at, rows) = (menu.at, self.menu_rows(menu, cx));
@@ -918,7 +983,10 @@ impl Render for CommitPanel {
                         tool("commit-refresh", "refresh", "Refresh", false, cx)
                             .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.refresh(cx)))),
                     )
-                    .child(tool("commit-rollback", "revert", "Rollback", false, cx).on_click(cx.listener(
+                    .child(tool("commit-commit", "commit", "Commit\u{2026}", false, cx).on_click(cx.listener(
+                        |this, _, window, cx| this.focus_message(window, cx),
+                    )))
+                    .child(tool("commit-rollback", "undo", "Rollback\u{2026}", false, cx).on_click(cx.listener(
                         |this, _, window, cx| {
                             let files = this.rollback_files(cx);
                             this.git.update(cx, |g, cx| g.confirm_rollback(files, window, cx));
@@ -929,9 +997,20 @@ impl Render for CommitPanel {
                             this.ask_list("New Changelist", String::new(), None, Vec::new(), window, cx)
                         },
                     )))
+                    .child(tool("commit-update", "git-pull", "Update Project\u{2026}", false, cx).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.git.update(cx, |g, cx| g.popup_action("git-act-update", window, cx))
+                        }),
+                    ))
+                    .child(tool("commit-view-options", "eye", "View Options", self.view_menu.is_some(), cx).on_click(
+                        cx.listener(|this, e: &ClickEvent, _, cx| {
+                            this.view_menu = Some(e.position());
+                            cx.notify();
+                        }),
+                    ))
                     .child(
-                        tool("commit-group-by-dir", "folder", "Group by Directory", self.by_dir, cx)
-                            .on_click(cx.listener(|this, _, _, cx| this.set_by_dir(!this.by_dir, cx))),
+                        tool("commit-preview", "editor-preview", "Preview Diff", self.preview, cx)
+                            .on_click(cx.listener(|this, _, _, cx| this.set_preview(!this.preview, cx))),
                     )
                     .child(div().flex_1())
                     .child(
@@ -958,6 +1037,7 @@ impl Render for CommitPanel {
             )
             .child(self.commit_box(cx))
             .children(self.menu_view(cx))
+            .children(self.view_menu_view(cx))
             .into_any_element()
     }
 }

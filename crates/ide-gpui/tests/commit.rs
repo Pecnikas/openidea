@@ -637,3 +637,24 @@ fn the_diff_tab_opens_side_by_side_with_icon_buttons(cx: &mut TestAppContext) {
     let unified = bounds(&mut rig, "diff-unified");
     assert!(unified.size.width <= gpui_kit::px(26.), "an icon button, not a text one: {unified:?}");
 }
+
+#[gpui_kit::test]
+fn the_commit_toolbar_has_update_view_options_and_preview_diff(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (_git, _dir, panel) = changed(&mut rig);
+    let at = bounds(&mut rig, "commit-update").center();
+    let dialog = rig.ws.read_with(&rig.cx, |w, _| w.sync_dialog().clone());
+    rig.cx.simulate_click(at, Modifiers::none());
+    rig.until("the update dialog", |cx| dialog.read_with(cx, |d, _| d.mode().is_some()));
+    dialog.update(&mut rig.cx, |d, cx| d.close(cx));
+    let at = bounds(&mut rig, "commit-preview").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    assert!(panel.read_with(&rig.cx, |p, _| p.preview()));
+    let at = bounds(&mut rig, "commit-file-a.txt").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    let ws = rig.ws.clone();
+    rig.until("the preview", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).diff_tab().is_some()));
+    let at = bounds(&mut rig, "commit-view-options").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    assert!(panel.read_with(&rig.cx, |p, _| p.view_menu_open()));
+}
