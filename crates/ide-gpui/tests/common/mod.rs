@@ -92,6 +92,14 @@ fn rig_prepared(
             ),
         )
         .unwrap();
+        std::fs::write(
+            languages.join("fakets.toml"),
+            format!(
+                "id = \"fakets\"\nname = \"Fake TS\"\nextensions = [\"fkt\"]\n\n[[language-servers]]\nname = \"fake-ts\"\ncommand = \"python3\"\nargs = [\"{script}\"]\ntsserver-project = true\nenv = {{ FAKE_LS_LOG = \"{}\", FAKE_LS_TSSERVER = \"1\" }}\n",
+                log.display()
+            ),
+        )
+        .unwrap();
     }
     let project = dir.path().join("project");
     std::fs::create_dir_all(&project).unwrap();

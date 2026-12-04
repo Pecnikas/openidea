@@ -108,6 +108,7 @@ def handle(req):
             "documentHighlightProvider": True,
             "codeActionProvider": True,
             "renameProvider": {"prepareProvider": True},
+            **({"executeCommandProvider": {"commands": ["typescript.tsserverRequest"]}} if os.environ.get("FAKE_LS_TSSERVER") else {}),
         }})
     elif method == "textDocument/didOpen":
         d = params["textDocument"]
@@ -206,6 +207,16 @@ def handle(req):
         reply(req, [{"name": name, "kind": 5, "uri": uri, "data": uri,
                      "range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": 1}},
                      "selectionRange": {"start": {"line": n, "character": 6}, "end": {"line": n, "character": 7}}}])
+    elif method == "workspace/executeCommand":
+        # fileReferences: every other file in the folder that mentions the file's name, at its first line
+        target = params["arguments"][1]["file"]
+        stem = os.path.splitext(os.path.basename(target))[0]
+        refs = []
+        for name in sorted(os.listdir(os.path.dirname(target))):
+            path = os.path.join(os.path.dirname(target), name)
+            if path != target and stem in open(path).read():
+                refs.append({"file": path, "start": {"line": 1, "offset": 1}, "end": {"line": 1, "offset": 5}})
+        reply(req, {"body": {"refs": refs}})
     elif method == "typeHierarchy/supertypes":
         uri = params["item"]["uri"]
         ls = lines_of(uri)
