@@ -2,11 +2,13 @@
 //! details of the selected commit, and the diff of the shown commit or file.
 
 use super::graph::{self, RefKind};
+use super::revtree::RevisionBrowser;
 use super::{Git, LogFilter, RepoState, date, day_range, range_label};
 use crate::ctxpop::{self, Row};
 use crate::theme::{self, metrics};
 use crate::workspace::Workspace;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::diff::{Diff, DiffMode};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -14,9 +16,20 @@ use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::Pos;
-use ide_vcs::{Branch, ChangeKind};
+use ide_vcs::{Branch, ChangeKind, LogOrder};
 use std::collections::HashSet;
 use std::time::Duration;
+
+actions!(git_log, [FocusLogFilter]);
+
+fn bind_keys(cx: &mut App) {
+    struct Bound;
+    impl Global for Bound {}
+    if !cx.has_global::<Bound>() {
+        cx.set_global(Bound);
+        cx.bind_keys([KeyBinding::new("ctrl-l", FocusLogFilter, Some("GitLog"))]);
+    }
+}
 
 pub const ROW: f32 = 26.;
 /// `--log-subject-min` of the web, 10ch.
@@ -87,6 +100,8 @@ enum Menu {
     Branch(Branch, Point<Pixels>),
     Filter(FilterKind, Point<Pixels>),
     Commit(String, Point<Pixels>),
+    Sort(Point<Pixels>),
+    View(Point<Pixels>),
 }
 
 #[derive(Clone, Copy)]
@@ -128,6 +143,13 @@ pub struct LogPanel {
     resize: Option<(f32, f32)>,
     debounce: Option<Task<()>>,
     users_asked: bool,
+    browser: Option<Entity<RevisionBrowser>>,
+    show_author: bool,
+    show_date: bool,
+    /// "Not Cherry-Picked Commits": on, and the ids not yet picked once the host has answered.
+    cherry_on: bool,
+    cherry: Option<HashSet<String>>,
+    cherry_serial: u32,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -138,6 +160,7 @@ impl LogPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        bind_keys(cx);
         let text = cx.new(|cx| InputState::new(window, cx).placeholder("Text or hash"));
         let paths = cx.new(|cx| InputState::new(window, cx).placeholder("Paths, relative to the repository"));
         let from = cx.new(|cx| InputState::new(window, cx).placeholder("From YYYY-MM-DD"));
@@ -183,6 +206,12 @@ impl LogPanel {
             to,
             collapsed: HashSet::new(),
             menu: None,
+            browser: None,
+            show_author: true,
+            show_date: true,
+            cherry_on: false,
+            cherry: None,
+            cherry_serial: 0,
             author_width: 130.,
             date_width: 140.,
             resize: None,
@@ -415,6 +444,7 @@ impl LogPanel {
             Row::Sub { label: "Checkout".into(), rows: checkout },
             Row::item(2, "New Branch\u{2026}"),
             Row::Sep,
+            Row::item(13, "Show Repository at Revision").when(!many),
             Row::item(3, "Reset Current Branch to Here\u{2026}"),
             Row::item(4, "Revert Commit"),
             Row::item(5, format!("Rebase '{}' onto Selected Commit\u{2026}", on_head.unwrap_or("HEAD")))
@@ -483,6 +513,12 @@ impl LogPanel {
             12 => {
                 let ids = self.selection_of(&id);
                 git.update(cx, |g, cx| g.squash_commits(ids, window, cx))
+            }
+            13 => {
+                let title = format!("Repository at {}", id.chars().take(8).collect::<String>());
+                let browser = cx.new(|cx| RevisionBrowser::new(&git, id.clone(), window, cx));
+                self.browser = Some(browser.clone());
+                window.open_dialog(cx, move |dialog, _, _| dialog.title(title.clone()).child(browser.clone()));
             }
             n => {
                 if let Some(branch) = heads.get(n - 100) {
@@ -590,6 +626,7 @@ impl LogPanel {
                 .cursor_pointer()
                 .when(selected, |d| d.bg(p.selected))
                 .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
+                .when(self.cherry.as_ref().is_some_and(|unpicked| !unpicked.contains(&c.id)), |d| d.opacity(0.5))
                 .child(cell)
                 .child(
                     div()
@@ -612,8 +649,12 @@ impl LogPanel {
                                 .child(summary),
                         ),
                 )
-                .child(div().w(px(self.author_width)).flex_none().truncate().child(author))
-                .child(div().w(px(self.date_width)).flex_none().truncate().text_color(p.fg_muted).child(when))
+                .when(self.show_author, |d| {
+                    d.child(div().w(px(self.author_width)).flex_none().truncate().child(author))
+                })
+                .when(self.show_date, |d| {
+                    d.child(div().w(px(self.date_width)).flex_none().truncate().text_color(p.fg_muted).child(when))
+                })
                 .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                     let m = e.modifiers();
                     this.pick(id.clone(), m.shift, m.platform || m.control, cx)
@@ -678,15 +719,21 @@ impl LogPanel {
             }))
             .child(div().w(px(graph_width)).flex_none())
             .child(div().flex_1().child("Commit"))
-            .child(
-                div()
-                    .relative()
-                    .w(px(self.author_width))
-                    .flex_none()
-                    .child("Author")
-                    .child(self.handle(Col::Author, cx)),
-            )
-            .child(div().relative().w(px(self.date_width)).flex_none().child("Date").child(self.handle(Col::Date, cx)))
+            .when(self.show_author, |d| {
+                d.child(
+                    div()
+                        .relative()
+                        .w(px(self.author_width))
+                        .flex_none()
+                        .child("Author")
+                        .child(self.handle(Col::Author, cx)),
+                )
+            })
+            .when(self.show_date, |d| {
+                d.child(
+                    div().relative().w(px(self.date_width)).flex_none().child("Date").child(self.handle(Col::Date, cx)),
+                )
+            })
     }
 
     fn filter_button(
@@ -793,16 +840,52 @@ impl LogPanel {
             .child(self.filter_button("git-filter-branch", "Branch", f.branch.clone(), FilterKind::Branch, cx))
             .child(self.filter_button("git-filter-user", "User", f.author.clone(), FilterKind::User, cx))
             .child(self.filter_button("git-filter-date", "Date", since, FilterKind::Date, cx))
-            .child(Button::new("git-filter-paths").ghost().small().selected(f.path.is_some()).label("Paths").on_click(
-                cx.listener(|this, _, window, cx| {
-                    this.paths_open = !this.paths_open;
-                    if this.paths_open {
-                        this.paths.update(cx, |i, cx| i.focus(window, cx));
-                    }
-                    cx.notify();
-                }),
+            .child(div().debug_selector(|| "git-filter-paths".to_owned()).child(
+                Button::new("git-filter-paths").ghost().small().selected(f.path.is_some()).label("Paths").on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.paths_open = !this.paths_open;
+                        if this.paths_open {
+                            this.paths.update(cx, |i, cx| i.focus(window, cx));
+                        }
+                        cx.notify();
+                    }),
+                ),
             ))
             .when(self.paths_open, |d| d.child(div().w(px(160.)).child(Input::new(&self.paths))))
+            .child(div().flex_1())
+            .child(
+                Button::new("git-filter-refresh")
+                    .ghost()
+                    .small()
+                    .label("Refresh")
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+            .child(
+                Button::new("git-filter-cherry")
+                    .ghost()
+                    .small()
+                    .label("Cherry-Pick")
+                    .disabled(self.git.read(cx).selected.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let ids = this.git.read(cx).selected.iter().cloned().collect::<Vec<_>>();
+                        let ids = ids.first().map(|id| this.selection_of(id)).unwrap_or_default();
+                        this.git.update(cx, |g, cx| ids.into_iter().for_each(|id| g.cherry_pick(id, cx)));
+                    })),
+            )
+            .child(Button::new("git-filter-sort").ghost().small().label("Sort").on_click(cx.listener(
+                |this, e: &ClickEvent, _, cx| {
+                    let at = e.position();
+                    this.menu = Some(Menu::Sort(point(at.x, at.y + px(8.))));
+                    cx.notify();
+                },
+            )))
+            .child(Button::new("git-filter-view").ghost().small().label("View").on_click(cx.listener(
+                |this, e: &ClickEvent, _, cx| {
+                    let at = e.position();
+                    this.menu = Some(Menu::View(point(at.x, at.y + px(8.))));
+                    cx.notify();
+                },
+            )))
             .when(self.range_open, |d| {
                 d.child(div().w(px(120.)).child(Input::new(&self.from)))
                     .child(div().w(px(120.)).child(Input::new(&self.to)))
@@ -817,6 +900,100 @@ impl LogPanel {
                         d.child(div().text_color(p.danger).debug_selector(|| "git-range-error".to_owned()).child(e))
                     })
             })
+    }
+
+    pub fn pick_sort(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.set_filter(
+            |f| match id {
+                0 => f.order = LogOrder::Date,
+                1 => f.order = LogOrder::Topo,
+                2 => f.order = LogOrder::Standard,
+                3 => f.first_parent = !f.first_parent,
+                _ => f.no_merges = !f.no_merges,
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn pick_view(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.menu = None;
+        match id {
+            0 => self.show_author = !self.show_author,
+            1 => self.show_date = !self.show_date,
+            _ => self.set_cherry(!self.cherry_on, cx),
+        }
+        cx.notify();
+    }
+
+    pub fn commit_menu_labels(&self, id: &str, cx: &App) -> Vec<String> {
+        fn labels(rows: &[Row], out: &mut Vec<String>) {
+            for row in rows {
+                match row {
+                    Row::Item { label, .. } => out.push(label.clone()),
+                    Row::Sub { rows, .. } => labels(rows, out),
+                    Row::Sep => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        labels(&self.commit_rows(id, cx), &mut out);
+        out
+    }
+
+    pub fn revision_browser(&self) -> Option<&Entity<RevisionBrowser>> {
+        self.browser.as_ref()
+    }
+
+    pub fn show_columns(&self) -> (bool, bool) {
+        (self.show_author, self.show_date)
+    }
+
+    pub fn cherry_unpicked(&self) -> Option<&HashSet<String>> {
+        self.cherry.as_ref()
+    }
+
+    /// Dims the commits already on the current branch; the source is the branch the log is filtered to.
+    pub fn set_cherry(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.cherry_on = on;
+        self.cherry = None;
+        self.cherry_serial += 1;
+        if !on {
+            return;
+        }
+        let source = self.git.read(cx).filter.branch.clone().unwrap_or_else(|| "HEAD".into());
+        let (serial, request) = (self.cherry_serial, ide_core::RequestId::next());
+        let backend = self.git.read(cx).backend.clone();
+        let task = backend.call(cx, move |host, w| async move {
+            ide_host::ops::vcs::vcs_not_cherry_picked(&host, &w, None, source, "HEAD".into(), request).await
+        });
+        cx.spawn(async move |this, cx| {
+            let ids = task.await.ok().flatten();
+            this.update(cx, |this, cx| {
+                if this.cherry_serial == serial {
+                    this.cherry = ids.map(|ids| ids.into_iter().collect());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Reloads the status, the branches and the log.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.git.update(cx, |g, cx| {
+            g.refresh(cx);
+            g.reload_log(cx);
+        });
+        if self.cherry_on {
+            self.set_cherry(true, cx);
+        }
+    }
+
+    pub fn focus_text(&self, window: &mut Window, cx: &mut App) {
+        self.text.update(cx, |i, cx| i.focus(window, cx));
     }
 
     fn apply_toggle(&mut self, regex: bool, cx: &mut Context<Self>) {
@@ -1138,6 +1315,39 @@ impl LogPanel {
                 };
                 Some(ctxpop::menu("git-branch-menu", *at, &rows, pick, close, cx).into_any_element())
             }
+            Menu::Sort(at) => {
+                let f = self.git.read(cx).filter.clone();
+                let rows = vec![
+                    Row::item(0, "By Commit Date").active(f.order == LogOrder::Date),
+                    Row::item(1, "Topologically").active(f.order == LogOrder::Topo),
+                    Row::item(2, "Incoming Commits First").active(f.order == LogOrder::Standard),
+                    Row::Sep,
+                    Row::item(3, "First Parent").active(f.first_parent),
+                    Row::item(4, "No Merges").active(f.no_merges),
+                ];
+                let pick = move |id| -> ctxpop::Pick {
+                    let me = me.clone();
+                    Box::new(move |_, _, cx| {
+                        me.update(cx, |t, cx| t.pick_sort(id, cx)).ok();
+                    })
+                };
+                Some(ctxpop::menu("git-sort-menu", *at, &rows, pick, close, cx).into_any_element())
+            }
+            Menu::View(at) => {
+                let rows = vec![
+                    Row::item(0, "Author").active(self.show_author),
+                    Row::item(1, "Date").active(self.show_date),
+                    Row::Sep,
+                    Row::item(2, "Not Cherry-Picked Commits").active(self.cherry_on),
+                ];
+                let pick = move |id| -> ctxpop::Pick {
+                    let me = me.clone();
+                    Box::new(move |_, _, cx| {
+                        me.update(cx, |t, cx| t.pick_view(id, cx)).ok();
+                    })
+                };
+                Some(ctxpop::menu("git-view-menu", *at, &rows, pick, close, cx).into_any_element())
+            }
             Menu::Commit(commit, at) => {
                 let rows = self.commit_rows(commit, cx);
                 let commit = commit.clone();
@@ -1166,7 +1376,12 @@ impl Render for LogPanel {
             let g = self.git.read(cx);
             (g.repo, g.busy.is_some())
         };
-        let root = div().size_full().flex().flex_col();
+        let root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .key_context("GitLog")
+            .on_action(cx.listener(|this, _: &FocusLogFilter, window, cx| this.focus_text(window, cx)));
         if repo == RepoState::NotRepo {
             let git = self.git.clone();
             return root

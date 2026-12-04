@@ -154,6 +154,8 @@ fn the_editor_form_saves_a_configuration(cx: &mut TestAppContext) {
     let run = run(&rig);
     let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
     rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.edit(true, window, cx)));
+    rig.cx.run_until_parked();
+    click(&mut rig, "cfg-kind-cargo");
     let form = bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone());
     rig.cx.update(|window, cx| {
         let set =
@@ -424,8 +426,8 @@ fn the_form_edits_the_adapter_the_stop_command_and_the_console_options(cx: &mut 
     assert!(rig.cx.debug_bounds("cfg-watch").is_none(), "Watch belongs to test configurations");
     rig.cx.update(|window, cx| {
         let f = form.read(cx);
-        let (adapter, stop) = (f.debug_adapter.clone(), f.stop_command.clone());
-        adapter.update(cx, |s, cx| s.set_value("codelldb".to_owned(), window, cx));
+        let (adapter, stop) = (f.adapter.clone(), f.stop_command.clone());
+        adapter.update(cx, |s, cx| s.set_selected_value(&"codelldb".to_owned(), window, cx));
         stop.update(cx, |s, cx| s.set_value("docker stop app".to_owned(), window, cx));
     });
     for id in ["cfg-stdout", "cfg-open-tool", "cfg-is-test", "cfg-shared"] {
@@ -520,16 +522,19 @@ fn the_form_shows_the_fields_of_its_type_and_says_what_is_missing(cx: &mut TestA
     rig.cx.run_until_parked();
     let form = bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone());
     let errors = |rig: &Rig| form.read_with(&rig.cx, |f, cx| f.errors(cx).into_iter().collect::<Vec<_>>());
+    assert_eq!(errors(&rig), [("name", "Name is required".to_owned()), ("path", "Script path is required".to_owned())]);
+    assert!(rig.cx.debug_bounds("cfg-error-name").is_some() && rig.cx.debug_bounds("cfg-error-path").is_some());
+    click(&mut rig, "cfg-kind-cargo");
     assert_eq!(errors(&rig), [("command", "Command is required".to_owned()), ("name", "Name is required".to_owned())]);
-    assert!(rig.cx.debug_bounds("cfg-error-name").is_some() && rig.cx.debug_bounds("cfg-error-command").is_some());
+    assert!(rig.cx.debug_bounds("cfg-error-command").is_some());
     click(&mut rig, "cfg-kind-compound");
     assert!(rig.cx.debug_bounds("cfg-error-command").is_none());
     assert_eq!(
         errors(&rig),
         [("compound", "Add at least one configuration".to_owned()), ("name", "Name is required".to_owned())]
     );
-    click(&mut rig, "cfg-kind-shell");
-    assert_eq!(form.read_with(&rig.cx, |f, _| f.kind().to_owned()), "shell");
+    click(&mut rig, "cfg-kind-cargo");
+    assert_eq!(form.read_with(&rig.cx, |f, _| f.kind().to_owned()), "cargo");
     rig.cx.update(|window, cx| {
         let (name, command) = form.read_with(cx, |f, _| (f.name.clone(), f.command.clone()));
         name.update(cx, |s, cx| s.set_value("Build".to_owned(), window, cx));
@@ -647,4 +652,133 @@ fn the_form_browses_for_a_folder_and_files_and_writes_them_project_relative(cx: 
         assert_eq!(f.cwd.read(cx).value().as_ref(), "sub");
         assert_eq!(f.env_files.read(cx).value().as_ref(), "a.env, b.env");
     });
+}
+
+fn saved(rig: &mut Rig, config: RunConfig) {
+    let run = run(rig);
+    let id = config.id.clone();
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.save(config, cx)));
+    rig.until("the saved configuration", |cx| {
+        run.read_with(cx, |r, _| r.selected_config().is_some_and(|c| c.id == id))
+    });
+}
+
+fn open_form(rig: &mut Rig, blank: bool) -> Entity<ide_gpui::run::ConfigForm> {
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.edit(blank, window, cx)));
+    rig.cx.run_until_parked();
+    bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone())
+}
+
+#[gpui_kit::test]
+fn a_type_form_writes_its_command_line_and_keeps_the_params_it_does_not_show(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let mut config = sh("web", "");
+    config.kind = "npm".into();
+    config.command = "npm".into();
+    config.args = ["run", "dev"].map(String::from).into();
+    config.extras.params = [("packageManager", "npm"), ("command", "run"), ("script", "dev"), ("jre", "/opt/jdk")]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .into();
+    saved(&mut rig, config);
+    let form = open_form(&mut rig, false);
+    assert!(rig.cx.debug_bounds("cfg-p-script").is_none(), "text fields are inputs, the chips are selects");
+    assert!(
+        rig.cx.debug_bounds("cfg-p-command-run").is_some()
+            && rig.cx.debug_bounds("cfg-p-packageManager-pnpm").is_some()
+    );
+    click(&mut rig, "cfg-p-packageManager-pnpm");
+    rig.cx.update(|window, cx| form.update(cx, |f, cx| f.set_param("script", "build", window, cx)));
+    let config = form.read_with(&rig.cx, |f, cx| f.config(cx));
+    assert_eq!((config.command.as_str(), config.args.clone()), ("pnpm", vec!["run".to_owned(), "build".into()]));
+    assert_eq!(config.extras.params.get("jre").map(String::as_str), Some("/opt/jdk"), "{:?}", config.extras.params);
+    click(&mut rig, "cfg-p-command-test");
+    assert!(form.read_with(&rig.cx, |f, cx| f.config(cx).args == ["test"]));
+    assert!(form.read_with(&rig.cx, |f, cx| f.errors(cx).is_empty()), "the script is hidden for `test`");
+}
+
+#[gpui_kit::test]
+fn a_command_the_type_cannot_show_stays_a_command(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let mut config = sh("odd", "");
+    config.kind = "npm".into();
+    config.command = "make".into();
+    config.args = vec!["all".into()];
+    saved(&mut rig, config);
+    let form = open_form(&mut rig, false);
+    assert!(!form.read_with(&rig.cx, |f, _| f.is_typed()));
+    let config = form.read_with(&rig.cx, |f, cx| f.config(cx));
+    assert_eq!((config.command.as_str(), config.args.clone()), ("make", vec!["all".to_owned()]));
+}
+
+#[gpui_kit::test]
+fn the_debug_adapter_is_a_select_and_an_unknown_one_is_kept(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let mut config = sh("dbg", "true");
+    config.debug_adapter = Some("my-adapter".into());
+    saved(&mut rig, config);
+    let form = open_form(&mut rig, false);
+    assert!(rig.cx.debug_bounds("cfg-adapter").is_some());
+    assert_eq!(form.read_with(&rig.cx, |f, cx| f.config(cx).debug_adapter), Some("my-adapter".to_owned()));
+    rig.cx.update(|window, cx| {
+        let adapter = form.read(cx).adapter.clone();
+        adapter.update(cx, |s, cx| s.set_selected_value(&"debugpy".to_owned(), window, cx));
+    });
+    assert_eq!(form.read_with(&rig.cx, |f, cx| f.config(cx).debug_adapter), Some("debugpy".to_owned()));
+}
+
+#[gpui_kit::test]
+fn the_environment_dialog_edits_the_variables_and_hands_them_to_the_form(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let mut config = sh("env", "true");
+    config.env = [("A".to_owned(), "1".to_owned())].into();
+    saved(&mut rig, config);
+    let form = open_form(&mut rig, false);
+    click(&mut rig, "cfg-env-dialog");
+    let editor = form.read_with(&rig.cx, |f, _| f.env_editor.clone().expect("the dialog opened"));
+    assert_eq!(editor.read_with(&rig.cx, |e, _| e.row_count()), 1);
+    click(&mut rig, "env-add");
+    assert_eq!(editor.read_with(&rig.cx, |e, _| e.row_count()), 2);
+    assert!(editor.read_with(&rig.cx, |e, cx| e.env(cx).is_ok()), "a blank row is ignored");
+    rig.cx.update(|window, cx| editor.update(cx, |e, cx| e.paste_text("A=2\nB=x y", window, cx)));
+    let env = editor.read_with(&rig.cx, |e, cx| e.env(cx).unwrap());
+    assert_eq!(env.get("A").map(String::as_str), Some("2"));
+    assert_eq!(env.get("B").map(String::as_str), Some("x y"));
+    rig.until("the system variables", |cx| editor.read_with(cx, |e, _| e.system().is_some_and(|s| !s.is_empty())));
+    rig.cx.update(|window, cx| {
+        form.update(cx, |f, cx| f.apply_env(&env, false, window, cx));
+        let config = form.read(cx).config(cx);
+        assert_eq!(config.env, env);
+        assert!(!config.extras.include_system_env);
+    });
+}
+
+#[gpui_kit::test]
+fn a_template_fills_a_new_configuration_of_its_type(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    rig.cx.update(|window, cx| bar.update(cx, |b, cx| b.edit_templates(window, cx)));
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("cfg-error-name").is_none(), "a template has no name");
+    let form = bar.read_with(&rig.cx, |b, _| b.form().unwrap().clone());
+    click(&mut rig, "cfg-kind-npm");
+    let runner = run(&rig);
+    rig.cx.update(|window, cx| {
+        form.update(cx, |f, cx| {
+            f.set_param("packageManager", "yarn", window, cx);
+            f.env.update(cx, |s, cx| s.set_value("MODE=dev".to_owned(), window, cx));
+        });
+        let config = form.read(cx).config(cx);
+        runner.update(cx, |r, cx| r.save_template(config, cx));
+    });
+    assert_eq!(run(&rig).read_with(&rig.cx, |r, _| r.templates().len()), 1);
+    let fresh = open_form(&mut rig, true);
+    click(&mut rig, "cfg-kind-npm");
+    assert_eq!(fresh.read_with(&rig.cx, |f, cx| f.param("packageManager", cx)), "yarn");
+    assert_eq!(fresh.read_with(&rig.cx, |f, cx| f.config(cx).env.get("MODE").cloned()), Some("dev".to_owned()));
 }
