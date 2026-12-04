@@ -367,3 +367,23 @@ fn the_options_menu_shows_hidden_files_and_opens_with_a_single_click(cx: &mut Te
         ws.read_with(&r.cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("a.txt")))
     });
 }
+
+#[gpui_kit::test]
+fn the_options_are_kept_and_autoscroll_to_source_opens_the_selected_file(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.click("tree-options-button");
+    rig.click("tree-options-30");
+    rig.click("tree-options-button");
+    rig.click("tree-options-31");
+    let data = Dirs::under(rig._dir.path()).data;
+    let kept: serde_json::Value = ide_gpui::session::ui_load(&data, "tree").expect("the options file");
+    assert_eq!(kept["autoscroll_to_source"], true);
+    assert_eq!(kept["show_root_paths"], false);
+    assert!(rig.cx.debug_bounds("tree-root").is_some());
+    let name = rig.visible().iter().position(|n| n == "a.txt").unwrap();
+    rig.click(["tree-row-0", "tree-row-1", "tree-row-2", "tree-row-3", "tree-row-4"][name]);
+    let ws = rig.ws.clone();
+    rig.until("the file shown by one click", |r| {
+        ws.read_with(&r.cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("a.txt")))
+    });
+}

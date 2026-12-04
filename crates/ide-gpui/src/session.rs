@@ -126,6 +126,34 @@ pub fn store(data: &Path, root: &Path, session: Option<&Session>) {
     }
 }
 
+fn ui_file(data: &Path) -> PathBuf {
+    data.join("ui-state.json")
+}
+
+/// A value of the UI state file (toggles that outlive a project, one JSON object keyed by feature).
+pub fn ui_load<T: serde::de::DeserializeOwned>(data: &Path, key: &str) -> Option<T> {
+    let mut all: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(ui_file(data)).ok()?).ok()?;
+    serde_json::from_value(all.remove(key)?).ok()
+}
+
+pub fn ui_store<T: Serialize>(data: &Path, key: &str, value: &T) {
+    let file = ui_file(data);
+    let mut all: serde_json::Map<String, serde_json::Value> =
+        std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let Ok(value) = serde_json::to_value(value) else { return };
+    all.insert(key.to_owned(), value);
+    let result = serde_json::to_vec(&all).map_err(std::io::Error::other).and_then(|bytes| {
+        std::fs::create_dir_all(data)?;
+        let temp = file.with_extension("tmp");
+        std::fs::write(&temp, bytes)?;
+        std::fs::rename(&temp, &file)
+    });
+    if let Err(e) = result {
+        tracing::warn!("ui state {}: {e}", file.display());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

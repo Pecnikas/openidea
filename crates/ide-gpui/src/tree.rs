@@ -15,6 +15,7 @@ use ide_host::ops;
 use ide_vcs::{ChangeKind, FileStatus};
 use ide_vfs::{EntryKind, FileEntry};
 use ide_workspace::roots::SourceFolder;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -41,7 +42,7 @@ actions!(
     ]
 );
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Sort {
     Name,
     Type,
@@ -79,6 +80,61 @@ mod cmd {
     pub const SHOW_HIDDEN: usize = 27;
     pub const SHOW_EXCLUDED: usize = 28;
     pub const SINGLE_CLICK_OPEN: usize = 29;
+    pub const AUTOSCROLL_TO_SOURCE: usize = 30;
+    pub const SHOW_ROOT_PATHS: usize = 31;
+    pub const FILE_DETAILS: usize = 32;
+}
+
+/// The toggles of the options menu, kept in the UI state file under `tree`.
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Options {
+    always_select: bool,
+    autoscroll_to_source: bool,
+    sort: Sort,
+    folders_first: bool,
+    show_hidden: bool,
+    show_excluded: bool,
+    single_click_open: bool,
+    show_root_paths: bool,
+    file_details: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            always_select: false,
+            autoscroll_to_source: false,
+            sort: Sort::Name,
+            folders_first: true,
+            show_hidden: false,
+            show_excluded: true,
+            single_click_open: false,
+            show_root_paths: true,
+            file_details: false,
+        }
+    }
+}
+
+/// `2026/11/11 22:43 (UTC), 1.5 KB`: what File Details shows beside a file (no modification time: the size only).
+pub fn file_details(size: u64, mtime_ms: f64) -> String {
+    let mut value = size as f64;
+    let mut unit = 0;
+    while unit < 4 && (value * 10.).round() / 10. >= 1024. {
+        value /= 1024.;
+        unit += 1;
+    }
+    let size = if unit == 0 {
+        format!("{size} B")
+    } else {
+        format!("{} {}", (value * 10.).round() / 10., ["B", "KB", "MB", "GB", "TB"][unit])
+    };
+    if mtime_ms <= 0. {
+        return size;
+    }
+    let minutes = (mtime_ms / 60_000.).floor() as i64;
+    let day = crate::git::date(mtime_ms).replace('-', "/");
+    format!("{day} {:02}:{:02}, {size}", minutes.rem_euclid(1440) / 60, minutes.rem_euclid(60))
 }
 
 enum Pop {
@@ -96,6 +152,8 @@ struct Inline {
 
 pub enum TreeEvent {
     Open(PathBuf),
+    /// Autoscroll to Source: the selected file shows in the editor, the focus stays in the tree.
+    Peek(PathBuf),
     /// Where other files use a file: shown in the Find window.
     Usages(String, Vec<(PathBuf, ide_core::Range)>),
     Git(GitCommand, Vec<PathBuf>),
@@ -199,6 +257,9 @@ pub struct Tree {
     /// What the file under the open context menu can run: its `main` or its tests.
     runnable: Option<crate::targets::Target>,
     autoscroll: bool,
+    autoscroll_to_source: bool,
+    show_root_paths: bool,
+    file_details: bool,
     sort: Sort,
     folders_first: bool,
     show_hidden: bool,
@@ -245,6 +306,7 @@ impl Tree {
                 }
             }
         });
+        let o: Options = crate::session::ui_load(&backend.dirs.data, "tree").unwrap_or_default();
         Self {
             root: None,
             children: HashMap::new(),
@@ -256,12 +318,15 @@ impl Tree {
             inline: None,
             menu: None,
             runnable: None,
-            autoscroll: false,
-            sort: Sort::Name,
-            folders_first: true,
-            show_hidden: false,
-            show_excluded: true,
-            single_click_open: false,
+            autoscroll: o.always_select,
+            autoscroll_to_source: o.autoscroll_to_source,
+            show_root_paths: o.show_root_paths,
+            file_details: o.file_details,
+            sort: o.sort,
+            folders_first: o.folders_first,
+            show_hidden: o.show_hidden,
+            show_excluded: o.show_excluded,
+            single_click_open: o.single_click_open,
             followed: None,
             reveal: None,
             clip: None,
@@ -557,9 +622,19 @@ impl Tree {
             self.selected = Some(path);
         } else {
             self.select(path, cx);
+            self.peek(cx);
         }
         self.scroll.scroll_to_item(to, ScrollStrategy::Nearest);
         cx.notify();
+    }
+
+    fn peek(&self, cx: &mut Context<Self>) {
+        let Some(path) = self.selected.clone().filter(|_| self.autoscroll_to_source && self.multi.is_empty()) else {
+            return;
+        };
+        if self.rows.iter().any(|r| r.path == path && !r.dir) {
+            cx.emit(TreeEvent::Peek(path));
+        }
     }
 
     fn step(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
@@ -985,6 +1060,9 @@ impl Tree {
             MenuRow::item(SHOW_HIDDEN, "Show Hidden Files").hint(mark(self.show_hidden)),
             MenuRow::item(SHOW_EXCLUDED, "Show Excluded Files").hint(mark(self.show_excluded)),
             MenuRow::item(SINGLE_CLICK_OPEN, "Open Files with Single Click").hint(mark(self.single_click_open)),
+            MenuRow::item(AUTOSCROLL_TO_SOURCE, "Autoscroll to Source").hint(mark(self.autoscroll_to_source)),
+            MenuRow::item(SHOW_ROOT_PATHS, "Show Root Paths").hint(mark(self.show_root_paths)),
+            MenuRow::item(FILE_DETAILS, "File Details").hint(mark(self.file_details)),
             MenuRow::Sep,
             MenuRow::item(SORT_NAME, "Sort by Name").hint(mark(self.sort == Sort::Name)),
             MenuRow::item(SORT_TYPE, "Sort by Type").hint(mark(self.sort == Sort::Type)),
@@ -1127,7 +1205,24 @@ impl Tree {
             SORT_NAME => self.sort = Sort::Name,
             SORT_TYPE => self.sort = Sort::Type,
             SORT_MODIFIED => self.sort = Sort::Modified,
+            AUTOSCROLL_TO_SOURCE => self.autoscroll_to_source = !self.autoscroll_to_source,
+            SHOW_ROOT_PATHS => self.show_root_paths = !self.show_root_paths,
+            FILE_DETAILS => self.file_details = !self.file_details,
             _ => {}
+        }
+        if (AUTOSCROLL..=SORT_MODIFIED).contains(&command) || (SHOW_HIDDEN..=FILE_DETAILS).contains(&command) {
+            let options = Options {
+                always_select: self.autoscroll,
+                autoscroll_to_source: self.autoscroll_to_source,
+                sort: self.sort,
+                folders_first: self.folders_first,
+                show_hidden: self.show_hidden,
+                show_excluded: self.show_excluded,
+                single_click_open: self.single_click_open,
+                show_root_paths: self.show_root_paths,
+                file_details: self.file_details,
+            };
+            crate::session::ui_store(&self.backend.dirs.data, "tree", &options);
         }
         self.rebuild();
         cx.notify();
@@ -1293,6 +1388,7 @@ impl Focusable for Tree {
 impl Render for Tree {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
+        let show_root_paths = self.show_root_paths;
         let root = self.root_label().zip(self.root.clone()).map(|((name, path), root)| {
             let open = self.expanded.contains(&root);
             let selected = self.is_selected(&root);
@@ -1314,7 +1410,9 @@ impl Render for Tree {
                 .child(icons::icon(if open { "chevron-down" } else { "chevron-right" }, metrics::ICON, cx))
                 .child(icons::folder_icon(icons::FolderKind::Plain, metrics::ICON, cx))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
-                .child(div().min_w_0().truncate().text_size(metrics::FS_SMALL).text_color(p.fg_subtle).child(path))
+                .when(show_root_paths, |d| {
+                    d.child(div().min_w_0().truncate().text_size(metrics::FS_SMALL).text_color(p.fg_subtle).child(path))
+                })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.select(root.clone(), cx);
                     this.toggle(root.clone(), window, cx);
@@ -1359,6 +1457,13 @@ impl Render for Tree {
                             .get(&row.path)
                             .or_else(|| this.dirs.get(&row.path))
                             .map(|k| status_colour(*k, &p));
+                        let details = (this.file_details && !row.dir)
+                            .then(|| {
+                                let entry =
+                                    this.children.get(row.path.parent()?)?.iter().find(|e| e.name == row.name)?;
+                                Some(file_details(entry.size, entry.mtime_ms))
+                            })
+                            .flatten();
                         let lower = row.name.to_lowercase();
                         let hit = (!q.is_empty())
                             .then(|| lower.find(&q))
@@ -1402,6 +1507,11 @@ impl Render for Tree {
                                 icons::file_icon(&row.name, metrics::ICON, cx)
                             })
                             .child(name)
+                            .when_some(details, |d, text| {
+                                d.child(
+                                    div().flex_none().text_size(metrics::FS_SMALL).text_color(p.fg_subtle).child(text),
+                                )
+                            })
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -1424,6 +1534,7 @@ impl Render for Tree {
                                     this.activate(i, window, cx);
                                 } else {
                                     this.click_select(i, mods);
+                                    this.peek(cx);
                                     cx.notify();
                                 }
                             }))
@@ -1525,5 +1636,17 @@ mod folder_tests {
         assert_eq!(dirs[Path::new("/p/a")], ChangeKind::Modified);
         assert_eq!(dirs[Path::new("/p")], ChangeKind::Modified);
         assert_eq!(dirs[Path::new("/p/c")], ChangeKind::Added);
+    }
+}
+
+#[cfg(test)]
+mod details_tests {
+    use super::file_details;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn details_are_date_time_and_size() {
+        assert_eq!(file_details(1536, 1_700_000_000_000.), "2023/11/14 22:13, 1.5 KB");
+        assert_eq!(file_details(12, 0.), "12 B");
     }
 }
