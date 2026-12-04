@@ -1116,3 +1116,38 @@ fn the_branch_menu_updates_compares_and_keeps_favorites(cx: &mut TestAppContext)
     rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(current.clone(), 9, window, cx)));
     git.read_with(&rig.cx, |g, _| assert!(g.is_favorite(&topic) && !g.is_favorite(&current)));
 }
+
+#[gpui_kit::test]
+fn an_update_keeps_the_commits_it_received_for_the_update_info_log(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, _panel) = linear(&mut rig);
+    let remote = bare_remote(&rig, &dir);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    git_cli(&dir, &["push", "-q", "-u", "origin", &base]);
+    let other = remote.parent().unwrap().join(format!("other2-{}", std::process::id()));
+    git_cli(&dir, &["clone", "-q", remote.to_str().unwrap(), other.to_str().unwrap()]);
+    for args in [["config", "user.name", "O"], ["config", "user.email", "o@example.com"], ["config", "commit.gpgsign", "false"]] {
+        git_cli(&other, &args);
+    }
+    for name in ["e1", "e2"] {
+        std::fs::write(other.join(format!("{name}.txt")), name).unwrap();
+        git_cli(&other, &["add", "-A"]);
+        git_cli(&other, &["commit", "-qm", name]);
+    }
+    git_cli(&other, &["push", "-q", "origin", "HEAD"]);
+
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.pull_with(false, cx)));
+    wait(&mut rig, &git, "the update", |g| g.update_info.is_some());
+    let (range, count) = git.read_with(&rig.cx, |g, _| g.update_info.clone().unwrap());
+    assert_eq!(count, 2);
+    let expected = git_cli(&dir, &["log", "--format=%s", &range]);
+    assert_eq!(expected.lines().collect::<Vec<_>>(), ["e2", "e1"]);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.show_update_info(cx)));
+    wait(&mut rig, &git, "the received commits", |g| {
+        g.log.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>() == ["e2", "e1"]
+    });
+
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.end_update_info(cx)));
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.pull_with(false, cx)));
+    wait(&mut rig, &git, "a second update brings nothing", |g| g.update_info.is_none() && g.log.len() == 6);
+}

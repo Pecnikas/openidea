@@ -108,6 +108,7 @@ impl Git {
     /// Compare with Current: the log of what `name` has that the current branch lacks, and the other way round.
     pub fn compare_with(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(current) = self.branch_name().map(str::to_owned) else { return };
+        self.update_info = None;
         self.compare = Some((name, current));
         self.compare_side(true, cx);
         let workspace = self.workspace.clone();

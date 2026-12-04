@@ -714,7 +714,10 @@ impl LogPanel {
         let p = *theme::palette(cx);
         let f = self.git.read(cx).filter.clone();
         let since = f.date_label.clone();
-        let compare = self.git.read(cx).compare.clone();
+        let (compare, info) = {
+            let g = self.git.read(cx);
+            (g.compare.clone(), g.update_info.clone())
+        };
         div()
             .flex_none()
             .flex()
@@ -725,6 +728,23 @@ impl LogPanel {
             .h(px(32.))
             .overflow_hidden()
             .debug_selector(|| "git-filter-bar".to_owned())
+            .when_some(info, |d, (range, count)| {
+                d.child(
+                    Button::new("git-update-info")
+                        .ghost()
+                        .small()
+                        .selected(f.range.as_deref() == Some(range.as_str()))
+                        .label(format!("Update Info: {count} {}", if count == 1 { "commit" } else { "commits" }))
+                        .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.show_update_info(cx)))),
+                )
+                .child(
+                    Button::new("git-update-info-close")
+                        .ghost()
+                        .small()
+                        .label("Close")
+                        .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.end_update_info(cx)))),
+                )
+            })
             .when_some(compare, |d, (other, current)| {
                 let incoming = f.range.as_deref() == Some(format!("{current}..{other}").as_str());
                 d.child(
