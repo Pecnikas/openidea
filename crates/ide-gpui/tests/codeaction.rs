@@ -50,3 +50,25 @@ fn the_fix_list_is_a_ui_font_row_of_the_web_height(cx: &mut TestAppContext) {
     let row = rig.cx.debug_bounds("code-action-0").expect("the first row");
     assert_eq!(row.size.height, gpui_kit::px(24.));
 }
+
+#[gpui_kit::test]
+fn the_fix_list_is_as_wide_as_its_longest_bold_title(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"let value = 1;\n")]);
+    let file = rig.project().join("a.fk");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let item = |title: &str, preferred: bool| gpui_kit::component::input::CodeActionItem {
+        provider_id: "t".into(),
+        action: lsp_types::CodeAction { title: title.into(), is_preferred: Some(preferred), ..Default::default() },
+    };
+    let items = vec![item("Fix", false), item("Replace the whole expression with a constant", true)];
+    state.update(&mut rig.cx, |s, cx| s.present_code_actions(items, cx));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let row = rig.cx.debug_bounds("code-action-0").expect("the first row");
+    assert!(row.size.width > gpui_kit::px(250.), "{:?}", row.size.width);
+}

@@ -307,10 +307,18 @@ impl CodeActionMenu {
             .upgrade()
             .map(|state| state.read(cx).lsp().code_action_menu)
             .unwrap_or_default();
+        // The list is as wide as the measured row: the longest title, counted wider when it is bold.
+        let widest = (0..items.len())
+            .max_by_key(|&ix| {
+                let item = &items[ix].action;
+                item.title.chars().count() * if item.is_preferred == Some(true) { 12 } else { 10 }
+            })
+            .unwrap_or(0);
         self.list.update(cx, |this, cx| {
             this.delegate_mut().options = options;
             this.delegate_mut().set_items(items);
             this.set_selected_index(Some(IndexPath::new(0)), window, cx);
+            this.set_item_to_measure_index(IndexPath::new(widest), window, cx);
         });
 
         cx.notify();
