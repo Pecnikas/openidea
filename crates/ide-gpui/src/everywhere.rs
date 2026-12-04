@@ -6,6 +6,7 @@ use crate::lsp::Intel;
 use crate::quick::{QuickClose, QuickDown, QuickUp};
 use crate::theme::{self, metrics};
 use futures::StreamExt as _;
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -13,6 +14,7 @@ use ide_core::{Pos, RequestId, SymbolKind};
 use ide_host::ops::{self, Channel, search::SearchEvent};
 use ide_index::SymbolFilter;
 use ide_search::{SearchContext, SearchQuery, SearchScope};
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -239,7 +241,85 @@ pub fn action_titles() -> Vec<(String, &'static str)> {
     out
 }
 
+/// The funnel of a tab: what it leaves out (file extensions of Files, symbol kinds of Classes and Symbols) and the Text file mask.
+#[derive(Default)]
+struct Filters {
+    types: HashSet<String>,
+    kinds: [HashSet<SymbolKind>; 2],
+}
+
+const CLASS_KINDS: [SymbolKind; 6] = [
+    SymbolKind::Class,
+    SymbolKind::Interface,
+    SymbolKind::Struct,
+    SymbolKind::Enum,
+    SymbolKind::Trait,
+    SymbolKind::TypeAlias,
+];
+
+const SYMBOL_KINDS: [SymbolKind; 17] = [
+    SymbolKind::Class,
+    SymbolKind::Interface,
+    SymbolKind::Struct,
+    SymbolKind::Enum,
+    SymbolKind::Trait,
+    SymbolKind::TypeAlias,
+    SymbolKind::Function,
+    SymbolKind::Method,
+    SymbolKind::Constructor,
+    SymbolKind::Field,
+    SymbolKind::Property,
+    SymbolKind::Variable,
+    SymbolKind::Constant,
+    SymbolKind::EnumMember,
+    SymbolKind::Module,
+    SymbolKind::Namespace,
+    SymbolKind::Macro,
+];
+
+fn kind_label(kind: SymbolKind) -> &'static str {
+    match kind {
+        SymbolKind::Class => "Classes",
+        SymbolKind::Interface => "Interfaces",
+        SymbolKind::Struct => "Structs",
+        SymbolKind::Enum => "Enums",
+        SymbolKind::Trait => "Traits",
+        SymbolKind::TypeAlias => "Type Aliases",
+        SymbolKind::Function => "Functions",
+        SymbolKind::Method => "Methods",
+        SymbolKind::Constructor => "Constructors",
+        SymbolKind::Field => "Fields",
+        SymbolKind::Property => "Properties",
+        SymbolKind::Variable => "Variables",
+        SymbolKind::Constant => "Constants",
+        SymbolKind::EnumMember => "Enum Members",
+        SymbolKind::Module => "Modules",
+        SymbolKind::Namespace => "Namespaces",
+        _ => "Macros",
+    }
+}
+
+fn extension(path: &std::path::Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+/// A mask as the Text tab takes it: comma separated globs, `!` in front leaves the matches out.
+pub fn split_mask(mask: &str) -> (Vec<String>, Vec<String>) {
+    let (mut include, mut exclude) = (Vec::new(), Vec::new());
+    for part in mask.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        match part.strip_prefix('!') {
+            Some(rest) => exclude.push(rest.to_owned()),
+            None => include.push(part.to_owned()),
+        }
+    }
+    (include, exclude)
+}
+
 pub struct Everywhere {
+    filters: Filters,
+    mask: Entity<InputState>,
+    filter_open: bool,
+    seen: BTreeSet<String>,
     input: Entity<InputState>,
     tab: Tab,
     open: bool,
@@ -255,6 +335,7 @@ pub struct Everywhere {
     intel: Entity<Intel>,
     backend: Backend,
     _subscription: Subscription,
+    _mask_subscription: Subscription,
 }
 
 impl Everywhere {
@@ -265,7 +346,18 @@ impl Everywhere {
             InputEvent::PressEnter { .. } => this.choose(this.selected, window, cx),
             _ => {}
         });
+        let mask = cx.new(|cx| InputState::new(window, cx).placeholder("*.rs, !*.test.*"));
+        let on_mask = cx.subscribe_in(&mask, window, |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.query_changed(window, cx);
+            }
+        });
         Self {
+            filters: Filters::default(),
+            mask,
+            filter_open: false,
+            seen: BTreeSet::new(),
+            _mask_subscription: on_mask,
             input,
             tab: Tab::All,
             open: false,
@@ -282,6 +374,39 @@ impl Everywhere {
             backend,
             _subscription: subscription,
         }
+    }
+
+    /// Whether the funnel of the shown tab leaves something out.
+    pub fn filter_active(&self, cx: &App) -> bool {
+        match self.tab {
+            Tab::Files => !self.filters.types.is_empty(),
+            Tab::Classes => !self.filters.kinds[0].is_empty(),
+            Tab::Symbols => !self.filters.kinds[1].is_empty(),
+            Tab::Text => !self.mask.read(cx).value().trim().is_empty(),
+            _ => false,
+        }
+    }
+
+    /// The funnel popup of the shown tab: file types, symbol kinds or the file mask; its rows toggle by index.
+    pub fn toggle_filter(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tab {
+            Tab::Files => {
+                let Some(ext) = self.seen.iter().nth(index).cloned() else { return };
+                if !self.filters.types.remove(&ext) {
+                    self.filters.types.insert(ext);
+                }
+            }
+            Tab::Classes | Tab::Symbols => {
+                let (n, list): (usize, &[SymbolKind]) =
+                    if self.tab == Tab::Classes { (0, &CLASS_KINDS) } else { (1, &SYMBOL_KINDS) };
+                let Some(kind) = list.get(index).copied() else { return };
+                if !self.filters.kinds[n].remove(&kind) {
+                    self.filters.kinds[n].insert(kind);
+                }
+            }
+            _ => return,
+        }
+        self.query_changed(window, cx);
     }
 
     pub fn is_open(&self) -> bool {
@@ -325,6 +450,7 @@ impl Everywhere {
 
     pub fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
+        self.filter_open = false;
         self.query_changed(window, cx);
     }
 
@@ -369,7 +495,14 @@ impl Everywhere {
             self.backend.host.cancel_request(id);
         }
         let backend = self.backend.clone();
-        let publish = move |this: &mut Self, entries: Vec<Entry>, cx: &mut Context<Self>| {
+        let off_types = self.filters.types.clone();
+        let off_kinds = self.filters.kinds[usize::from(self.tab == Tab::Symbols)].clone();
+        let mask = self.mask.read(cx).value().to_string();
+        let publish = move |this: &mut Self, mut entries: Vec<Entry>, cx: &mut Context<Self>| {
+            if sec == Sec::Files {
+                this.seen.extend(entries.iter().map(|e| extension(&e.path)));
+                entries.retain(|e| !off_types.contains(&extension(&e.path)));
+            }
             let section = &mut this.sections[i];
             if section.generation == generation {
                 section.more = entries.len() as u32 > limit;
@@ -410,13 +543,14 @@ impl Everywhere {
             Sec::Text => {
                 let id = RequestId::next();
                 self.sections[i].request = Some(id);
+                let (include, exclude) = if self.tab == Tab::Text { split_mask(&mask) } else { Default::default() };
                 let search = SearchQuery {
                     pattern: query,
                     is_regex: false,
                     case_sensitive: false,
                     whole_word: false,
-                    include: Vec::new(),
-                    exclude: Vec::new(),
+                    include,
+                    exclude,
                     scope: SearchScope::Project,
                     max_matches: limit + 1,
                     context: SearchContext::Any,
@@ -469,13 +603,14 @@ impl Everywhere {
                 let call = backend.call(cx, move |host, w| async move {
                     let root = host.project(&w)?.root.clone();
                     let want = limit as usize + 1;
+                    let want_files = if sec == Sec::Files { want * 2 } else { want };
                     Ok(match sec {
                         Sec::Recent => ops::nav::recent_files(&host, &w)?
                             .into_iter()
                             .take(RECENT_LIMIT)
                             .map(|p| file_entry(p.to_path_buf(), String::new(), &[], &root))
                             .collect(),
-                        Sec::Files => ops::nav::find_files(&host, &w, query, want as u32)
+                        Sec::Files => ops::nav::find_files(&host, &w, query, want_files as u32)
                             .await?
                             .into_iter()
                             .map(|m| file_entry(m.path.to_path_buf(), m.rel_path, &m.indices, &root))
@@ -486,7 +621,7 @@ impl Everywhere {
                             ops::nav::find_symbols(&host, &w, query, filter, over as u32)
                                 .await?
                                 .into_iter()
-                                .filter(|m| sec == Sec::Classes || !is_type(m.kind))
+                                .filter(|m| (sec == Sec::Classes || !is_type(m.kind)) && !off_kinds.contains(&m.kind))
                                 .map(|m| Entry {
                                     marks: marks_of(&m.name, &m.indices),
                                     icon: crate::deco_ui::symbol_icon(m.kind),
@@ -574,6 +709,58 @@ impl Everywhere {
     }
 }
 
+impl Everywhere {
+    fn filter_popup(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = *theme::palette(cx);
+        let rows: Vec<(String, bool)> = match self.tab {
+            Tab::Files => self.seen.iter().map(|e| (format!(".{e}"), !self.filters.types.contains(e))).collect(),
+            Tab::Classes | Tab::Symbols => {
+                let (n, list): (usize, &[SymbolKind]) =
+                    if self.tab == Tab::Classes { (0, &CLASS_KINDS) } else { (1, &SYMBOL_KINDS) };
+                list.iter().map(|k| (kind_label(*k).to_owned(), !self.filters.kinds[n].contains(k))).collect()
+            }
+            _ => Vec::new(),
+        };
+        let title = match self.tab {
+            Tab::Files => "File Types",
+            Tab::Classes => "Kinds",
+            Tab::Symbols => "Symbol Kinds",
+            _ => "File mask",
+        };
+        div()
+            .id("se-filter-popup")
+            .debug_selector(|| "se-filter-popup".to_owned())
+            .absolute()
+            .top(px(40.))
+            .right(px(8.))
+            .w(px(240.))
+            .max_h(px(360.))
+            .overflow_y_scroll()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded(metrics::POPUP_RADIUS)
+            .border_1()
+            .border_color(p.border_popup)
+            .bg(p.popup)
+            .shadow_lg()
+            .child(div().text_size(metrics::FS_SMALL).text_color(p.fg_secondary).child(title))
+            .when(self.tab == Tab::Text, |d| d.child(Input::new(&self.mask)))
+            .children(rows.into_iter().enumerate().map(|(i, (label, on))| {
+                div()
+                    .id(("se-filter-row", i))
+                    .debug_selector(move || format!("se-filter-row-{i}"))
+                    .child(Checkbox::new(("se-filter-box", i)).label(label).checked(on))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| this.toggle_filter(i, window, cx)),
+                    )
+            }))
+            .into_any_element()
+    }
+}
+
 fn action_entry(title: &str, name: &'static str, marks: Vec<Range<usize>>) -> Entry {
     Entry {
         label: title.to_owned(),
@@ -611,20 +798,44 @@ impl Render for Everywhere {
             self.input.update(cx, |i, cx| i.focus(window, cx));
         }
         let p = *theme::palette(cx);
-        let tabs = TABS.iter().map(|&(tab, label)| {
+        let tabs = TABS
+            .iter()
+            .map(|&(tab, label)| {
+                div()
+                    .id(label)
+                    .h(px(26.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .rounded(metrics::CONTROL_RADIUS)
+                    .cursor_pointer()
+                    .when(tab == self.tab, |d| d.bg(p.selected))
+                    .when(tab != self.tab, |d| d.hover(|d| d.bg(p.hover)))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
+            })
+            .collect::<Vec<_>>();
+        let funnel = matches!(self.tab, Tab::Files | Tab::Classes | Tab::Symbols | Tab::Text).then(|| {
+            let on = self.filter_active(cx);
             div()
-                .id(label)
-                .h(px(26.))
-                .px_2()
+                .id("se-filter")
+                .debug_selector(|| "se-filter".to_owned())
+                .ml_auto()
+                .size(px(26.))
                 .flex()
                 .items_center()
+                .justify_center()
                 .rounded(metrics::CONTROL_RADIUS)
                 .cursor_pointer()
-                .when(tab == self.tab, |d| d.bg(p.selected))
-                .when(tab != self.tab, |d| d.hover(|d| d.bg(p.hover)))
-                .child(label)
-                .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
+                .when(on || self.filter_open, |d| d.bg(p.selected))
+                .when(!on && !self.filter_open, |d| d.hover(|d| d.bg(p.hover)))
+                .child(crate::icons::icon("filter", metrics::ICON, cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.filter_open = !this.filter_open;
+                    cx.notify();
+                }))
         });
+        let popup = self.filter_open.then(|| self.filter_popup(cx));
         let height = (self.rows.len() as f32 * f32::from(metrics::ROW)).min(480.);
         let list = uniform_list(
             "everywhere-rows",
@@ -722,7 +933,19 @@ impl Render for Everywhere {
                     .bg(p.popup)
                     .text_color(p.fg)
                     .shadow_lg()
-                    .child(div().h(px(44.)).px_2().flex().flex_row().gap_1().items_center().children(tabs))
+                    .relative()
+                    .child(
+                        div()
+                            .h(px(44.))
+                            .px_2()
+                            .flex()
+                            .flex_row()
+                            .gap_1()
+                            .items_center()
+                            .children(tabs)
+                            .children(funnel),
+                    )
+                    .children(popup)
                     .child(div().h(px(30.)).px_2().child(Input::new(&self.input)))
                     .child(list),
             )

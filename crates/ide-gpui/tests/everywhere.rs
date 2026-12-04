@@ -51,3 +51,27 @@ fn choosing_a_file_opens_it(cx: &mut TestAppContext) {
     rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
     assert!(!e.read_with(&rig.cx, |e, _| e.is_open()));
 }
+
+#[gpui_kit::test]
+fn the_funnel_of_the_files_tab_leaves_out_a_file_type(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("note.txt", b"x\n"), ("note.md", b"x\n")]);
+    let e = show(&mut rig);
+    rig.cx.simulate_input("/files note");
+    let probe = e.clone();
+    rig.until("both files", |cx| probe.read_with(cx, |e, _| e.entries(Sec::Files).len() == 2));
+    let click = |rig: &mut Rig, selector: &'static str| {
+        rig.cx.update(|window, _| window.refresh());
+        rig.cx.run_until_parked();
+        let at = rig.cx.debug_bounds(selector).unwrap_or_else(|| panic!("no {selector}")).center();
+        rig.cx.simulate_click(at, gpui_kit::Modifiers::none());
+        rig.cx.run_until_parked();
+    };
+    click(&mut rig, "se-filter");
+    click(&mut rig, "se-filter-row-0");
+    let probe = e.clone();
+    rig.until("only the text file", |cx| probe.read_with(cx, |e, _| e.entries(Sec::Files).len() == 1));
+    e.read_with(&rig.cx, |e, cx| {
+        assert_eq!(e.entries(Sec::Files)[0].label, "note.txt");
+        assert!(e.filter_active(cx));
+    });
+}
