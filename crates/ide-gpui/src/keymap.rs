@@ -15,7 +15,7 @@ use crate::lsp::{
 };
 use crate::menus::*;
 use crate::quick::{
-    GoToLine, NavigationBar, OpenClass, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickUp, RecentFiles,
+    GoToLine, NavigationBar, OpenClass, OpenFile, OpenSymbol, QuickClose, QuickDown, QuickLeft, QuickRight, QuickUp, RecentFiles,
 };
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
 use crate::tree;
@@ -185,6 +185,8 @@ pub fn bind(cx: &mut App) {
         // lists of the quick open and the search results
         KeyBinding::new("up", QuickUp, Some("QuickOpen > Input")),
         KeyBinding::new("down", QuickDown, Some("QuickOpen > Input")),
+        KeyBinding::new("left", QuickLeft, Some("QuickOpen > Input")),
+        KeyBinding::new("right", QuickRight, Some("QuickOpen > Input")),
         KeyBinding::new("escape", QuickClose, Some("QuickOpen > Input")),
         KeyBinding::new("up", ResultUp, Some("SearchResults")),
         KeyBinding::new("down", ResultDown, Some("SearchResults")),

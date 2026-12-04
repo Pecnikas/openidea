@@ -236,3 +236,25 @@ fn references_open_without_the_find_form_and_rerun_in_place(cx: &mut TestAppCont
     rig.cx.run_until_parked();
     assert_eq!(panel.read_with(&rig.cx, |p, _| p.tab_count()), 0, "the result is replaced, no tab is added");
 }
+
+#[gpui_kit::test]
+fn cmd_e_opens_recent_files_with_the_tool_windows_at_the_left(cx: &mut TestAppContext) {
+    use ide_gpui::quick::Mode;
+    use ide_gpui::workspace::ToolId;
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"x\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    open(&mut rig, "a.fk");
+    let state =
+        rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap().read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
+    let quick = rig.ws.read_with(&rig.cx, |w, _| w.quick().clone());
+    rig.cx.simulate_keystrokes("cmd-e");
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    assert!(quick.read_with(&rig.cx, |q, _| *q.mode() == Mode::Recent));
+    assert!(rig.cx.debug_bounds("recent-tools").is_some(), "the tool windows stand at the left");
+    rig.cx.simulate_keystrokes("left down down down down down down enter");
+    rig.cx.run_until_parked();
+    assert_eq!(rig.ws.read_with(&rig.cx, |w, _| w.open_tools().1), Some(ToolId::Terminal));
+}

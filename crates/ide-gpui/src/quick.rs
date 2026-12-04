@@ -7,13 +7,14 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::{IdeEvent, Pos};
+use crate::workspace::ToolId;
 use ide_host::ops;
 use ide_index::SymbolFilter;
 use std::path::{Path, PathBuf};
 
 actions!(
     quick,
-    [OpenFile, RecentFiles, NavigationBar, OpenSymbol, OpenClass, GoToLine, QuickUp, QuickDown, QuickClose]
+    [OpenFile, RecentFiles, NavigationBar, OpenSymbol, OpenClass, GoToLine, QuickUp, QuickDown, QuickLeft, QuickRight, QuickClose]
 );
 
 const LIMIT: u32 = 50;
@@ -21,6 +22,8 @@ const LIMIT: u32 = 50;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Mode {
     Files,
+    /// Recent Files: the tool windows at the left, the files last opened at the right.
+    Recent,
     Symbols,
     Classes,
     Line,
@@ -81,6 +84,9 @@ pub struct QuickOpen {
     /// The symbols of the file Structure filters.
     all: Vec<(Item, &'static str)>,
     selected: usize,
+    /// Recent Files: the tool window list holds the selection.
+    tools_column: bool,
+    tool_selected: usize,
     preview: Option<(Vec<(usize, String)>, usize)>,
     preview_task: Option<Task<()>>,
     open_text: Option<Box<dyn Fn(&Path, &App) -> Option<String>>>,
@@ -106,7 +112,7 @@ impl QuickOpen {
         let indexed = cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, window, cx| {
             if let BackendEvent::Ide(IdeEvent::IndexState { indexing: false, .. }) = event
                 && this.open
-                && matches!(this.mode, Mode::Files | Mode::Symbols | Mode::Classes)
+                && matches!(this.mode, Mode::Files | Mode::Recent | Mode::Symbols | Mode::Classes)
             {
                 this.refresh(window, cx);
             }
@@ -120,6 +126,8 @@ impl QuickOpen {
             icons: Vec::new(),
             all: Vec::new(),
             selected: 0,
+            tools_column: false,
+            tool_selected: 0,
             preview: None,
             preview_task: None,
             open_text: None,
@@ -136,6 +144,16 @@ impl QuickOpen {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub fn mode(&self) -> &Mode {
+        &self.mode
+    }
+
+    /// The tool windows Recent Files lists for the typed text, in stripe order.
+    pub fn tools(&self, cx: &App) -> Vec<ToolId> {
+        let q = self.input.read(cx).value().trim().to_lowercase();
+        ToolId::ALL.into_iter().filter(|t| t.label().to_lowercase().contains(&q)).collect()
     }
 
     pub fn items(&self) -> &[Item] {
@@ -208,6 +226,7 @@ impl QuickOpen {
         self.restore = window.focused(cx).filter(|_| !self.open);
         self.title = match mode {
             Mode::Files => "Go to file (name:line)",
+            Mode::Recent => "Recent Files",
             Mode::Symbols => "Go to symbol",
             Mode::Classes => "Go to class",
             Mode::Line => "Go to line (line or line:column)",
@@ -216,6 +235,8 @@ impl QuickOpen {
         }
         .into();
         self.mode = mode;
+        self.tools_column = false;
+        self.tool_selected = 0;
         self.preview = None;
         self.preview_task = None;
         self.active = active;
@@ -253,6 +274,7 @@ impl QuickOpen {
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation += 1;
         self.selected = 0;
+        self.tool_selected = 0;
         let query = self.input.read(cx).value().to_string();
         if self.mode == Mode::List {
             let q = query.trim().to_lowercase();
@@ -272,8 +294,10 @@ impl QuickOpen {
         let generation = self.generation;
         let backend = self.backend.clone();
         let (root, call) = match self.mode {
-            Mode::Files => {
-                let (name, line) = split_line(&query);
+            Mode::Files | Mode::Recent => {
+                let recent = self.mode == Mode::Recent;
+                let (name, line) = if recent { ("", None) } else { split_line(&query) };
+                let filter = recent.then(|| query.to_lowercase());
                 let (name, pos) = (name.to_owned(), line.map(|l| Pos::new(l, 0)));
                 let call = backend.call(cx, move |host, w| async move {
                     let root = host.project(&w)?.root.clone();
@@ -286,6 +310,12 @@ impl QuickOpen {
                     };
                     Ok(found
                         .into_iter()
+                        .filter(|(path, rel)| {
+                            filter.as_ref().is_none_or(|q| {
+                                path.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains(q))
+                                    || rel.to_lowercase().contains(q)
+                            })
+                        })
                         .map(|(path, rel)| {
                             let rel = if rel.is_empty() {
                                 path.strip_prefix(&root).unwrap_or(&path).display().to_string()
@@ -338,6 +368,14 @@ impl QuickOpen {
     }
 
     fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if self.tools_column {
+            let n = self.tools(cx).len() as isize;
+            if n > 0 {
+                self.tool_selected = (self.tool_selected as isize + delta).rem_euclid(n) as usize;
+                cx.notify();
+            }
+            return;
+        }
         let n = self.items.len() as isize;
         if n > 0 {
             self.selected = (self.selected as isize + delta).rem_euclid(n) as usize;
@@ -346,7 +384,28 @@ impl QuickOpen {
         }
     }
 
+    /// Left and Right move between the tool windows and the files, while the speed search is empty.
+    fn side(&mut self, tools: bool, cx: &mut Context<Self>) -> bool {
+        if self.mode != Mode::Recent || !self.input.read(cx).value().is_empty() {
+            return false;
+        }
+        self.tools_column = tools;
+        cx.notify();
+        true
+    }
+
+    pub fn choose_tool(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let tool = self.tools(cx).get(index).copied();
+        self.close(window, cx);
+        if let Some(tool) = tool {
+            self.intel.update(cx, |i, cx| i.show(tool, cx));
+        }
+    }
+
     pub fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools_column {
+            return self.choose_tool(self.tool_selected, window, cx);
+        }
         let target = if self.mode == Mode::Line {
             let text = self.input.read(cx).value().to_string();
             let (line, col) = text.split_once(':').unwrap_or((&text, "1"));
@@ -378,6 +437,34 @@ impl Render for QuickOpen {
         }
         let p = *theme::palette(cx);
         let preview_on = cx.default_global::<PreviewOn>().0;
+        let recent = self.mode == Mode::Recent;
+        let tools: Vec<AnyElement> = if recent {
+            self.tools(cx)
+                .into_iter()
+                .enumerate()
+                .map(|(i, tool)| {
+                    let on = self.tools_column && i == self.tool_selected;
+                    div()
+                        .id(("quick-tool", i))
+                        .px_2()
+                        .h(metrics::ROW)
+                        .rounded(metrics::CONTROL_RADIUS)
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .items_center()
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(p.selected))
+                        .when(!on, |d| d.hover(|d| d.bg(p.hover)))
+                        .child(crate::icons::icon(tool.icon(), metrics::ICON, cx))
+                        .child(tool.label())
+                        .on_click(cx.listener(move |this, _, window, cx| this.choose_tool(i, window, cx)))
+                        .into_any_element()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut rows: Vec<AnyElement> = Vec::new();
         let grouped = self.mode == Mode::List;
         for (i, item) in self.items.iter().enumerate().take(12) {
@@ -425,6 +512,16 @@ impl Render for QuickOpen {
             .key_context("QuickOpen")
             .on_action(cx.listener(|this, _: &QuickUp, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &QuickDown, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &QuickLeft, _, cx| {
+                if !this.side(true, cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &QuickRight, _, cx| {
+                if !this.side(false, cx) {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &QuickClose, window, cx| this.close(window, cx)))
             .absolute()
             .top(px(50.))
@@ -472,7 +569,23 @@ impl Render for QuickOpen {
                             }),
                     )
                     .child(Input::new(&self.input))
-                    .children(rows)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .children(recent.then(|| {
+                                div()
+                                    .id("recent-tools")
+                                    .debug_selector(|| "recent-tools".to_owned())
+                                    .w(px(150.))
+                                    .flex_none()
+                                    .flex()
+                                    .flex_col()
+                                    .children(tools)
+                            }))
+                            .child(div().flex_1().flex().flex_col().children(rows)),
+                    )
                     .children(self.preview.as_ref().map(|(lines, mark)| {
                         div()
                             .id("quick-preview-pane")

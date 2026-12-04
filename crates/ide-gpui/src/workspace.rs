@@ -1451,7 +1451,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| this.quick_open(Mode::Files, window, cx)))
-            .on_action(cx.listener(|this, _: &RecentFiles, window, cx| this.quick_open(Mode::Files, window, cx)))
+            .on_action(cx.listener(|this, _: &RecentFiles, window, cx| this.quick_open(Mode::Recent, window, cx)))
             .on_action(cx.listener(|this, _: &NavigationBar, _, cx| {
                 if let Some(view) = this.editors.read(cx).active().cloned() {
                     view.update(cx, |v, cx| v.open_navigation_bar(cx));
