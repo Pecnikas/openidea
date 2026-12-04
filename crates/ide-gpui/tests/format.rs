@@ -79,3 +79,17 @@ fn ctrl_alt_o_applies_the_organize_imports_action(cx: &mut TestAppContext) {
     let s = state.clone();
     wait_for(&mut rig, "the organized text", |r| text(r, &s).starts_with("// organized\nlet value"));
 }
+
+#[gpui_kit::test]
+fn the_tree_menu_reformats_a_file_that_is_not_open(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", TEXT)]);
+    let file = rig.project().canonicalize().unwrap().join("a.fk");
+    let tree = rig.ws.read_with(&rig.cx, |w, _| w.tree().clone());
+    rig.cx.update(|window, cx| {
+        tree.update(cx, |t, cx| {
+            t.select(file, cx);
+            t.run_command(33, window, cx)
+        })
+    });
+    wait_for(&mut rig, "the formatting request", |r| r.asked("textDocument/formatting") == 1);
+}

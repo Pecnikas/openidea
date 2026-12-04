@@ -83,6 +83,10 @@ mod cmd {
     pub const AUTOSCROLL_TO_SOURCE: usize = 30;
     pub const SHOW_ROOT_PATHS: usize = 31;
     pub const FILE_DETAILS: usize = 32;
+    pub const REFORMAT: usize = 33;
+    pub const OPTIMIZE_IMPORTS: usize = 34;
+    pub const SAFE_DELETE: usize = 35;
+    pub const ASSOCIATED_APP: usize = 36;
 }
 
 /// The toggles of the options menu, kept in the UI state file under `tree`.
@@ -137,6 +141,11 @@ pub fn file_details(size: u64, mtime_ms: f64) -> String {
     format!("{day} {:02}:{:02}, {size}", minutes.rem_euclid(1440) / 60, minutes.rem_euclid(60))
 }
 
+fn open_with_system(path: &Path) -> std::io::Result<()> {
+    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    std::process::Command::new(opener).arg(path).spawn().map(drop)
+}
+
 enum Pop {
     Item(Point<Pixels>),
     New(Point<Pixels>),
@@ -154,12 +163,20 @@ pub enum TreeEvent {
     Open(PathBuf),
     /// Autoscroll to Source: the selected file shows in the editor, the focus stays in the tree.
     Peek(PathBuf),
+    /// Reformat Code or Optimize Imports on a file: it opens, then the editor command runs on it.
+    InFile(PathBuf, FileCommand),
     /// Where other files use a file: shown in the Find window.
     Usages(String, Vec<(PathBuf, ide_core::Range)>),
     Git(GitCommand, Vec<PathBuf>),
     Terminal(PathBuf),
     Run(Box<ide_run::RunConfig>),
     Debug(Box<ide_run::RunConfig>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileCommand {
+    Reformat,
+    OptimizeImports,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1015,13 +1032,18 @@ impl Tree {
                     .when(!sel.is_empty()),
                 ],
             },
+            MenuRow::item(SAFE_DELETE, "Safe Delete\u{2026}").hint("\u{2318}\u{232B}").when(!sel.is_empty()),
             MenuRow::item(DELETE, "Delete\u{2026}").hint("\u{232B}").when(!sel.is_empty()),
+            MenuRow::Sep,
+            MenuRow::item(REFORMAT, "Reformat Code").hint("\u{2325}\u{2318}L").when(file),
+            MenuRow::item(OPTIMIZE_IMPORTS, "Optimize Imports").hint("\u{2303}\u{2325}O").when(file),
             MenuRow::Sep,
             MenuRow::item(BESIDE, "Open in Right Split").when(file),
             MenuRow::Sub {
                 label: "Open In".into(),
                 rows: vec![
                     MenuRow::item(FINDER, "Finder").when(single),
+                    MenuRow::item(ASSOCIATED_APP, "Associated Application").when(file),
                     MenuRow::item(TERMINAL, "Terminal").when(single),
                 ],
             },
@@ -1147,7 +1169,22 @@ impl Tree {
                 }
             }
             RENAME => self.rename_selected(window, cx),
-            DELETE => self.delete_selected(window, cx),
+            DELETE | SAFE_DELETE => self.delete_selected(window, cx),
+            REFORMAT | OPTIMIZE_IMPORTS => {
+                if let Some(path) = paths.into_iter().next() {
+                    let which = if command == REFORMAT { FileCommand::Reformat } else { FileCommand::OptimizeImports };
+                    cx.emit(TreeEvent::InFile(path, which));
+                }
+            }
+            ASSOCIATED_APP => {
+                for path in paths.iter().filter(|p| self.rows.iter().any(|r| &r.path == *p && !r.dir)) {
+                    if let Err(e) = open_with_system(path) {
+                        let message = format!("Cannot open {} with its application: {e}", path.display());
+                        self.overlay.update(cx, |o, cx| o.notify(Level::Error, message, cx));
+                        break;
+                    }
+                }
+            }
             BESIDE => {
                 if let Some(path) = paths.into_iter().next() {
                     self.editors.update(cx, |a, cx| a.open_beside(path, window, cx));

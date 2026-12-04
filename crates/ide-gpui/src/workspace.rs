@@ -20,7 +20,7 @@ use crate::run::{Run, RunBar};
 use crate::search::{FindInFiles, SearchPanel};
 use crate::term::TermPanel;
 use crate::theme::{self, metrics};
-use crate::tree::{Tree, TreeEvent};
+use crate::tree::{FileCommand, Tree, TreeEvent};
 use crate::welcome::{Welcome, WelcomeEvent};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -344,6 +344,7 @@ impl Workspace {
             }),
             cx.subscribe_in(&tree, window, |this, _, event: &TreeEvent, window, cx| match event {
                 TreeEvent::Open(path) => this.open_file(path.clone(), None, window, cx),
+                TreeEvent::InFile(path, command) => this.in_file(path.clone(), *command, window, cx),
                 TreeEvent::Peek(path) => {
                     this.open_file(path.clone(), None, window, cx);
                     let focus = this.tree.read(cx).focus_handle(cx);
@@ -708,6 +709,40 @@ impl Workspace {
 
     pub fn open_file(&mut self, path: PathBuf, pos: Option<Pos>, window: &mut Window, cx: &mut Context<Self>) {
         self.editors.update(cx, |area, cx| area.open(path, pos, window, cx));
+    }
+
+    /// Opens `path`, then runs the editor command on it once the host holds its text.
+    fn in_file(&mut self, path: PathBuf, command: FileCommand, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file(path.clone(), None, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            for _ in 0..100 {
+                let done = this.update_in(cx, |this, window, cx| {
+                    let Some(view) = this.editors.read(cx).tabs().iter().find(|t| t.read(cx).path == path).cloned()
+                    else {
+                        return false;
+                    };
+                    let state = view.read(cx).state.clone();
+                    let len = state.read(cx).text().len();
+                    if view.read(cx).sync_state(len) != Some(true) {
+                        return false;
+                    }
+                    let focus = state.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                    match command {
+                        FileCommand::Reformat => window.dispatch_action(lsp::FormatDocument.boxed_clone(), cx),
+                        FileCommand::OptimizeImports => {
+                            window.dispatch_action(crate::actions::OptimizeImports.boxed_clone(), cx)
+                        }
+                    }
+                    true
+                });
+                if done.unwrap_or(true) {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+            }
+        })
+        .detach();
     }
 
     /// A window that comes to the front asks the host for external changes its watchers missed.
