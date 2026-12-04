@@ -61,9 +61,7 @@ pub fn main_class(args: &[String]) -> (Option<&str>, Option<bool>) {
 pub fn resolved(config: &RunConfig, info: &JavaLaunchInfo) -> RunConfig {
     let cp = info.class_paths.join(&info.path_list_separator);
     let mut args = Vec::new();
-    if config.kind == "spring-boot"
-        && !config.args.iter().any(|a| a.starts_with("-Dspring.output.ansi.enabled="))
-    {
+    if config.kind == "spring-boot" && !config.args.iter().any(|a| a.starts_with("-Dspring.output.ansi.enabled=")) {
         args.push("-Dspring.output.ansi.enabled=always".to_owned());
     }
     if !info.module_paths.is_empty() && !config.args.iter().any(|a| a == "-p" || a == "--module-path") {
@@ -151,8 +149,11 @@ pub async fn resolve(
     if matches!(info.build, Some(JavaBuildStatus::Failed | JavaBuildStatus::WithErrors))
         && policy != BuildPolicy::MakeAndContinueOnErrors
     {
-        let mut why: Vec<String> =
-            info.errors.iter().map(|e| format!("{}:{}: {}", PathBuf::from(e.path.clone()).display(), e.line, e.message)).collect();
+        let mut why: Vec<String> = info
+            .errors
+            .iter()
+            .map(|e| format!("{}:{}: {}", PathBuf::from(e.path.clone()).display(), e.line, e.message))
+            .collect();
         why.push(if info.build == Some(JavaBuildStatus::Failed) {
             format!("Build failed; '{}' was not started.", config.name)
         } else {

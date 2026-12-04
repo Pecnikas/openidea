@@ -482,7 +482,8 @@ impl Run {
             return self.steps(config, 0, job, cx);
         };
         let run = cx.entity();
-        editors.update(cx, |e, cx| e.save_all_then(move |_, cx| run.update(cx, |r, cx| r.steps(config, 0, job, cx)), cx));
+        editors
+            .update(cx, |e, cx| e.save_all_then(move |_, cx| run.update(cx, |r, cx| r.steps(config, 0, job, cx)), cx));
     }
 
     fn supported(&self, config: &RunConfig, depth: usize) -> Result<(), String> {
@@ -547,7 +548,8 @@ impl Run {
                     Err("The build tool project is unavailable or the command line is empty".to_owned())
                 } else {
                     let wrapper = dir.join(if kind == "maven" { "mvnw" } else { "gradlew" });
-                    let program = if wrapper.exists() { wrapper.display().to_string() } else { kind.replace("maven", "mvn") };
+                    let program =
+                        if wrapper.exists() { wrapper.display().to_string() } else { kind.replace("maven", "mvn") };
                     Ok(step_config(&config, &label, &program, split_args(&target), Some(dir.into())))
                 }
             }
@@ -614,11 +616,13 @@ impl Run {
             return job.finish(self, true, cx);
         }
         if job.done.is_none() && !config.allow_parallel && self.is_running(&config.id) {
-            let confirm =
-                self.backend.call(cx, |host, _| async move { Ok(ops::project::settings_get_global(&host).run.confirm_rerun) });
+            let confirm = self
+                .backend
+                .call(cx, |host, _| async move { Ok(ops::project::settings_get_global(&host).run.confirm_rerun) });
             cx.spawn(async move |this, cx| {
                 let confirm = confirm.await.unwrap_or(true);
-                this.update(cx, |this, cx| if confirm { this.ask_rerun(config, cx) } else { this.restart(config, cx) }).ok();
+                this.update(cx, |this, cx| if confirm { this.ask_rerun(config, cx) } else { this.restart(config, cx) })
+                    .ok();
             })
             .detach();
             return;

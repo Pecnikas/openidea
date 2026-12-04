@@ -134,7 +134,9 @@ fn every_changed_query_compiles_and_colours_a_declaration_and_a_call() {
     use gpui_kit::component::input::Rope;
     let name_at = |lang: &str, code: &str, word: &str| {
         let at = code.find(word).unwrap();
-        let found = SyntaxHighlighter::try_new(lang).unwrap_or_else(|e| panic!("{lang}: {e:#}")).capture_names(&Rope::from_str(code));
+        let found = SyntaxHighlighter::try_new(lang)
+            .unwrap_or_else(|e| panic!("{lang}: {e:#}"))
+            .capture_names(&Rope::from_str(code));
         found
             .iter()
             .filter(|(r, _)| r.start <= at && at < r.end)
