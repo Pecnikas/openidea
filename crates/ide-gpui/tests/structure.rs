@@ -87,7 +87,8 @@ fn the_problems_button_carries_the_error_count(cx: &mut TestAppContext) {
     assert_eq!(badge(&rig).as_deref(), Some("1"));
 }
 
-const MENU: [&str; 5] = ["structure-menu-0", "structure-menu-1", "structure-menu-2", "structure-menu-3", "structure-menu-4"];
+const MENU: [&str; 5] =
+    ["structure-menu-0", "structure-menu-1", "structure-menu-2", "structure-menu-3", "structure-menu-4"];
 
 fn pick(rig: &mut Rig, row: usize) {
     rig.cx.update(|window, _| window.refresh());

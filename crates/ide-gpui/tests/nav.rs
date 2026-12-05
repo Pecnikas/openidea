@@ -227,7 +227,11 @@ fn references_open_without_the_find_form_and_rerun_in_place(cx: &mut TestAppCont
     assert!(rig.cx.debug_bounds("usages-header").is_some(), "the usages have a header");
     assert!(rig.cx.debug_bounds("search-context").is_none(), "and no Find in Files form");
     assert!(rig.cx.debug_bounds("skip-hit").is_none(), "no replace checkbox on a usage");
-    assert_eq!(panel.read_with(&rig.cx, |p, _| p.groups().iter().map(|g| g.hits.len()).sum::<usize>()), 1, "no declaration");
+    assert_eq!(
+        panel.read_with(&rig.cx, |p, _| p.groups().iter().map(|g| g.hits.len()).sum::<usize>()),
+        1,
+        "no declaration"
+    );
     assert!(!panel.read_with(&rig.cx, |p, _| p.preview_lines()).is_empty(), "the first usage is previewed");
     let (path, at) = panel.read_with(&rig.cx, |p, _| p.origin().cloned()).expect("the caret the usages came from");
     let intel = rig.ws.read_with(&rig.cx, |w, _| w.intel().clone());

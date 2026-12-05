@@ -1275,11 +1275,13 @@ impl Render for SearchPanel {
                                 .when(i == this.selected, |d| d.bg(theme.list_active))
                                 .when(i != this.selected, |d| d.hover(|d| d.bg(theme.list_hover)))
                                 .when(marking, |d| {
-                                    d.child(div().debug_selector(|| "skip-hit".to_owned()).child(
-                                        Checkbox::new(("skip-hit", i))
-                                            .checked(kept)
-                                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_exclude(i, cx))),
-                                    ))
+                                    d.child(
+                                        div().debug_selector(|| "skip-hit".to_owned()).child(
+                                            Checkbox::new(("skip-hit", i)).checked(kept).on_click(
+                                                cx.listener(move |this, _, _, cx| this.toggle_exclude(i, cx)),
+                                            ),
+                                        ),
+                                    )
                                 })
                                 .child(div().text_color(theme.muted_foreground).child(format!("{}", hit.line + 1)))
                                 .child(StyledText::new(trimmed.to_owned()).with_highlights(marks))
