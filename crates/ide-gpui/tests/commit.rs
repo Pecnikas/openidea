@@ -676,3 +676,20 @@ fn delete_in_the_change_menu_asks_and_removes_the_file(cx: &mut TestAppContext) 
     });
     wait(&mut rig, &git, "the deletion", |_| !dir.join("a.txt").exists());
 }
+
+#[gpui_kit::test]
+fn ticking_amend_fills_the_message_with_the_last_commit_and_unticking_restores_the_text(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (_, dir, panel) = changed(&mut rig);
+    git_cli(&dir, &["commit", "--allow-empty", "-m", "the last one"]);
+    rig.cx.update(|window, cx| {
+        panel.update(cx, |p, cx| p.message().update(cx, |m, cx| m.set_value("draft", window, cx)))
+    });
+    let message = |cx: &mut gpui_kit::VisualTestContext| panel.read_with(cx, |p, cx| p.message().read(cx).value().to_string());
+    let at = bounds(&mut rig, "git-amend").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    rig.until("the last message", |cx| message(cx) == "the last one");
+    let at = bounds(&mut rig, "git-amend").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    assert_eq!(message(&mut rig.cx), "draft");
+}
