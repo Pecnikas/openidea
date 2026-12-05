@@ -151,16 +151,43 @@ impl ToolPrompts {
                 let Some(version) = version else {
                     return this.overlay.update(cx, |o, cx| o.notify(level, text, cx));
                 };
-                let this_entity = cx.weak_entity();
-                let download: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_, cx| {
-                    this_entity.update(cx, |this, cx| this.download_jdk(version, false, cx)).ok();
-                });
+                if toolchain && !this.prompted.insert(format!("toolchain:{version}")) {
+                    return;
+                }
                 let text = if toolchain {
                     format!("{text}\nThis build needs JDK {version}.")
                 } else {
                     format!("{text}\nThis project's Gradle runs on JDK {version}.")
                 };
-                this.overlay.update(cx, |o, cx| o.offer(level, text, vec![("Download JDK", download)], cx));
+                this.offer_download(level, text, version, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn offer_download(&mut self, level: Level, text: String, version: u32, cx: &mut Context<Self>) {
+        let this_entity = cx.weak_entity();
+        let download: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_, cx| {
+            this_entity.update(cx, |this, cx| this.download_jdk(version, false, cx)).ok();
+        });
+        self.overlay.update(cx, |o, cx| o.offer(level, text, vec![("Download JDK", download)], cx));
+    }
+
+    /// Once per project open: a toolchain JDK the Gradle build asks for and none installed has, before any
+    /// server fails on it (kotlin-lsp only logs "No locally installed toolchains match").
+    pub fn check_toolchain(&mut self, cx: &mut Context<Self>) {
+        self.prompted.retain(|k| !k.starts_with("toolchain:"));
+        let missing = self.backend.call(cx, |host, w| async move { ops::tools::gradle_toolchain_missing(&host, &w).await });
+        cx.spawn(async move |this, cx| {
+            let Some(version) = missing.await.ok().flatten() else { return };
+            this.update(cx, |this, cx| {
+                if this.prompted.insert(format!("toolchain:{version}")) {
+                    let text = format!(
+                        "Gradle project sync cannot work: the build asks for a toolchain JDK {version} and none is installed, so the Java and Kotlin language servers cannot import it.\nThis build needs JDK {version}."
+                    );
+                    this.offer_download(Level::Warning, text, version, cx);
+                }
             })
             .ok();
         })
@@ -214,7 +241,10 @@ impl ToolPrompts {
             let channel = ops::Channel::new(move |e| {
                 tx.unbounded_send(e).ok();
             });
-            ops::tools::tools_install(&host, &w, key, RequestId::next(), channel).await
+            let info = ops::tools::tools_install(&host, &w, key.clone(), RequestId::next(), channel).await?;
+            // A server that was missing stays down until restarted; the restart waits for it to be ready.
+            tokio::spawn(async move { ops::lsp::lsp_restart_named(&host, &key).await });
+            Ok(info)
         });
         self.finish(id, title, name, task, |info| match info.version {
             Some(v) => format!("{} installed, version {v}", info.display_name),

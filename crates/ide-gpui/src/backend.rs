@@ -111,7 +111,6 @@ impl Core {
         let (done, finished) = futures::channel::oneshot::channel();
         self.runtime.spawn(async move {
             let labels = core.labels.lock().map(|l| l.clone()).unwrap_or_default();
-            let gradle = gradle_stops(&core.host, &labels);
             labels.iter().for_each(|label| core.host.close_project_detached(label));
             let stop = async {
                 core.host.wait_closes().await;
@@ -120,53 +119,11 @@ impl Core {
             if tokio::time::timeout(limit, stop).await.is_err() {
                 tracing::warn!("the host did not stop within {limit:?}");
             }
-            for stop in gradle {
-                stop.run().await;
-            }
+            crate::daemons::stop_owned();
             done.send(()).ok();
         });
         finished.await.ok();
     }
-}
-
-/// `gradlew --stop` for a project the app opened: the daemons its language servers and runs started outlive them.
-struct GradleStop {
-    program: PathBuf,
-    root: PathBuf,
-    env: std::collections::BTreeMap<String, String>,
-}
-
-impl GradleStop {
-    async fn run(self) {
-        let mut command = tokio::process::Command::new(&self.program);
-        command.arg("--stop").current_dir(&self.root).envs(&self.env).kill_on_drop(true);
-        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        match command.spawn() {
-            Ok(mut child) => {
-                if tokio::time::timeout(Duration::from_secs(15), child.wait()).await.is_err() {
-                    tracing::warn!("{} --stop did not finish", self.program.display());
-                }
-            }
-            Err(error) => tracing::warn!("cannot run {}: {error}", self.program.display()),
-        }
-    }
-}
-
-fn gradle_stops(host: &Host, labels: &BTreeSet<Arc<str>>) -> Vec<GradleStop> {
-    let mut seen = BTreeSet::new();
-    labels
-        .iter()
-        .filter_map(|label| {
-            let root = host.project(label).ok()?.root.clone();
-            if !root.join("gradlew").is_file() || !seen.insert(root.clone()) {
-                return None;
-            }
-            let settings = ide_host::ops::project::settings_get(host, label);
-            let program = ide_sdk::apply::gradle_command(&root, &root, &settings);
-            let env = ide_sdk::apply::gradle_build_env(&root, &root, &program.to_string_lossy(), &settings, None);
-            Some(GradleStop { program, root, env })
-        })
-        .collect()
 }
 
 /// The app-wide part, reached only to make window handles.
@@ -335,6 +292,15 @@ impl Backend {
             labels.remove(&self.window);
         }
         self.host.close_project_detached(&self.window);
+        // The window's servers are gone, so the daemons they started idle: stop ours unless another window still builds.
+        let (host, core) = (self.host.clone(), self.core.clone());
+        self.core.runtime.spawn(async move {
+            host.wait_closes().await;
+            let others = core.labels.lock().map(|l| l.clone()).unwrap_or_default();
+            if !others.iter().any(|l| host.project(l).is_ok_and(|p| is_gradle(&p.root))) {
+                crate::daemons::stop_owned();
+            }
+        });
     }
 
     /// Runs `f` on the host runtime and hands the result to the UI thread.
@@ -391,4 +357,8 @@ impl Backend {
     pub async fn shutdown(&self) {
         self.core.shutdown(SHUTDOWN_LIMIT).await
     }
+}
+
+fn is_gradle(root: &Path) -> bool {
+    ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"].iter().any(|f| root.join(f).is_file())
 }

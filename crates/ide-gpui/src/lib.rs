@@ -5,6 +5,7 @@ pub mod breakpoints;
 pub mod build;
 pub mod carets;
 pub mod commands;
+pub mod daemons;
 pub mod ctxmenu;
 pub mod ctxpop;
 pub mod dbgdata;
