@@ -1696,6 +1696,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &crate::everywhere::SearchEverywhere, window, cx| {
                 this.search_everywhere(crate::everywhere::Tab::All, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &crate::everywhere::SearchActions, window, cx| {
+                this.search_everywhere(crate::everywhere::Tab::Actions, window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &crate::quick::OpenClass, window, cx| this.quick_open(Mode::Classes, window, cx)),
             )
