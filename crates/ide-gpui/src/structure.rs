@@ -467,6 +467,7 @@ impl StructurePanel {
             .pl(px(6. + 16. * depth(outline, i) as f32))
             .pr(px(8.))
             .rounded(metrics::CONTROL_RADIUS)
+            .overflow_hidden()
             .cursor_pointer()
             .when(selected, |d| d.bg(p.selected))
             .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
@@ -486,10 +487,18 @@ impl StructurePanel {
                 }))
             }))
             .child(icons::icon(symbol_icon(node.kind), metrics::ICON, cx))
-            .child(div().truncate().child(node.name.clone()))
-            .children(
-                node.detail.map(|d| div().truncate().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(d)),
+            .child(
+                div()
+                    .flex_none()
+                    .debug_selector({
+                        let name = node.name.clone();
+                        move || format!("structure-name-{name}")
+                    })
+                    .child(node.name.clone()),
             )
+            .children(node.detail.map(|d| {
+                div().flex_1().min_w_0().truncate().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(d)
+            }))
             .on_click(move |_, window, cx| target.update(cx, |v, cx| v.goto(at, window, cx)))
             .into_any_element()
     }

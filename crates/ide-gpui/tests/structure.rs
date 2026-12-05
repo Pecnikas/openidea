@@ -165,3 +165,27 @@ fn an_edit_that_changes_the_outline_while_inherited_rows_show_does_not_panic(cx:
     wait(&mut rig, "the new outline", |cx| view.read_with(cx, |v, _| v.decor.outline.len() == 5));
     wait(&mut rig, "the reloaded rows", |cx| panel.read_with(cx, |p, cx| p.rows(cx).len() == 6));
 }
+
+#[gpui_kit::test]
+fn a_long_signature_does_not_squeeze_the_name_out_of_the_row(cx: &mut TestAppContext) {
+    let (mut rig, view) = setup(cx);
+    let at = ide_core::Pos::new(0, 0);
+    let range = ide_core::Range { start: at, end: at };
+    let item = |name: &str, detail: &str| ide_core::OutlineItem {
+        name: name.into(),
+        detail: Some(detail.into()),
+        kind: ide_core::SymbolKind::Function,
+        range,
+        selection_range: range,
+        children: vec![],
+        visibility: None,
+        implements: None,
+        self_type: None,
+    };
+    let long = "fn(a: very_long_type_name, b: another_long_type_name, c: yet_another_long_type_name) -> Result<Vec<String>, Error>";
+    view.update(&mut rig.cx, |v, _| v.decor.outline = ide_gpui::outline::Outline::new(&[item("score", long)]));
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let name = rig.cx.debug_bounds("structure-name-score").expect("the name of the row");
+    assert!(name.size.width > gpui_kit::px(30.), "the name keeps its width: {name:?}");
+}
