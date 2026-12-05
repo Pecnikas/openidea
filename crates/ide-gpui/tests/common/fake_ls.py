@@ -216,6 +216,8 @@ def handle(req):
         loc = {"uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
         if method.endswith("definition"):
             reply(req, [loc])
+        elif log and os.path.exists(log.name + ".refs_empty"):
+            reply(req, [])
         else:
             decl = {"uri": uri, "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 1}}}
             reply(req, [loc, loc] + ([decl] if params.get("context", {}).get("includeDeclaration") else []))

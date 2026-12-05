@@ -295,6 +295,10 @@ pub fn backend_event(view: &mut DocView, event: &crate::backend::BackendEvent, c
     match event {
         BackendEvent::Ide(IdeEvent::VcsChanged { .. }) => changes(view, CHANGES_AFTER_VCS, cx),
         BackendEvent::Saved { doc, result: Ok(()) } if *doc == view.doc => changes(view, CHANGES_AFTER_VCS, cx),
+        BackendEvent::Ide(IdeEvent::LanguageServer { status: ide_core::event::ServerStatus::Ready, .. })
+        | BackendEvent::Ide(IdeEvent::LspRefresh { kind: ide_core::event::LspRefreshKind::CodeLens, .. }) => {
+            crate::lens::recount(view, cx)
+        }
         BackendEvent::Ide(IdeEvent::SettingsChanged { .. }) => {
             view.margin_column = crate::backend::Backend::hard_wrap_at(cx, &view.language);
             cx.notify();
