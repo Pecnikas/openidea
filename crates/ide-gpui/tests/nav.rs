@@ -347,3 +347,24 @@ fn cmd_shift_e_works_with_the_focus_outside_the_editor(cx: &mut TestAppContext) 
     });
     rig.cx.executor().advance_clock(std::time::Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn go_to_line_leaves_context_below_the_target(cx: &mut TestAppContext) {
+    let text: String = (0..300).map(|i| format!("line {i}\n")).collect();
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", text.as_bytes())]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.simulate_resize(gpui_kit::size(gpui_kit::px(900.), gpui_kit::px(500.)));
+    open(&mut rig, "a.fk");
+    rig.cx.run_until_parked();
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.simulate_keystrokes("cmd-l");
+    rig.cx.simulate_input("20");
+    rig.cx.simulate_keystrokes("enter");
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let (rows, row) = state.read_with(&rig.cx, |s, _| (s.visible_row_range().expect("laid out"), s.cursor_position().line as usize));
+    assert!(rows.start + 5 <= row && row + 5 <= rows.end, "line 28 has context: visible {rows:?}, row {row}");
+    rig.cx.executor().advance_clock(std::time::Duration::from_secs(1));
+}
