@@ -10,7 +10,8 @@ use crate::debug::{
 };
 use crate::find::{FindInFile, ReplaceInFile};
 use crate::lsp::{
-    ApplyQuickFix, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, NavBack,
+    ApplyQuickFix, GenerateCode, RefactorConstant, RefactorInline, RefactorMethod, RefactorMove, RefactorThis,
+    RefactorVariable, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, NavBack,
     NavForward, NextProblem, ParameterInfo, PrevProblem, QuickDocumentation, RenameSymbol, ShowUsages,
 };
 use crate::menus::*;
@@ -132,6 +133,14 @@ pub fn bind(cx: &mut App) {
         // editor.cloneCaretAbove / Below is the double Alt press, which a key table cannot hold; the kit's cmd-alt-Up/Down stay
         // refactor.rename
         KeyBinding::new("shift-f6", RenameSymbol, ws),
+        // refactor.thisMenu, move, extractVariable, extractMethod, extractConstant, inline; code.generate
+        KeyBinding::new("ctrl-t", RefactorThis, ed),
+        KeyBinding::new("f6", RefactorMove, ed),
+        KeyBinding::new("cmd-alt-v", RefactorVariable, ed),
+        KeyBinding::new("cmd-alt-m", RefactorMethod, ed),
+        KeyBinding::new("cmd-alt-c", RefactorConstant, ed),
+        KeyBinding::new("cmd-alt-n", RefactorInline, ed),
+        KeyBinding::new("cmd-n", GenerateCode, ed),
         // file.save, file.openProject, editor.closeTab
         KeyBinding::new("cmd-s", Save, ws),
         KeyBinding::new("cmd-shift-alt-o", OpenFolder, ws),

@@ -169,8 +169,15 @@ def handle(req):
             reply(req, [{"title": "Organize imports", "kind": "source.organizeImports",
                          "edit": {"changes": {uri: [{"range": at, "newText": "// organized\n"}]}}}])
             return
+        only = params.get("context", {}).get("only", [])
+        if only == ["refactor"]:
+            reply(req, [{"title": "Extract function", "kind": "refactor.extract.function",
+                         "edit": {"changes": {uri: [{"range": at, "newText": "fn()\n"}]}}}])
+            return
         reply(req, [{"title": "Prefix with underscore", "kind": "quickfix", "isPreferred": True,
-                     "edit": {"changes": {uri: [{"range": at, "newText": "_"}]}}}])
+                     "edit": {"changes": {uri: [{"range": at, "newText": "_"}]}}},
+                    {"title": "Generate getters", "kind": "source.generate.accessors",
+                     "edit": {"changes": {uri: [{"range": at, "newText": "get()\n"}]}}}])
     elif method == "textDocument/codeLens":
         reply(req, lenses(params["textDocument"]["uri"]))
     elif method == "codeLens/resolve":

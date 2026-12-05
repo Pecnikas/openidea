@@ -40,7 +40,14 @@ actions!(
         GotoSuperMethod,
         NextProblem,
         PrevProblem,
-        ApplyQuickFix
+        ApplyQuickFix,
+        GenerateCode,
+        RefactorThis,
+        RefactorMove,
+        RefactorVariable,
+        RefactorConstant,
+        RefactorMethod,
+        RefactorInline
     ]
 );
 
@@ -259,6 +266,8 @@ pub struct Provider {
     applying: Slot,
     /// Insert Live Template (cmd-J): the next list holds the templates only.
     pub templates_only: Cell<bool>,
+    /// Generate / Refactor menu items: the next code action list holds those actions only.
+    pub only: Cell<Option<crate::hints::Only>>,
 }
 
 /// The last completion answer: what a resolve needs to turn an item back into the host's.
@@ -354,6 +363,7 @@ impl Provider {
             resolving: Slot::default(),
             applying: Slot::default(),
             templates_only: Cell::new(false),
+            only: Cell::new(None),
         })
     }
 

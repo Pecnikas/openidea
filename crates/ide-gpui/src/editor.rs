@@ -10,11 +10,12 @@ use crate::difftab::DiffTab;
 use crate::docsync::{DocSync, Replace, Request};
 use crate::everywhere::SearchEverywhere;
 use crate::groups::{Dir, Node};
-use crate::hints::{self, Hints};
+use crate::hints::{self, Hints, Only};
 use crate::icons;
 use crate::lens::{self, Lens};
 use crate::lsp::{
-    self, ApplyQuickFix, Diag, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod,
+    self, ApplyQuickFix, Diag, GenerateCode, RefactorConstant, RefactorInline, RefactorMethod, RefactorMove,
+    RefactorThis, RefactorVariable, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod,
     GotoTypeDeclaration, Intel, IntelEvent, NextProblem, ParameterInfo, PrevProblem, Provider, QuickDocumentation,
     RenameSymbol, ShowUsages,
 };
@@ -1213,6 +1214,15 @@ impl DocView {
         });
     }
 
+    /// The code action list of alt-enter with the actions of `only` alone (Generate, Refactor items of the text menu).
+    fn actions_only(&mut self, only: Only, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(provider) = self.provider.clone() else { return };
+        provider.only.set(Some(only));
+        let handle = self.state.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        window.dispatch_action(ToggleCodeActions.boxed_clone(), cx);
+    }
+
     /// alt-shift-enter: the first fix of the list alt-enter shows (quick fixes first, preferred first), without the list.
     fn apply_quick_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.clone();
@@ -1960,6 +1970,13 @@ impl Render for DocView {
                 this.goto_kind(ide_lsp::types::GotoKind::TypeDefinition, "Type declarations", window, cx)
             }))
             .on_action(cx.listener(|this, _: &ApplyQuickFix, w, cx| this.apply_quick_fix(w, cx)))
+            .on_action(cx.listener(|this, _: &GenerateCode, w, cx| this.actions_only(Only::Generate, w, cx)))
+            .on_action(cx.listener(|this, _: &RefactorThis, w, cx| this.actions_only(Only::Refactor, w, cx)))
+            .on_action(cx.listener(|this, _: &RefactorMove, w, cx| this.actions_only(Only::Move, w, cx)))
+            .on_action(cx.listener(|this, _: &RefactorVariable, w, cx| this.actions_only(Only::Variable, w, cx)))
+            .on_action(cx.listener(|this, _: &RefactorConstant, w, cx| this.actions_only(Only::Constant, w, cx)))
+            .on_action(cx.listener(|this, _: &RefactorMethod, w, cx| this.actions_only(Only::Method, w, cx)))
+            .on_action(cx.listener(|this, _: &RefactorInline, w, cx| this.actions_only(Only::Inline, w, cx)))
             .on_action(cx.listener(|this, _: &ParameterInfo, _, cx| {
                 if let Some(provider) = this.provider.clone() {
                     let state = this.state.clone();

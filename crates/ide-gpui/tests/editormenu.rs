@@ -84,3 +84,46 @@ fn the_menu_shows_the_shortcut_of_each_item_that_has_one(cx: &mut TestAppContext
         rig.cx.update(|window, _| ide_gpui::ctxmenu::shortcut(window, &gpui_kit::component::input::Paste, None));
     assert_eq!(outside, None, "the lookup without the editor's focus finds nothing, which hid the hints");
 }
+
+fn right_click_text(rig: &mut Rig, view: &gpui_kit::Entity<DocView>) {
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let (row, code) = state.read_with(&rig.cx, |s, _| {
+        let (x, width) = s.gutter_column_span(gpui_kit::component::input::GutterColumn::FoldIcons).unwrap();
+        (s.row_bounds(0).expect("laid out"), x + width)
+    });
+    let at = gpui_kit::point(code + gpui_kit::px(40.), row.center().y);
+    rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    rig.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+}
+
+fn open_fk(rig: &mut Rig) -> gpui_kit::Entity<DocView> {
+    let file = rig.project().join("a.fk");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap()
+}
+
+#[gpui_kit::test]
+fn generate_and_refactor_items_list_only_their_own_server_actions(cx: &mut TestAppContext) {
+    let (mut rig, _) = common::rig_fake(cx, &[("a.fk", b"let value = 1;\n")]);
+    let view = open_fk(&mut rig);
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let titles = |rig: &Rig| {
+        state.read_with(&rig.cx, |s, _| {
+            s.code_action_menu_state().items.iter().map(|i| i.action.title.clone()).collect::<Vec<_>>()
+        })
+    };
+    right_click_text(&mut rig, &view);
+    rig.cx.simulate_keystrokes("g g enter");
+    rig.until("the list", |cx| state.read_with(cx, |s, _| s.code_action_menu_state().open));
+    assert_eq!(titles(&rig), ["Generate getters"]);
+    rig.cx.simulate_keystrokes("escape");
+    rig.cx.run_until_parked();
+
+    right_click_text(&mut rig, &view);
+    rig.cx.simulate_keystrokes("r r enter enter");
+    rig.until("the list", |cx| state.read_with(cx, |s, _| s.code_action_menu_state().open));
+    assert_eq!(titles(&rig), ["Extract function"]);
+}

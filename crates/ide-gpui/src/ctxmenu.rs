@@ -5,7 +5,10 @@
 use crate::actions::{FoldAll, ToggleColumnMode, UnfoldAll};
 use crate::ctxpop::{self, Row};
 use crate::editor::DocView;
-use crate::lsp::{FindReferences, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, RenameSymbol};
+use crate::lsp::{
+    FindReferences, GenerateCode, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, RefactorConstant, RefactorInline,
+    RefactorMethod, RefactorMove, RefactorThis, RefactorVariable, RenameSymbol,
+};
 use crate::menus::GitShowHistory;
 use crate::search::FindInFiles;
 use crate::workspace::SplitRight;
@@ -57,6 +60,20 @@ pub fn entries(selection: bool, read_only: bool) -> Vec<Entry> {
     ));
     v.push(Entry::Sep);
     v.push(Entry::Item("Rename\u{2026}", Box::new(RenameSymbol), read_only));
+    let edit = |label, action: Box<dyn Action>| Entry::Item(label, action, read_only);
+    v.push(Entry::Sub(
+        "Refactor",
+        vec![
+            edit("Refactor This\u{2026}", Box::new(RefactorThis)),
+            Entry::Sep,
+            edit("Move\u{2026}", Box::new(RefactorMove)),
+            edit("Introduce Variable\u{2026}", Box::new(RefactorVariable)),
+            edit("Introduce Constant\u{2026}", Box::new(RefactorConstant)),
+            edit("Extract Method\u{2026}", Box::new(RefactorMethod)),
+            edit("Inline\u{2026}", Box::new(RefactorInline)),
+        ],
+    ));
+    v.push(edit("Generate\u{2026}", Box::new(GenerateCode)));
     v.push(Entry::Sep);
     v.push(item("Split Right", Box::new(SplitRight)));
     v.push(Entry::Sub("Git", vec![item("Show History", Box::new(GitShowHistory))]));
