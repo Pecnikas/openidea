@@ -1985,7 +1985,7 @@ mod package_tests {
         assert_eq!(package_kind("web/src", &roots), None);
         assert_eq!(package_kind("src/main/java/gen", &roots), None);
         let labels = |k| new_rows(k, &[]).len();
-        assert_eq!((labels(None), labels(Some(PackageKind::Jvm)), labels(Some(PackageKind::Python))), (2, 2, 3));
+        assert_eq!((labels(None), labels(Some(PackageKind::Jvm)), labels(Some(PackageKind::Python))), (4, 4, 5));
     }
 
     #[test]
