@@ -90,6 +90,9 @@ mod cmd {
     pub const GIT_HISTORY: usize = 37;
     pub const NEW_PACKAGE: usize = 100;
     pub const NEW_PY_PACKAGE: usize = 101;
+    /// `NEW_TEMPLATE + template * KINDS + kind`: an entry of `newfile::TEMPLATES`.
+    pub const NEW_TEMPLATE: usize = 1000;
+    pub const KINDS: usize = 16;
 }
 
 /// The toggles of the options menu, kept in the UI state file under `tree`.
@@ -185,6 +188,7 @@ struct Inline {
     dir: PathBuf,
     folder: bool,
     package: Option<PackageKind>,
+    template: Option<(usize, usize)>,
     input: Entity<InputState>,
     _subscription: Subscription,
 }
@@ -340,7 +344,7 @@ pub fn package_segments(raw: &str, kind: PackageKind) -> Result<Vec<String>, Str
 }
 
 /// The New entries of a folder: a package replaces Directory in a JVM source root, a Python package comes after it.
-fn new_rows(kind: Option<PackageKind>) -> Vec<MenuRow> {
+fn new_rows(kind: Option<PackageKind>, templates: &[usize]) -> Vec<MenuRow> {
     use cmd::*;
     let mut rows = vec![MenuRow::item(NEW_FILE, "File")];
     rows.push(if kind == Some(PackageKind::Jvm) {
@@ -350,6 +354,20 @@ fn new_rows(kind: Option<PackageKind>) -> Vec<MenuRow> {
     });
     if kind == Some(PackageKind::Python) {
         rows.push(MenuRow::item(NEW_PY_PACKAGE, "Python Package"));
+    }
+    if !templates.is_empty() {
+        rows.push(MenuRow::Sep);
+    }
+    for &t in templates {
+        let template = &crate::newfile::TEMPLATES[t];
+        let id = |kind: usize| NEW_TEMPLATE + t * KINDS + kind;
+        rows.push(match template.kinds {
+            [_] => MenuRow::item(id(0), template.name),
+            kinds => MenuRow::Sub {
+                label: template.name.into(),
+                rows: kinds.iter().enumerate().map(|(i, k)| MenuRow::item(id(i), k.label)).collect(),
+            },
+        });
     }
     rows
 }
@@ -900,15 +918,40 @@ impl Tree {
         package_kind(&rel, &self.roots)
     }
 
+    fn new_rows_here(&self) -> Vec<MenuRow> {
+        let kind = self.package_kind_here();
+        let templates = match (self.target_dir().or_else(|| self.root.clone()), self.root.as_deref()) {
+            (Some(dir), Some(root)) => crate::newfile::offered(
+                &dir,
+                root,
+                kind == Some(PackageKind::Jvm),
+                kind == Some(PackageKind::Python),
+            ),
+            _ => Vec::new(),
+        };
+        new_rows(kind, &templates)
+    }
+
     pub fn new_item(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.begin_new(folder, None, window, cx);
+        self.begin_new(folder, None, None, window, cx);
     }
 
     pub fn new_package(&mut self, kind: PackageKind, window: &mut Window, cx: &mut Context<Self>) {
-        self.begin_new(true, Some(kind), window, cx);
+        self.begin_new(true, Some(kind), None, window, cx);
     }
 
-    fn begin_new(&mut self, folder: bool, package: Option<PackageKind>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn new_from_template(&mut self, template: usize, kind: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.begin_new(false, None, Some((template, kind)), window, cx);
+    }
+
+    fn begin_new(
+        &mut self,
+        folder: bool,
+        package: Option<PackageKind>,
+        template: Option<(usize, usize)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(dir) = self.target_dir().or_else(|| self.root.clone()) else { return };
         let input = cx.new(|cx| InputState::new(window, cx));
         let subscription = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
@@ -917,7 +960,10 @@ impl Tree {
                 if let Some(inline) = this.inline.take() {
                     window.focus(&this.focus, cx);
                     this.rebuild();
-                    this.create(inline.dir.clone(), name, inline.folder, inline.package, window, cx);
+                    match inline.template {
+                        Some((t, k)) => this.create_from_template(inline.dir.clone(), name, t, k, window, cx),
+                        None => this.create(inline.dir.clone(), name, inline.folder, inline.package, window, cx),
+                    }
                 }
             }
             InputEvent::Blur => {
@@ -933,7 +979,7 @@ impl Tree {
             self.load(dir.clone(), window, cx);
         }
         let focus = input.read(cx).focus_handle(cx);
-        self.inline = Some(Inline { dir, folder, package, input, _subscription: subscription });
+        self.inline = Some(Inline { dir, folder, package, template, input, _subscription: subscription });
         self.rebuild();
         window.focus(&focus, cx);
         cx.notify();
@@ -989,6 +1035,53 @@ impl Tree {
             if !folder {
                 cx.emit(TreeEvent::Open(path));
             }
+        });
+    }
+
+    fn create_from_template(
+        &mut self,
+        dir: PathBuf,
+        input: String,
+        template: usize,
+        kind: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::newfile as nf;
+        let (t, k) = (&nf::TEMPLATES[template], &nf::TEMPLATES[template].kinds[kind]);
+        let Some((folders, name, file)) = nf::plan(t, k, &input) else {
+            return self.overlay.update(cx, |o, cx| o.notify(Level::Error, "Not a valid file name", cx));
+        };
+        let target_dir = folders.iter().fold(dir.clone(), |p, s| p.join(s));
+        let rel = self
+            .root
+            .as_deref()
+            .and_then(|r| target_dir.strip_prefix(r).ok())
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        let package = match t.needs {
+            nf::Needs::Jvm => nf::jvm_package(&rel, &self.roots),
+            nf::Needs::Go => nf::go_package(&target_dir, self.root.as_deref().unwrap_or(&dir)),
+            _ => String::new(),
+        };
+        let text = nf::render(k.body, &name, &file, &package);
+        let path = target_dir.join(&file);
+        let task = self.backend.call(cx, {
+            let path = path.clone();
+            move |host, w| async move {
+                if path.exists() {
+                    return Err(ide_core::IdeError::new(
+                        ide_core::error::ErrorKind::AlreadyExists,
+                        format!("{} already exists", path.display()),
+                    ));
+                }
+                ops::fs::fs_create_file_bytes(&host, &w, path, ide_core::IpcBytes(text.into_bytes())).await
+            }
+        });
+        self.after(task, dir.clone(), window, cx, move |this, window, cx| {
+            this.expanded.insert(dir.clone());
+            this.load(dir, window, cx);
+            cx.emit(TreeEvent::Open(path));
         });
     }
 
@@ -1137,7 +1230,7 @@ impl Tree {
         let inside = self.root.is_some();
         let _ = cx;
         let mut rows = vec![
-            MenuRow::Sub { label: "New".into(), rows: new_rows(self.package_kind_here()) },
+            MenuRow::Sub { label: "New".into(), rows: self.new_rows_here() },
             MenuRow::Sep,
             MenuRow::item(CUT, "Cut").when(!sel.is_empty()),
             MenuRow::item(COPY, "Copy").when(!sel.is_empty()),
@@ -1267,7 +1360,7 @@ impl Tree {
         let (at, rows, prefix) = match self.menu.as_ref()? {
             Pop::Item(at) => (*at, self.item_rows(cx), "tree-menu"),
             Pop::Options(at) => (*at, self.option_rows(), "tree-options"),
-            Pop::New(at) => (*at, new_rows(self.package_kind_here()), "tree-new"),
+            Pop::New(at) => (*at, self.new_rows_here(), "tree-new"),
         };
         let (pick, close) = (cx.entity(), cx.entity());
         Some(
@@ -1301,6 +1394,10 @@ impl Tree {
         let joined = |list: Vec<String>| ClipboardItem::new_string(list.join("\n"));
         match command {
             NEW_FILE | NEW_DIR => self.new_item(command == NEW_DIR, window, cx),
+            NEW_TEMPLATE.. => {
+                let n = command - NEW_TEMPLATE;
+                self.new_from_template(n / KINDS, n % KINDS, window, cx)
+            }
             NEW_PACKAGE => self.new_package(PackageKind::Jvm, window, cx),
             NEW_PY_PACKAGE => self.new_package(PackageKind::Python, window, cx),
             CUT | COPY => self.clip = Some((paths, command == CUT)),
@@ -1879,7 +1976,7 @@ mod package_tests {
         assert_eq!(package_kind("lib", &roots), Some(PackageKind::Python));
         assert_eq!(package_kind("web/src", &roots), None);
         assert_eq!(package_kind("src/main/java/gen", &roots), None);
-        let labels = |k| new_rows(k).len();
+        let labels = |k| new_rows(k, &[]).len();
         assert_eq!((labels(None), labels(Some(PackageKind::Jvm)), labels(Some(PackageKind::Python))), (2, 2, 3));
     }
 

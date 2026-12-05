@@ -437,3 +437,36 @@ fn a_python_package_makes_a_folder_and_an_init_file_in_each_new_level(cx: &mut T
         ["pkg/__init__.py", "pkg/inner/__init__.py"].iter().all(|f| r.project.join(f).is_file())
     });
 }
+
+#[gpui_kit::test]
+fn the_new_popup_offers_file_templates_and_creates_the_file_from_one(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let json = ide_gpui::newfile::TEMPLATES.iter().position(|t| t.name == "JSON File").unwrap();
+    rig.focus_tree();
+    rig.cx.simulate_keystrokes("ctrl-enter");
+    let selector: &'static str = Box::leak(format!("tree-new-{}", 1000 + json * 16).into_boxed_str());
+    rig.click(selector);
+    let input = rig.tree().read_with(&rig.cx, |t, _| t.inline_input()).expect("the name editor");
+    rig.cx.update(|window, cx| input.update(cx, |s, cx| s.set_value("settings".to_owned(), window, cx)));
+    rig.cx.simulate_keystrokes("enter");
+    rig.until("the new file", |r| std::fs::metadata(r.project.join("settings.json")).is_ok_and(|m| m.len() > 0));
+    assert_eq!(std::fs::read_to_string(rig.project.join("settings.json")).unwrap(), "{\n  \n}\n");
+}
+
+#[gpui_kit::test]
+fn a_kotlin_class_in_a_gradle_project_is_made_with_its_package_folders(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    std::fs::create_dir_all(rig.project.join("src/main/kotlin")).unwrap();
+    std::fs::write(rig.project.join("build.gradle.kts"), "").unwrap();
+    rig.cx.update(|window, cx| {
+        rig.ws.update(cx, |w, cx| w.tree().update(cx, |t, cx| t.new_from_template(0, 0, window, cx)))
+    });
+    let input = rig.tree().read_with(&rig.cx, |t, _| t.inline_input()).expect("the name editor");
+    rig.cx.update(|window, cx| {
+        input.update(cx, |s, cx| s.set_value("src.main.kotlin.com.acme.Greeter".to_owned(), window, cx))
+    });
+    rig.cx.simulate_keystrokes("enter");
+    let file = rig.project.join("src/main/kotlin/com/acme/Greeter.kt");
+    rig.until("the class", |_| std::fs::metadata(&file).is_ok_and(|m| m.len() > 0));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "package com.acme\n\nclass Greeter {\n    \n}\n");
+}
