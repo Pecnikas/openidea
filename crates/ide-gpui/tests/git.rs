@@ -1613,6 +1613,7 @@ fn a_click_on_a_branch_of_the_popup_opens_its_menu_and_does_not_check_it_out(cx:
     rig.cx.update(|window, _| window.refresh());
     rig.cx.run_until_parked();
     let row = rig.cx.debug_bounds("git-branch-row-side").expect("the branch row");
+    assert!(rig.cx.debug_bounds("git-branch-arrow-side").is_some(), "a submenu arrow on the row");
     rig.cx.simulate_click(row.center(), gpui_kit::Modifiers::none());
     rig.cx.run_until_parked();
     assert!(rig.cx.debug_bounds("git-popup-branch-menu-0").is_some(), "the branch menu with Checkout");

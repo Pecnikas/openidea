@@ -151,7 +151,9 @@ impl Render for GitBar {
                     cx,
                 );
                 let (left, right) = (menu_branch.clone(), menu_branch);
+                let arrow = format!("git-branch-arrow-{name}");
                 let row = row
+                    .child(div().text_color(crate::theme::palette(cx).fg_muted).debug_selector(move || arrow.clone()).child("\u{203A}"))
                     .debug_selector(move || format!("git-branch-row-{name}"))
                     .on_mouse_down(
                         MouseButton::Right,
