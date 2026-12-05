@@ -466,3 +466,20 @@ fn long_lines_wrap_clear_of_the_inspection_widget(cx: &mut TestAppContext) {
     let counted = widest(&mut rig).expect("laid out again");
     assert!(counted < clean, "text reaches {counted:?} with the widget, {clean:?} without: its corner covers it");
 }
+
+#[gpui_kit::test]
+fn a_pinned_line_number_of_three_digits_stays_on_one_line_in_the_gutter(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[]);
+    let filler = "    // filler\n".repeat(120);
+    project_file(&rig, "src/main.rs", &format!("fn main() {{\n{filler}}}\n\nfn later() {{\n{filler}}}\n"));
+    let view = open(&mut rig, "src/main.rs");
+    wait(&mut rig, "the outline", |cx| view.read_with(cx, |v, _| !v.decor.outline.is_empty()));
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, _, cx| s.set_scroll_y_f64(-(22. * 150.), cx));
+    redraw(&mut rig);
+    redraw(&mut rig);
+    let number = rig.cx.debug_bounds("sticky-number-0").expect("the pinned number is drawn");
+    let (_, width) = state.read_with(&rig.cx, |s, _| s.gutter_column_span(gpui_kit::component::input::GutterColumn::LineNumbers).unwrap());
+    assert!(number.size.height < gpui_kit::px(22.) * 1.5, "one line, not wrapped: {number:?}");
+    assert!(number.size.width <= width + gpui_kit::px(1.), "{number:?} in a column of {width:?}");
+}
