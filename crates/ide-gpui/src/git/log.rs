@@ -146,6 +146,9 @@ struct PaneCache {
     rows: Rc<Vec<BRow>>,
 }
 
+const MIN_COL: f32 = 40.;
+const MAX_COL: f32 = 800.;
+
 struct ColDrag(Col);
 
 struct Ghost;
@@ -182,7 +185,7 @@ pub struct LogPanel {
     show_hash: bool,
     /// The order of the columns right of the subject; hidden ones keep their place.
     order: Vec<Col>,
-    resize: Option<(f32, f32)>,
+    resize: Option<(f32, Col, f32, Option<(Col, f32)>)>,
     debounce: Option<Task<()>>,
     users_asked: bool,
     browser: Option<Entity<RevisionBrowser>>,
@@ -691,6 +694,10 @@ impl LogPanel {
         self.order.iter().copied().filter(|c| self.is_shown(*c)).collect()
     }
 
+    pub fn width_of(&self, title: &str) -> Option<f32> {
+        [Col::Author, Col::Date, Col::Hash].into_iter().find(|c| c.title() == title).map(|c| self.width(c))
+    }
+
     /// The titles of the columns shown, left to right.
     pub fn columns(&self) -> Vec<&'static str> {
         self.shown().into_iter().map(Col::title).collect()
@@ -710,6 +717,8 @@ impl LogPanel {
 
     fn handle(&self, col: Col, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self.width(col);
+        let shown = self.shown();
+        let prev = shown.iter().position(|c| *c == col).and_then(|i| i.checked_sub(1)).map(|i| (shown[i], self.width(shown[i])));
         div()
             .id(col.id())
             .absolute()
@@ -717,10 +726,13 @@ impl LogPanel {
             .top_0()
             .h_full()
             .w(px(6.))
+            .debug_selector(move || col.id().to_owned())
             .cursor_col_resize()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, e: &MouseDownEvent, _, _| this.resize = Some((f32::from(e.position.x), width))),
+                cx.listener(move |this, e: &MouseDownEvent, _, _| {
+                    this.resize = Some((f32::from(e.position.x), col, width, prev))
+                }),
             )
             .on_drag(ColDrag(col), |_, _, _, cx| cx.new(|_| Ghost))
     }
@@ -741,10 +753,16 @@ impl LogPanel {
             .text_color(p.fg_muted)
             .text_size(metrics::FS_SMALL)
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ColDrag>, _, cx| {
-                let Some((start_x, start_w)) = this.resize else { return };
-                let width = (start_w + start_x - f32::from(e.event.position.x)).clamp(60., 400.);
-                let col = e.drag(cx).0;
-                this.set_width(col, width);
+                let Some((start_x, col, start_w, prev)) = this.resize else { return };
+                let dx = f32::from(e.event.position.x) - start_x;
+                match prev {
+                    Some((left, left_w)) => {
+                        let new_left = (left_w + dx).clamp(MIN_COL, MAX_COL);
+                        this.set_width(left, new_left);
+                        this.set_width(col, (start_w - (new_left - left_w)).clamp(MIN_COL, MAX_COL));
+                    }
+                    None => this.set_width(col, (start_w - dx).clamp(MIN_COL, MAX_COL)),
+                }
                 cx.notify();
             }))
             .child(div().w(px(graph_width)).flex_none())
@@ -755,6 +773,9 @@ impl LogPanel {
                     .debug_selector(move || col.id().replace("resize", "col"))
                     .relative()
                     .w(px(self.width(col)))
+                    .h_full()
+                    .flex()
+                    .items_center()
                     .flex_none()
                     .child(col.title())
                     .child(self.handle(col, cx))

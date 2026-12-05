@@ -1583,6 +1583,25 @@ fn the_hash_column_and_the_column_menu_of_the_log_header(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn dragging_a_header_border_of_the_log_resizes_the_two_columns_beside_it(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, _dir) = repo(&mut rig);
+    let panel = open_log(&mut rig, &git);
+    let width = |rig: &Rig, t: &str| panel.read_with(&rig.cx, |p, _| p.width_of(t)).unwrap();
+    assert_eq!((width(&rig, "Author"), width(&rig, "Date")), (130., 140.));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let at = rig.cx.debug_bounds("git-resize-date").expect("the border between Author and Date").center();
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    for dx in [-10., -20., -30.] {
+        rig.cx.simulate_mouse_move(gpui_kit::point(at.x + gpui_kit::px(dx), at.y), MouseButton::Left, Modifiers::none());
+    }
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    assert_eq!((width(&rig, "Author"), width(&rig, "Date")), (100., 170.));
+}
+
+#[gpui_kit::test]
 fn checkout_tag_or_revision_detaches_head_and_reports_an_unknown_revision(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     let (git, dir) = repo(&mut rig);
