@@ -44,6 +44,12 @@ pub fn jdk_need(message: &str) -> Option<(u32, bool)> {
     Some((version, message.contains("jdtls") || message.to_lowercase().contains("language server jdk")))
 }
 
+/// A Gradle failure a JDK the build's Gradle supports fixes: jdtls's import refusal or a launch without any Java.
+pub fn gradle_jdk_failure(message: &str) -> bool {
+    (message.contains("Can't use Java ") && message.contains(" to import Gradle project"))
+        || message.contains("Unable to locate a Java Runtime")
+}
+
 pub struct ToolPrompts {
     backend: Backend,
     overlay: Entity<Overlay>,
@@ -102,7 +108,36 @@ impl ToolPrompts {
                     let (key, display) = (key.clone(), display.clone());
                     this_entity.update(cx, |this, cx| this.install(key, display, cx)).ok();
                 });
-                this.overlay.update(cx, |o, cx| o.notify_with(Level::Warning, text, vec![("Install", install)], cx));
+                this.overlay.update(cx, |o, cx| o.offer(Level::Warning, text, vec![("Install", install)], cx));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shows `text` with a "Download JDK" action when it is a failure a JDK fixes: the version comes from
+    /// the message ("needs JDK N or newer"), else from the Gradle version of the project.
+    pub fn notify(&mut self, level: Level, text: String, cx: &mut Context<Self>) {
+        let named = jdk_need(&text).filter(|(_, language_server)| !language_server).map(|(v, _)| v);
+        if named.is_none() && !gradle_jdk_failure(&text) {
+            return self.overlay.update(cx, |o, cx| o.notify(level, text, cx));
+        }
+        let needed = self.backend.call(cx, |host, w| async move { ops::tools::gradle_jdk_needed(&host, &w).await });
+        cx.spawn(async move |this, cx| {
+            let version = match named {
+                Some(v) => Some(v),
+                None => needed.await.ok().flatten(),
+            };
+            this.update(cx, |this, cx| {
+                let Some(version) = version else {
+                    return this.overlay.update(cx, |o, cx| o.notify(level, text, cx));
+                };
+                let this_entity = cx.weak_entity();
+                let download: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_, cx| {
+                    this_entity.update(cx, |this, cx| this.download_jdk(version, false, cx)).ok();
+                });
+                let text = format!("{text}\nThis project's Gradle runs on JDK {version}.");
+                this.overlay.update(cx, |o, cx| o.offer(level, text, vec![("Download JDK", download)], cx));
             })
             .ok();
         })
@@ -115,7 +150,7 @@ impl ToolPrompts {
         let download: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_, cx| {
             this_entity.update(cx, |this, cx| this.download_jdk(version, language_server, cx)).ok();
         });
-        self.overlay.update(cx, |o, cx| o.notify_with(Level::Warning, text, vec![("Download JDK", download)], cx));
+        self.overlay.update(cx, |o, cx| o.offer(Level::Warning, text, vec![("Download JDK", download)], cx));
     }
 
     /// Progress of a long job in the status bar's background tasks.
@@ -185,7 +220,7 @@ impl ToolPrompts {
             title,
             key,
             task,
-            |sdk| format!("{} downloaded. The Java language server restarts on it.", sdk.name),
+            |sdk| format!("{} downloaded. Gradle and the Java language server use it from now on.", sdk.name),
             what,
             cx,
         );
@@ -257,6 +292,13 @@ mod tests {
         with_fallback[1].status = ToolStatus::OnPath;
         assert!(installable(&with_fallback, "a", &HashSet::new()).is_none(), "an installed alternative serves go");
         assert!(installable(&tools, "nope", &HashSet::new()).is_none());
+    }
+
+    #[test]
+    fn gradle_failures_a_jdk_fixes_are_recognised() {
+        assert!(gradle_jdk_failure("jdtls: Can't use Java 25.0.5.1 and Gradle 8.10 to import Gradle project gshop"));
+        assert!(gradle_jdk_failure("Cannot run: Unable to locate a Java Runtime"));
+        assert!(!gradle_jdk_failure("Cannot run: command not found: gradle"));
     }
 
     #[test]

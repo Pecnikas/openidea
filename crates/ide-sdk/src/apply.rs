@@ -479,10 +479,24 @@ pub fn gradle_build_env(
         &installed,
         gradle_distribution_version(build_dir, command),
     );
+    // No Project JDK and no declared Java version: still run Gradle on an installed JDK it supports
+    // (a Mac without a system JDK fails with "Unable to locate a Java Runtime" otherwise).
+    let jdk = jdk.or_else(|| {
+        let gradle = gradle_distribution_version(build_dir, command)?;
+        std::env::var_os("JAVA_HOME").is_none().then(|| newest_gradle_jdk(gradle, &installed)).flatten()
+    });
     let env = jdk
         .map(|jdk| std::collections::BTreeMap::from([("JAVA_HOME".into(), jdk.home.to_string_lossy().into_owned())]))
         .unwrap_or_default();
     gradle_env(root, settings, env)
+}
+
+/// The JDK to offer for a Gradle build that has none it can run on: the newest LTS the build's
+/// Gradle supports, else the newest release it supports. `None` when the Gradle version is unknown.
+pub fn gradle_jdk_to_download(root: &Path, build_dir: &Path, s: &Settings) -> Option<u32> {
+    let command = gradle_command(root, build_dir, s);
+    let gradle = gradle_distribution_version(build_dir, &command.to_string_lossy())?;
+    [25, 21, 17, 11, 8].into_iter().chain((8..=27).rev()).find(|java| gradle_supports_java(gradle, *java))
 }
 
 fn gradle_supports_java(gradle: (u32, u32), java: u32) -> bool {
@@ -2219,6 +2233,12 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                 let build_dir = c.cwd.as_ref().map(|p| root.join(p.as_ref())).unwrap_or_else(|| root.to_path_buf());
                 if matches!(c.command.as_str(), "gradle" | "gradle.bat") {
                     c.command = resolve_gradle_command(root, &build_dir, s, false).to_string_lossy().into_owned();
+                } else if matches!(c.command.as_str(), "./gradlew" | "gradlew") {
+                    // The wrapper script of a checkout without its jar: run the unpacked distribution.
+                    let command = resolve_gradle_command(root, &build_dir, s, true);
+                    if !command.file_stem().is_some_and(|name| name == "gradlew") {
+                        c.command = command.to_string_lossy().into_owned();
+                    }
                 }
                 let env = gradle_build_env(root, &build_dir, &c.command, s, None);
                 apply_java_home(c, &env, java_home_is_derived(c));
@@ -3326,5 +3346,64 @@ mod biome_tests {
         s.tools
             .insert("biome".into(), ide_core::settings::ToolSettings { path: custom.to_string_lossy().into_owned() });
         assert_eq!(configured(&s, &web), custom);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod gradle_jdk_tests {
+    use super::*;
+
+    fn wrapper_project(version: &str, with_jar: bool) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let wrapper = tmp.path().join("gradle/wrapper");
+        std::fs::create_dir_all(&wrapper).unwrap();
+        std::fs::write(tmp.path().join("settings.gradle.kts"), "").unwrap();
+        std::fs::write(tmp.path().join("gradlew"), "#!/bin/sh\n").unwrap();
+        std::fs::write(
+            wrapper.join("gradle-wrapper.properties"),
+            format!("distributionUrl=https\\://services.gradle.org/distributions/gradle-{version}-bin.zip\n"),
+        )
+        .unwrap();
+        if with_jar {
+            std::fs::write(wrapper.join("gradle-wrapper.jar"), "").unwrap();
+        }
+        tmp
+    }
+
+    #[test]
+    fn the_jdk_offered_is_the_newest_lts_the_gradle_version_runs_on() {
+        let s = Settings::default();
+        for (gradle, java) in [("8.10", 21), ("9.1", 25), ("7.6", 17), ("6.9", 11)] {
+            let p = wrapper_project(gradle, true);
+            assert_eq!(gradle_jdk_to_download(p.path(), p.path(), &s), Some(java), "gradle {gradle}");
+        }
+    }
+
+    #[test]
+    fn a_wrapper_script_without_its_jar_runs_the_unpacked_distribution() {
+        let p = wrapper_project("8.10", false);
+        let home = tempfile::tempdir().unwrap();
+        let hash = home.path().join("wrapper/dists/gradle-8.10-bin/abc");
+        std::fs::create_dir_all(hash.join("gradle-8.10/bin")).unwrap();
+        std::fs::write(hash.join("gradle-8.10/bin/gradle"), "").unwrap();
+        std::fs::write(hash.join("gradle-8.10-bin.zip.ok"), "").unwrap();
+        let mut s = Settings::default();
+        s.languages.java.gradle.user_home = home.path().to_string_lossy().into_owned();
+        let mut config = RunConfig {
+            id: "g".into(),
+            name: "g".into(),
+            kind: "gradle".into(),
+            command: "./gradlew".into(),
+            args: vec!["test".into()],
+            cwd: None,
+            env: Default::default(),
+            detected: false,
+            is_test: true,
+            debug_adapter: None,
+            allow_parallel: false,
+            extras: Default::default(),
+        };
+        apply_to_run_configs_in(std::slice::from_mut(&mut config), p.path(), None, &s);
+        assert_eq!(config.command, hash.join("gradle-8.10/bin/gradle").to_string_lossy());
     }
 }

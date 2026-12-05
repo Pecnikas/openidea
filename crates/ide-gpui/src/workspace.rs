@@ -207,7 +207,7 @@ pub struct Workspace {
     focus: FocusHandle,
     backend: Backend,
     intel: Entity<Intel>,
-    _tool_prompts: Entity<crate::toolprompt::ToolPrompts>,
+    tool_prompts: Entity<crate::toolprompt::ToolPrompts>,
     breakpoints: Entity<Breakpoints>,
     debugger: Entity<Debugger>,
     recovery: Recovery,
@@ -502,7 +502,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             backend,
             intel,
-            _tool_prompts: tool_prompts,
+            tool_prompts,
             breakpoints,
             debugger,
             recovery,
@@ -1003,7 +1003,7 @@ impl Workspace {
 
     pub fn notify(&mut self, level: Level, text: impl Into<String>, cx: &mut Context<Self>) {
         let text = text.into();
-        self.overlay.update(cx, |o, cx| o.notify(level, text, cx));
+        self.tool_prompts.update(cx, |t, cx| t.notify(level, text, cx));
     }
 
     fn on_backend(&mut self, event: &BackendEvent, cx: &mut Context<Self>) {

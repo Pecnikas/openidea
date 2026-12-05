@@ -178,6 +178,21 @@ pub async fn jdk_download(
     Ok(sdk)
 }
 
+/// The JDK to download for the window's Gradle build (see `ide_sdk::apply::gradle_jdk_to_download`).
+pub async fn gradle_jdk_needed(host: &Host, window: &str) -> IdeResult<Option<u32>> {
+    let project = host.project(window)?;
+    let (root, settings) = (project.root.clone(), project.settings.effective());
+    blocking(move || {
+        let build_dir = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"]
+            .iter()
+            .any(|f| root.join(f).is_file())
+            .then_some(root.as_path())
+            .ok_or_else(|| IdeError::unavailable("no Gradle build"))?;
+        Ok(ide_sdk::apply::gradle_jdk_to_download(&root, build_dir, &settings))
+    })
+    .await
+}
+
 /// The Java version the window's jdtls needs; `None` while it isn't installed or doesn't tell.
 #[command(trust = always)]
 pub async fn jdtls_required_java(host: &Host, window: &str) -> IdeResult<Option<u32>> {

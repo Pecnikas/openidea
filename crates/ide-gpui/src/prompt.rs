@@ -154,9 +154,30 @@ impl Overlay {
         actions: Vec<(&'static str, Rc<dyn Fn(&mut Window, &mut App)>)>,
         cx: &mut Context<Self>,
     ) {
-        let text = text.into();
+        self.push(level, text.into(), actions, false, cx);
+    }
+
+    /// An offer (Install, Download JDK): the balloon stays until the user acts or dismisses it.
+    pub fn offer(
+        &mut self,
+        level: Level,
+        text: impl Into<String>,
+        actions: Vec<(&'static str, Rc<dyn Fn(&mut Window, &mut App)>)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.push(level, text.into(), actions, true, cx);
+    }
+
+    fn push(
+        &mut self,
+        level: Level,
+        text: String,
+        actions: Vec<(&'static str, Rc<dyn Fn(&mut Window, &mut App)>)>,
+        stay: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.notice = Some((level, text.clone()));
-        let left = if level == Level::Error { STICKY_MS } else { BALLOON_MS };
+        let left = if stay { u64::MAX } else if level == Level::Error { STICKY_MS } else { BALLOON_MS };
         self.next_id += 1;
         self.log.push(Entry {
             id: self.next_id,

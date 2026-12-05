@@ -520,6 +520,16 @@ async fn start_inner(
     }
     let run_dir = project.root.join(config.cwd.as_deref().unwrap_or(Path::new("")));
     add_java_agents(&mut config, &on_output, Some(&run_dir));
+    if config.kind == "gradle"
+        && !config.env.contains_key("JAVA_HOME")
+        && std::env::var_os("JAVA_HOME").is_none()
+        && ide_sdk::java::installed_jdks().is_empty()
+        && let Some(java) = ide_sdk::apply::gradle_jdk_to_download(root, &run_dir, &settings)
+    {
+        return Err(IdeError::unavailable(format!(
+            "Gradle needs JDK {java} or newer (no JDK was found). Download JDK {java}, or choose a Gradle JVM in Settings › Build Tools › Gradle."
+        )));
+    }
     if config.command == ide_sdk::godot::COMMAND {
         return Err(IdeError::unavailable(ide_sdk::godot::NOT_FOUND));
     }

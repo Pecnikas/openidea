@@ -167,6 +167,7 @@ impl Backend {
         for dir in [&dirs.config, &dirs.data] {
             std::fs::create_dir_all(dir)?;
         }
+        ide_sdk::java::add_jdk_root(&ide_tools::jdk::jdks_dir(&dirs.data));
         let languages = Arc::new(ide_language::LanguageRegistry::load(Some(&dirs.config.join("languages")))?);
         let (tx, mut rx) = unbounded::<Tagged>();
         let sink_tx = tx.clone();
