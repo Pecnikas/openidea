@@ -234,6 +234,9 @@ impl DocView {
     }
 
     fn card_next(&mut self, refactored: ide_core::IdeResult<ServerRefactored>, signature: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sig.is_none() && self.iface.is_none() {
+            return;
+        }
         let refactored = match refactored {
             Ok(r) => r,
             Err(e) => return self.card_failed(e.message, cx),
@@ -276,10 +279,13 @@ impl DocView {
 
     fn card_apply(&mut self, edit: ide_core::WorkspaceEdit, window: &mut Window, cx: &mut Context<Self>) {
         self.ask(
-            move |host, w, _, _, _| async move { ide_host::ops::lsp::apply_workspace_edit(&host, &w, edit).await },
-            |this, (), _, cx| {
-                (this.sig, this.iface) = (None, None);
-                cx.notify();
+            move |host, w, _, _, _| async move { Ok(ide_host::ops::lsp::apply_workspace_edit(&host, &w, edit).await) },
+            |this, applied, _, cx| match applied {
+                Ok(()) => {
+                    (this.sig, this.iface) = (None, None);
+                    cx.notify();
+                }
+                Err(e) => this.card_failed(e.message, cx),
             },
             window,
             cx,
