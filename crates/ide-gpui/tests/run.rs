@@ -1208,3 +1208,15 @@ fn the_stop_button_cancels_a_running_build(cx: &mut TestAppContext) {
     rig.until("the build to end", |cx| panel.read_with(cx, |p, _| !p.is_running()));
     assert_eq!(panel.read_with(&rig.cx, |p, _| p.outcome()).as_deref(), Some("cancelled"));
 }
+
+#[gpui_kit::test]
+fn a_watched_run_reports_the_debug_port_its_output_announces(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let run = run(&rig);
+    let (tx, mut ports) = futures::channel::mpsc::unbounded();
+    let config = sh("jdwp", "printf 'Listening for tran'; printf 'sport dt_socket at address: 41233\\n'");
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.start_watched(config, tx, None, cx)));
+    wait_exit(&mut rig, &run, 0);
+    assert_eq!(ports.try_next().unwrap(), Some(41233));
+}

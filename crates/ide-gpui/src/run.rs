@@ -56,6 +56,8 @@ type Done = Box<dyn FnOnce(&mut Run, bool, &mut Context<Run>)>;
 struct Job {
     chain: Vec<String>,
     done: Option<Done>,
+    /// Where the debug ports the output announces go, and the watch that finds them.
+    ports: Option<(futures::channel::mpsc::UnboundedSender<u16>, crate::jvmagent::PortWatch)>,
 }
 
 impl Job {
@@ -487,6 +489,18 @@ impl Run {
         self.start_job(config, Job::default(), cx);
     }
 
+    /// Starts `config` and sends each debug port its output announces (a JVM that waits for a debugger) to `ports`.
+    pub fn start_watched(
+        &mut self,
+        config: RunConfig,
+        ports: futures::channel::mpsc::UnboundedSender<u16>,
+        pinned: Option<u16>,
+        cx: &mut Context<Self>,
+    ) {
+        let ports = Some((ports, crate::jvmagent::PortWatch::new(pinned)));
+        self.start_job(config, Job { ports, ..Job::default() }, cx);
+    }
+
     fn start_job(&mut self, config: RunConfig, mut job: Job, cx: &mut Context<Self>) {
         if !self.trusted(cx) {
             self.message = Some(RESTRICTED.into());
@@ -589,7 +603,7 @@ impl Run {
                         this.step_failed(&name, &label, &format!("'{failed}' failed"), job, cx);
                     }
                 });
-                self.start_job(sub, Job { chain, done: Some(done) }, cx);
+                self.start_job(sub, Job { chain, done: Some(done), ports: None }, cx);
             }
         }
     }
@@ -687,7 +701,7 @@ impl Run {
         }
     }
 
-    fn launch(&mut self, config: RunConfig, job: Job, cx: &mut Context<Self>) {
+    fn launch(&mut self, config: RunConfig, mut job: Job, cx: &mut Context<Self>) {
         let pty = config.extras.emulate_terminal;
         let id = Rc::new(Cell::new(None::<RunId>));
         let (sink, feed) = pipe();
@@ -740,10 +754,15 @@ impl Run {
             }
         }
         let output = sink.clone();
+        let ports = job.ports.take().map(std::sync::Mutex::new);
         let started = self.backend.call_trusted(cx, move |host, w| async move {
             let channel = Channel::new(move |chunk: OutputChunk| {
                 if let (Some(feed), OutputChunk::Stdout { text } | OutputChunk::Stderr { text }) = (&feed, &chunk) {
                     feed.lock().unwrap().push(text);
+                }
+                if let (Some(ports), OutputChunk::Stdout { text } | OutputChunk::Stderr { text }) = (&ports, &chunk) {
+                    let (tx, watch) = &mut *ports.lock().unwrap();
+                    watch.push(text).into_iter().for_each(|p| tx.unbounded_send(p).unwrap_or_default());
                 }
                 output.send(render_chunk(chunk, pty))
             });

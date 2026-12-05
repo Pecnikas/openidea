@@ -1,0 +1,24 @@
+// Debug launch of a Gradle build: the forked test workers and the run / bootRun JVM listen for a debugger on a free port.
+import org.gradle.util.GradleVersion
+
+def each = { tasks, Closure action -> GradleVersion.current() >= GradleVersion.version('4.9') ? tasks.configureEach(action) : tasks.all(action) }
+def agent = { task ->
+    task.debug = false
+    task.doFirst {
+        task.setJvmArgs(task.jvmArgs.findAll {
+            !it.startsWith('-agentlib:jdwp=') && !it.startsWith('-Xrunjdwp:')
+        })
+        task.jvmArgs('-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0')
+    }
+}
+gradle.projectsEvaluated {
+    allprojects {
+        each(tasks.withType(Test)) { Test task ->
+            task.outputs.upToDateWhen { false }
+            agent(task)
+        }
+        each(tasks.matching { it.name == 'run' || it.name == 'bootRun' }) { task ->
+            if (task instanceof JavaExec) agent(task)
+        }
+    }
+}

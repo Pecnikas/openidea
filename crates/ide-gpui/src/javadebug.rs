@@ -208,6 +208,48 @@ pub async fn java_launch(
     Ok((java_launch_config(&facts, port, project), module))
 }
 
+/// The module of a build tool run, relative to the project root: its working directory.
+pub fn run_module(root: &Path, config: &RunConfig) -> String {
+    let cwd = config.cwd.as_ref().map(|c| root.join(&c.0)).unwrap_or_else(|| root.to_owned());
+    cwd.strip_prefix(root).map(|m| m.to_string_lossy().into_owned()).unwrap_or_else(|_| cwd.to_string_lossy().into_owned())
+}
+
+/// The attach request for the JVM a Maven or Gradle run started with a JDWP agent listening on `port`
+/// (`javaAttachConfig`); `config` is that run.
+pub async fn attach_launch(
+    host: &Host,
+    window: &str,
+    root: &Path,
+    config: &RunConfig,
+    port: u16,
+) -> IdeResult<(LaunchConfig, String)> {
+    let module = run_module(root, config);
+    let dir = root.join(&module);
+    let attach = |adapter: &str, extra: Value| LaunchConfig {
+        name: config.name.clone(),
+        adapter: adapter.to_owned(),
+        request: "attach".into(),
+        program: None,
+        args: vec![],
+        cwd: Some(dir.clone().into()),
+        env: Default::default(),
+        extra_json: Some(extra.to_string()),
+    };
+    let listening = json!({"projectRoot": dir, "hostName": "127.0.0.1", "port": port, "timeout": 30_000});
+    if has_kotlin_sources(&dir) {
+        return Ok((attach(KOTLIN_ADAPTER, listening), module));
+    }
+    if ops::java::java_debug_adapter(host, window, PathBuf::from(&module))? == JAVA_ANALYZER {
+        return Ok((attach(JAVA_ANALYZER, listening), module));
+    }
+    let server = ops::java::java_debug_server(host, window, PathBuf::from(&module)).await?;
+    let extra = json!({
+        "debugServer": server, "hostName": "127.0.0.1", "port": port, "timeout": 30_000,
+        "projectName": java_project_name(&dir),
+    });
+    Ok((attach(JAVA_ADAPTER, extra), module))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -258,6 +300,16 @@ mod tests {
         let l = java_launch_config(&facts(&c, &p, "/jdk/bin/java"), 1, None);
         assert_eq!(extra(&l)["javaExec"], "/jdk/bin/java");
         assert!(extra(&l).get("projectName").is_none());
+    }
+
+    #[test]
+    fn the_module_of_a_run_is_its_folder_below_the_root() {
+        let mut c = config("gradle", &["test"]);
+        assert_eq!(run_module(Path::new("/p"), &c), "");
+        c.cwd = Some(PathBuf::from("/p/app").into());
+        assert_eq!(run_module(Path::new("/p"), &c), "app");
+        c.cwd = Some(PathBuf::from("lib").into());
+        assert_eq!(run_module(Path::new("/p"), &c), "lib");
     }
 
     #[test]
