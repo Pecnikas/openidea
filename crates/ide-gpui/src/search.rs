@@ -773,6 +773,7 @@ impl SearchPanel {
     fn load_preview(&mut self, cx: &mut Context<Self>) {
         let Some(Row::Hit(g, h)) = self.rows.get(self.selected).copied() else { return };
         let (path, line) = (self.groups[g].path.clone(), self.groups[g].hits[h].line);
+        let ranges = self.groups[g].hits[h].ranges.clone();
         let path_ext = path.extension().map(|e| e.to_string_lossy().into_owned());
         let first = line.saturating_sub(PREVIEW_BEFORE);
         let read = cx.background_spawn(async move {
@@ -789,7 +790,17 @@ impl SearchPanel {
             let lines = read.await;
             this.update(cx, |this, cx| {
                 if this.selected == selected {
-                    let styles = crate::syntax::line_styles(&lang, &lines, cx);
+                    let mut styles = crate::syntax::line_styles(&lang, &lines, cx);
+                    let background = crate::theme::palette(cx).search_result;
+                    if let (Some(text), Some(runs)) =
+                        (lines.get((line - first) as usize), styles.get_mut((line - first) as usize))
+                    {
+                        let marks: Vec<_> = ranges
+                            .iter()
+                            .map(|&(a, b)| lsp::utf16_to_byte(text, a)..lsp::utf16_to_byte(text, b))
+                            .collect();
+                        *runs = with_background(std::mem::take(runs), &marks, text.len(), background);
+                    }
                     this.preview = Some(Preview { first, lines, styles, hit: line });
                     cx.notify();
                 }
@@ -1178,7 +1189,7 @@ impl SearchPanel {
                 .gap_2()
                 .px_2()
                 .h(px(18.))
-                .when(line == p.hit, |d| d.bg(Self::hit_color(cx)))
+                .when(line == p.hit, |d| d.bg(crate::theme::palette(cx).current_line))
                 .child(div().w(px(36.)).text_color(theme.muted_foreground).child(format!("{}", line + 1)))
                 .child(StyledText::new(text.clone()).with_highlights(styles.clone()))
         });
@@ -1193,6 +1204,30 @@ impl SearchPanel {
                 .children(lines),
         )
     }
+}
+
+/// `runs` (sorted, apart) with `background` laid under the `marks` only: the syntax colours stay on the match.
+fn with_background(
+    runs: crate::syntax::LineStyles,
+    marks: &[std::ops::Range<usize>],
+    len: usize,
+    background: Hsla,
+) -> crate::syntax::LineStyles {
+    let mut cuts: Vec<usize> = [0, len].into_iter().chain(marks.iter().flat_map(|m| [m.start, m.end])).collect();
+    cuts.extend(runs.iter().flat_map(|(r, _)| [r.start, r.end]));
+    cuts.retain(|c| *c <= len);
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .filter_map(|w| {
+            let (a, b) = (w[0], w[1]);
+            let mut style = runs.iter().find(|(r, _)| r.start <= a && b <= r.end).map(|(_, s)| *s).unwrap_or_default();
+            if marks.iter().any(|m| m.start <= a && b <= m.end) {
+                style.background_color = Some(background);
+            }
+            (style != HighlightStyle::default()).then_some((a..b, style))
+        })
+        .collect()
 }
 
 impl Render for SearchPanel {

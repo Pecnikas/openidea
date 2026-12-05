@@ -106,8 +106,17 @@ fn the_preview_has_syntax_colours_and_the_web_match_colour(cx: &mut TestAppConte
     rig.until("the preview", move |cx| p.read_with(cx, |p, _| !p.preview_lines().is_empty()));
     let styles = panel.read_with(&rig.cx, |p, _| p.preview_styles());
     assert!(styles[0].iter().any(|(_, s)| s.color.is_some()), "{styles:?}");
-    let expected = rig.cx.update(|_, cx| ide_gpui::theme::palette(cx).search_match);
-    assert_eq!(rig.cx.update(|_, cx| SearchPanel::hit_color(cx)), expected);
+    let result = rig.cx.update(|_, cx| ide_gpui::theme::palette(cx).search_result);
+    let on_match = |text: &str| {
+        styles[0].iter().any(|(r, s)| &"fn needle() {}"[r.clone()] == text && s.background_color == Some(result))
+    };
+    assert!(on_match("needle"), "the matched word has the background: {:?}", styles[0]);
+    assert!(
+        styles[0].iter().all(|(r, s)| s.background_color.is_none() || &"fn needle() {}"[r.clone()] == "needle"),
+        "{:?}",
+        styles[0]
+    );
+    assert!(styles[0].iter().any(|(_, s)| s.color.is_some()), "syntax colours stay");
 }
 
 #[gpui_kit::test]
