@@ -962,7 +962,13 @@ impl DocView {
         self.state.update(cx, |state, cx| {
             state.set_cursor_position(position, window, cx);
             let at = state.text().offset_to_position(state.selected_range().start);
-            let row = state.display_map().buffer_pos_to_display_pos(gpui_kit::component::input::BufferPoint::new(at.line as usize, at.character as usize)).row;
+            let row = state
+                .display_map()
+                .buffer_pos_to_display_pos(gpui_kit::component::input::BufferPoint::new(
+                    at.line as usize,
+                    at.character as usize,
+                ))
+                .row;
             if let (Some(rows), Some(line)) = (state.visible_row_range(), state.line_height()) {
                 if row < rows.start + 5 || row + 5 > rows.end {
                     state.set_scroll_y_f64(-(row.saturating_sub(rows.len() / 2) as f64) * f64::from(line), cx);

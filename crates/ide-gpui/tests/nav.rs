@@ -364,7 +364,8 @@ fn go_to_line_leaves_context_below_the_target(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     rig.cx.update(|window, _| window.refresh());
     rig.cx.run_until_parked();
-    let (rows, row) = state.read_with(&rig.cx, |s, _| (s.visible_row_range().expect("laid out"), s.cursor_position().line as usize));
+    let (rows, row) =
+        state.read_with(&rig.cx, |s, _| (s.visible_row_range().expect("laid out"), s.cursor_position().line as usize));
     assert!(rows.start + 5 <= row && row + 5 <= rows.end, "line 28 has context: visible {rows:?}, row {row}");
     rig.cx.executor().advance_clock(std::time::Duration::from_secs(1));
 }

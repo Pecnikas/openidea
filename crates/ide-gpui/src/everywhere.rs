@@ -877,9 +877,10 @@ impl Render for Everywhere {
                                     HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() },
                                 )
                             });
-                            let keys = e.action.and_then(|name| cx.build_action(name, None).ok()).and_then(|a| {
-                                crate::ctxmenu::shortcut(window, a.as_ref(), None)
-                            });
+                            let keys = e
+                                .action
+                                .and_then(|name| cx.build_action(name, None).ok())
+                                .and_then(|a| crate::ctxmenu::shortcut(window, a.as_ref(), None));
                             div()
                                 .id(("entry", i))
                                 .w_full()
