@@ -47,7 +47,11 @@ actions!(
         RefactorVariable,
         RefactorConstant,
         RefactorMethod,
-        RefactorInline
+        RefactorInline,
+        RefactorSignature,
+        RefactorInterface,
+        RefactorTypeAlias,
+        RefactorSafeDelete
     ]
 );
 

@@ -7,7 +7,7 @@ use crate::ctxpop::{self, Row};
 use crate::editor::DocView;
 use crate::lsp::{
     FindReferences, GenerateCode, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, RefactorConstant, RefactorInline,
-    RefactorMethod, RefactorMove, RefactorThis, RefactorVariable, RenameSymbol,
+    RefactorInterface, RefactorMethod, RefactorMove, RefactorSafeDelete, RefactorSignature, RefactorTypeAlias, RefactorThis, RefactorVariable, RenameSymbol,
 };
 use crate::menus::{GitShowHistory, LocalHistoryPutLabel, LocalHistoryShow};
 use crate::search::FindInFiles;
@@ -70,7 +70,12 @@ pub fn entries(selection: bool, read_only: bool) -> Vec<Entry> {
             edit("Introduce Variable\u{2026}", Box::new(RefactorVariable)),
             edit("Introduce Constant\u{2026}", Box::new(RefactorConstant)),
             edit("Extract Method\u{2026}", Box::new(RefactorMethod)),
+            edit("Extract Interface\u{2026}", Box::new(RefactorInterface)),
+            edit("Extract Type Alias\u{2026}", Box::new(RefactorTypeAlias)),
             edit("Inline\u{2026}", Box::new(RefactorInline)),
+            edit("Change Signature\u{2026}", Box::new(RefactorSignature)),
+            Entry::Sep,
+            edit("Safe Delete\u{2026}", Box::new(RefactorSafeDelete)),
         ],
     ));
     v.push(edit("Generate\u{2026}", Box::new(GenerateCode)));

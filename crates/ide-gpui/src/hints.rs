@@ -199,6 +199,9 @@ pub enum Only {
     Constant,
     Method,
     Inline,
+    Signature,
+    Interface,
+    TypeAlias,
 }
 
 static GENERATE_TITLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
@@ -226,6 +229,11 @@ impl Only {
             }
             Only::Refactor => under("refactor"),
             Only::Move => under("refactor.move") || (generic && title.starts_with("move")),
+            Only::Signature => {
+                under("refactor") && (kind.contains("signature") || named(r"\bchange signature\b|\breorder (parameters|arguments)\b"))
+            }
+            Only::Interface => under("refactor") && named(r"^extract to interface$"),
+            Only::TypeAlias => under("refactor") && named(r"^extract to (type alias|typedef)$"),
             Only::Inline => under("refactor.inline") || (generic && title.starts_with("inline")),
             Only::Variable | Only::Constant | Only::Method => {
                 let extract = under("refactor.extract") || (generic && named(r"^(extract|introduce)\b"));
@@ -742,6 +750,25 @@ pub const GOTO_TYPE: GotoKind = GotoKind::TypeDefinition;
 
 #[cfg(test)]
 mod tests {
+    fn action(title: &str, kind: &str) -> ide_lsp::types::CodeAction {
+        serde_json::from_value(serde_json::json!({
+            "title": title, "kind": kind, "isPreferred": false, "disabledReason": null, "edit": null, "command": null, "data": null, "server": 0
+        }))
+        .expect("a code action")
+    }
+
+    #[test]
+    fn the_refactor_entries_keep_the_server_actions_of_their_kind() {
+        use super::Only::*;
+        let sig = action("Change signature", "refactor.rewrite");
+        assert!(Signature.keeps(&sig) && Refactor.keeps(&sig) && !Move.keeps(&sig));
+        assert!(Signature.keeps(&action("Reorder parameters", "refactor")));
+        assert!(Interface.keeps(&action("Extract to interface", "refactor.extract.interface")));
+        assert!(!Interface.keeps(&action("Extract to type alias", "refactor.extract.type")));
+        assert!(TypeAlias.keeps(&action("Extract to typedef", "refactor.extract.type")));
+        assert!(!Signature.keeps(&action("Extract to function", "quickfix")));
+    }
+
     use super::*;
     use core::prelude::v1::test;
 

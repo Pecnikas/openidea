@@ -127,3 +127,29 @@ fn generate_and_refactor_items_list_only_their_own_server_actions(cx: &mut TestA
     rig.until("the list", |cx| state.read_with(cx, |s, _| s.code_action_menu_state().open));
     assert_eq!(titles(&rig), ["Extract function"]);
 }
+
+#[gpui_kit::test]
+fn safe_delete_removes_an_unused_declaration_and_asks_before_deleting_a_used_one(cx: &mut TestAppContext) {
+    let (mut rig, _) = common::rig_fake(cx, &[("a.fk", b"fn alpha() {}\n\nfn beta() {}\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let view = open_fk(&mut rig);
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let v = view.clone();
+    rig.until("the outline", move |cx| v.read_with(cx, |v, _| !v.decor.outline.is_empty()));
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    let text = |rig: &Rig| view.read_with(&rig.cx, |v, cx| v.text(cx));
+
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.focus(window, cx);
+        s.set_cursor_position(gpui_kit::component::input::Position::new(2, 4), window, cx);
+    });
+    rig.cx.simulate_keystrokes("cmd-delete");
+    rig.cx.run_until_parked();
+    overlay.read_with(&rig.cx, |o, _| assert!(o.title().is_some_and(|t| t.contains("Safe Delete"))));
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("OK", window, cx)));
+    rig.until("the usages question", |cx| overlay.read_with(cx, |o, _| o.labels().contains(&"Delete Anyway")));
+    assert!(text(&rig).contains("fn beta"), "a used declaration stays until the user insists");
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Delete Anyway", window, cx)));
+    rig.until("the deletion", |cx| !view.read_with(cx, |v, cx| v.text(cx)).contains("beta"));
+    assert_eq!(text(&rig), "fn alpha() {}\n");
+}

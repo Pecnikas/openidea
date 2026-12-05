@@ -11,7 +11,7 @@ use crate::debug::{
 use crate::find::{FindInFile, ReplaceInFile};
 use crate::lsp::{
     ApplyQuickFix, GenerateCode, RefactorConstant, RefactorInline, RefactorMethod, RefactorMove, RefactorThis,
-    RefactorVariable, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, NavBack,
+    RefactorSafeDelete, RefactorSignature, RefactorVariable, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, NavBack,
     NavForward, NextProblem, ParameterInfo, PrevProblem, QuickDocumentation, RenameSymbol, ShowUsages,
 };
 use crate::menus::*;
@@ -141,6 +141,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-alt-c", RefactorConstant, ed),
         KeyBinding::new("cmd-alt-n", RefactorInline, ed),
         KeyBinding::new("cmd-n", GenerateCode, ed),
+        // refactor.changeSignature, safeDelete
+        KeyBinding::new("cmd-f6", RefactorSignature, ed),
+        KeyBinding::new("cmd-delete", RefactorSafeDelete, ed),
         // file.save, file.openProject, editor.closeTab
         KeyBinding::new("cmd-s", Save, ws),
         KeyBinding::new("cmd-shift-alt-o", OpenFolder, ws),

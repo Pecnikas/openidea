@@ -15,7 +15,7 @@ use crate::icons;
 use crate::lens::{self, Lens};
 use crate::lsp::{
     self, ApplyQuickFix, Diag, GenerateCode, RefactorConstant, RefactorInline, RefactorMethod, RefactorMove,
-    RefactorThis, RefactorVariable, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod,
+    RefactorInterface, RefactorSafeDelete, RefactorSignature, RefactorThis, RefactorTypeAlias, RefactorVariable, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod,
     GotoTypeDeclaration, Intel, IntelEvent, NextProblem, ParameterInfo, PrevProblem, Provider, QuickDocumentation,
     RenameSymbol, ShowUsages,
 };
@@ -599,6 +599,111 @@ impl DocView {
             window,
             cx,
         );
+    }
+
+    /// Safe Delete: asks, looks for usages outside the declaration, deletes its lines or lists what still uses it.
+    fn safe_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use ide_core::SymbolKind::*;
+        let cannot = |this: &Self, why: &str, cx: &mut Context<Self>| {
+            this.say(Level::Info, format!("Cannot perform refactoring. {why}"), cx)
+        };
+        if self.read_only {
+            return cannot(self, "The file is read-only", cx);
+        }
+        let row = self.state.read(cx).text().offset_to_point(self.state.read(cx).cursor()).row as u32;
+        let outline = &self.decor.outline;
+        let found = (0..outline.len())
+            .map(|i| outline.node(i))
+            .filter(|n| {
+                n.at.0 == row
+                    && matches!(n.kind, Class | Interface | Struct | Enum | Trait | Function | Method | Constructor | Field | Property | Constant)
+            })
+            .last()
+            .map(|n| (n.name.clone(), n.kind, n.start, n.end, Pos::new(n.at.0, n.at.1)));
+        let Some((name, kind, start, end, at)) = found else {
+            return cannot(self, "Caret should be positioned at the name of the element to be refactored", cx);
+        };
+        let (view, kind) = (cx.entity(), format!("{kind:?}").to_lowercase());
+        let prompt = Prompt {
+            title: "Safe Delete".into(),
+            body: format!("Delete {kind} '{name}'?"),
+            input: None,
+            choices: vec![
+                Choice::new("OK", move |_, window, cx| {
+                    view.update(cx, |this, cx| this.safe_delete_usages(name, start, end, at, window, cx))
+                })
+                .primary(),
+                Choice::cancel(),
+            ],
+        };
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
+    }
+
+    fn safe_delete_usages(&mut self, name: String, start: u32, end: u32, at: Pos, window: &mut Window, cx: &mut Context<Self>) {
+        let (path, offset) = (self.path.clone(), lsp::offset_of(self.state.read(cx).text(), at));
+        self.ask_at(
+            Some(offset),
+            |host, w, id, doc, pos| async move { hints::references(&host, &w, id, doc, pos, false).await },
+            move |this, found, window, cx| {
+                let outside: Vec<_> = found
+                    .locations
+                    .iter()
+                    .filter(|l| !(l.path.0 == path && (start..=end).contains(&l.range.start.line)))
+                    .map(|l| (l.path.to_path_buf(), l.range))
+                    .collect();
+                if outside.is_empty() {
+                    return this.delete_rows(start, end, window, cx);
+                }
+                let (view, intel) = (cx.entity(), this.intel.clone());
+                let title = format!("Usages of {name}");
+                let prompt = Prompt {
+                    title: "Usages Detected".into(),
+                    body: format!("'{name}' has {} usage(s) outside its declaration.", outside.len()),
+                    input: None,
+                    choices: vec![
+                        Choice::new("View Usages", move |_, _, cx| {
+                            intel.update(cx, |i, cx| i.references(title, outside, cx))
+                        }),
+                        Choice::new("Delete Anyway", move |_, window, cx| {
+                            view.update(cx, |this, cx| this.delete_rows(start, end, window, cx))
+                        })
+                        .danger(),
+                        Choice::cancel(),
+                    ],
+                };
+                this.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Removes rows `start..=end`, the doc comments and annotations above them and one blank line after them.
+    fn delete_rows(&mut self, start: u32, end: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let range = {
+            let text = self.state.read(cx).text();
+            let last = text.lines_len().saturating_sub(1);
+            let line = |r: usize| text.slice(text.line_start_offset(r)..text.line_end_offset(r)).to_string();
+            let mut first = (start as usize).min(last);
+            while first > 0 && {
+                let above = line(first - 1);
+                let above = above.trim_start();
+                above.starts_with("///") || above.starts_with('@') || above.starts_with("#[")
+            } {
+                first -= 1;
+            }
+            let mut after = (end as usize + 1).min(last + 1);
+            if after <= last && line(after).trim().is_empty() {
+                after += 1;
+            }
+            if after > last && first > 0 && line(first - 1).trim().is_empty() {
+                first -= 1;
+            }
+            let to = if after > last { text.len() } else { text.line_start_offset(after) };
+            text.line_start_offset(first)..to
+        };
+        let at = range.start;
+        self.state.update(cx, |s, cx| s.edit_atomic(&[(range, String::new())], &[(at..at, false)], window, cx));
     }
 
     /// The usages of the symbol at the caret in a chooser that opens the one picked (the web's usages popup).
@@ -1986,6 +2091,10 @@ impl Render for DocView {
             .on_action(cx.listener(|this, _: &RefactorConstant, w, cx| this.actions_only(Only::Constant, w, cx)))
             .on_action(cx.listener(|this, _: &RefactorMethod, w, cx| this.actions_only(Only::Method, w, cx)))
             .on_action(cx.listener(|this, _: &RefactorInline, w, cx| this.actions_only(Only::Inline, w, cx)))
+            .on_action(cx.listener(|this, _: &RefactorSignature, w, cx| this.actions_only(Only::Signature, w, cx)))
+            .on_action(cx.listener(|this, _: &RefactorInterface, w, cx| this.actions_only(Only::Interface, w, cx)))
+            .on_action(cx.listener(|this, _: &RefactorTypeAlias, w, cx| this.actions_only(Only::TypeAlias, w, cx)))
+            .on_action(cx.listener(|this, _: &RefactorSafeDelete, w, cx| this.safe_delete(w, cx)))
             .on_action(cx.listener(|this, _: &ParameterInfo, _, cx| {
                 if let Some(provider) = this.provider.clone() {
                     let state = this.state.clone();
