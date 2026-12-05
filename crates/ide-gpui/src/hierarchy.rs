@@ -290,7 +290,7 @@ impl HierarchyPanel {
         direction: HierarchyDirection,
         cx: &App,
     ) -> Task<IdeResult<Vec<HierarchyItem>>> {
-        self.backend.call(cx, move |host, w| level(host, w, item, mode, direction))
+        self.backend.call_trusted(cx, move |host, w| level(host, w, item, mode, direction))
     }
 
     fn set_direction(&mut self, direction: HierarchyDirection, window: &mut Window, cx: &mut Context<Self>) {

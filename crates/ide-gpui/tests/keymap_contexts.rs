@@ -1,0 +1,28 @@
+//! Workspace-wide keys stay out of terminals and of panels they do not belong to.
+
+use gpui_kit::{KeyContext, Keystroke, TestAppContext};
+
+fn bound(cx: &mut TestAppContext, key: &'static str, contexts: &[&'static str]) -> Option<String> {
+    cx.update(|cx| {
+        ide_gpui::keymap::bind(cx);
+        let stack: Vec<KeyContext> = contexts.iter().map(|c| KeyContext::parse(c).unwrap()).collect();
+        let keymap = cx.key_bindings();
+        let (found, _) = keymap.borrow().bindings_for_input(&[Keystroke::parse(key).unwrap()], &stack);
+        found.first().map(|b| b.action().name().to_owned())
+    })
+}
+
+#[gpui_kit::test]
+fn rerun_debug_is_bound_in_the_debug_panel_only(cx: &mut TestAppContext) {
+    assert!(bound(cx, "cmd-r", &["Workspace", "DebugPanel"]).is_some_and(|n| n.ends_with("RerunDebug")));
+    assert_eq!(bound(cx, "cmd-r", &["Workspace", "Tree"]), None);
+    assert_eq!(bound(cx, "cmd-r", &["Workspace", "Terminal"]), None);
+}
+
+#[gpui_kit::test]
+fn a_terminal_keeps_the_keys_of_the_hierarchy_and_the_bookmarks(cx: &mut TestAppContext) {
+    for key in ["ctrl-h", "ctrl-alt-h", "f3", "alt-f3", "ctrl-0", "ctrl-5", "ctrl-shift-9"] {
+        assert!(bound(cx, key, &["Workspace"]).is_some(), "{key} in the workspace");
+        assert_eq!(bound(cx, key, &["Workspace", "Terminal"]), None, "{key} in a terminal");
+    }
+}

@@ -1931,6 +1931,7 @@ pub struct DebugPanel {
     tab: DebugTab,
     console_scroll: ScrollHandle,
     console_len: usize,
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1969,6 +1970,7 @@ impl DebugPanel {
             }),
         ];
         Self {
+            focus: cx.focus_handle(),
             workspace,
             debugger,
             breakpoints,
@@ -2605,6 +2607,8 @@ impl Render for DebugPanel {
             }
         };
         div()
+            .key_context("DebugPanel")
+            .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
