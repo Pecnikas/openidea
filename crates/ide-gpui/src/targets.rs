@@ -629,18 +629,38 @@ pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
                     Kind::Test => format!("{class}#{}", target.path[1]),
                     _ => class.clone(),
                 };
-                if target.kind == Kind::Main {
-                    return None;
-                }
                 if root.join("pom.xml").exists() {
+                    if target.kind == Kind::Main {
+                        return None;
+                    }
                     ("maven", wrapper(root, "mvnw", "./mvnw", "mvn"), vec!["test".into(), format!("-Dtest={selector}")], true, Some(root))
                 } else {
+                    // Runs from the build's top directory, where `./gradlew` is, on the module's own task.
+                    let top = root
+                        .ancestors()
+                        .filter(|d| {
+                            d.join("settings.gradle").exists()
+                                || d.join("settings.gradle.kts").exists()
+                                || d.join("gradlew").exists()
+                        })
+                        .last()
+                        .unwrap_or(root);
+                    let module: String = root
+                        .strip_prefix(top)
+                        .map(|m| m.components().map(|c| format!(":{}", c.as_os_str().to_string_lossy())).collect())
+                        .unwrap_or_default();
+                    let (task, args) = match target.kind {
+                        Kind::Main => ("run", vec![]),
+                        _ => ("test", vec!["--tests".into(), selector.replace('#', ".")]),
+                    };
+                    let mut all = vec![if module.is_empty() { task.to_owned() } else { format!("{module}:{task}") }];
+                    all.extend(args);
                     (
                         "gradle",
-                        wrapper(root, "gradlew", "./gradlew", "gradle"),
-                        vec!["test".into(), "--tests".into(), selector.replace('#', ".")],
-                        true,
-                        Some(root),
+                        wrapper(top, "gradlew", "./gradlew", "gradle"),
+                        all,
+                        target.kind != Kind::Main,
+                        Some(top),
                     )
                 }
             }
@@ -766,6 +786,19 @@ mod tests {
         assert_eq!(command(&kt), "gradle");
         std::fs::write(dir.path().join("gradlew"), "").unwrap();
         assert_eq!(command(&kt), if cfg!(windows) { "gradle" } else { "./gradlew" });
+
+        let module = dir.path().join("feature/billing");
+        std::fs::create_dir_all(module.join("src/test/kotlin")).unwrap();
+        std::fs::write(dir.path().join("settings.gradle.kts"), "").unwrap();
+        std::fs::write(module.join("build.gradle.kts"), "").unwrap();
+        let file = module.join("src/test/kotlin/MoneyTest.kt");
+        let rel = "feature/billing/src/test/kotlin/MoneyTest.kt";
+        let c = config(test, &file, rel).unwrap();
+        assert_eq!(c.cwd.as_ref().unwrap().0, dir.path(), "runs where the wrapper is");
+        assert_eq!(c.args[..2], [":feature:billing:test", "--tests"]);
+        let main = find("feature/billing/src/main/kotlin/Main.kt", "package shop\n\nfun main() {\n}\n");
+        let c = config(&main[0], &module.join("src/main/kotlin/Main.kt"), "feature/billing/src/main/kotlin/Main.kt").unwrap();
+        assert_eq!((c.kind.as_str(), c.args.as_slice(), c.is_test), ("gradle", &[":feature:billing:run".to_owned()][..], false));
         let go = find("a_test.go", "package main\n\nfunc TestAdd(t *testing.T) {\n}\n");
         let go = config(&go[0], Path::new("/p/a_test.go"), "a_test.go").unwrap();
         assert_eq!(go.debug_adapter.as_deref(), Some("delve"));

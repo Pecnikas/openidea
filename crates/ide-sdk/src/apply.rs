@@ -491,11 +491,58 @@ pub fn gradle_build_env(
     gradle_env(root, settings, env)
 }
 
+const GRADLE_INSTALLATIONS: &str = "-Dorg.gradle.java.installations.paths=";
+
+/// Makes Gradle's toolchain lookup see every installed JDK, the app's own JDK folder included
+/// (`jvmToolchain(17)` finds the downloaded JDK 17 instead of failing with "Cannot find a Java installation").
+fn gradle_installations_arg() -> Option<String> {
+    let homes: Vec<_> = crate::java::installed_jdks().iter().map(|jdk| jdk.home.to_string_lossy().into_owned()).collect();
+    (!homes.is_empty()).then(|| format!("{GRADLE_INSTALLATIONS}{}", homes.join(",")))
+}
+
+fn add_gradle_installations(args: &mut Vec<String>) {
+    if !args.iter().any(|a| a.starts_with(GRADLE_INSTALLATIONS))
+        && let Some(arg) = gradle_installations_arg()
+    {
+        args.insert(0, arg);
+    }
+}
+
+/// jdtls' Gradle import gets the same JDK list. Buildship splits its arguments at spaces, so a JDK
+/// folder with a space in its path is left out.
+pub fn configure_gradle_toolchains(cfg: &mut LanguageServerConfig) {
+    if cfg.name != "jdtls" {
+        return;
+    }
+    let homes: Vec<_> = crate::java::installed_jdks()
+        .iter()
+        .map(|jdk| jdk.home.to_string_lossy().into_owned())
+        .filter(|home| !home.contains(char::is_whitespace))
+        .collect();
+    if homes.is_empty() {
+        return;
+    }
+    let arguments = format!("{GRADLE_INSTALLATIONS}{}", homes.join(","));
+    let settings = cfg.settings.get_or_insert_with(|| json!({}));
+    let mut all = settings.pointer("/java/import/gradle/arguments").and_then(Value::as_array).cloned().unwrap_or_default();
+    all.push(json!(arguments));
+    merge(settings, json!({"java": {"import": {"gradle": {"arguments": all}}}}));
+}
+
 /// The JDK to offer for a Gradle build that has none it can run on: the newest LTS the build's
 /// Gradle supports, else the newest release it supports. `None` when the Gradle version is unknown.
 pub fn gradle_jdk_to_download(root: &Path, build_dir: &Path, s: &Settings) -> Option<u32> {
     let command = gradle_command(root, build_dir, s);
     let gradle = gradle_distribution_version(build_dir, &command.to_string_lossy())?;
+    // Gradle runs, but a toolchain the build asks for is missing: that JDK is what fails the build.
+    let installed = crate::java::installed_jdks();
+    if installed.iter().any(|jdk| gradle_supports_java(gradle, jdk.major))
+        && let Some(missing) = crate::java::gradle_toolchain_versions(build_dir)
+            .into_iter()
+            .find(|v| !installed.iter().any(|jdk| jdk.major == *v))
+    {
+        return Some(missing);
+    }
     [25, 21, 17, 11, 8].into_iter().chain((8..=27).rev()).find(|java| gradle_supports_java(gradle, *java))
 }
 
@@ -2242,6 +2289,7 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                 }
                 let env = gradle_build_env(root, &build_dir, &c.command, s, None);
                 apply_java_home(c, &env, java_home_is_derived(c));
+                add_gradle_installations(&mut c.args);
                 for (key, value) in env {
                     c.env.entry(key).or_insert(value);
                 }
@@ -2293,6 +2341,7 @@ pub fn apply_to_run_configs_in(configs: &mut [RunConfig], root: &Path, fallback:
                             c.cwd.as_ref().map(|p| root.join(p.as_ref())).unwrap_or_else(|| root.to_path_buf());
                         let env = gradle_build_env(root, &build_dir, &c.command, s, None);
                         apply_java_home(c, &env, java_home_is_derived(c));
+                        add_gradle_installations(&mut c.args);
                         for (key, value) in env {
                             c.env.entry(key).or_insert(value);
                         }

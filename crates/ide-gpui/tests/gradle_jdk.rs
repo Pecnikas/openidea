@@ -107,3 +107,87 @@ fn a_gutter_gradle_test_runs_on_the_jdk_gradle_supports(cx: &mut TestAppContext)
     let text = out.lock().unwrap().clone();
     assert!(text.contains(&format!("JAVA_HOME={}", expected.display())), "{text:?} vs {}", expected.display());
 }
+
+#[gpui_kit::test]
+fn a_toolchain_the_build_asks_for_is_offered_and_gradle_sees_the_app_jdks(cx: &mut TestAppContext) {
+    let mut rig = rig_fake_with(cx, &[], |project| {
+        gradle_project(project);
+        let plugins = project.join("build-logic/src/main/kotlin");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("kotlin-conventions.gradle.kts"), "kotlin { jvmToolchain(17) }").unwrap();
+    })
+    .0;
+    let data = rig.cx.update(|_, cx| Backend::data_dir(cx));
+    fake_jdk(&ide_tools::jdk::jdks_dir(&data), 8);
+    ide_sdk::java::rescan_jdks();
+
+    let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
+    backend.emit(IdeEvent::Notify {
+        level: NotifyLevel::Error,
+        title: "Gradle".into(),
+        body: Some("Cannot find a Java installation on your machine matching: {languageVersion=17, vendor=any}".into()),
+    });
+    let ws = rig.ws.clone();
+    rig.until("the balloon", |cx| {
+        let overlay = ws.read_with(cx, |w, _| w.overlay().clone());
+        overlay.read_with(cx, |o, _| o.balloons().iter().any(|e| e.actions.iter().any(|a| a.0 == "Download JDK")))
+    });
+
+    let needed = Arc::new(Mutex::new(None));
+    let slot = needed.clone();
+    let task = rig.cx.update(|_, cx| {
+        backend.call(cx, |host, w| async move { ops::tools::gradle_jdk_needed(&host, &w).await })
+    });
+    rig.cx.spawn(async move |_| *slot.lock().unwrap() = Some(task.await.unwrap())).detach();
+    rig.until("the version", |_| needed.lock().unwrap().is_some());
+    assert_eq!(*needed.lock().unwrap(), Some(Some(17)));
+
+    let project = rig.project();
+    let target = Target { row: 0, kind: Kind::Test, name: "t".into(), path: vec!["MoneyTest".into(), "t".into()] };
+    let mut config = ide_gpui::targets::config(&target, &project.join("src/MoneyTest.kt"), "src/MoneyTest.kt").unwrap();
+    ide_sdk::apply::apply_to_run_configs_in(std::slice::from_mut(&mut config), &project, None, &Default::default());
+    let jdk = data.canonicalize().unwrap().join("tools/jdks/jdk-8");
+    assert!(
+        config.args.iter().any(|a| a.starts_with("-Dorg.gradle.java.installations.paths=") && a.contains(&*jdk.to_string_lossy())),
+        "{:?}",
+        config.args
+    );
+}
+
+#[gpui_kit::test]
+fn a_gutter_run_in_a_module_uses_the_wrapper_of_the_build(cx: &mut TestAppContext) {
+    let mut rig = rig_fake_with(cx, &[("feature/billing/src/main/kotlin/Main.kt", b"")], gradle_project).0;
+    let data = rig.cx.update(|_, cx| Backend::data_dir(cx));
+    fake_jdk(&ide_tools::jdk::jdks_dir(&data), 11);
+    ide_sdk::java::rescan_jdks();
+    let project = rig.project();
+    std::fs::write(project.join("feature/billing/build.gradle.kts"), "").unwrap();
+    let rel = "feature/billing/src/main/kotlin/Main.kt";
+    let main = ide_gpui::targets::find(rel, "fun main() {\n}\n");
+    let config = ide_gpui::targets::config(&main[0], &project.join(rel), rel).expect("a Run menu for a Kotlin main");
+
+    let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
+    let out = Arc::new(Mutex::new(String::new()));
+    let sink = out.clone();
+    let failed = Arc::new(Mutex::new(None));
+    let error = failed.clone();
+    rig.cx.update(|_, cx| {
+        let task = backend.call_trusted(cx, move |host, w| async move {
+            let channel = ops::Channel::new(move |chunk: OutputChunk| {
+                if let OutputChunk::Stdout { text } | OutputChunk::Stderr { text } = chunk {
+                    sink.lock().unwrap().push_str(&text);
+                }
+            });
+            ops::run::run_start(&host, &w, config, channel, None).await
+        });
+        cx.spawn(async move |_| {
+            if let Err(e) = task.await {
+                *error.lock().unwrap() = Some(e.message);
+            }
+        })
+        .detach();
+    });
+    rig.until("the run output", |_| out.lock().unwrap().contains('\n') || failed.lock().unwrap().is_some());
+    assert_eq!(*failed.lock().unwrap(), None);
+    assert!(out.lock().unwrap().contains("JAVA_HOME="), "{:?}", out.lock().unwrap());
+}

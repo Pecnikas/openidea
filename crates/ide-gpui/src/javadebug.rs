@@ -74,15 +74,22 @@ pub fn java_project_name(root: &Path) -> String {
     }
 }
 
-/// Kotlin kept anywhere under `src` (symlinked directories are not followed).
+/// Kotlin kept anywhere under `src` (symlinked directories are not followed). A Gradle build's
+/// top directory holds no `src`: its modules do, so the whole tree counts there.
 fn has_kotlin_sources(module: &Path) -> bool {
-    let mut pending = vec![module.join("src")];
-    while let Some(dir) = pending.pop() {
+    let multi = module.join("settings.gradle").exists() || module.join("settings.gradle.kts").exists();
+    let (mut pending, depth_limit) = (vec![(if multi { module.to_path_buf() } else { module.join("src") }, 0)], 6);
+    while let Some((dir, depth)) = pending.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             let Ok(kind) = entry.file_type() else { continue };
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let skip = multi && (name.starts_with('.') || matches!(&*name, "build" | "bin" | "node_modules"));
             if kind.is_dir() {
-                pending.push(entry.path());
+                if !skip && depth < depth_limit {
+                    pending.push((entry.path(), depth + 1));
+                }
             } else if entry.path().extension().is_some_and(|e| e == "kt") {
                 return true;
             }
@@ -208,6 +215,15 @@ pub async fn java_launch(
     Ok((java_launch_config(&facts, port, project), module))
 }
 
+/// jdtls names a Gradle project per module: the module a qualified task (`:app:run`) belongs to, else `dir`.
+fn gradle_module_dir(dir: &Path, config: &RunConfig) -> PathBuf {
+    let task = (config.kind == "gradle").then(|| config.args.iter().find(|a| a.starts_with(':'))).flatten();
+    match task.and_then(|t| t.strip_prefix(':')?.rsplit_once(':')) {
+        Some((module, _)) => module.split(':').fold(dir.to_path_buf(), |d, part| d.join(part)),
+        None => dir.to_path_buf(),
+    }
+}
+
 /// The module of a build tool run, relative to the project root: its working directory.
 pub fn run_module(root: &Path, config: &RunConfig) -> String {
     let cwd = config.cwd.as_ref().map(|c| root.join(&c.0)).unwrap_or_else(|| root.to_owned());
@@ -245,7 +261,7 @@ pub async fn attach_launch(
     let server = ops::java::java_debug_server(host, window, PathBuf::from(&module)).await?;
     let extra = json!({
         "debugServer": server, "hostName": "127.0.0.1", "port": port, "timeout": 30_000,
-        "projectName": java_project_name(&dir),
+        "projectName": java_project_name(&gradle_module_dir(&dir, config)),
     });
     Ok((attach(JAVA_ADAPTER, extra), module))
 }
@@ -347,6 +363,20 @@ mod tests {
         assert!(!has_kotlin_sources(&module));
         std::fs::write(module.join("src/main/java/A.kt"), "").unwrap();
         assert!(has_kotlin_sources(&module));
+        let top = dir.join("gshop");
+        std::fs::create_dir_all(top.join("app/src/main/kotlin")).unwrap();
+        std::fs::write(top.join("app/src/main/kotlin/Main.kt"), "").unwrap();
+        assert!(!has_kotlin_sources(&top), "a plain folder without src");
+        std::fs::write(top.join("settings.gradle.kts"), "").unwrap();
+        assert!(has_kotlin_sources(&top), "the modules of a Gradle build count");
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_gradle_run_names_the_module_jdtls_imported() {
+        let mut c = config("gradle", &[":feature:billing:run"]);
+        assert_eq!(gradle_module_dir(Path::new("/p"), &c), Path::new("/p/feature/billing"));
+        c.args = vec!["run".into()];
+        assert_eq!(gradle_module_dir(Path::new("/p"), &c), Path::new("/p"));
     }
 }

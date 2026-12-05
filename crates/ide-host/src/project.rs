@@ -408,6 +408,7 @@ impl Host {
                         .chain(dirs::cache_dir().map(|dir| dir.join("openidea").join("gradle")))
                         .collect();
                     ide_sdk::apply::configure_gradle_classpath(cfg, &gradle_dirs);
+                    ide_sdk::apply::configure_gradle_toolchains(cfg);
                     ide_sdk::apply::configure_maven_sources(cfg, &effective);
                     ide_sdk::jdtls::launch_directly(cfg);
                 }
