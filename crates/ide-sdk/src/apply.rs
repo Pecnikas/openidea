@@ -518,17 +518,75 @@ fn add_gradle_installations(c: &mut RunConfig) {
     }
 }
 
-/// jdtls' Gradle import sees the same JDKs (the Tooling API passes the client's environment on).
+/// Majors the import lists in `fromEnv`: a fixed list, so the arguments never change when a JDK is installed
+/// (Buildship keeps them in the workspace and an import that failed once would keep the old ones).
+const IMPORT_JDK_MAJORS: std::ops::RangeInclusive<u32> = 8..=27;
+
+fn import_toolchain_arg() -> String {
+    let names: Vec<_> = IMPORT_JDK_MAJORS.map(|major| format!("OPENIDEA_JDK_{major}")).collect();
+    format!("{GRADLE_FROM_ENV}{}", names.join(","))
+}
+
+/// The Gradle imports of jdtls and kotlin-lsp see every installed JDK as a toolchain (the Tooling API passes the
+/// client's environment on). jdtls gets the property as an import argument, kotlin-lsp, which has no argument
+/// to pass, as the `ORG_GRADLE_PROJECT_` form of it.
 pub fn configure_gradle_toolchains(cfg: &mut LanguageServerConfig) {
-    if cfg.name != "jdtls" {
+    if !matches!(cfg.name.as_str(), "jdtls" | "kotlin-lsp") {
         return;
     }
-    let Some((arg, env)) = gradle_toolchain_env() else { return };
-    cfg.env.extend(env);
+    let installed = crate::java::installed_jdks();
+    for jdk in installed.iter() {
+        cfg.env.entry(format!("OPENIDEA_JDK_{}", jdk.major)).or_insert_with(|| jdk.home.to_string_lossy().into_owned());
+    }
+    let arg = import_toolchain_arg();
+    if cfg.name == "kotlin-lsp" {
+        cfg.env.insert(
+            format!("ORG_GRADLE_PROJECT_{}", GRADLE_FROM_ENV.trim_start_matches("-P").trim_end_matches('=')),
+            arg.trim_start_matches(GRADLE_FROM_ENV).to_owned(),
+        );
+        return;
+    }
     let settings = cfg.settings.get_or_insert_with(|| json!({}));
     let mut all = settings.pointer("/java/import/gradle/arguments").and_then(Value::as_array).cloned().unwrap_or_default();
     all.push(json!(arg));
     merge(settings, json!({"java": {"import": {"gradle": {"arguments": all}}}}));
+}
+
+/// Buildship keeps a project's Gradle arguments in the jdtls workspace and an import that failed leaves the ones
+/// it started with: a workspace from before [`configure_gradle_toolchains`] listed every JDK (or one that listed
+/// only the JDKs installed then) would never see a JDK installed later. Rewrites that argument in place; call
+/// it before jdtls starts.
+pub fn refresh_buildship_toolchain_args(cfg: &LanguageServerConfig) {
+    let Some(data) = cfg.args.iter().position(|a| a == "-data").and_then(|i| cfg.args.get(i + 1)) else { return };
+    let projects = Path::new(data).join(".metadata/.plugins/org.eclipse.core.resources/.projects");
+    let Ok(entries) = std::fs::read_dir(projects) else { return };
+    let wanted = import_toolchain_arg().replace('=', "\\=");
+    let marker = GRADLE_FROM_ENV.replace('=', "\\=");
+    let script = cfg
+        .settings
+        .as_ref()
+        .and_then(|s| s.pointer("/java/import/gradle/arguments")?.as_array().cloned())
+        .and_then(|args| args.iter().filter_map(Value::as_str).find(|a| a.contains("openidea-classpath-")).map(str::to_owned));
+    for entry in entries.flatten() {
+        let file = entry.path().join(".settings/org.eclipse.buildship.core.prefs");
+        let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        let mut next = text.clone();
+        if let Some(at) = next.find(&marker) {
+            let end = next[at..].find([' ', '\n']).map_or(next.len(), |n| at + n);
+            next.replace_range(at..end, &wanted);
+        }
+        // Its init script too: the one it started with may predate the current one.
+        if let Some(script) = &script
+            && let Some(name) = next.find("openidea-classpath-")
+            && let Some(len) = next[name..].find(".init.gradle")
+        {
+            let start = next[..name].rfind([' ', '=']).map_or(0, |i| i + 1);
+            next.replace_range(start..name + len + ".init.gradle".len(), script);
+        }
+        if next != text {
+            let _ = std::fs::write(&file, next);
+        }
+    }
 }
 
 /// A Java version the build in `build_dir` asks a toolchain for that no installed JDK has.
@@ -3235,6 +3293,34 @@ mod maven_linkage_tests {
         settings.languages.java.jdk = jdk.to_string_lossy().into_owned();
         let env = gradle_import_env(root, root, &settings);
         assert!(env.get("JAVA_HOME").is_none_or(|home| !home.ends_with("jdk25")), "{env:?}");
+    }
+
+    #[test]
+    fn gradle_imports_see_every_installed_jdk_and_stale_buildship_arguments_are_rewritten() {
+        let mut jdtls = custom_server("jdtls", &LanguageServerSettings::default());
+        configure_gradle_toolchains(&mut jdtls);
+        let args = jdtls.settings.as_ref().unwrap().pointer("/java/import/gradle/arguments").unwrap().to_string();
+        assert!(args.contains("OPENIDEA_JDK_17") && args.contains("OPENIDEA_JDK_21"), "{args}");
+        let mut kotlin = custom_server("kotlin-lsp", &LanguageServerSettings::default());
+        configure_gradle_toolchains(&mut kotlin);
+        let property = &kotlin.env["ORG_GRADLE_PROJECT_org.gradle.java.installations.fromEnv"];
+        assert!(property.contains("OPENIDEA_JDK_17") && !property.starts_with('-'), "{property}");
+
+        let temp = tempfile::tempdir().unwrap();
+        let settings = temp.path().join(".metadata/.plugins/org.eclipse.core.resources/.projects/gshop/.settings");
+        std::fs::create_dir_all(&settings).unwrap();
+        let prefs = settings.join("org.eclipse.buildship.core.prefs");
+        std::fs::write(
+            &prefs,
+            "arguments=--init-script /a/init.gradle --init-script /old/openidea-classpath-0123.init.gradle -Porg.gradle.java.installations.fromEnv\\=OPENIDEA_JDK_21\nauto.sync=true\n",
+        )
+        .unwrap();
+        jdtls.args = vec!["-data".into(), temp.path().to_string_lossy().into_owned()];
+        merge(jdtls.settings.as_mut().unwrap(), json!({"java": {"import": {"gradle": {"arguments": ["/new/openidea-classpath-9.init.gradle"]}}}}));
+        refresh_buildship_toolchain_args(&jdtls);
+        let text = std::fs::read_to_string(&prefs).unwrap();
+        assert!(text.contains("OPENIDEA_JDK_17,") && text.contains("--init-script /a/init.gradle --init-script /new/openidea-classpath-9.init.gradle -P"), "{text}");
+        assert!(text.ends_with("\nauto.sync=true\n"), "{text}");
     }
 
     #[test]

@@ -334,6 +334,9 @@ impl Host {
                 }
                 ide_sdk::java::cap_java_home(cfg, &ide_sdk::java::installed_jdks());
                 ide_sdk::apply::configure_kotlin_gradle_jvm(cfg, root, server_root, &effective);
+                if cfg.name == "kotlin-lsp" {
+                    ide_sdk::apply::configure_gradle_toolchains(cfg);
+                }
                 if cfg.name == "jdtls" {
                     let problem = ide_lsp::jdtls::configure_formatter(
                         cfg,
@@ -409,6 +412,8 @@ impl Host {
                         .chain(dirs::cache_dir().map(|dir| dir.join("openidea").join("gradle")))
                         .collect();
                     ide_sdk::apply::configure_gradle_classpath(cfg, &gradle_dirs);
+                    // After the classpath script: both set the import arguments.
+                    ide_sdk::apply::configure_gradle_toolchains(cfg);
                     ide_sdk::apply::configure_gradle_toolchains(cfg);
                     ide_sdk::apply::configure_maven_sources(cfg, &effective);
                     ide_sdk::jdtls::launch_directly(cfg);
@@ -432,6 +437,7 @@ impl Host {
                     );
                     // After the import settings: they extend the workspace folder's name.
                     ide_sdk::jdtls_workspaces::use_own_temp(cfg, &data_dir);
+                    ide_sdk::apply::refresh_buildship_toolchain_args(cfg);
                 }
             }));
         }

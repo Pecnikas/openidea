@@ -640,16 +640,18 @@ async fn start_inner(
         });
     }
     if config.kind == "gradle" {
-        let (previous, project) = (sink, project.clone());
-        let before = kotlin_outputs(&project.root);
+        let (previous, project, runtime) = (sink, project.clone(), tokio::runtime::Handle::current());
         sink = std::sync::Arc::new(move |event: ide_core::IdeEvent| {
             if matches!(&event, ide_core::IdeEvent::RunExited { code: Some(0), .. }) {
                 let project = project.clone();
-                let before = before.clone();
-                tokio::spawn(async move {
+                runtime.spawn(async move {
                     let root = project.root.clone();
-                    let after = tokio::task::spawn_blocking(move || kotlin_outputs(&root)).await.unwrap_or_default();
-                    if after != before {
+                    let since = LAST_IMPORT.lock().get(&root).copied();
+                    let newer = tokio::task::spawn_blocking(move || kotlin_outputs_after(&root, since))
+                        .await
+                        .unwrap_or_default();
+                    if newer {
+                        LAST_IMPORT.lock().insert(project.root.clone(), std::time::SystemTime::now());
                         reimport_gradle(&project).await;
                     }
                 });
@@ -675,29 +677,46 @@ async fn start_inner(
     host.processes.start(&project.root, &config, &options, sink, Box::new(move |c| on_output(c)))
 }
 
-/// Kotlin class folders Gradle has produced (`<module>/build/classes/kotlin/main`). jdtls's import leaves out
-/// a library folder that does not exist yet, so a build that creates one needs a re-import.
-fn kotlin_outputs(root: &Path) -> std::collections::BTreeSet<PathBuf> {
-    fn walk(dir: &Path, depth: u32, found: &mut std::collections::BTreeSet<PathBuf>) {
-        let classes = dir.join("build/classes/kotlin/main");
-        if classes.is_dir() {
-            found.insert(classes);
-        }
-        if depth == 0 {
-            return;
-        }
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if !name.starts_with('.') && name != "build" && name != "node_modules" && entry.path().is_dir() {
-                walk(&entry.path(), depth - 1, found);
+/// When the project's Gradle build was last re-imported after a run. jdtls leaves out a library folder that does not
+/// exist yet and keeps what an import that failed gave it, so the first successful build of a session and each
+/// later build that wrote Kotlin classes need a re-import.
+static LAST_IMPORT: parking_lot::Mutex<std::collections::BTreeMap<PathBuf, std::time::SystemTime>> =
+    parking_lot::Mutex::new(std::collections::BTreeMap::new());
+
+/// Whether a Kotlin class folder (`<module>/build/classes/kotlin/main`) exists that changed after `since`
+/// (`None`: any).
+fn kotlin_outputs_after(root: &Path, since: Option<std::time::SystemTime>) -> bool {
+    fn newest(dir: &Path) -> Option<std::time::SystemTime> {
+        let mut latest = dir.metadata().ok()?.modified().ok()?;
+        for entry in std::fs::read_dir(dir).ok()?.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir())
+                && let Some(t) = newest(&entry.path())
+            {
+                latest = latest.max(t);
             }
         }
+        Some(latest)
     }
-    let mut found = Default::default();
-    walk(root, 5, &mut found);
-    found
+    fn walk(dir: &Path, depth: u32, since: Option<std::time::SystemTime>) -> bool {
+        let classes = dir.join("build/classes/kotlin/main");
+        if classes.is_dir() && since.is_none_or(|since| newest(&classes).is_some_and(|t| t > since)) {
+            return true;
+        }
+        if depth == 0 {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return false };
+        entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            !name.starts_with('.')
+                && name != "build"
+                && name != "node_modules"
+                && entry.path().is_dir()
+                && walk(&entry.path(), depth - 1, since)
+        })
+    }
+    walk(root, 5, since)
 }
 
 async fn reimport_gradle(project: &crate::Project) {
@@ -1382,17 +1401,19 @@ ide_command::domain!(
 
 #[cfg(test)]
 mod kotlin_output_tests {
-    use super::kotlin_outputs;
+    use super::kotlin_outputs_after;
+    use std::time::{Duration, SystemTime};
 
     #[test]
-    fn a_build_that_creates_kotlin_classes_changes_the_outputs() {
+    fn kotlin_classes_written_after_the_last_import_ask_for_another() {
         let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("core/model/src")).unwrap();
-        let before = kotlin_outputs(tmp.path());
-        assert!(before.is_empty());
-        std::fs::create_dir_all(tmp.path().join("core/model/build/classes/kotlin/main")).unwrap();
-        let after = kotlin_outputs(tmp.path());
-        assert_eq!(after.len(), 1);
-        assert_ne!(before, after);
+        assert!(!kotlin_outputs_after(tmp.path(), None), "nothing built");
+        let classes = tmp.path().join("core/model/build/classes/kotlin/main/shop");
+        std::fs::create_dir_all(&classes).unwrap();
+        assert!(kotlin_outputs_after(tmp.path(), None), "no import of the session yet");
+        let past = SystemTime::now() - Duration::from_secs(60);
+        assert!(kotlin_outputs_after(tmp.path(), Some(past)));
+        let future = SystemTime::now() + Duration::from_secs(60);
+        assert!(!kotlin_outputs_after(tmp.path(), Some(future)), "nothing newer than the import");
     }
 }
