@@ -783,17 +783,34 @@ impl Git {
         self.backend.call(cx, move |host, w| async move { ops::history::history_list_dir(&host, &w, path).await })
     }
 
-    /// A snapshot of `path` and the text on disk (nothing when the file is deleted).
-    pub fn read_history_sides(&self, path: PathBuf, id: String, cx: &App) -> Task<IdeResult<(String, String)>> {
+    /// A snapshot of `path` against the text on disk (nothing when the file is gone), or against the snapshot `newer`.
+    pub fn read_history_sides(
+        &self,
+        path: PathBuf,
+        id: String,
+        newer: Option<String>,
+        gone: bool,
+        cx: &App,
+    ) -> Task<IdeResult<(String, String)>> {
         self.backend.call(cx, move |host, w| async move {
             let old = ops::doc::history_content(&host, &w, id).await?;
-            Ok((old, std::fs::read_to_string(&path).unwrap_or_default()))
+            let new = match newer {
+                Some(id) => ops::doc::history_content(&host, &w, id).await?,
+                None if gone => String::new(),
+                None => std::fs::read_to_string(&path).unwrap_or_default(),
+            };
+            Ok((old, new))
         })
     }
 
-    /// Writes a snapshot back to `path` (Revert, Restore).
-    pub fn restore_history(&self, path: PathBuf, id: String, cx: &App) -> Task<IdeResult<()>> {
-        self.backend.call(cx, move |host, w| async move { ops::history::history_restore(&host, &w, path, id).await })
+    /// Writes snapshots back (Revert, Restore), one after the other.
+    pub fn restore_history(&self, files: Vec<(PathBuf, String)>, cx: &App) -> Task<IdeResult<()>> {
+        self.backend.call(cx, move |host, w| async move {
+            for (path, id) in files {
+                ops::history::history_restore(&host, &w, path, id).await?;
+            }
+            Ok(())
+        })
     }
 
     /// Local History > Put Label: a named point in the history of every file.

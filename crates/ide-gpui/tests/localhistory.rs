@@ -66,3 +66,92 @@ fn the_editor_menu_opens_the_history_and_revert_writes_a_revision_back(cx: &mut 
     let on_disk = file.clone();
     rig.until("the revert", move |_| std::fs::read_to_string(&on_disk).is_ok_and(|t| t == "one\n"));
 }
+
+fn save_as(rig: &mut Rig, name: &str, keys: &str, text: &str) {
+    let file = rig.project().canonicalize().unwrap().join(name);
+    let open = file.clone();
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(open, None, window, cx)));
+    let ws = rig.ws.clone();
+    let want = name.to_owned();
+    rig.until("the tab", move |cx| {
+        ws.read_with(cx, |w, cx| w.active_editor(cx).is_some_and(|v| v.read(cx).path.ends_with(&want)))
+    });
+    rig.cx.run_until_parked();
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.focus(window, cx);
+        s.set_cursor_position(gpui_kit::component::input::Position::new(0, 0), window, cx);
+    });
+    rig.cx.simulate_keystrokes(keys);
+    let want = text.to_owned();
+    rig.until("the save", move |_| std::fs::read_to_string(&file).is_ok_and(|t| t == want));
+}
+
+fn the_tab(rig: &Rig) -> gpui_kit::Entity<ide_gpui::difftab::DiffTab> {
+    rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).diff_tab().map(|(t, _)| t)).expect("the history tab")
+}
+
+#[gpui_kit::test]
+fn recent_changes_open_a_file_history_whose_selected_revisions_diff_each_other(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\n"), ("b.txt", b"two\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    save_as(&mut rig, "a.txt", "x cmd-s", "xone\n");
+    save_as(&mut rig, "a.txt", "y cmd-s", "yxone\n");
+    save_as(&mut rig, "b.txt", "z cmd-s", "ztwo\n");
+
+    rig.cx.simulate_keystrokes("alt-shift-c");
+    let mut shown = false;
+    for _ in 0..200 {
+        redraw(&mut rig);
+        shown = rig.cx.debug_bounds("recent-changes-0").is_some();
+        if shown {
+            break;
+        }
+        rig.cx.executor().advance_clock(std::time::Duration::from_millis(50));
+    }
+    assert!(shown, "Recent Changes lists the latest events");
+    rig.cx.simulate_keystrokes("down enter");
+    redraw(&mut rig);
+    assert!(rig.cx.debug_bounds("recent-changes-0").is_none(), "Enter picked the row and closed the list");
+    let tab = the_tab(&rig);
+    let root = tab.read_with(&rig.cx, |t, _| t.history.as_ref().map(|h| h.root.clone())).unwrap();
+    assert!(root.ends_with("b.txt"), "the newest event is the save of b.txt: {root:?}");
+
+    let dir = rig.project().canonicalize().unwrap();
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.open_local_history(dir.clone(), cx)));
+    let mut rows = Vec::new();
+    for _ in 0..200 {
+        redraw(&mut rig);
+        let tab = the_tab(&rig);
+        rows = tab.read_with(&rig.cx, |t, _| {
+            t.history.as_ref().map(|h| h.entries.iter().map(|e| (e.path.0.clone(), e.size)).collect()).unwrap_or_default()
+        });
+        if rows.len() >= 3 {
+            break;
+        }
+        rig.cx.executor().advance_clock(std::time::Duration::from_millis(50));
+    }
+    let tab = the_tab(&rig);
+    assert!(tab.read_with(&rig.cx, |t, _| t.history.as_ref().unwrap().folder()), "a folder lists the files under it");
+    assert!(rows.iter().any(|(p, _)| p.ends_with("a.txt")) && rows.iter().any(|(p, _)| p.ends_with("b.txt")), "{rows:?}");
+
+    let row = |size: u64| rows.iter().position(|(p, s)| p.ends_with("a.txt") && *s == size).expect("a revision");
+    let (newer, older) = (row(5), row(4));
+    redraw(&mut rig);
+    let at = rig.cx.debug_bounds(ROWS[newer]).unwrap();
+    rig.cx.simulate_click(at.center(), Modifiers::none());
+    redraw(&mut rig);
+    let at = rig.cx.debug_bounds(ROWS[older]).unwrap();
+    rig.cx.simulate_click(at.center(), Modifiers { platform: true, ..Modifiers::none() });
+    let mut sides = None;
+    for _ in 0..100 {
+        redraw(&mut rig);
+        sides = tab.read_with(&rig.cx, |t, _| t.sides().cloned());
+        if sides.as_ref().is_some_and(|s| s.0 == "one\n" && s.1 == "xone\n") {
+            break;
+        }
+        rig.cx.executor().advance_clock(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(sides, Some(("one\n".to_owned(), "xone\n".to_owned())), "two selected revisions diff each other, not the disk");
+}

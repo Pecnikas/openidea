@@ -251,6 +251,8 @@ pub struct Workspace {
     more: Option<Point<Pixels>>,
     stripe_menu: Option<(ToolId, Point<Pixels>)>,
     gear: Option<Point<Pixels>>,
+    /// View > Recent Changes: where the list stands and its entries (newest first).
+    recent: Option<(Point<Pixels>, Vec<ide_workspace::HistoryEntry>)>,
     recent_marked: Option<PathBuf>,
     maximized: Option<ToolId>,
     options_menu: Option<(ToolId, Point<Pixels>)>,
@@ -548,6 +550,7 @@ impl Workspace {
             more: None,
             stripe_menu: None,
             gear: None,
+            recent: None,
             recent_marked: None,
             maximized: None,
             options_menu: None,
@@ -745,8 +748,7 @@ impl Workspace {
     pub fn confirm_revert(
         &mut self,
         tab: WeakEntity<crate::difftab::DiffTab>,
-        path: PathBuf,
-        id: String,
+        files: Vec<(PathBuf, String)>,
         question: String,
         restore: bool,
         window: &mut Window,
@@ -760,13 +762,16 @@ impl Workspace {
             choices: vec![
                 Choice::new(label, move |_, _, cx| {
                     ws.update(cx, |w, cx| {
-                        let done = w.git(cx).read(cx).restore_history(path.clone(), id, cx);
+                        let done = w.git(cx).read(cx).restore_history(files.clone(), cx);
                         cx.spawn(async move |w, cx| {
                             let result = done.await;
                             w.update(cx, |w, cx| match result {
                                 Ok(()) => {
-                                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                                    w.notify(Level::Info, format!("{} reverted", name.unwrap_or_default()), cx);
+                                    let what = match files.as_slice() {
+                                        [(path, _)] => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                                        many => format!("{} files", many.len()),
+                                    };
+                                    w.notify(Level::Info, format!("{what} reverted"), cx);
                                     tab.update(cx, |t, cx| t.load(cx)).ok();
                                 }
                                 Err(e) => w.notify(Level::Error, e.message, cx),
@@ -782,6 +787,22 @@ impl Workspace {
             ],
         };
         self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
+    }
+
+    /// View > Recent Changes: the project's latest Local History events; choosing one opens its history.
+    pub fn show_recent_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
+        let list = self.git(cx).read(cx).read_history(root.clone(), cx);
+        let at = point(window.viewport_size().width / 2. - px(200.), px(120.));
+        cx.spawn(async move |this, cx| {
+            let Ok(found) = list.await else { return };
+            this.update(cx, |this, cx| {
+                this.recent = Some((at, crate::difftab::recent_changes(found.entries)));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Local History > Put Label...: names the state of every file of the project.
@@ -2008,6 +2029,51 @@ impl Render for Workspace {
             )
             .into_any_element()
         });
+        let recent_menu = self.recent.as_ref().map(|(at, entries)| {
+            let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+            let rows: Vec<_> = if entries.is_empty() {
+                vec![crate::ctxpop::Row::item(0, "No recent changes").when(false)]
+            } else {
+                entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| {
+                        crate::ctxpop::Row::item(i, crate::difftab::recent_label(e, &root))
+                            .hint(&crate::difftab::stamp(e.timestamp_ms))
+                    })
+                    .collect()
+            };
+            let targets: Vec<PathBuf> = entries
+                .iter()
+                .map(|e| if e.kind == ide_workspace::HistoryKind::Label { root.clone() } else { e.path.0.clone() })
+                .collect();
+            let (pick, close) = (me.clone(), me.clone());
+            crate::ctxpop::menu(
+                "recent-changes",
+                *at,
+                &rows,
+                move |id| {
+                    let (ws, target) = (pick.clone(), targets.get(id).cloned());
+                    Box::new(move |_, _, cx| {
+                        ws.update(cx, |w, cx| {
+                            w.recent = None;
+                            if let Some(path) = target.clone() {
+                                w.open_local_history(path, cx);
+                            }
+                            cx.notify();
+                        })
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |w, cx| {
+                        w.recent = None;
+                        cx.notify();
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
         let gear_menu = self.gear.map(|at| {
             let current = cx.global::<theme::Setting>().clone();
             let shown = if current.is_dark(false) { "dark" } else { "light" };
@@ -2186,6 +2252,7 @@ impl Render for Workspace {
             .child(self.status_bar.clone())
             .children(more_menu)
             .children(gear_menu)
+            .children(recent_menu)
             .children(options_menu)
             .children(stripe_menu)
             .child(self.quick.clone())

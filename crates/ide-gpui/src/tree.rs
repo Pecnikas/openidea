@@ -1312,7 +1312,7 @@ impl Tree {
                     MenuRow::item(PUT_LABEL, "Put Label\u{2026}"),
                 ],
             }
-            .when(file),
+            .when(single),
         ];
         if let Some(target) = self.runnable.as_ref().filter(|_| file) {
             let title = crate::targets::title(target);

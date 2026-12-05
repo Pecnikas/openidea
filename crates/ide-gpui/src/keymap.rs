@@ -143,6 +143,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-n", GenerateCode, ed),
         // refactor.changeSignature, safeDelete
         KeyBinding::new("cmd-f6", RefactorSignature, ed),
+        // localHistory.recentChanges
+        KeyBinding::new("alt-shift-c", RecentChanges, ws),
         KeyBinding::new("cmd-delete", RefactorSafeDelete, ed),
         // file.save, file.openProject, editor.closeTab
         KeyBinding::new("cmd-s", Save, ws),
