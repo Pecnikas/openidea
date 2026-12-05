@@ -333,6 +333,7 @@ impl Host {
                     ide_sdk::maven_profiles::configure_offline(cfg, ide_build::maven_offline(&cache));
                 }
                 ide_sdk::java::cap_java_home(cfg, &ide_sdk::java::installed_jdks());
+                ide_sdk::apply::configure_kotlin_gradle_jvm(cfg, root, server_root, &effective);
                 if cfg.name == "jdtls" {
                     let problem = ide_lsp::jdtls::configure_formatter(
                         cfg,

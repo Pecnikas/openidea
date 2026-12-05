@@ -588,10 +588,26 @@ pub fn configure_gradle_runtime(cfg: &mut LanguageServerConfig, root: &Path, bui
         gradle.insert("home".into(), json!(home.to_string_lossy()));
         gradle.insert("wrapper".into(), json!({"enabled": false}));
     }
+    let env = gradle_import_env(root, build_dir, s);
+    if let Some(home) = env.get("GRADLE_USER_HOME") {
+        gradle.insert("user".into(), json!({"home": home}));
+    }
+    if let Some(home) = env.get("JAVA_HOME") {
+        gradle.insert("java".into(), json!({"home": home}));
+    }
+    if gradle.is_empty() {
+        return;
+    }
+    merge(cfg.settings.get_or_insert_with(|| json!({})), json!({"java": {"import": {"gradle": gradle}}}));
+}
+
+/// The environment Gradle runs a language server's import in: the IDE's Gradle runs ([`gradle_build_env`]),
+/// else an installed JDK this Gradle version runs on.
+fn gradle_import_env(root: &Path, build_dir: &Path, s: &Settings) -> std::collections::BTreeMap<String, String> {
     let gradle_build = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"]
         .iter()
         .any(|f| build_dir.join(f).is_file());
-    let env = if gradle_build {
+    if gradle_build {
         let command = gradle_command(root, build_dir, s);
         let command = command.to_string_lossy();
         let mut env = gradle_build_env(root, build_dir, &command, s, None);
@@ -606,17 +622,19 @@ pub fn configure_gradle_runtime(cfg: &mut LanguageServerConfig, root: &Path, bui
         env
     } else {
         gradle_env(root, s, Default::default())
-    };
-    if let Some(home) = env.get("GRADLE_USER_HOME") {
-        gradle.insert("user".into(), json!({"home": home}));
     }
-    if let Some(home) = env.get("JAVA_HOME") {
-        gradle.insert("java".into(), json!({"home": home}));
-    }
-    if gradle.is_empty() {
+}
+
+/// kotlin-lsp imports a Gradle build with the JAVA_HOME it starts with, else with no JDK at all
+/// ("There are no compatible JDKs found on the machine. Unable to run Gradle."), and then has no
+/// project model: give it the JDK the IDE's own Gradle runs use. Its own JVM stays the bundled one.
+pub fn configure_kotlin_gradle_jvm(cfg: &mut LanguageServerConfig, root: &Path, build_dir: &Path, s: &Settings) {
+    if cfg.name != "kotlin-lsp" {
         return;
     }
-    merge(cfg.settings.get_or_insert_with(|| json!({})), json!({"java": {"import": {"gradle": gradle}}}));
+    if let Some(home) = gradle_import_env(root, build_dir, s).remove("JAVA_HOME") {
+        cfg.env.entry("JAVA_HOME".into()).or_insert(home);
+    }
 }
 
 /// Gradle's Eclipse model, which jdtls imports the build through, leaves out project dependencies
@@ -3089,6 +3107,38 @@ mod maven_linkage_tests {
         configure_gradle_runtime(&mut cfg, root, root, &settings);
         let gradle = &cfg.settings.as_ref().unwrap()["java"]["import"]["gradle"];
         assert_eq!(gradle["java"]["home"], json!(setting_path(root, "/gradle-jdk").unwrap().to_string_lossy()));
+    }
+
+    #[test]
+    fn kotlin_lsp_imports_gradle_on_the_jdk_the_ides_gradle_runs_use() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join("build.gradle.kts"), "plugins { kotlin(\"jvm\") }").unwrap();
+        let jdk = root.join("jdk21");
+        std::fs::create_dir_all(jdk.join("bin")).unwrap();
+        std::fs::write(jdk.join("bin").join(crate::exe("java")), "").unwrap();
+        std::fs::write(jdk.join("release"), "JAVA_VERSION=\"21.0.1\"\n").unwrap();
+        let mut settings = Settings::default();
+        settings.languages.java.jdk = jdk.to_string_lossy().into_owned();
+        let mut cfg = custom_server("kotlin-lsp", &LanguageServerSettings::default());
+        configure_kotlin_gradle_jvm(&mut cfg, root, root, &settings);
+        assert!(cfg.env["JAVA_HOME"].ends_with("jdk21"), "{:?}", cfg.env);
+
+        let mut own = custom_server("kotlin-lsp", &LanguageServerSettings::default());
+        own.env.insert("JAVA_HOME".into(), "/mine".into());
+        configure_kotlin_gradle_jvm(&mut own, root, root, &settings);
+        assert_eq!(own.env["JAVA_HOME"], "/mine");
+
+        let mut other = custom_server("jdtls", &LanguageServerSettings::default());
+        configure_kotlin_gradle_jvm(&mut other, root, root, &settings);
+        assert!(other.env.get("JAVA_HOME").is_none());
+    }
+
+    #[test]
+    fn gradle_classpath_script_exposes_kotlin_classes_and_keeps_jdtls_output_out_of_the_sources() {
+        let script = include_str!("gradle-classpath.init.gradle");
+        assert!(script.contains("classes/kotlin/main") && script.contains("exported = true"));
+        assert!(script.contains("baseSourceOutputDir") && script.contains("defaultOutputDir"));
     }
 
     #[test]
