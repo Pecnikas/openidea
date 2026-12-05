@@ -1370,7 +1370,7 @@ impl Workspace {
                             banner_dismissed: false,
                         });
                         this.tree.update(cx, |t, cx| t.set_root(Some(root.clone()), window, cx));
-                        this.editors.update(cx, |a, _| a.set_root(Some(root.clone())));
+                        this.editors.update(cx, |a, cx| a.set_root(Some(root.clone()), cx));
                         this.restore_session(&root, window, cx);
                         this.session_root = Some(root);
                         for file in file.into_iter().chain(std::mem::take(&mut this.pending)) {

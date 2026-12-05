@@ -640,7 +640,8 @@ async fn start_inner(
         });
     }
     if config.kind == "gradle" {
-        let (previous, project, runtime) = (sink, project.clone(), tokio::runtime::Handle::current());
+        // The sink runs on the run's output thread, which has no runtime: spawning from it would panic and end the thread before RunExited reaches the window.
+        let (previous, project, runtime) = (sink, project.clone(), host.runtime.clone());
         sink = std::sync::Arc::new(move |event: ide_core::IdeEvent| {
             if matches!(&event, ide_core::IdeEvent::RunExited { code: Some(0), .. }) {
                 let project = project.clone();

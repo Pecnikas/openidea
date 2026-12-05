@@ -87,6 +87,8 @@ struct Refactor {
 pub struct DocView {
     pub blame: Entity<crate::blame::Blame>,
     pub path: PathBuf,
+    /// The project folder the area was opened on: gutter runs name their file relative to it.
+    pub root: Option<PathBuf>,
     pub doc: DocId,
     pub state: Entity<EditorState>,
     pub language: String,
@@ -272,6 +274,7 @@ impl DocView {
         let mut this = Self {
             blame,
             path: info.path.to_path_buf(),
+            root: None,
             doc: info.id,
             state,
             language,
@@ -2296,7 +2299,10 @@ impl EditorArea {
         }
     }
 
-    pub fn set_root(&mut self, root: Option<PathBuf>) {
+    pub fn set_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            tab.update(cx, |v, _| v.root = root.clone());
+        }
         self.root = root;
     }
 
@@ -2436,6 +2442,7 @@ impl EditorArea {
                         return cx.notify();
                     }
                     let view = cx.new(|cx| DocView::new_sibling(info, &tab, overlay, services, window, cx));
+                    view.update(cx, |v, _| v.root = this.root.clone());
                     let place = tab.read(cx).view_state(cx);
                     view.update(cx, |v, cx| v.set_view_state(place, cx));
                     cx.subscribe_in(&view, window, Self::on_doc_event).detach();
@@ -2740,6 +2747,7 @@ impl EditorArea {
                             None => {
                                 let (overlay, services) = (this.overlay.clone(), this.services.clone());
                                 let view = cx.new(|cx| DocView::new(info, overlay, services, window, cx));
+                                view.update(cx, |v, _| v.root = this.root.clone());
                                 cx.subscribe_in(&view, window, Self::on_doc_event).detach();
                                 cx.observe(&view, |_, _, cx| cx.notify()).detach();
                                 this.tabs.push(view.clone());
