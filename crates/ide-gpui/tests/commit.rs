@@ -685,7 +685,8 @@ fn ticking_amend_fills_the_message_with_the_last_commit_and_unticking_restores_t
     rig.cx.update(|window, cx| {
         panel.update(cx, |p, cx| p.message().update(cx, |m, cx| m.set_value("draft", window, cx)))
     });
-    let message = |cx: &mut gpui_kit::VisualTestContext| panel.read_with(cx, |p, cx| p.message().read(cx).value().to_string());
+    let message =
+        |cx: &mut gpui_kit::VisualTestContext| panel.read_with(cx, |p, cx| p.message().read(cx).value().to_string());
     let at = bounds(&mut rig, "git-amend").center();
     rig.cx.simulate_click(at, Modifiers::none());
     rig.until("the last message", |cx| message(cx) == "the last one");

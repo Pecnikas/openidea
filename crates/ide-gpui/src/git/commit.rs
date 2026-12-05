@@ -867,10 +867,9 @@ impl CommitPanel {
                     .items_center()
                     .gap_2()
                     .child(div().debug_selector(|| "git-amend".to_owned()).child(
-                        Checkbox::new("git-amend")
-                            .label("Amend")
-                            .checked(self.amend)
-                            .on_click(cx.listener(|this, checked: &bool, window, cx| this.set_amend(*checked, window, cx))),
+                        Checkbox::new("git-amend").label("Amend").checked(self.amend).on_click(
+                            cx.listener(|this, checked: &bool, window, cx| this.set_amend(*checked, window, cx)),
+                        ),
                     ))
                     .child(div().flex_1())
                     .child(
