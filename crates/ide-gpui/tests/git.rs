@@ -1599,3 +1599,22 @@ fn checkout_tag_or_revision_detaches_head_and_reports_an_unknown_revision(cx: &m
     assert_eq!(git_cli(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(), "HEAD");
     assert!(!dir.join("later.txt").exists());
 }
+
+#[gpui_kit::test]
+fn a_click_on_a_branch_of_the_popup_opens_its_menu_and_does_not_check_it_out(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    git_cli(&dir, &["branch", "side"]);
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "both branches", |g| g.branches.len() == 2);
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.git_bar().update(cx, |b, cx| b.toggle(cx))));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let row = rig.cx.debug_bounds("git-branch-row-side").expect("the branch row");
+    rig.cx.simulate_click(row.center(), gpui_kit::Modifiers::none());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("git-popup-branch-menu-0").is_some(), "the branch menu with Checkout");
+    assert_eq!(git_cli(&dir, &["branch", "--show-current"]).trim(), base);
+}

@@ -150,18 +150,21 @@ impl Render for GitBar {
                     git.is_favorite(b).then(|| "\u{2605}".to_owned()),
                     cx,
                 );
-                let row = row.on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
-                        this.menu = Some((menu_branch.clone(), e.position));
+                let (left, right) = (menu_branch.clone(), menu_branch);
+                let row = row
+                    .debug_selector(move || format!("git-branch-row-{name}"))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            this.menu = Some((right.clone(), e.position));
+                            cx.notify();
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                        this.menu = Some((left.clone(), e.position()));
                         cx.notify();
-                    }),
-                );
-                if b.current {
-                    row.cursor_default().font_weight(FontWeight::SEMIBOLD)
-                } else {
-                    row.on_click(cx.listener(move |this, _, _, cx| this.checkout(name.clone(), cx)))
-                }
+                    }));
+                if b.current { row.font_weight(FontWeight::SEMIBOLD) } else { row }
             })
             .collect();
         let (local, remote): (Vec<_>, Vec<_>) =
