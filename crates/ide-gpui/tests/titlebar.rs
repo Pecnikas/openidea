@@ -89,3 +89,19 @@ fn the_gear_menu_switches_the_theme_and_stores_it(cx: &mut TestAppContext) {
         cx.update(|_, cx| ide_gpui::backend::Backend::appearance(cx).is_some_and(|a| a.theme == want))
     });
 }
+
+#[gpui_kit::test]
+fn the_run_chooser_ends_with_edit_configurations(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    rig.cx.run_until_parked();
+    let bar = rig.ws.read_with(&rig.cx, |w, _| w.run_bar().clone());
+    let chooser = rig.cx.debug_bounds("run-chooser").expect("the chooser");
+    rig.cx.simulate_click(chooser.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    let row = rig.cx.debug_bounds("run-edit-configs").expect("the Edit Configurations row");
+    rig.cx.simulate_click(row.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    assert!(!bar.read_with(&rig.cx, |b, _| b.menu_open()));
+    assert!(bar.read_with(&rig.cx, |b, _| b.form().is_some()), "the dialog opened");
+}

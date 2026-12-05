@@ -1823,7 +1823,15 @@ impl Render for RunBar {
                     }))
                     .when(configs.is_empty(), |d| {
                         d.child(div().px(px(8.)).py(px(4.)).text_color(p.fg_muted).child("No configurations"))
-                    }),
+                    })
+                    .child(
+                        crate::titlebar::popup_row("run-edit-configs", Some("edit"), "Edit Configurations\u{2026}".into(), None, cx)
+                            .debug_selector(|| "run-edit-configs".into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.menu = None;
+                                this.edit(false, window, cx)
+                            })),
+                    ),
                 Menu::More => frame
                     .child(row("run-new", "New Configuration\u{2026}", true, cx).on_click(cx.listener(
                         |this, _, window, cx| {
