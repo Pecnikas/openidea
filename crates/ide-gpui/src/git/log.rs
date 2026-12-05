@@ -3,9 +3,9 @@
 
 use super::graph::{self, RefKind};
 use super::revtree::RevisionBrowser;
-use crate::difftab::ChainFile;
 use super::{Git, GitEvent, LogFilter, RepoState, date, day_range, range_label};
 use crate::ctxpop::{self, Row};
+use crate::difftab::ChainFile;
 use crate::theme::{self, metrics};
 use crate::workspace::Workspace;
 use gpui_kit::component::ActiveTheme as _;
@@ -718,7 +718,11 @@ impl LogPanel {
     fn handle(&self, col: Col, cx: &mut Context<Self>) -> impl IntoElement {
         let width = self.width(col);
         let shown = self.shown();
-        let prev = shown.iter().position(|c| *c == col).and_then(|i| i.checked_sub(1)).map(|i| (shown[i], self.width(shown[i])));
+        let prev = shown
+            .iter()
+            .position(|c| *c == col)
+            .and_then(|i| i.checked_sub(1))
+            .map(|i| (shown[i], self.width(shown[i])));
         div()
             .id(col.id())
             .absolute()
@@ -873,13 +877,13 @@ impl LogPanel {
                         .label("Close")
                         .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.end_compare(cx)))),
                 )
-                .child(div().debug_selector(|| "git-compare-diff".to_owned()).child(
-                    Button::new("git-compare-diff")
-                        .ghost()
-                        .small()
-                        .label("Show Branch Diff")
-                        .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.show_branch_diff(cx)))),
-                ))
+                .child(
+                    div().debug_selector(|| "git-compare-diff".to_owned()).child(
+                        Button::new("git-compare-diff").ghost().small().label("Show Branch Diff").on_click(
+                            cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.show_branch_diff(cx))),
+                        ),
+                    ),
+                )
             });
         let bar = div()
             .flex_none()

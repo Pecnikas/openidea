@@ -72,9 +72,34 @@ pub fn shift(lines: &mut Vec<BlameLine>, start: usize, old_end: usize, new_end: 
     lines.splice(start..=end, std::iter::repeat_with(placeholder).take(new_end.saturating_sub(start) + 1));
 }
 
-fn short_author(author: &str) -> String {
-    let name = author.split('<').next().unwrap_or(author).trim();
-    name.split_whitespace().last().unwrap_or(name).to_owned()
+/// `shortAuthorName` of the web with Last Name, its default: an `<email>` part is dropped (it stands in for a
+/// missing name) and a bare email's local part is split on delimiters and capitalized.
+pub fn short_author(author: &str) -> String {
+    let raw = author.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut name = raw.clone();
+    let mut from_email = false;
+    if let (Some(lt), Some(gt), Some(at)) = (name.find('<'), name.find('>'), name.find('@')) {
+        if lt < at && at < gt {
+            let email = name[lt + 1..gt].trim().to_owned();
+            let around = [name[..lt].trim(), name[gt + 1..].trim()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            from_email = around.is_empty();
+            name = if around.is_empty() { email } else { around };
+        }
+    }
+    if let Some(at) = name.find('@').filter(|at| *at > 0 && !name.contains(' ')) {
+        from_email = true;
+        name = name[..at].replace(|c| ".,<>()\":_-".contains(c), " ");
+    }
+    let Some(last) = name.split_whitespace().last() else { return raw };
+    let mut chars = last.chars();
+    match chars.next() {
+        Some(c) if from_email && c.is_lowercase() => c.to_uppercase().chain(chars).collect(),
+        _ => last.to_owned(),
+    }
 }
 
 struct Popup {
@@ -431,7 +456,7 @@ impl Render for Blame {
 
 #[cfg(test)]
 mod tests {
-    use super::{inline_text, placeholder, relative_date, shift, uncommitted};
+    use super::{inline_text, placeholder, relative_date, shift, short_author, uncommitted};
     use ide_vcs::BlameLine;
 
     fn line(commit: &str) -> BlameLine {
@@ -452,6 +477,16 @@ mod tests {
         assert_eq!(relative_date(0., day), "1 day ago");
         assert_eq!(relative_date(0., 30_000.), "now");
         assert_eq!(relative_date(0., 400. * day), "1 year ago");
+    }
+
+    #[test]
+    fn authors_are_shortened_as_the_web_does_with_last_name() {
+        assert_eq!(short_author("Test User"), "User");
+        assert_eq!(short_author("vasya.pupkin@example.com"), "Pupkin");
+        assert_eq!(short_author("Vasya <vasya.pupkin@example.com> Pupkin"), "Pupkin");
+        assert_eq!(short_author("Ada <ada@example.com>"), "Ada");
+        assert_eq!(short_author("<x@y.z>"), "X");
+        assert_eq!(short_author("Tester"), "Tester");
     }
 
     #[test]
