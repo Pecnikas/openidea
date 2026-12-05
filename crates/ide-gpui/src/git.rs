@@ -985,7 +985,7 @@ impl Git {
 
     /// The message of HEAD, whatever the log filter says.
     pub fn last_message(&self, cx: &App) -> Task<Option<String>> {
-        let query = LogQuery { limit: 1, ..Default::default() };
+        let query = LogQuery { limit: 1, range: Some("HEAD".into()), ..Default::default() };
         let task = self.backend.call(cx, move |host, w| async move { vcs::vcs_log(&host, &w, None, query).await });
         cx.spawn(async move |_| task.await.ok()?.into_iter().next().map(|c| c.message))
     }

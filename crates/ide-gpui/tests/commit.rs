@@ -695,6 +695,22 @@ fn ticking_amend_fills_the_message_with_the_last_commit_and_unticking_restores_t
     assert_eq!(message(&mut rig.cx), "draft");
 }
 
+#[gpui_kit::test]
+fn amend_prefills_the_message_of_head_not_of_the_newest_commit_of_another_branch(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (_, dir, panel) = changed(&mut rig);
+    git_cli(&dir, &["commit", "--allow-empty", "-m", "head message"]);
+    git_cli(&dir, &["checkout", "-q", "-b", "other"]);
+    git_cli(&dir, &["commit", "--allow-empty", "-m", "tip of the other branch"]);
+    git_cli(&dir, &["checkout", "-q", "-"]);
+    let message =
+        |cx: &mut gpui_kit::VisualTestContext| panel.read_with(cx, |p, cx| p.message().read(cx).value().to_string());
+    let at = bounds(&mut rig, "git-amend").center();
+    rig.cx.simulate_click(at, Modifiers::none());
+    rig.until("the head message", |cx| !message(cx).is_empty());
+    assert_eq!(message(&mut rig.cx), "head message");
+}
+
 fn answer(rig: &mut Rig, label: &'static str) {
     let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
     rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose(label, window, cx)));
