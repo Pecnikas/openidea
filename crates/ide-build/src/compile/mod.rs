@@ -1222,7 +1222,7 @@ fn maven_output_dirs(module: &Path, test: bool) -> Vec<PathBuf> {
     dirs
 }
 
-fn launch_class_dirs(system: BuildSystem, module: &Path, test: bool) -> Vec<PathBuf> {
+pub fn launch_class_dirs(system: BuildSystem, module: &Path, test: bool) -> Vec<PathBuf> {
     let sets: &[&str] = if test { &["test", "main"] } else { &["main"] };
     let dirs: Vec<PathBuf> = match system {
         BuildSystem::Gradle => sets

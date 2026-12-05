@@ -84,9 +84,14 @@ async fn run_to_end(
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs jdtls, kotlin-lsp, java-debug and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
-async fn debug_of_gradle_run_with_kotlin_and_java_breakpoints() {
+struct Env {
+    _tmp: Option<tempfile::TempDir>,
+    root: PathBuf,
+    host: Arc<Host>,
+    events: Arc<Mutex<Vec<IdeEvent>>>,
+}
+
+async fn setup() -> Env {
     if std::env::var_os("RUST_LOG").is_some() {
         tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
@@ -100,9 +105,6 @@ async fn debug_of_gradle_run_with_kotlin_and_java_breakpoints() {
     let tmp = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(tmp.path()).unwrap();
     println!("temp dir {}", base.display());
-    if std::env::var_os("GPUI_KEEP_TEMP").is_some() {
-        std::mem::forget(tmp);
-    }
     let data = base.join("app/data");
     std::fs::create_dir_all(data.join("tools/jdks")).unwrap();
     for tool in ["jdtls", "java-debug", "lombok"] {
@@ -156,6 +158,14 @@ async fn debug_of_gradle_run_with_kotlin_and_java_breakpoints() {
     }));
     host.trust.decide(&root, true, false).unwrap();
     host.open_project(WINDOW, &root).unwrap();
+    let keep = std::env::var_os("GPUI_KEEP_TEMP").is_none().then_some(tmp);
+    Env { _tmp: keep, root, host, events }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp, java-debug and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn debug_of_gradle_run_with_kotlin_and_java_breakpoints() {
+    let Env { _tmp, root, host, events } = setup().await;
 
     // The servers import (both in the background); the Gradle build below is the first Gradle run of the copy.
     let configs = ops::run::run_configs(&host, WINDOW).await.unwrap();
@@ -349,4 +359,31 @@ async fn debug_of_gradle_run_with_kotlin_and_java_breakpoints() {
     if kotlin_bp && adapter == "kotlin-lsp" {
         assert!(stops.iter().any(|s| s.ends_with("Main.kt:8")), "{stops:?}");
     }
+}
+
+/// The gutter Run of the Kotlin `main` on a copy that was never built: the Gradle build of the run decides (not jdtls'
+/// stale errors on Kotlin types), and the program runs from each module's Gradle output.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn gutter_run_of_the_kotlin_main_before_any_build() {
+    let Env { _tmp, root, host, events } = setup().await;
+    let configs = ops::run::run_configs(&host, WINDOW).await.unwrap();
+    let mut main_config = configs.iter().find(|c| c.kind == "gradle").unwrap().clone();
+    main_config.kind = "application".into();
+    main_config.name = "main".into();
+    main_config.command = "java".into();
+    main_config.args = vec!["-cp".into(), "${classpath}".into(), "shop.app.MainKt".into()];
+    main_config.cwd = Some(PathBuf::from("app").into());
+    main_config.is_test = false;
+    main_config.extras.module = Some("app".into());
+    let resolved = ide_gpui::javarun::resolve(&host, WINDOW, &root, main_config, false).await.unwrap();
+    let resolved = resolved.unwrap_or_else(|why| panic!("refused: {why}"));
+    let args = resolved.config.args.join(" ");
+    println!("java {args}");
+    assert!(!args.contains("build/eclipse/"), "{args}");
+    assert!(args.contains("feature/orders/build/classes/kotlin/main"), "{args}");
+    let (code, output) = run_to_end(&host, resolved.config, &events).await;
+    println!("exit {code:?}\n{output}");
+    assert_eq!(code, Some(0), "{output}");
+    assert!(output.contains("o-1001"), "{output}");
 }

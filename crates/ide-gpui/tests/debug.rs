@@ -877,3 +877,16 @@ fn enter_in_the_evaluate_dialog_keeps_it_open_for_the_result(cx: &mut TestAppCon
     rig.cx.run_until_parked();
     assert!(rig.cx.update(|window, cx| window.has_active_dialog(cx)), "Enter runs the expression, the dialog stays");
 }
+
+#[gpui_kit::test]
+fn a_late_output_of_an_ended_session_does_not_bring_it_back(cx: &mut TestAppContext) {
+    use ide_core::event::DebugEvent as E;
+    let mut rig = rig(cx);
+    let dbg = debugger(&mut rig);
+    let id = ide_core::DebugSessionId(7);
+    let started = E::Started { name: "t".into(), adapter: "java".into(), parent: None };
+    for event in [started, E::Terminated, E::Output { category: "stdout".into(), output: "late\n".into() }] {
+        rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.deliver(id, &event, cx)));
+    }
+    assert!(!dbg.read_with(&rig.cx, |d, _| d.is_live()));
+}

@@ -229,6 +229,10 @@ pub(crate) async fn resolve_launch(
                 }
                 info.build = Some(JavaBuildStatus::Failed);
                 info.hints.push(failure);
+            } else {
+                // Gradle compiled it all: jdtls' verdict on Kotlin types is stale.
+                apply_external_build_result(&mut info, None, true);
+                info.class_paths = gradle_outputs_for_eclipse(std::mem::take(&mut info.class_paths), root, &model);
             }
             built.class_dirs
         } else {
@@ -924,6 +928,35 @@ fn append_unique_class_paths(class_paths: &mut Vec<String>, entries: impl IntoIt
     }
 }
 
+/// jdtls lists a Gradle module as its `build/eclipse/*` folder (absolute, or `/<name>/build/eclipse/*`), which holds
+/// Java classes only; the module runs from the output Gradle's build wrote.
+fn gradle_outputs_for_eclipse(entries: Vec<String>, root: &Path, model: &BuildModel) -> Vec<String> {
+    let modules: Vec<PathBuf> = model.gradle.iter().flat_map(|g| g.projects.iter().map(|p| root.join(&p.dir))).collect();
+    entries
+        .into_iter()
+        .flat_map(|entry| {
+            let owner = Path::new(&entry)
+                .parent()
+                .filter(|p| p.file_name().is_some_and(|n| n == "eclipse"))
+                .and_then(|p| p.parent())
+                .filter(|p| p.file_name().is_some_and(|n| n == "build"))
+                .and_then(|p| p.parent())
+                .map(|p| p.strip_prefix("/").unwrap_or(p));
+            let dirs: Vec<String> = owner
+                .map(|owner| {
+                    modules
+                        .iter()
+                        .filter(|m| !owner.as_os_str().is_empty() && m.ends_with(owner))
+                        .flat_map(|m| compile::launch_class_dirs(compile::BuildSystem::Gradle, m, false))
+                        .map(|d| d.to_string_lossy().into_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if dirs.is_empty() { vec![entry] } else { dirs }
+        })
+        .collect()
+}
+
 fn use_snapshot(info: &mut JavaLaunchInfo, built: &[PathBuf], snapshot: &std::path::Path) -> Vec<PathBuf> {
     use_snapshot_on(info, built, snapshot, cfg!(windows))
 }
@@ -1150,6 +1183,25 @@ fn drop_processor_recreate_errors(info: &mut JavaLaunchInfo) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gradle_module_runs_from_its_build_output_not_jdtls_eclipse_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let out = root.join("lib/build/classes/kotlin/main");
+        std::fs::create_dir_all(&out).unwrap();
+        let mut model = BuildModel::default();
+        let project: ide_build::gradle::GradleProject =
+            serde_json::from_value(serde_json::json!({"path": ":lib", "name": "lib", "dir": "lib", "tasks": []}))
+                .unwrap();
+        model.gradle.push(ide_build::gradle::GradleModel { projects: vec![project], ..Default::default() });
+        let eclipse = root.join("lib/build/eclipse/main").to_string_lossy().into_owned();
+        let kept = "/m2/a.jar".to_owned();
+        let by_name = "/lib/build/eclipse/default".to_owned();
+        let got = gradle_outputs_for_eclipse(vec![eclipse, by_name, kept.clone()], root, &model);
+        let out = out.to_string_lossy().into_owned();
+        assert_eq!(got, [out.clone(), out, kept]);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_busy_or_failing_language_server_does_not_block_a_resolved_launch() {

@@ -264,6 +264,9 @@ pub struct Debugger {
     breakpoints: Entity<Breakpoints>,
     intel: Entity<Intel>,
     sessions: Vec<Session>,
+    /// Sessions that ended, newest last: a late result or output of one must not bring it back.
+    ended: Vec<DebugSessionId>,
+    late: Option<Session>,
     active: Option<DebugSessionId>,
     message: Option<String>,
     missing: Option<Missing>,
@@ -348,6 +351,8 @@ impl Debugger {
             breakpoints,
             intel,
             sessions: Vec::new(),
+            ended: Vec::new(),
+            late: None,
             active: None,
             message: None,
             missing: None,
@@ -412,6 +417,9 @@ impl Debugger {
     }
 
     fn session_mut(&mut self, id: DebugSessionId) -> &mut Session {
+        if self.ended.contains(&id) {
+            return self.late.insert(Session::new(id));
+        }
         let i = match self.sessions.iter().position(|s| s.id == id) {
             Some(i) => i,
             None => {
@@ -511,6 +519,11 @@ impl Debugger {
 
     // --- events -------------------------------------------------------------------------------
 
+    #[doc(hidden)]
+    pub fn deliver(&mut self, id: DebugSessionId, event: &ide_core::event::DebugEvent, cx: &mut Context<Self>) {
+        self.on_event(id, event, cx)
+    }
+
     fn on_event(&mut self, id: DebugSessionId, event: &ide_core::event::DebugEvent, cx: &mut Context<Self>) {
         use ide_core::event::DebugEvent as E;
         match event {
@@ -566,6 +579,10 @@ impl Debugger {
     fn end(&mut self, id: DebugSessionId, cx: &mut Context<Self>) {
         let Some(i) = self.sessions.iter().position(|s| s.id == id) else { return };
         let s = self.sessions.remove(i);
+        self.ended.push(id);
+        if self.ended.len() > 64 {
+            self.ended.remove(0);
+        }
         self.finished = Some(Finished { name: s.name, code: s.exit, console: s.console });
         if self.active == Some(id) {
             self.active = self.sessions.first().map(|s| s.id);
