@@ -52,7 +52,8 @@ pub fn gradle_jdk_failure(message: &str) -> bool {
 }
 
 /// jdtls's own text for a Gradle import that failed in the build: the cause may be a toolchain JDK no one installed.
-const PHASED_FAILURE: [&str; 2] = ["The supplied phased action failed", "Could not run phased build action"];
+const PHASED_FAILURE: [&str; 3] =
+    ["The supplied phased action failed", "Could not run phased build action", "No locally installed toolchains match"];
 
 /// The JDK a Gradle toolchain lookup could not find ("... matching: {languageVersion=17, ...}").
 pub fn toolchain_need(message: &str) -> Option<u32> {

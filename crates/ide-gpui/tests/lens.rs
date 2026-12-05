@@ -142,3 +142,29 @@ fn a_lens_scrolled_under_the_top_edge_is_cut_there(cx: &mut TestAppContext) {
     }
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn a_server_becoming_ready_recounts_the_usages(cx: &mut TestAppContext) {
+    let (mut rig, log) = rig_fake(cx, &[("a.fk", b"fn alpha() {}\n")]);
+    let empty = log.with_extension("log.refs_empty");
+    std::fs::write(&empty, "").unwrap();
+    let view = open(&mut rig);
+    let v = view.clone();
+    wait(&mut rig, "the first count", 100, |cx| !rows(cx, &v).is_empty());
+    assert_eq!(rows(&rig.cx, &view)[0].1, Some(0), "the server did not know the references yet");
+
+    std::fs::remove_file(&empty).unwrap();
+    let before = rig.asked("textDocument/references");
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let ready = ide_core::IdeEvent::LanguageServer {
+        server: ide_core::ServerId(7),
+        name: "fake-ls".into(),
+        label: None,
+        status: ide_core::event::ServerStatus::Ready,
+        message: None,
+    };
+    rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(ide_gpui::backend::BackendEvent::Ide(ready))));
+    let v = view.clone();
+    wait(&mut rig, "the recount", 100, |cx| rows(cx, &v)[0].1 == Some(1));
+    assert!(rig.asked("textDocument/references") > before);
+}

@@ -614,6 +614,18 @@ impl Host {
         }
     }
 
+    /// Waits for every detached close to finish (language servers stopped, runs and terminals killed).
+    pub async fn wait_closes(&self) {
+        let pending: Vec<_> = self.closing.lock().drain(..).map(|entry| entry.handle).collect();
+        tokio::task::spawn_blocking(move || {
+            for handle in pending {
+                let _ = handle.join();
+            }
+        })
+        .await
+        .ok();
+    }
+
     /// Waits only for detached closes whose root overlaps `root`, so opening an unrelated project
     /// never blocks on another project's background shutdown.
     pub(crate) fn wait_detached_closes_for(&self, root: &std::path::Path) {

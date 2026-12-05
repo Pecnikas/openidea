@@ -211,6 +211,12 @@ fn targets(view: &DocView, rows: Range<usize>) -> Vec<Target> {
     found
 }
 
+/// The counts may have been asked of a server that did not know the project yet: they are asked again.
+pub fn recount(view: &mut DocView, cx: &mut Context<DocView>) {
+    view.lens.counts.clear();
+    later(view, AFTER, cx);
+}
+
 /// Schedules a pass after `delay`: the declarations in view get a usages count and an author.
 pub fn later(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>) {
     if !view.has_provider() {
