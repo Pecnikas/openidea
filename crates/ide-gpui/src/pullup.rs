@@ -281,7 +281,7 @@ impl DocView {
                 )))
                 .children(targets)
                 .child(div().id("hier-members").flex().flex_col().overflow_y_scroll().children(members))
-                .children(d.error.clone().map(|e| div().text_color(cx.theme().danger).child(e)))
+                .children(d.error.clone().map(|e| div().text_color(p.danger).child(e)))
                 .child(
                     div()
                         .flex()

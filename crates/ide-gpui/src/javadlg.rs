@@ -434,7 +434,7 @@ impl DocView {
                                 }),
                             ),
                     )
-                    .children(c.error.clone().map(|e| div().text_color(cx.theme().danger).child(e)))
+                    .children(c.error.clone().map(|e| div().text_color(p.danger).child(e)))
                     .child(buttons("sig-ok", "sig-cancel", ready, cx))
                     .into_any_element(),
             );
@@ -498,7 +498,7 @@ impl DocView {
                 .child(div().flex().flex_col().max_h(px(90.)).overflow_hidden().children(packages))
                 .child(div().text_color(p.fg_secondary).child("Members to declare in the interface:"))
                 .child(div().id("iface-members").flex().flex_col().overflow_y_scroll().children(members))
-                .children(c.error.clone().map(|e| div().text_color(cx.theme().danger).child(e)))
+                .children(c.error.clone().map(|e| div().text_color(p.danger).child(e)))
                 .child(buttons("iface-ok", "iface-cancel", ready, cx))
                 .into_any_element(),
         )

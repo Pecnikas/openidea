@@ -316,7 +316,8 @@ impl HierarchyPanel {
     fn row(&self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let p = *theme::palette(cx);
         let n = &self.nodes[i];
-        let selected = self.selected == Some(i);
+        let id = n.id;
+        let selected = self.selected == Some(id);
         let calls = n.item.from_ranges.len();
         let file = n
             .item
@@ -378,7 +379,7 @@ impl HierarchyPanel {
             .children(n.item.detail.clone().map(|d| div().truncate().text_color(p.fg_muted).child(d)))
             .child(div().flex_none().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(file))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.selected = Some(i);
+                this.selected = Some(id);
                 this.open_node(i, window, cx);
             }))
             .into_any_element()
