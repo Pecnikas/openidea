@@ -36,10 +36,13 @@ fn targets(reported: &[ReportedProject], class_paths: &[String]) -> Vec<Target> 
     let entries: Vec<PathBuf> = class_paths.iter().filter_map(|p| dunce::canonicalize(p).ok()).collect();
     sets.into_iter()
         .filter_map(|(p, set, resources)| {
-            // Buildship's output folder of the source set.
-            let jdtls = dunce::canonicalize(Path::new(&p.dir).join("bin").join(&set.name)).ok()?;
+            // Buildship's output folder of the source set: `bin/` or, since the classpath init script, `build/eclipse/`.
+            let jdtls = ["bin", "build/eclipse"]
+                .iter()
+                .filter_map(|base| dunce::canonicalize(Path::new(&p.dir).join(base).join(&set.name)).ok())
+                .find(|folder| entries.contains(folder))?;
             let project = if p.path == ":" { "" } else { p.path.as_str() };
-            entries.contains(&jdtls).then(|| Target {
+            Some(Target {
                 task: format!("{project}:{}", resources.task),
                 output: PathBuf::from(&resources.dir),
                 jdtls,
@@ -210,6 +213,18 @@ mod tests {
 
         let unprocessed = [project(":app", &app, vec![set("main", None)])];
         assert!(targets(&unprocessed, &runtime).is_empty());
+    }
+
+    #[test]
+    fn targets_follow_jdtls_output_moved_to_build_eclipse() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = dunce::canonicalize(tmp.path()).unwrap().join("app");
+        fs::create_dir_all(app.join("build/eclipse/main")).unwrap();
+        let reported = [project(":app", &app, vec![set("main", Some(&app.join("build/resources/main")))])];
+        let class_paths = [app.join("build/eclipse/main").to_string_lossy().into_owned()];
+        let targets = targets(&reported, &class_paths);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].jdtls, app.join("build/eclipse/main"));
     }
 
     /// The processed copy replaces jdtls's plain one (the reported `@version@` case), new

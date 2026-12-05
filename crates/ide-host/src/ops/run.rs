@@ -639,6 +639,24 @@ async fn start_inner(
             previous.emit(event);
         });
     }
+    if config.kind == "gradle" {
+        let (previous, project) = (sink, project.clone());
+        let before = kotlin_outputs(&project.root);
+        sink = std::sync::Arc::new(move |event: ide_core::IdeEvent| {
+            if matches!(&event, ide_core::IdeEvent::RunExited { code: Some(0), .. }) {
+                let project = project.clone();
+                let before = before.clone();
+                tokio::spawn(async move {
+                    let root = project.root.clone();
+                    let after = tokio::task::spawn_blocking(move || kotlin_outputs(&root)).await.unwrap_or_default();
+                    if after != before {
+                        reimport_gradle(&project).await;
+                    }
+                });
+            }
+            previous.emit(event);
+        });
+    }
     let on_output = match xcode_container {
         Some(container) => {
             let on_output =
@@ -650,6 +668,42 @@ async fn start_inner(
         None => on_output,
     };
     host.processes.start(&project.root, &config, &options, sink, Box::new(move |c| on_output(c)))
+}
+
+/// Kotlin class folders Gradle has produced (`<module>/build/classes/kotlin/main`). jdtls's import leaves out
+/// a library folder that does not exist yet, so a build that creates one needs a re-import.
+fn kotlin_outputs(root: &Path) -> std::collections::BTreeSet<PathBuf> {
+    fn walk(dir: &Path, depth: u32, found: &mut std::collections::BTreeSet<PathBuf>) {
+        let classes = dir.join("build/classes/kotlin/main");
+        if classes.is_dir() {
+            found.insert(classes);
+        }
+        if depth == 0 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with('.') && name != "build" && name != "node_modules" && entry.path().is_dir() {
+                walk(&entry.path(), depth - 1, found);
+            }
+        }
+    }
+    let mut found = Default::default();
+    walk(root, 5, &mut found);
+    found
+}
+
+async fn reimport_gradle(project: &crate::Project) {
+    let files: Vec<PathBuf> = ["settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle"]
+        .iter()
+        .map(|f| project.root.join(f))
+        .filter(|f| f.is_file())
+        .collect();
+    if let Err(e) = project.lsp.java_update_project_configs(&files, None).await {
+        tracing::debug!("Re-importing Gradle after a build: {e}");
+    }
 }
 
 /// The `-project` / `-workspace` an Xcode configuration builds, relative to its folder.
@@ -1299,3 +1353,20 @@ ide_command::domain!(
     run_stop,
     run_without_derived,
 );
+
+#[cfg(test)]
+mod kotlin_output_tests {
+    use super::kotlin_outputs;
+
+    #[test]
+    fn a_build_that_creates_kotlin_classes_changes_the_outputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("core/model/src")).unwrap();
+        let before = kotlin_outputs(tmp.path());
+        assert!(before.is_empty());
+        std::fs::create_dir_all(tmp.path().join("core/model/build/classes/kotlin/main")).unwrap();
+        let after = kotlin_outputs(tmp.path());
+        assert_eq!(after.len(), 1);
+        assert_ne!(before, after);
+    }
+}

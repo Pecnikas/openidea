@@ -611,10 +611,21 @@ fn gradle_import_env(root: &Path, build_dir: &Path, s: &Settings) -> std::collec
         let command = gradle_command(root, build_dir, s);
         let command = command.to_string_lossy();
         let mut env = gradle_build_env(root, build_dir, &command, s, None);
-        // No Project JDK and no Java version the build declares: jdtls would import on its own
+        let gradle = gradle_distribution_version(build_dir, &command);
+        // A Project JDK this Gradle cannot run on (25 with Gradle 8.10) is no JVM for an import; an explicit Gradle JVM is.
+        if s.languages.java.gradle.jvm.trim().is_empty()
+            && let Some(gradle) = gradle
+            && env
+                .get("JAVA_HOME")
+                .and_then(|home| crate::java::jdk_at(Path::new(home)))
+                .is_some_and(|jdk| !gradle_supports_java(gradle, jdk.major))
+        {
+            env.remove("JAVA_HOME");
+        }
+        // No usable Project JDK and no Java version the build declares: jdtls would import on its own
         // runtime, which an older Gradle cannot run on. Use an installed JDK this Gradle supports.
         if !env.contains_key("JAVA_HOME")
-            && let Some(gradle) = gradle_distribution_version(build_dir, &command)
+            && let Some(gradle) = gradle
             && let Some(jdk) = newest_gradle_jdk(gradle, &crate::java::installed_jdks())
         {
             env.insert("JAVA_HOME".into(), jdk.home.to_string_lossy().into_owned());
@@ -630,6 +641,15 @@ fn gradle_import_env(root: &Path, build_dir: &Path, s: &Settings) -> std::collec
 /// project model: give it the JDK the IDE's own Gradle runs use. Its own JVM stays the bundled one.
 pub fn configure_kotlin_gradle_jvm(cfg: &mut LanguageServerConfig, root: &Path, build_dir: &Path, s: &Settings) {
     if cfg.name != "kotlin-lsp" {
+        return;
+    }
+    // A JAVA_HOME from the shell stays when this Gradle runs on it.
+    let inherited = std::env::var("JAVA_HOME").ok().and_then(|home| crate::java::jdk_at(Path::new(&home)));
+    let command = gradle_command(root, build_dir, s);
+    let gradle = gradle_distribution_version(build_dir, &command.to_string_lossy());
+    if s.languages.java.gradle.jvm.trim().is_empty()
+        && inherited.is_some_and(|jdk| gradle.is_none_or(|gradle| gradle_supports_java(gradle, jdk.major)))
+    {
         return;
     }
     if let Some(home) = gradle_import_env(root, build_dir, s).remove("JAVA_HOME") {
@@ -3139,6 +3159,29 @@ mod maven_linkage_tests {
         let script = include_str!("gradle-classpath.init.gradle");
         assert!(script.contains("classes/kotlin/main") && script.contains("exported = true"));
         assert!(script.contains("baseSourceOutputDir") && script.contains("defaultOutputDir"));
+    }
+
+    #[test]
+    fn gradle_import_drops_a_project_jdk_this_gradle_cannot_run_on() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join("build.gradle.kts"), "").unwrap();
+        std::fs::write(root.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" }), "").unwrap();
+        std::fs::create_dir_all(root.join("gradle/wrapper")).unwrap();
+        std::fs::write(root.join("gradle/wrapper/gradle-wrapper.jar"), "").unwrap();
+        std::fs::write(
+            root.join("gradle/wrapper/gradle-wrapper.properties"),
+            "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.10-bin.zip\n",
+        )
+        .unwrap();
+        let jdk = root.join("jdk25");
+        std::fs::create_dir_all(jdk.join("bin")).unwrap();
+        std::fs::write(jdk.join("bin").join(crate::exe("java")), "").unwrap();
+        std::fs::write(jdk.join("release"), "JAVA_VERSION=\"25.0.1\"\n").unwrap();
+        let mut settings = Settings::default();
+        settings.languages.java.jdk = jdk.to_string_lossy().into_owned();
+        let env = gradle_import_env(root, root, &settings);
+        assert!(env.get("JAVA_HOME").is_none_or(|home| !home.ends_with("jdk25")), "{env:?}");
     }
 
     #[test]
