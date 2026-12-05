@@ -127,6 +127,8 @@ pub struct DocView {
     /// A library class opened from a language server: its origin and what the banner offers.
     pub library: Option<Library>,
     pub hier: Option<crate::hierarchy::Dialog>,
+    pub sig: Option<crate::javadlg::SignatureCard>,
+    pub iface: Option<crate::javadlg::InterfaceCard>,
     /// The file changed (`Some(false)`) or vanished (`Some(true)`) on disk under unsaved edits.
     pub conflict: Option<bool>,
     sync: DocSync,
@@ -321,6 +323,8 @@ impl DocView {
             read_only: info.read_only || info.too_large,
             library: None,
             hier: None,
+            sig: None,
+            iface: None,
             note: if info.too_large {
                 Some("The file is too large: editing and code insight are disabled.")
             } else if info.read_only {
@@ -2229,8 +2233,8 @@ impl Render for DocView {
             .on_action(cx.listener(|this, _: &RefactorConstant, w, cx| this.actions_only(Only::Constant, w, cx)))
             .on_action(cx.listener(|this, _: &RefactorMethod, w, cx| this.actions_only(Only::Method, w, cx)))
             .on_action(cx.listener(|this, _: &RefactorInline, w, cx| this.actions_only(Only::Inline, w, cx)))
-            .on_action(cx.listener(|this, _: &RefactorSignature, w, cx| this.actions_only(Only::Signature, w, cx)))
-            .on_action(cx.listener(|this, _: &RefactorInterface, w, cx| this.actions_only(Only::Interface, w, cx)))
+            .on_action(cx.listener(|this, _: &RefactorSignature, w, cx| { if this.language == "java" { this.start_signature(w, cx) } else { this.actions_only(Only::Signature, w, cx) } }))
+            .on_action(cx.listener(|this, _: &RefactorInterface, w, cx| { if this.language == "java" { this.start_interface(w, cx) } else { this.actions_only(Only::Interface, w, cx) } }))
             .on_action(cx.listener(|this, _: &RefactorTypeAlias, w, cx| this.actions_only(Only::TypeAlias, w, cx)))
             .on_action(cx.listener(|this, _: &RefactorSafeDelete, w, cx| this.safe_delete(w, cx)))
             .on_action(cx.listener(|this, _: &RefactorPullUp, w, cx| {
@@ -2336,6 +2340,7 @@ impl Render for DocView {
                         .children(signature)
                         .children(quick_doc)
                         .children(self.hierarchy_view(cx))
+                        .children(self.java_card_view(cx))
                         .children(deco_ui::overlays(self, cx))
                         .children(crate::ctxmenu::menu_view(self, window, cx))
                         .children(self.surround.as_ref().map(|s| crate::tplui::view(s, &cx.entity(), cx)))

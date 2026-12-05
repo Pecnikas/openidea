@@ -27,6 +27,7 @@ pub mod git;
 pub mod groups;
 pub mod hierarchy;
 pub mod hints;
+pub mod javadlg;
 pub mod icons;
 pub mod indent;
 pub mod javadebug;
