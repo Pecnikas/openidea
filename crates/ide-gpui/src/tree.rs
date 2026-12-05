@@ -24,6 +24,8 @@ actions!(
     [
         Open,
         Rename,
+        MoveTo,
+        CopyTo,
         Delete,
         Up,
         Down,
@@ -1270,6 +1272,7 @@ impl Tree {
                             "Move\u{2026}"
                         },
                     )
+                    .hint("F6")
                     .when(!sel.is_empty()),
                     MenuRow::item(
                         COPY_TO,
@@ -1281,6 +1284,7 @@ impl Tree {
                             "Copy\u{2026}"
                         },
                     )
+                    .hint("F5")
                     .when(!sel.is_empty()),
                 ],
             },
@@ -1875,6 +1879,8 @@ impl Render for Tree {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::open_selected))
             .on_action(cx.listener(|this, _: &Rename, window, cx| this.rename_selected(window, cx)))
+            .on_action(cx.listener(|this, _: &MoveTo, window, cx| this.run_command(cmd::MOVE, window, cx)))
+            .on_action(cx.listener(|this, _: &CopyTo, window, cx| this.run_command(cmd::COPY_TO, window, cx)))
             .on_action(cx.listener(|this, _: &Delete, window, cx| {
                 if this.query.pop().is_some() {
                     this.jump(cx);

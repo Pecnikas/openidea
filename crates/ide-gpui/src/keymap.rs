@@ -207,6 +207,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("f4", tree::Open, Some("Tree")),
         KeyBinding::new("cmd-down", tree::Open, Some("Tree")),
         KeyBinding::new("shift-f6", tree::Rename, Some("Tree")),
+        KeyBinding::new("f6", tree::MoveTo, Some("Tree")),
+        KeyBinding::new("f5", tree::CopyTo, Some("Tree")),
         KeyBinding::new("cmd-backspace", tree::Delete, Some("Tree")),
         KeyBinding::new("delete", tree::Delete, Some("Tree")),
         KeyBinding::new("backspace", tree::Delete, Some("Tree")),

@@ -298,6 +298,22 @@ fn move_and_copy_ask_for_the_target_directory(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+#[gpui_kit::test]
+fn f6_and_f5_open_the_move_and_copy_dialogs_of_the_tree(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    right_click(&mut rig, "tree-row-3");
+    rig.cx.simulate_keystrokes("escape");
+    rig.focus_tree();
+    rig.cx.simulate_keystrokes("f6");
+    assert_eq!(rig.prompt().as_deref(), Some("Move file 'bee.txt'"));
+    rig.answer("Cancel");
+    rig.focus_tree();
+    rig.cx.simulate_keystrokes("f5");
+    assert_eq!(rig.prompt().as_deref(), Some("Copy file 'bee.txt'"));
+}
+
+#[gpui_kit::test]
 fn the_context_menu_of_a_file_with_main_runs_it_and_a_folder_opens_a_terminal(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.trust_project(cx)));
