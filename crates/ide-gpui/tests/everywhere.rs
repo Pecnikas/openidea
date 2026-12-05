@@ -68,6 +68,8 @@ fn the_funnel_of_the_files_tab_leaves_out_a_file_type(cx: &mut TestAppContext) {
     };
     click(&mut rig, "se-filter");
     click(&mut rig, "se-filter-row-0");
+    assert!(e.read_with(&rig.cx, |e, _| e.is_open()), "the click on the popup row went through to the result under it");
+    assert!(rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).tabs().is_empty()));
     let probe = e.clone();
     rig.until("only the text file", |cx| probe.read_with(cx, |e, _| e.entries(Sec::Files).len() == 1));
     e.read_with(&rig.cx, |e, cx| {

@@ -742,6 +742,7 @@ impl Everywhere {
         div()
             .id("se-filter-popup")
             .debug_selector(|| "se-filter-popup".to_owned())
+            .occlude()
             .absolute()
             .top(px(40.))
             .right(px(8.))
@@ -969,9 +970,9 @@ impl Render for Everywhere {
                             .children(tabs)
                             .children(funnel),
                     )
-                    .children(popup)
                     .child(div().h(px(30.)).px_2().child(Input::new(&self.input)))
-                    .child(list),
+                    .child(list)
+                    .children(popup),
             )
             .into_any_element()
     }
