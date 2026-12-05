@@ -698,6 +698,44 @@ fn debug_pressed_again_replaces_the_session_of_the_same_configuration(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn cmd_r_in_the_debug_window_reruns_a_session_that_has_ended(cx: &mut TestAppContext) {
+    if ide_dap::adapter::resolve_binary("lldb-dap", Path::new("/")).is_none() {
+        println!("SKIPPED: lldb-dap is not installed on this machine");
+        return;
+    }
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    open(&mut rig, &file);
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&file, LOOP_LINE, cx)));
+    select(&mut rig, config(&["run", "--target-dir", "target"]));
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+    let d = dbg.clone();
+    rig.until("the first stop", |cx| {
+        d.read_with(cx, |d, _| (d.is_stopped() && has_var(d, "pid")) || d.message().is_some())
+    });
+    if let Some(message) = dbg.read_with(&rig.cx, |d, _| d.message().map(str::to_owned)) {
+        println!("DEBUGGING REFUSED BY THE HOST: {message}");
+        return;
+    }
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+    let d = dbg.clone();
+    rig.until("the session to end", |cx| d.read_with(cx, |d, _| !d.is_live()));
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Debug, cx)));
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.run_until_parked();
+    let tab = rig.cx.debug_bounds("dbg-tab-console").expect("the Console tab").center();
+    rig.cx.simulate_click(tab, Modifiers::default());
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("cmd-r");
+    let d = dbg.clone();
+    rig.until("the session again", |cx| d.read_with(cx, |d, _| d.is_stopped() && has_var(d, "pid")));
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+}
+
+#[gpui_kit::test]
 fn the_breakpoints_list_has_an_edit_button_that_opens_the_editor(cx: &mut TestAppContext) {
     use gpui_kit::component::WindowExt as _;
     let mut rig = rig(cx);

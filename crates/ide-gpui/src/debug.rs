@@ -237,6 +237,7 @@ impl Session {
 /// What is left of a session that ended: its console and how it exited.
 pub struct Finished {
     pub name: String,
+    config: Option<String>,
     pub code: Option<i32>,
     pub console: Vec<Line>,
 }
@@ -583,7 +584,7 @@ impl Debugger {
         if self.ended.len() > 64 {
             self.ended.remove(0);
         }
-        self.finished = Some(Finished { name: s.name, code: s.exit, console: s.console });
+        self.finished = Some(Finished { name: s.name, config: s.config, code: s.exit, console: s.console });
         if self.active == Some(id) {
             self.active = self.sessions.first().map(|s| s.id);
         }
@@ -1214,9 +1215,17 @@ impl Debugger {
         Some((view.path.clone(), view.cursor(cx).line))
     }
 
+    fn rerunnable(&self) -> Option<String> {
+        self.current().map_or_else(|| self.finished.as_ref()?.config.clone(), |s| s.config.clone())
+    }
+
+    pub fn can_rerun(&self) -> bool {
+        self.rerunnable().is_some()
+    }
+
     /// Starts the session's own configuration again; the old session of it stops first.
     pub fn rerun(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.current().and_then(|s| s.config.clone()) else { return };
+        let Some(id) = self.rerunnable() else { return };
         let config = self.workspace.as_ref().and_then(|w| {
             w.read_with(cx, |w, cx| w.run_bar().read(cx).run().read(cx).configs().iter().find(|c| c.id == id).cloned())
                 .ok()
@@ -1623,9 +1632,9 @@ impl Missing {
 /// reads the workspace.
 pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     let debugger = ws.debugger().clone();
-    let (stopped, live) = {
+    let (stopped, live, rerunnable) = {
         let d = debugger.read(cx);
-        (d.is_stopped(), d.is_live())
+        (d.is_stopped(), d.is_live(), d.can_rerun())
     };
     let (can_run, ..) = ws.run_state(cx);
     let editor = ws.active_editor(cx).is_some();
@@ -1650,7 +1659,7 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     on!(live, StopDebug, |d, cx| d.stop(cx));
     on!(stopped && editor, RunToCursor, |d, cx| d.run_to_cursor(cx));
     on!(live, ReloadChangedClasses, |d, cx| d.reload_changed_classes(cx));
-    on!(live, RerunDebug, |d, cx| d.rerun(cx));
+    on!(rerunnable, RerunDebug, |d, cx| d.rerun(cx));
     on!(true, ViewBreakpoints, |d, cx| d.show_tab(DebugTab::Breakpoints, cx));
     if stopped {
         let debugger = debugger.clone();
@@ -2030,6 +2039,7 @@ impl Render for DebugPanel {
             )
         };
         let running = live && !stopped;
+        let can_rerun = self.debugger.read(cx).can_rerun();
         let (frames, frame_index, threads, selected_thread, variables, watches, console, finished_name) = {
             let d = self.debugger.read(cx);
             let finished = d.finished().map(|f| format!("{} finished", f.name));
@@ -2119,7 +2129,7 @@ impl Render for DebugPanel {
             .py_0p5()
             .border_b_1()
             .border_color(theme.border)
-            .child(self.tool("dbg-rerun", "rerun", "Rerun (\u{2318}R)", live, false, None, cx, |d, cx| d.rerun(cx)))
+            .child(self.tool("dbg-rerun", "rerun", "Rerun (\u{2318}R)", can_rerun, false, None, cx, |d, cx| d.rerun(cx)))
             .child(
                 self.tool("dbg-stop", "stop", "Stop (\u{2318}F2)", live, false, Some(p.danger), cx, |d, cx| d.stop(cx)),
             )
