@@ -703,6 +703,36 @@ pub fn project_java_version(module_dir: &Path) -> Option<u32> {
     None
 }
 
+/// Java versions the Gradle build in `dir` asks a toolchain for (`jvmToolchain(17)`,
+/// `JavaLanguageVersion.of(17)`), also in convention plugins of `build-logic` / `buildSrc`.
+pub fn gradle_toolchain_versions(dir: &Path) -> Vec<u32> {
+    let (mut found, mut pending) = (Vec::new(), vec![(dir.to_path_buf(), 0)]);
+    while let Some((dir, depth)) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                let skip = name.starts_with('.') || matches!(name.as_str(), "build" | "bin" | "node_modules" | "target");
+                if !skip && depth < 6 {
+                    pending.push((path, depth + 1));
+                }
+            } else if name.ends_with(".gradle") || name.ends_with(".gradle.kts") || name.ends_with(".kt") {
+                let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                for key in ["JavaLanguageVersion.of(", "jvmToolchain("] {
+                    for (i, _) in text.match_indices(key) {
+                        let rest = &text[i + key.len()..];
+                        found.extend(parse_java_version(rest.split(')').next().unwrap_or_default()));
+                    }
+                }
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+}
+
 pub(crate) fn xml_value(text: &str, tag: &str) -> Option<String> {
     let open = format!("<{tag}>");
     let start = text.find(&open)? + open.len();
@@ -1866,5 +1896,18 @@ mod usages_bundle_tests {
         assert_eq!(std::fs::read(&jar).unwrap(), include_bytes!("../../../java/java-usages/openidea-java-usages.jar"));
         assert_eq!(super::usages_bundle(dir.path()), Some(jar));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn gradle_toolchains_are_read_from_the_whole_build() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = tmp.path().join("build-logic/src/main/kotlin");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::create_dir_all(tmp.path().join("app/build")).unwrap();
+        std::fs::write(plugins.join("kotlin-conventions.gradle.kts"), "kotlin { jvmToolchain(17) }").unwrap();
+        std::fs::write(plugins.join("java-conventions.gradle.kts"), "toolchain { languageVersion.set(JavaLanguageVersion.of(11)) }")
+            .unwrap();
+        std::fs::write(tmp.path().join("app/build/x.gradle.kts"), "jvmToolchain(8)").unwrap();
+        assert_eq!(crate::java::gradle_toolchain_versions(tmp.path()), [11, 17]);
     }
 }

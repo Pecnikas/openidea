@@ -1309,7 +1309,7 @@ impl Debugger {
                 && config.debug_adapter.as_deref().is_none_or(crate::javadebug::is_jvm_adapter);
             let mut module = None;
             let mut launch = if jvm {
-                match crate::javadebug::java_launch(&host, &w, Path::new(root.as_ref()), config.clone()).await {
+                match crate::javadebug::java_launch(&host, &w, Path::new(root.as_ref()), config.clone(), crate::javadebug::has_kotlin_breakpoint(&files)).await {
                     Ok((launch, m)) => {
                         module = Some(m);
                         launch
@@ -1440,9 +1440,10 @@ impl Debugger {
 
     fn attach_jvm(&mut self, config: ide_run::RunConfig, root: PathBuf, port: u16, cx: &mut Context<Self>) {
         let files = self.breakpoints.read(cx).for_host();
+        let kotlin_breakpoint = crate::javadebug::has_kotlin_breakpoint(&files);
         let config_id = config.id.clone();
         let task = self.backend.call_trusted(cx, move |host, w| async move {
-            let (launch, module) = match crate::javadebug::attach_launch(&host, &w, &root, &config, port).await {
+            let (launch, module) = match crate::javadebug::attach_launch(&host, &w, &root, &config, port, kotlin_breakpoint).await {
                 Ok(attach) => attach,
                 Err(e) if e.message.contains("java-debug") => {
                     return Ok(match missing_tool(&host, &w, "java-debug").await {

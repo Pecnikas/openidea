@@ -421,7 +421,10 @@ fn jvm(text: &str, kotlin: bool) -> Vec<Target> {
                 out.push(Target { row, kind: Kind::Test, name: format!("{simple}.{m}"), path: vec![c, m.into()] });
             } else if m == "main" && (kotlin && t.starts_with("fun main") || t.contains("static void main")) {
                 let c = class.clone().map_or_else(String::new, |c| c.0);
-                out.push(Target { row, kind: Kind::Main, name: "main".into(), path: vec![c] });
+                // A Kotlin `main` outside a class belongs to the file's `<File>Kt` class.
+                let top_level = kotlin && !raw.starts_with([' ', '\t']);
+                let path = if top_level { vec![package.clone().unwrap_or_default(), "top-level".into()] } else { vec![c] };
+                out.push(Target { row, kind: Kind::Main, name: "main".into(), path });
             }
             pending = false;
         } else if !t.is_empty() && !t.starts_with('@') && !t.starts_with("//") {
@@ -549,9 +552,43 @@ fn wrapper(root: &Path, file: &str, wrapped: &'static str, plain: &'static str) 
     if !cfg!(windows) && root.join(file).is_file() { wrapped } else { plain }
 }
 
+/// An Application configuration for the class of a `main`: the module's classpath is resolved at launch.
+fn main_config(target: &Target, file: &Path, project: &Path, module_dir: &Path) -> Option<RunConfig> {
+    let top_level = target.path.len() > 1;
+    let class = if top_level {
+        let stem = file.file_stem()?.to_string_lossy();
+        let stem: String = stem.chars().enumerate().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect();
+        match target.path[0].as_str() {
+            "" => format!("{stem}Kt"),
+            package => format!("{package}.{stem}Kt"),
+        }
+    } else {
+        target.path.first().filter(|c| !c.is_empty())?.clone()
+    };
+    let module = module_dir.strip_prefix(project).ok()?.to_string_lossy().into_owned();
+    let name = class.rsplit('.').next().unwrap_or(&class).to_owned();
+    let mut extras = ide_run::RunExtras::default();
+    extras.module = Some(module.clone());
+    Some(RunConfig {
+        id: format!("application:{module}:{class}"),
+        name,
+        kind: "application".into(),
+        command: "java".into(),
+        args: vec!["-cp".into(), crate::runtypes::CLASSPATH.into(), class],
+        cwd: None,
+        env: Default::default(),
+        detected: false,
+        is_test: false,
+        debug_adapter: None,
+        allow_parallel: false,
+        extras,
+    })
+}
+
 /// The configuration that runs `target`; `file` is the absolute path, `rel` the one inside the project.
 pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
     let dir = file.parent()?;
+    let mut command_override = None::<String>;
     let (kind, command, args, test, cwd): (&str, &str, Vec<String>, bool, Option<&Path>) =
         match Path::new(rel).extension().and_then(|e| e.to_str())? {
             "rs" => match target.kind {
@@ -629,18 +666,40 @@ pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
                     Kind::Test => format!("{class}#{}", target.path[1]),
                     _ => class.clone(),
                 };
+                let project = file.ancestors().nth(Path::new(rel).components().count()).unwrap_or(root);
                 if target.kind == Kind::Main {
-                    return None;
+                    return main_config(target, file, project, root);
                 }
                 if root.join("pom.xml").exists() {
                     ("maven", wrapper(root, "mvnw", "./mvnw", "mvn"), vec!["test".into(), format!("-Dtest={selector}")], true, Some(root))
                 } else {
+                    // The build is the nearest settings.gradle* above the file, the wrapper the nearest
+                    // gradlew at or above it inside the project; the module's own task runs from the build.
+                    let build = file
+                        .ancestors()
+                        .take_while(|d| d.starts_with(project))
+                        .find(|d| d.join("settings.gradle").exists() || d.join("settings.gradle.kts").exists())
+                        .unwrap_or(root);
+                    let gradlew = file
+                        .ancestors()
+                        .take_while(|d| d.starts_with(project))
+                        .map(|d| d.join("gradlew"))
+                        .find(|g| g.is_file())
+                        .filter(|_| !cfg!(windows));
+                    if let Some(g) = gradlew.as_ref().filter(|g| g.parent() != Some(build)) {
+                        command_override = Some(g.to_string_lossy().into_owned());
+                    }
+                    let module: String = root
+                        .strip_prefix(build)
+                        .map(|m| m.components().map(|c| format!(":{}", c.as_os_str().to_string_lossy())).collect())
+                        .unwrap_or_default();
+                    let task = if module.is_empty() { "test".to_owned() } else { format!("{module}:test") };
                     (
                         "gradle",
-                        wrapper(root, "gradlew", "./gradlew", "gradle"),
-                        vec!["test".into(), "--tests".into(), selector.replace('#', ".")],
+                        if gradlew.is_some() { "./gradlew" } else { "gradle" },
+                        vec![task, "--tests".into(), selector.replace('#', ".")],
                         true,
-                        Some(root),
+                        Some(build),
                     )
                 }
             }
@@ -658,7 +717,7 @@ pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
         id: format!("gutter:{rel}:{}", target.name),
         name: format!("{} {}", if test { "Test" } else { "Run" }, target.name),
         kind: kind.into(),
-        command: command.into(),
+        command: command_override.unwrap_or_else(|| command.into()),
         args,
         cwd: cwd.map(Into::into),
         env: Default::default(),
@@ -766,6 +825,32 @@ mod tests {
         assert_eq!(command(&kt), "gradle");
         std::fs::write(dir.path().join("gradlew"), "").unwrap();
         assert_eq!(command(&kt), if cfg!(windows) { "gradle" } else { "./gradlew" });
+
+        let module = dir.path().join("feature/billing");
+        std::fs::create_dir_all(module.join("src/test/kotlin")).unwrap();
+        std::fs::write(dir.path().join("settings.gradle.kts"), "").unwrap();
+        std::fs::write(module.join("build.gradle.kts"), "").unwrap();
+        let file = module.join("src/test/kotlin/MoneyTest.kt");
+        let rel = "feature/billing/src/test/kotlin/MoneyTest.kt";
+        let c = config(test, &file, rel).unwrap();
+        assert_eq!(c.cwd.as_ref().unwrap().0, dir.path(), "runs where the wrapper is");
+        assert_eq!(c.args[..2], [":feature:billing:test", "--tests"]);
+        let main = find("feature/billing/src/main/kotlin/Main.kt", "package shop.billing\n\nfun main() {\n}\n");
+        let c = config(&main[0], &module.join("src/main/kotlin/Main.kt"), "feature/billing/src/main/kotlin/Main.kt").unwrap();
+        assert_eq!((c.kind.as_str(), c.command.as_str(), c.is_test), ("application", "java", false));
+        assert_eq!(c.args, ["-cp", "${classpath}", "shop.billing.MainKt"]);
+        assert_eq!(c.extras.module.as_deref(), Some("feature/billing"));
+        let java = find("A.java", "package p;\npublic class A {\n  public static void main(String[] a) {}\n}\n");
+        let c = config(&java[0], &dir.path().join("A.java"), "A.java").unwrap();
+        assert_eq!(c.args[2], "p.A");
+
+        // The build is the nearest settings file; a wrapper above it is used by its path.
+        std::fs::write(module.join("settings.gradle.kts"), "").unwrap();
+        let c = config(test, &file, rel).unwrap();
+        assert_eq!(c.cwd.as_ref().unwrap().0, module);
+        assert_eq!(c.args[0], "test");
+        let wrapper = dir.path().join("gradlew");
+        assert_eq!(c.command, if cfg!(windows) { "gradle" } else { wrapper.to_str().unwrap() });
         let go = find("a_test.go", "package main\n\nfunc TestAdd(t *testing.T) {\n}\n");
         let go = config(&go[0], Path::new("/p/a_test.go"), "a_test.go").unwrap();
         assert_eq!(go.debug_adapter.as_deref(), Some("delve"));

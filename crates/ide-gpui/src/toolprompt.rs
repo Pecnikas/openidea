@@ -48,6 +48,17 @@ pub fn jdk_need(message: &str) -> Option<(u32, bool)> {
 pub fn gradle_jdk_failure(message: &str) -> bool {
     (message.contains("Can't use Java ") && message.contains(" to import Gradle project"))
         || message.contains("Unable to locate a Java Runtime")
+        || toolchain_need(message).is_some()
+}
+
+/// jdtls's own text for a Gradle import that failed in the build: the cause may be a toolchain JDK no one installed.
+const PHASED_FAILURE: [&str; 2] = ["The supplied phased action failed", "Could not run phased build action"];
+
+/// The JDK a Gradle toolchain lookup could not find ("... matching: {languageVersion=17, ...}").
+pub fn toolchain_need(message: &str) -> Option<u32> {
+    let rest = &message[message.find("Cannot find a Java installation")?..];
+    let rest = &rest[rest.find("languageVersion=")? + "languageVersion=".len()..];
+    rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())].parse().ok()
 }
 
 pub struct ToolPrompts {
@@ -118,11 +129,18 @@ impl ToolPrompts {
     /// Shows `text` with a "Download JDK" action when it is a failure a JDK fixes: the version comes from
     /// the message ("needs JDK N or newer"), else from the Gradle version of the project.
     pub fn notify(&mut self, level: Level, text: String, cx: &mut Context<Self>) {
-        let named = jdk_need(&text).filter(|(_, language_server)| !language_server).map(|(v, _)| v);
-        if named.is_none() && !gradle_jdk_failure(&text) {
+        let named = jdk_need(&text).filter(|(_, language_server)| !language_server).map(|(v, _)| v).or_else(|| toolchain_need(&text));
+        if named.is_none() && !gradle_jdk_failure(&text) && !PHASED_FAILURE.iter().any(|m| text.contains(m)) {
             return self.overlay.update(cx, |o, cx| o.notify(level, text, cx));
         }
-        let needed = self.backend.call(cx, |host, w| async move { ops::tools::gradle_jdk_needed(&host, &w).await });
+        let toolchain_only = named.is_none() && PHASED_FAILURE.iter().any(|m| text.contains(m));
+        let toolchain = toolchain_only || toolchain_need(&text).is_some();
+        let needed = self.backend.call(cx, move |host, w| async move {
+            match toolchain_only {
+                true => ops::tools::gradle_toolchain_missing(&host, &w).await,
+                false => ops::tools::gradle_jdk_needed(&host, &w).await,
+            }
+        });
         cx.spawn(async move |this, cx| {
             let version = match named {
                 Some(v) => Some(v),
@@ -136,7 +154,11 @@ impl ToolPrompts {
                 let download: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_, cx| {
                     this_entity.update(cx, |this, cx| this.download_jdk(version, false, cx)).ok();
                 });
-                let text = format!("{text}\nThis project's Gradle runs on JDK {version}.");
+                let text = if toolchain {
+                    format!("{text}\nThis build needs JDK {version}.")
+                } else {
+                    format!("{text}\nThis project's Gradle runs on JDK {version}.")
+                };
                 this.overlay.update(cx, |o, cx| o.offer(level, text, vec![("Download JDK", download)], cx));
             })
             .ok();
@@ -299,6 +321,9 @@ mod tests {
         assert!(gradle_jdk_failure("jdtls: Can't use Java 25.0.5.1 and Gradle 8.10 to import Gradle project gshop"));
         assert!(gradle_jdk_failure("Cannot run: Unable to locate a Java Runtime"));
         assert!(!gradle_jdk_failure("Cannot run: command not found: gradle"));
+        let cause = "Cannot find a Java installation on your machine (Mac OS X 15 aarch64) matching: {languageVersion=17, vendor=any}";
+        assert_eq!(toolchain_need(cause), Some(17));
+        assert!(gradle_jdk_failure(cause));
     }
 
     #[test]
