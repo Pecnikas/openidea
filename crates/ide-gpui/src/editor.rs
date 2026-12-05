@@ -569,7 +569,7 @@ impl DocView {
         self.ask(
             |host, w, id, doc, pos| async move {
                 let sink = ide_host::ops::Channel::new(|_| {});
-                ide_host::ops::lsp::lsp_references(&host, &w, id, doc, pos, true, false, false, sink).await
+                ide_host::ops::lsp::lsp_references(&host, &w, id, doc, pos, false, false, false, sink).await
             },
             move |this, found, _, cx| {
                 if found.locations.is_empty() {

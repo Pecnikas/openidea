@@ -719,6 +719,8 @@ impl SearchPanel {
             this.update(cx, |this, cx| {
                 this.matches = groups.iter().map(|g| g.hits.len() as u32).sum();
                 groups.into_iter().for_each(|g| this.push_group(g));
+                this.selected = 1;
+                this.load_preview(cx);
                 cx.notify();
             })
             .ok();
@@ -1205,7 +1207,7 @@ impl Render for SearchPanel {
         };
         let tabs = self.tab_strip(cx);
         let preview = self.preview_pane(cx);
-        let marking = self.replacing || !self.popup;
+        let marking = self.replacing || !(self.popup || self.title.is_some());
         let popup = self.popup;
         let list = uniform_list(
             "search-rows",
@@ -1273,11 +1275,11 @@ impl Render for SearchPanel {
                                 .when(i == this.selected, |d| d.bg(theme.list_active))
                                 .when(i != this.selected, |d| d.hover(|d| d.bg(theme.list_hover)))
                                 .when(marking, |d| {
-                                    d.child(
+                                    d.child(div().debug_selector(|| "skip-hit".to_owned()).child(
                                         Checkbox::new(("skip-hit", i))
                                             .checked(kept)
                                             .on_click(cx.listener(move |this, _, _, cx| this.toggle_exclude(i, cx))),
-                                    )
+                                    ))
                                 })
                                 .child(div().text_color(theme.muted_foreground).child(format!("{}", hit.line + 1)))
                                 .child(StyledText::new(trimmed.to_owned()).with_highlights(marks))
