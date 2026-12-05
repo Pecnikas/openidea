@@ -332,7 +332,8 @@ fn run_menu(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
         let s = view.state.read(cx);
         (s.row_bounds(row as usize)?, s.input_bounds())
     };
-    let config = crate::targets::config(&target, &view.path, &view.path.to_string_lossy())?;
+    let rel = view.root.as_ref().and_then(|r| view.path.strip_prefix(r).ok()).unwrap_or(&view.path);
+    let config = crate::targets::config(&target, &view.path, &rel.to_string_lossy())?;
     let p = *theme::palette(cx);
     let item = |id: &'static str, label: String, debug: bool, config: ide_run::RunConfig, cx: &mut Context<DocView>| {
         div()

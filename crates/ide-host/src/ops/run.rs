@@ -642,11 +642,13 @@ async fn start_inner(
     if config.kind == "gradle" {
         let (previous, project) = (sink, project.clone());
         let before = kotlin_outputs(&project.root);
+        // The sink runs on the run's output thread, which has no runtime: spawning from it would panic and end the thread before RunExited reaches the window.
+        let runtime = host.runtime.clone();
         sink = std::sync::Arc::new(move |event: ide_core::IdeEvent| {
             if matches!(&event, ide_core::IdeEvent::RunExited { code: Some(0), .. }) {
                 let project = project.clone();
                 let before = before.clone();
-                tokio::spawn(async move {
+                runtime.spawn(async move {
                     let root = project.root.clone();
                     let after = tokio::task::spawn_blocking(move || kotlin_outputs(&root)).await.unwrap_or_default();
                     if after != before {

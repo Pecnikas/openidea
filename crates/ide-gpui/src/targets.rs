@@ -666,7 +666,13 @@ pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
                     Kind::Test => format!("{class}#{}", target.path[1]),
                     _ => class.clone(),
                 };
-                let project = file.ancestors().nth(Path::new(rel).components().count()).unwrap_or(root);
+                let project = if Path::new(rel).is_absolute() {
+                    // The caller knows no project folder: the top of the build is the best guess.
+                    let top = |d: &&Path| d.join("settings.gradle").exists() || d.join("settings.gradle.kts").exists();
+                    file.ancestors().filter(top).last().unwrap_or(root)
+                } else {
+                    file.ancestors().nth(Path::new(rel).components().count()).unwrap_or(root)
+                };
                 if target.kind == Kind::Main {
                     return main_config(target, file, project, root);
                 }
