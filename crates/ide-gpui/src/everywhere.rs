@@ -19,7 +19,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
 
-actions!(everywhere, [SearchEverywhere]);
+actions!(everywhere, [SearchEverywhere, SearchActions]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sec {

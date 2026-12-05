@@ -89,15 +89,15 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     let project = ws.project().map(|p| p.trusted);
     let (run, configured, running) = ws.run_state(cx);
     let in_repo = ws.in_repo(cx);
-    on!(true, ViewProject, |this, _, cx| this.show_tool(ToolId::Project, cx));
-    on!(true, ViewFind, |this, _, cx| this.show_tool(ToolId::Search, cx));
-    on!(true, ViewCommit, |this, _, cx| this.show_tool(ToolId::Commit, cx));
-    on!(true, ViewGit, |this, _, cx| this.show_tool(ToolId::Git, cx));
-    on!(true, ViewProblems, |this, _, cx| this.show_tool(ToolId::Problems, cx));
-    on!(true, ViewStructure, |this, _, cx| this.show_tool(ToolId::Structure, cx));
-    on!(true, ViewTerminal, |this, _, cx| this.show_tool(ToolId::Terminal, cx));
-    on!(true, ViewRun, |this, _, cx| this.show_tool(ToolId::Run, cx));
-    on!(true, ViewDebug, |this, _, cx| this.show_tool(ToolId::Debug, cx));
+    on!(true, ViewProject, |this, window, cx| this.open_tool(ToolId::Project, window, cx));
+    on!(true, ViewFind, |this, window, cx| this.open_tool(ToolId::Search, window, cx));
+    on!(true, ViewCommit, |this, window, cx| this.open_tool(ToolId::Commit, window, cx));
+    on!(true, ViewGit, |this, window, cx| this.open_tool(ToolId::Git, window, cx));
+    on!(true, ViewProblems, |this, window, cx| this.open_tool(ToolId::Problems, window, cx));
+    on!(true, ViewStructure, |this, window, cx| this.open_tool(ToolId::Structure, window, cx));
+    on!(true, ViewTerminal, |this, window, cx| this.open_tool(ToolId::Terminal, window, cx));
+    on!(true, ViewRun, |this, window, cx| this.open_tool(ToolId::Run, window, cx));
+    on!(true, ViewDebug, |this, window, cx| this.open_tool(ToolId::Debug, window, cx));
     on!(run, RunSelected, |this, window, cx| {
         let bar = this.run_bar().clone();
         window.defer(cx, move |_, cx| bar.update(cx, |b, cx| b.start(cx)))

@@ -192,3 +192,15 @@ fn the_find_form_after_a_usages_list_has_the_query_field_and_typed_text_goes_to_
     let query = popup.read_with(&rig.cx, |p, _| p.query_input().clone());
     assert_eq!(query.read_with(&rig.cx, |q, _| q.value().to_string()), "zz");
 }
+
+#[gpui_kit::test]
+fn reopening_the_popup_selects_the_old_query(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"needle\n")]);
+    let panel = popup_panel(&mut rig, false);
+    rig.cx.simulate_input("needle");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.find_popup().update(cx, |p, cx| p.close(window, cx))));
+    popup_panel(&mut rig, true);
+    rig.cx.simulate_input("x");
+    let query = panel.read_with(&rig.cx, |p, cx| p.query_input().read(cx).value().to_string());
+    assert_eq!(query, "x");
+}

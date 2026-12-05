@@ -89,3 +89,16 @@ fn an_action_row_shows_its_shortcut(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     assert!(rig.cx.debug_bounds("entry-keys").is_some(), "Go to Class shows its shortcut");
 }
+
+#[gpui_kit::test]
+fn cmd_shift_a_opens_search_everywhere_on_actions(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"a\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.simulate_keystrokes("cmd-shift-a");
+    rig.cx.run_until_parked();
+    let e = rig.ws.read_with(&rig.cx, |w, _| w.everywhere().clone());
+    e.read_with(&rig.cx, |e, _| {
+        assert!(e.is_open());
+        assert_eq!(e.tab(), Tab::Actions);
+    });
+}

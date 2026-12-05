@@ -905,6 +905,25 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A tool key: shows the window and gives it the focus; a window without a focus target takes it from the one before.
+    pub fn open_tool(&mut self, tool: ToolId, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_tool(tool, cx);
+        let focus = match tool {
+            ToolId::Project => self.tree.read(cx).focus_handle(cx),
+            ToolId::Commit => self.commit_panel().read(cx).focus_handle(cx),
+            ToolId::Terminal => match self.term.read(cx).active_view() {
+                Some(view) => view.read(cx).focus_handle(cx),
+                None => self.focus.clone(),
+            },
+            ToolId::Search => {
+                self.search_panel.update(cx, |p, cx| p.focus_query(cx));
+                return;
+            }
+            _ => self.focus.clone(),
+        };
+        window.focus(&focus, cx);
+    }
+
     /// Maximize / Restore Size of a tool window: it fills the area of the editors and the other windows.
     pub fn toggle_maximized(&mut self, tool: ToolId, cx: &mut Context<Self>) {
         self.maximized = if self.maximized == Some(tool) { None } else { Some(tool) };
@@ -1696,6 +1715,9 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &crate::everywhere::SearchEverywhere, window, cx| {
                 this.search_everywhere(crate::everywhere::Tab::All, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::everywhere::SearchActions, window, cx| {
+                this.search_everywhere(crate::everywhere::Tab::Actions, window, cx)
             }))
             .on_action(
                 cx.listener(|this, _: &crate::quick::OpenClass, window, cx| this.quick_open(Mode::Classes, window, cx)),

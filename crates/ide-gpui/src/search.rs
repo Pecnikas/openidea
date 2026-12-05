@@ -1233,7 +1233,10 @@ fn with_background(
 impl Render for SearchPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if std::mem::take(&mut self.focus_query) {
-            self.query.update(cx, |q, cx| q.focus(window, cx));
+            self.query.update(cx, |q, cx| {
+                q.focus(window, cx);
+                q.select_all(window, cx);
+            });
         }
         let top = if self.title.is_some() {
             self.usages_header(cx).into_any_element()

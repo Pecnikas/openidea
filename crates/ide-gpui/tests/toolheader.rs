@@ -3,7 +3,7 @@
 mod common;
 
 use common::rig;
-use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, TestAppContext, point, px};
+use gpui_kit::{Focusable as _, Modifiers, MouseButton, MouseDownEvent, TestAppContext, point, px};
 use ide_gpui::workspace::ToolId;
 
 fn header_at(rig: &mut common::Rig) -> gpui_kit::Point<gpui_kit::Pixels> {
@@ -62,4 +62,21 @@ fn cmd_3_shows_find_and_cmd_0_shows_commit_and_the_tooltips_carry_the_keys(cx: &
     assert!(rig.cx.debug_bounds("island-Commit").is_some());
     assert_eq!(ToolId::Search.shortcut(), Some("\u{2318}3"));
     assert_eq!(ToolId::Commit.shortcut(), Some("\u{2318}0"));
+}
+
+#[gpui_kit::test]
+fn a_tool_key_gives_the_tool_window_the_focus(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[("a.txt", b"a\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let path = rig.project().join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(path, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    let tree = rig.ws.read_with(&rig.cx, |w, _| w.tree().clone());
+    let focused = |rig: &mut common::Rig| rig.cx.update(|window, cx| tree.focus_handle(cx).is_focused(window));
+    assert!(!focused(&mut rig));
+    rig.cx.simulate_keystrokes("cmd-1");
+    rig.cx.run_until_parked();
+    assert!(focused(&mut rig), "cmd-1 focuses the Project tree");
 }

@@ -46,6 +46,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-]", NavForward, ws),
         KeyBinding::new("cmd-alt-left", NavBack, ws),
         KeyBinding::new("cmd-alt-right", NavForward, ws),
+        // navigate.findAction
+        KeyBinding::new("cmd-shift-a", crate::everywhere::SearchActions, ws),
         // navigate.gotoFile, gotoSymbol, gotoLine
         KeyBinding::new("cmd-o", OpenClass, ws),
         KeyBinding::new("cmd-shift-o", OpenFile, ws),
