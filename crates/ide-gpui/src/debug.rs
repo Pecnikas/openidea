@@ -15,6 +15,7 @@ use crate::launch;
 use crate::links::{self, Link};
 use crate::lsp::Intel;
 use crate::prompt::Level;
+use crate::run::Run;
 use crate::theme;
 use crate::workspace::{ToolId, Workspace};
 use gpui_kit::component::ActiveTheme as _;
@@ -1283,6 +1284,9 @@ impl Debugger {
         let Some(config) = config.or_else(|| run.read(cx).selected_config().cloned()) else {
             return self.fail("No run configuration selected.".into(), cx);
         };
+        if config.debug_adapter.is_none() && crate::jvmagent::debuggable(&config) {
+            return self.start_agent(config, root, run, cx);
+        }
         let files = self.breakpoints.read(cx).for_host();
         self.show(cx);
         self.starting = true;
@@ -1346,32 +1350,116 @@ impl Debugger {
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            this.update(cx, |this, cx| match result {
-                Ok(Started::Session(id, module)) => {
-                    this.starting = false;
-                    let session = this.session_mut(id);
-                    session.config = Some(config_id);
-                    session.module = module;
-                    this.active = Some(id);
-                    this.finished = None;
-                    cx.notify();
-                }
-                Ok(Started::Missing(info)) => {
-                    this.starting = false;
-                    this.prune(cx);
-                    this.missing = Some(Missing::of(&info));
-                    cx.notify();
-                }
-                Err(e) => {
-                    this.starting = false;
-                    this.prune(cx);
-                    this.fail(format!("Cannot debug: {}", e.message), cx)
-                }
-            })
-            .ok();
+            this.update(cx, |this, cx| this.started(result, config_id, cx)).ok();
         })
         .detach();
         cx.notify();
+    }
+
+    fn started(&mut self, result: IdeResult<Started>, config_id: String, cx: &mut Context<Self>) {
+        match result {
+            Ok(Started::Session(id, module)) => {
+                self.starting = false;
+                let session = self.session_mut(id);
+                session.config = Some(config_id);
+                session.module = module;
+                self.active = Some(id);
+                self.finished = None;
+                cx.notify();
+            }
+            Ok(Started::Missing(info)) => {
+                self.starting = false;
+                self.prune(cx);
+                self.missing = Some(Missing::of(&info));
+                cx.notify();
+            }
+            Err(e) => {
+                self.starting = false;
+                self.prune(cx);
+                self.fail(format!("Cannot debug: {}", e.message), cx)
+            }
+        }
+    }
+
+    /// Debugs a Maven or Gradle run: the build tool starts the JVM with a waiting agent, and the debugger attaches to
+    /// each port the output announces.
+    fn start_agent(&mut self, config: ide_run::RunConfig, root: PathBuf, run: Entity<Run>, cx: &mut Context<Self>) {
+        self.show(cx);
+        self.starting = true;
+        let stale: Vec<DebugSessionId> =
+            self.sessions.iter().filter(|s| s.config.as_deref() == Some(config.id.as_str())).map(|s| s.id).collect();
+        let prepared = config.clone();
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            stop_and_wait(&host, &w, &stale).await?;
+            let pinned = match crate::jvmagent::needs_pinned_port(&prepared) {
+                true => Some(ops::debug::debug_free_port(&host, &w).await?),
+                false => None,
+            };
+            let script = match crate::jvmagent::needs_script(&prepared) {
+                true => Some(
+                    ops::run::run_gradle_init_script(
+                        crate::jvmagent::GRADLE_SCRIPT_NAME.into(),
+                        crate::jvmagent::GRADLE_SCRIPT.into(),
+                    )
+                    .await?,
+                ),
+                false => None,
+            };
+            let launch = crate::jvmagent::launch(&prepared, pinned, script.as_deref())
+                .ok_or_else(|| IdeError::unavailable(format!("\"{}\" starts no JVM to debug.", prepared.name)))?;
+            Ok((launch, pinned))
+        });
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            let (launch, pinned) = match task.await {
+                Ok(prepared) => prepared,
+                Err(e) => {
+                    this.update(cx, |this, cx| this.started(Err(e), String::new(), cx)).ok();
+                    return;
+                }
+            };
+            let (tx, mut ports) = futures::channel::mpsc::unbounded();
+            if this.update(cx, |_, cx| run.update(cx, |r, cx| r.start_watched(launch, tx, pinned, cx))).is_err() {
+                return;
+            }
+            let mut seen = Vec::new();
+            while let Some(port) = ports.next().await {
+                if !seen.contains(&port) {
+                    seen.push(port);
+                    this.update(cx, |this, cx| this.attach_jvm(config.clone(), root.clone(), port, cx)).ok();
+                }
+            }
+            if seen.is_empty() {
+                let none = IdeError::unavailable("the run ended without starting a JVM that waits for a debugger");
+                this.update(cx, |this, cx| this.started(Err(none), String::new(), cx)).ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn attach_jvm(&mut self, config: ide_run::RunConfig, root: PathBuf, port: u16, cx: &mut Context<Self>) {
+        let files = self.breakpoints.read(cx).for_host();
+        let config_id = config.id.clone();
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            let (launch, module) = match crate::javadebug::attach_launch(&host, &w, &root, &config, port).await {
+                Ok(attach) => attach,
+                Err(e) if e.message.contains("java-debug") => {
+                    return Ok(match missing_tool(&host, &w, "java-debug").await {
+                        Some(info) => Started::Missing(Box::new(info)),
+                        None => return Err(e),
+                    });
+                }
+                Err(e) => return Err(e),
+            };
+            ops::debug::debug_replace_breakpoints(&host, &w, files).await?;
+            Ok(Started::Session(ops::debug::debug_start(&host, &w, launch).await?, Some(module)))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| this.started(result, config_id, cx)).ok();
+        })
+        .detach();
     }
 
     /// A start that failed can leave the sessions its events announced: keep only what the host still has.

@@ -29,6 +29,7 @@ pub mod icons;
 pub mod indent;
 pub mod javadebug;
 pub mod javarun;
+pub mod jvmagent;
 pub mod keymap;
 pub mod lane;
 pub mod launch;
