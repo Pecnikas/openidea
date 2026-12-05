@@ -936,7 +936,7 @@ impl Debugger {
                     Some((_, _, true)) => ThreadState::Suspended,
                     _ => ThreadState::Running,
                 };
-                (t.id, t.name.clone(), state)
+                (t.id, thread_title(&t.name).to_owned(), state)
             })
             .collect()
     }
@@ -2617,8 +2617,24 @@ impl Debugger {
     }
 }
 
+/// The Java adapter appends the state it saw when it listed the threads (`"main"@1 in group "main": RUNNING`); the state
+/// shown is ours, from the stop event, so the stale word goes.
+pub fn thread_title(name: &str) -> &str {
+    match name.rsplit_once(": ") {
+        Some((head, "RUNNING" | "SLEEPING" | "WAIT" | "MONITOR" | "ZOMBIE" | "NOT_STARTED")) => head,
+        _ => name,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_adapters_stale_thread_state_is_dropped_from_the_name() {
+        use super::thread_title;
+        assert_eq!(thread_title("\"main\"@1 in group \"main\": RUNNING"), "\"main\"@1 in group \"main\"");
+        assert_eq!(thread_title("worker: pool"), "worker: pool");
+    }
+
     #[test]
     fn the_reload_result_is_worded_as_in_idea() {
         use super::*;
