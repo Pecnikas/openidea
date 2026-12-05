@@ -453,8 +453,15 @@ impl Peer {
     fn supervise(&self, mut child: tokio::process::Child, stderr_task: Option<tokio::task::JoinHandle<()>>) {
         let inner = self.inner.clone();
         tokio::spawn(async move {
+            let pid = child.id();
             let (status, killed) = tokio::select! {
-                status = child.wait() => (status.ok(), false),
+                status = child.wait() => {
+                    // A launcher that exits leaves the server it started: it ends with its group.
+                    if let Some(pid) = pid {
+                        let _ = tokio::task::spawn_blocking(move || ide_core::process::kill_tree_of(pid)).await;
+                    }
+                    (status.ok(), false)
+                }
                 _ = inner.kill.cancelled() => {
                     if let Some(pid) = child.id() {
                         let _ = tokio::task::spawn_blocking(move || ide_core::process::kill_tree_of(pid)).await;
