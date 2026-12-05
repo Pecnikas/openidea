@@ -13,15 +13,17 @@ mod mutate;
 mod panel;
 mod revtree;
 mod rewrite;
+mod stash;
 mod sync;
 
 pub use branchmenu::rows as branch_menu_rows;
-pub use commit::{CommitAndPush, CommitPanel, ShowHistory, ToggleAmend, TreeRow, build as build_tree};
+pub use commit::{CommitAndPush, CommitPanel, CommitTab, ShowHistory, ToggleAmend, TreeRow, build as build_tree};
 pub use graph::{GraphRow, RefKind, lane_color};
 pub use log::LogPanel;
 pub use merge::{ConflictsDialog, How};
 pub use panel::GitBar;
 pub use revtree::RevisionBrowser;
+pub use stash::StashPanel;
 pub use sync::{Mode as SyncMode, SyncDialog};
 
 use crate::backend::{Backend, BackendEvent};
@@ -36,7 +38,7 @@ use ide_host::ops::vcs::commands::{self as vcs, RemoteOp};
 use ide_host::ops::{self, Channel};
 use ide_vcs::{
     Branch, BranchInfo, ChangeKind, ChangelistState, CheckoutOutcome, Commit, CommitOptions, FileStatus, LineHunk,
-    LogQuery, PushSelection, PushTags,
+    LogQuery, PushSelection, PushTags, Stash,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -97,6 +99,7 @@ pub struct Git {
     shown: Option<Shown>,
     pub mode: DiffMode,
     pub log: Vec<Commit>,
+    pub stashes: Vec<Stash>,
     pub log_more: bool,
     pub filter: LogFilter,
     /// Branch comparison shown in the log: (the other branch, the current one).
@@ -171,6 +174,7 @@ impl Git {
             shown: None,
             mode: DiffMode::Split,
             log: Vec::new(),
+            stashes: Vec::new(),
             log_more: false,
             filter: LogFilter::default(),
             compare: None,
@@ -281,17 +285,19 @@ impl Git {
             let info = vcs::vcs_branch_info(&host, &w, None).await?;
             let branches = vcs::vcs_branches(&host, &w, None).await?;
             let lists = vcs::vcs_changelists_load(&host, &w).await.unwrap_or_else(|_| ChangelistState::initial());
-            Ok((status, info, branches, lists))
+            let stashes = vcs::vcs_stashes(&host, &w, None).await.unwrap_or_default();
+            Ok((status, info, branches, lists, stashes))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 this.refreshing = false;
                 match result {
-                    Ok((changes, info, branches, lists)) => {
+                    Ok((changes, info, branches, lists, stashes)) => {
                         this.repo = RepoState::Repo;
                         this.revision += 1;
                         (this.changes, this.info, this.branches) = (changes, Some(info), branches);
+                        this.stashes = stashes;
                         this.branches_version += 1;
                         if edits == this.lists_edits {
                             this.lists = lists;
@@ -304,6 +310,7 @@ impl Git {
                     Err(e) if e.kind == ErrorKind::Unavailable && e.message.contains("not a git repository") => {
                         this.repo = RepoState::NotRepo;
                         (this.changes, this.info, this.branches) = (Vec::new(), None, Vec::new());
+                        this.stashes.clear();
                         this.branches_version += 1;
                         (this.diff, this.shown) = (None, None);
                     }
@@ -1007,12 +1014,41 @@ impl Git {
             this.update(cx, |this, cx| {
                 if this.selected.as_deref() == Some(wanted.as_str()) {
                     this.commit_files = files;
+                    this.open_history_diff(&wanted, cx);
                     cx.notify();
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// File history: the log of `path` with renames followed, on the Git tool window.
+    pub fn show_history(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let filter = LogFilter { path: Some(path.to_string_lossy().into_owned()), follow: true, ..Default::default() };
+        self.set_filter(filter, cx);
+    }
+
+    /// In a file's history, selecting a commit shows what it changed in that file; a commit from before a rename
+    /// has the one file the history followed.
+    fn open_history_diff(&mut self, id: &str, cx: &mut Context<Self>) {
+        let (Some(root), Some(path)) = (self.key.clone(), self.filter.path.clone().filter(|_| self.filter.follow))
+        else {
+            return;
+        };
+        let file = match self.commit_files.as_slice() {
+            [only] => only,
+            files => match files.iter().find(|f| root.join(&f.path) == Path::new(&path)) {
+                Some(f) => f,
+                None => return,
+            },
+        };
+        let (new, old) = (root.join(&file.path), file.old_path.as_ref().map(|o| root.join(o)));
+        let id = id.to_owned();
+        let workspace = self.workspace.clone();
+        cx.defer(move |cx| {
+            workspace.update(cx, |w, cx| w.open_commit_diff(new, old, id, cx)).ok();
+        });
     }
 }
 
@@ -1030,6 +1066,8 @@ pub struct LogFilter {
     /// What the Date button shows.
     pub date_label: Option<String>,
     pub path: Option<String>,
+    /// File history: `path` is one file and the log follows its renames.
+    pub follow: bool,
     /// A revision range such as `main..topic` (branch comparison).
     pub range: Option<String>,
     /// The Sort menu of the log: topological, by commit date or incoming commits first.
@@ -1053,6 +1091,7 @@ impl LogFilter {
             until_ms: self.until_ms,
             range: self.range.clone(),
             paths: self.path.iter().map(|p| ide_core::IpcPath(PathBuf::from(p))).collect(),
+            follow: self.follow,
             order: self.order,
             first_parent: self.first_parent,
             no_merges: self.no_merges,

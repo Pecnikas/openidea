@@ -158,8 +158,16 @@ struct Menu {
     files: Vec<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommitTab {
+    Commit,
+    Stash,
+}
+
 pub struct CommitPanel {
     git: Entity<Git>,
+    tab: CommitTab,
+    stash: Entity<super::StashPanel>,
     workspace: WeakEntity<Workspace>,
     message: Entity<TextareaState>,
     amend: bool,
@@ -206,6 +214,8 @@ impl CommitPanel {
             }),
         ];
         Self {
+            tab: CommitTab::Commit,
+            stash: cx.new(|cx| super::StashPanel::new(git.clone(), workspace.clone(), cx)),
             git,
             workspace,
             message,
@@ -230,6 +240,54 @@ impl CommitPanel {
             preview: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn tab(&self) -> CommitTab {
+        self.tab
+    }
+
+    pub fn stash(&self) -> &Entity<super::StashPanel> {
+        &self.stash
+    }
+
+    pub fn set_tab(&mut self, tab: CommitTab, cx: &mut Context<Self>) {
+        self.tab = tab;
+        cx.notify();
+    }
+
+    fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let stashes = self.git.read(cx).stashes.len();
+        let tab = |id: &'static str, label: String, which: CommitTab, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .h(px(24.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(metrics::TAB_RADIUS)
+                .cursor_pointer()
+                .when(self.tab == which, |d| d.bg(p.selected))
+                .hover(|d| d.bg(p.hover))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_tab(which, cx)))
+                .child(label)
+        };
+        div()
+            .flex_none()
+            .h(px(30.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .child(tab("commit-tab-commit", "Commit".into(), CommitTab::Commit, cx))
+            .child(tab(
+                "commit-tab-stash",
+                if stashes > 0 { format!("Stash {stashes}") } else { "Stash".into() },
+                CommitTab::Stash,
+                cx,
+            ))
     }
 
     pub fn git(&self) -> &Entity<Git> {
@@ -978,6 +1036,12 @@ impl Render for CommitPanel {
                 )
                 .into_any_element();
         }
+        if self.tab == CommitTab::Stash {
+            return root
+                .child(self.tabs(cx))
+                .child(div().flex_1().min_h_0().child(self.stash.clone()))
+                .into_any_element();
+        }
         self.sync_checks(cx);
         let p = *theme::palette(cx);
         let count = self.rows.len();
@@ -997,6 +1061,7 @@ impl Render for CommitPanel {
             .on_action(cx.listener(|this, _: &CommitAndPush, _, cx| this.commit_and_push(cx)))
             .on_action(cx.listener(|this, _: &ToggleAmend, window, cx| this.set_amend(!this.amend, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.toggle_history(cx)))
+            .child(self.tabs(cx))
             .child(
                 div()
                     .flex_none()
@@ -1070,7 +1135,7 @@ impl Render for CommitPanel {
     }
 }
 
-fn tool(id: &'static str, name: &'static str, tip: &'static str, on: bool, cx: &App) -> Stateful<Div> {
+pub(super) fn tool(id: &'static str, name: &'static str, tip: &'static str, on: bool, cx: &App) -> Stateful<Div> {
     let p = *theme::palette(cx);
     div()
         .id(id)

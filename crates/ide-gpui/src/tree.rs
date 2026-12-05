@@ -87,6 +87,7 @@ mod cmd {
     pub const OPTIMIZE_IMPORTS: usize = 34;
     pub const SAFE_DELETE: usize = 35;
     pub const ASSOCIATED_APP: usize = 36;
+    pub const GIT_HISTORY: usize = 37;
     pub const NEW_PACKAGE: usize = 100;
     pub const NEW_PY_PACKAGE: usize = 101;
 }
@@ -213,6 +214,7 @@ pub enum GitCommand {
     Add,
     Unstage,
     Rollback,
+    History,
 }
 
 impl EventEmitter<TreeEvent> for Tree {}
@@ -1202,6 +1204,7 @@ impl Tree {
                     MenuRow::item(GIT_ADD, "Add"),
                     MenuRow::item(GIT_UNSTAGE, "Unstage"),
                     MenuRow::item(GIT_ROLLBACK, "Rollback\u{2026}"),
+                    MenuRow::item(GIT_HISTORY, "Show History").when(single),
                 ],
             }
             .when(inside),
@@ -1339,10 +1342,11 @@ impl Tree {
                     self.editors.update(cx, |a, cx| a.open_beside(path, window, cx));
                 }
             }
-            GIT_ADD | GIT_UNSTAGE | GIT_ROLLBACK => {
+            GIT_ADD | GIT_UNSTAGE | GIT_ROLLBACK | GIT_HISTORY => {
                 let kind = match command {
                     GIT_ADD => GitCommand::Add,
                     GIT_UNSTAGE => GitCommand::Unstage,
+                    GIT_HISTORY => GitCommand::History,
                     _ => GitCommand::Rollback,
                 };
                 cx.emit(TreeEvent::Git(kind, paths));

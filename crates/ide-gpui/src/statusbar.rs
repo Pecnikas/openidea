@@ -652,6 +652,7 @@ impl StatusBar {
                                         d.child(
                                             div()
                                                 .id(SharedString::from(format!("task-cancel-{id:?}")))
+                                                .debug_selector(move || format!("task-cancel-{id:?}"))
                                                 .cursor_pointer()
                                                 .child(icons::icon("stop", px(14.), cx))
                                                 .tooltip(theme::tooltip("Cancel"))

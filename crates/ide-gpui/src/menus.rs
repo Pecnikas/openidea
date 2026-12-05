@@ -38,6 +38,7 @@ actions!(
         GitPush,
         GitInit,
         GitCommit,
+        GitShowHistory,
         GitCommitAndPush,
         GitBranches,
     ]
@@ -132,6 +133,11 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
         this.show_tool(ToolId::Commit, cx);
         let panel = this.commit_panel();
         window.defer(cx, move |_, cx| panel.update(cx, |p, cx| p.commit_and_push(cx)));
+    });
+    on!(in_repo, GitShowHistory, |this, _, cx| {
+        if let Some(path) = this.active_editor(cx).map(|v| v.read(cx).path.clone()) {
+            this.show_file_history(path, cx);
+        }
     });
     on!(in_repo, GitBranches, |this, _, cx| this.git_bar().update(cx, |b, cx| b.toggle(cx)));
     crate::debug::attach(root, ws, cx)
@@ -269,6 +275,7 @@ pub fn menus() -> Vec<Menu> {
             vec![
                 MenuItem::action("Commit\u{2026}", GitCommit),
                 MenuItem::action("Commit and Push", GitCommitAndPush),
+                MenuItem::action("Show History", GitShowHistory),
                 MenuItem::action("Branches\u{2026}", GitBranches),
                 MenuItem::separator(),
                 MenuItem::action("Fetch", GitFetch),

@@ -235,7 +235,13 @@ impl LogPanel {
             cx.subscribe(&paths, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.paths_open = false;
-                    this.apply(|f, _, v| f.path = (!v.is_empty()).then(|| v.to_owned()), cx);
+                    this.apply(
+                        |f, _, v| {
+                            f.path = (!v.is_empty()).then(|| v.to_owned());
+                            f.follow = false;
+                        },
+                        cx,
+                    );
                 }
             }),
         ];
@@ -862,6 +868,19 @@ impl LogPanel {
                     .label("Cc")
                     .on_click(cx.listener(|this, _, _, cx| this.apply_toggle(false, cx))),
             )
+            .when_some(f.path.as_deref().filter(|_| f.follow), |d, path| {
+                let name = path.rsplit('/').next().unwrap_or(path);
+                d.child(
+                    div().debug_selector(|| "git-history-tab".to_owned()).child(
+                        Button::new("git-history-tab")
+                            .ghost()
+                            .small()
+                            .selected(true)
+                            .label(format!("History: {name} \u{d7}"))
+                            .on_click(cx.listener(|this, _, _, cx| this.set_filter(|f| *f = LogFilter::default(), cx))),
+                    ),
+                )
+            })
             .child(self.filter_button("git-filter-branch", "Branch", f.branch.clone(), FilterKind::Branch, cx))
             .child(self.filter_button("git-filter-user", "User", f.author.clone(), FilterKind::User, cx))
             .child(self.filter_button("git-filter-date", "Date", since, FilterKind::Date, cx))

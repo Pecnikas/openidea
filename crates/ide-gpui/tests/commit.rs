@@ -694,3 +694,90 @@ fn ticking_amend_fills_the_message_with_the_last_commit_and_unticking_restores_t
     rig.cx.simulate_click(at, Modifiers::none());
     assert_eq!(message(&mut rig.cx), "draft");
 }
+
+fn answer(rig: &mut Rig, label: &'static str) {
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose(label, window, cx)));
+    rig.cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn the_stash_tab_stashes_applies_pops_and_drops(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("a.txt"), "a changed\n").unwrap();
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(&mut rig, &git, "a change", |g| g.changes.len() == 1);
+    let panel = panel(&mut rig);
+    for selector in ["commit-tab-stash", "stash-new"] {
+        let at = bounds(&mut rig, selector).center();
+        rig.cx.simulate_click(at, Modifiers::default());
+    }
+    answer(&mut rig, "Stash");
+    wait(&mut rig, &git, "the stash", |g| g.stashes.len() == 1 && g.changes.is_empty());
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a\n");
+    assert!(bounds(&mut rig, "commit-tab-stash").size.width > gpui_kit::px(0.));
+
+    let at = bounds(&mut rig, "stash-row-0").center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    let stash = panel.read_with(&rig.cx, |p, _| p.stash().clone());
+    rig.until("the stash's files", |cx| stash.read_with(cx, |s, _| s.files().len() == 1));
+    let at = bounds(&mut rig, "stash-file-0").center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    let ws = rig.ws.clone();
+    rig.until("the diff of the stash", |cx| cx.read(|cx| rig_has_diff(&ws, cx)));
+
+    let at = bounds(&mut rig, "stash-apply").center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    wait(&mut rig, &git, "applied", |g| g.changes.len() == 1);
+    assert_eq!(git.read_with(&rig.cx, |g, _| g.stashes.len()), 1, "Apply keeps the stash");
+    git_cli(&dir, &["checkout", "a.txt"]);
+
+    let at = bounds(&mut rig, "stash-pop").center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    wait(&mut rig, &git, "popped", |g| g.changes.len() == 1 && g.stashes.is_empty());
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a changed\n");
+
+    git_cli(&dir, &["stash"]);
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(&mut rig, &git, "stashed again", |g| g.stashes.len() == 1);
+    let at = bounds(&mut rig, "stash-drop").center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    answer(&mut rig, "Drop");
+    wait(&mut rig, &git, "dropped", |g| g.stashes.is_empty());
+    assert_eq!(git_cli(&dir, &["stash", "list"]), "");
+}
+
+#[gpui_kit::test]
+fn show_history_lists_the_commits_of_the_file_and_selecting_one_opens_its_diff(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("a.txt"), "a two\n").unwrap();
+    git_cli(&dir, &["commit", "-qam", "touch a"]);
+    std::fs::write(dir.join("b.txt"), "b two\n").unwrap();
+    git_cli(&dir, &["commit", "-qam", "touch b"]);
+    rig.cx.update(|window, cx| {
+        let file = dir.join("a.txt");
+        rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx))
+    });
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    rig.cx.dispatch_action(ide_gpui::menus::GitShowHistory);
+    wait(&mut rig, &git, "the history", |g| g.filter.follow && g.log.len() == 2);
+    let subjects: Vec<_> = git.read_with(&rig.cx, |g, _| g.log.iter().map(|c| c.summary.clone()).collect());
+    assert_eq!(subjects, ["touch a", "first"]);
+    assert!(bounds(&mut rig, "git-history-tab").size.width > gpui_kit::px(0.));
+
+    let at = bounds(&mut rig, "git-row-summary-0").center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    rig.until("the diff of the file", |cx| cx.read(|cx| rig_has_diff(&ws, cx)));
+
+    let at = bounds(&mut rig, "git-history-tab").center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    wait(&mut rig, &git, "the whole log", |g| !g.filter.follow && g.log.len() == 3);
+}
+
+fn rig_has_diff(ws: &Entity<ide_gpui::workspace::Workspace>, cx: &gpui_kit::App) -> bool {
+    ws.read(cx).editors().read(cx).diff_tab().is_some()
+}

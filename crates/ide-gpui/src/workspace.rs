@@ -355,6 +355,11 @@ impl Workspace {
                 TreeEvent::Usages(title, places) => {
                     this.intel.update(cx, |i, cx| i.references(title.clone(), places.clone(), cx));
                 }
+                TreeEvent::Git(crate::tree::GitCommand::History, paths) => {
+                    if let Some(path) = paths.first() {
+                        this.show_file_history(path.clone(), cx);
+                    }
+                }
                 TreeEvent::Git(command, paths) => {
                     let (git, paths) = (this.git(cx), paths.clone());
                     let command = *command;
@@ -363,6 +368,7 @@ impl Workspace {
                             crate::tree::GitCommand::Add => g.stage(paths, cx),
                             crate::tree::GitCommand::Unstage => g.unstage(paths, cx),
                             crate::tree::GitCommand::Rollback => g.confirm_rollback(paths, window, cx),
+                            crate::tree::GitCommand::History => {}
                         })
                     })
                 }
@@ -703,6 +709,11 @@ impl Workspace {
         let (git, weak) = (self.git(cx), cx.weak_entity());
         let tab = cx.new(|cx| crate::difftab::DiffTab::new(git, weak, path, cx));
         self.editors.update(cx, |a, cx| a.open_diff(tab, cx));
+    }
+
+    pub fn show_file_history(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.git(cx).update(cx, |g, cx| g.show_history(&path, cx));
+        self.show_tool(ToolId::Git, cx);
     }
 
     /// Opens the diff viewer of what commit `id` changed in `path` as a tab of the focused editor group.

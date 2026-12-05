@@ -6,6 +6,7 @@ use crate::actions::{FoldAll, ToggleColumnMode, UnfoldAll};
 use crate::ctxpop::{self, Row};
 use crate::editor::DocView;
 use crate::lsp::{FindReferences, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, RenameSymbol};
+use crate::menus::GitShowHistory;
 use crate::search::FindInFiles;
 use crate::workspace::SplitRight;
 use gpui_kit::component::input::{Copy, Cut, GoToDefinition, Paste, ToggleCodeActions};
@@ -58,6 +59,7 @@ pub fn entries(selection: bool, read_only: bool) -> Vec<Entry> {
     v.push(Entry::Item("Rename\u{2026}", Box::new(RenameSymbol), read_only));
     v.push(Entry::Sep);
     v.push(item("Split Right", Box::new(SplitRight)));
+    v.push(Entry::Sub("Git", vec![item("Show History", Box::new(GitShowHistory))]));
     v
 }
 

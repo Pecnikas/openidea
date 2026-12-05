@@ -75,6 +75,33 @@ fn a_background_task_shows_its_progress_and_leaves_when_done(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn the_task_popup_cancels_a_cancellable_task(cx: &mut TestAppContext) {
+    let (mut rig, _) = open(cx);
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let id = TaskId::next();
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = cancelled.clone();
+    let _handle = ide_core::task::on_cancel(id, move || flag.store(true, std::sync::atomic::Ordering::SeqCst));
+    let event = IdeEvent::Task {
+        id,
+        title: "Gradle sync".into(),
+        message: None,
+        fraction: Some(0.3),
+        done: false,
+        cancellable: true,
+    };
+    rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(event))));
+    rig.cx.executor().advance_clock(Duration::from_millis(600));
+    rig.cx.run_until_parked();
+    click(&mut rig, "status-tasks");
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let selector: &'static str = Box::leak(format!("task-cancel-{id:?}").into_boxed_str());
+    click(&mut rig, selector);
+    assert!(cancelled.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[gpui_kit::test]
 fn a_tab_with_errors_is_marked(cx: &mut TestAppContext) {
     use ide_core::{Diagnostic, Pos, Range, Severity};
     let (mut rig, _) = open(cx);
