@@ -1220,3 +1220,27 @@ fn a_watched_run_reports_the_debug_port_its_output_announces(cx: &mut TestAppCon
     wait_exit(&mut rig, &run, 0);
     assert_eq!(ports.try_next().unwrap(), Some(41233));
 }
+
+#[gpui_kit::test]
+fn a_run_that_only_passes_says_that_passed_tests_are_hidden_until_show_passed(cx: &mut TestAppContext) {
+    let mut rig = common::rig_with(cx, &[]);
+    rig.trust();
+    let run = run(&rig);
+    let script = "echo '     Running unittests src/lib.rs (target/debug/deps/app-1)'; echo 'test math::adds ... ok'; \
+        echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'";
+    let mut config = sh("cargo test", script);
+    config.kind = "cargo".into();
+    config.args.push("test".into());
+    config.is_test = true;
+    start(&mut rig, config);
+    show_run(&mut rig);
+    wait_exit(&mut rig, &run, 0);
+    let panel = run.read_with(&rig.cx, |r, _| r.tests(0).cloned().expect("a test tree"));
+    let p = panel.clone();
+    rig.until("the passing test", |cx| p.read_with(cx, |p, _| p.counts().passed == 1));
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("tests-empty").is_some(), "the empty tree says why");
+    click(&mut rig, "tests-show-passed");
+    assert!(rig.cx.debug_bounds("tests-empty").is_none());
+    assert!(rig.cx.debug_bounds("test-row-adds").is_some());
+}

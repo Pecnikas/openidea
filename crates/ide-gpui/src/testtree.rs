@@ -1584,6 +1584,7 @@ impl Render for TestPanel {
             )
             .into_any_element()
         });
+        let shown = rows.len();
         let list = uniform_list(
             "test-rows",
             rows.len(),
@@ -1645,6 +1646,16 @@ impl Render for TestPanel {
             }),
         )
         .size_full();
+        let empty = (shown == 0).then(|| {
+            let text = if running {
+                "Waiting for test results\u{2026}"
+            } else if outcome.is_none() {
+                "No test results"
+            } else {
+                "Passed tests are hidden"
+            };
+            div().id("tests-empty").debug_selector(|| "tests-empty".into()).p_2().text_color(p.fg_muted).child(text)
+        });
         div()
             .size_full()
             .flex()
@@ -1655,7 +1666,7 @@ impl Render for TestPanel {
             .on_action(cx.listener(|this, _: &CollapseAll, _, cx| this.set_collapsed(true, cx)))
             .child(status_bar)
             .child(toolbar)
-            .child(div().flex_1().min_h_0().child(list))
+            .child(div().flex_1().min_h_0().children(empty.is_none().then_some(list)).children(empty))
             .children(export_menu)
     }
 }
