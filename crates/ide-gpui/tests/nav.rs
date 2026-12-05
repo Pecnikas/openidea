@@ -347,3 +347,18 @@ fn cmd_shift_e_works_with_the_focus_outside_the_editor(cx: &mut TestAppContext) 
     });
     rig.cx.executor().advance_clock(std::time::Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn activating_a_tab_makes_its_file_the_most_recent(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"x\n"), ("b.fk", b"y\n")]);
+    open(&mut rig, "a.fk");
+    open(&mut rig, "b.fk");
+    let tab = rig.cx.debug_bounds("tab-0").expect("the first tab").center();
+    rig.cx.simulate_click(tab, gpui_kit::Modifiers::default());
+    rig.cx.run_until_parked();
+    let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
+    rig.until("a.fk at the top", |_| {
+        let recent = ide_host::ops::nav::recent_files(&backend.host, &backend.window).unwrap();
+        recent.first().is_some_and(|p| p.to_path_buf().ends_with("a.fk"))
+    });
+}
