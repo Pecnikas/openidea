@@ -225,7 +225,10 @@ def handle(req):
     elif method in ("textDocument/definition", "textDocument/references"):
         uri = params["textDocument"]["uri"]
         loc = {"uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
-        if method.endswith("definition"):
+        if method.endswith("definition") and "extern" in lines_of(uri)[params["position"]["line"]]:
+            root = os.path.dirname(uri[len("file://"):])
+            reply(req, [{"uri": "jar:file://" + root + "/lib.jar!/Lib.java", "range": loc["range"]}])
+        elif method.endswith("definition"):
             reply(req, [loc])
         elif log and os.path.exists(log.name + ".refs_empty"):
             reply(req, [])

@@ -365,9 +365,13 @@ impl Provider {
         lsp.definition_provider = Some(self.clone());
         let me = self.clone();
         lsp.show_document = Some(Rc::new(move |params, _, cx| {
-            let target = path_of(&params.uri);
-            let at = params.selection.map(|r| Pos::new(r.start.line, r.start.character));
             let several: Vec<Location> = me.definitions.borrow().clone();
+            let at = params.selection.map(|r| Pos::new(r.start.line, r.start.character));
+            // A library target is no file: its URI travels as the path and opens as a virtual document.
+            let (target, at) = match several.as_slice() {
+                [one] if one.uri.is_some() => (one.path.to_path_buf(), Some(one.range.start)),
+                _ => (path_of(&params.uri), at),
+            };
             let items: Vec<(String, PathBuf, Pos)> = several
                 .iter()
                 .map(|l| {
@@ -941,7 +945,6 @@ impl DefinitionProvider for Provider {
                     return Err(e);
                 }
             };
-            let found: Vec<Location> = found.into_iter().filter(|l| l.uri.is_none()).collect();
             let word = text
                 .word_range(offset)
                 .map(|r| lsp_types::Range::new(text.offset_to_position(r.start), text.offset_to_position(r.end)));

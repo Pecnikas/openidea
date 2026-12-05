@@ -580,8 +580,7 @@ impl DocView {
         let origin = (self.path.clone(), lsp::pos_at(self.state.read(cx).text(), self.state.read(cx).cursor()));
         self.ask(
             |host, w, id, doc, pos| async move {
-                let sink = ide_host::ops::Channel::new(|_| {});
-                ide_host::ops::lsp::lsp_references(&host, &w, id, doc, pos, false, false, false, sink).await
+                hints::references(&host, &w, id, doc, pos, false).await
             },
             move |this, found, _, cx| {
                 if found.locations.is_empty() {
@@ -603,9 +602,7 @@ impl DocView {
         let word = self.word(cx);
         self.ask(
             |host, w, id, doc, pos| async move {
-                let sink = ide_host::ops::Channel::new(|_| {});
-                let found =
-                    ide_host::ops::lsp::lsp_references(&host, &w, id, doc, pos, true, false, false, sink).await?;
+                let found = hints::references(&host, &w, id, doc, pos, true).await?;
                 Ok(hints::usage_items(&found.locations))
             },
             move |this, items, _, cx| match items.len() {
@@ -642,19 +639,7 @@ impl DocView {
         let intel = self.intel.clone();
         self.ask(
             move |host, w, _, doc, _| async move {
-                let supers = ide_host::ops::lsp::lsp_type_hierarchy(
-                    &host,
-                    &w,
-                    doc,
-                    owner_at,
-                    ide_lsp::types::HierarchyDirection::Incoming,
-                )
-                .await?;
-                Ok(supers
-                    .iter()
-                    .filter(|s| s.uri.is_none())
-                    .filter_map(|s| hints::method_in(s, &name))
-                    .collect::<Vec<_>>())
+                hints::super_methods(&host, &w, doc, owner_at, &name).await
             },
             move |this, found, _, cx| match found.as_slice() {
                 [] => this.say(Level::Info, "No super method".into(), cx),
@@ -677,7 +662,6 @@ impl DocView {
         self.ask(
             move |host, w, _, doc, pos| async move { ide_host::ops::lsp::lsp_goto(&host, &w, doc, pos, kind).await },
             move |this, found, _, cx| {
-                let found: Vec<_> = found.into_iter().filter(|l| l.uri.is_none()).collect();
                 match found.as_slice() {
                     [] => this.say(Level::Info, format!("No {} found", title.to_lowercase()), cx),
                     [one] => intel.update(cx, |i, cx| i.open(one.path.to_path_buf(), Some(one.range.start), cx)),
@@ -876,6 +860,10 @@ impl DocView {
     }
 
     pub fn name(&self) -> String {
+        let path = self.path.to_string_lossy();
+        if ide_core::is_virtual_uri(&path) {
+            return path.split('?').next().and_then(|p| p.rsplit('/').next()).unwrap_or_default().to_owned();
+        }
         self.path.file_name().map_or_else(|| self.path.display().to_string(), |n| n.to_string_lossy().into_owned())
     }
 
@@ -2134,7 +2122,7 @@ mod format_tests {
 }
 
 enum DocOp {
-    Open(PathBuf, futures::channel::oneshot::Sender<ide_core::IdeResult<DocumentInfo>>),
+    Open(PathBuf, futures::channel::oneshot::Sender<ide_core::IdeResult<(DocumentInfo, bool)>>),
     Close(DocId),
 }
 
@@ -2279,7 +2267,20 @@ impl EditorArea {
             docs: Serial::new(services.backend.clone(), cx, |host, w, op| async move {
                 match op {
                     DocOp::Open(path, reply) => {
-                        reply.send(ops::doc::doc_open(&host, &w, path).await).ok();
+                        let uri = path.to_string_lossy().into_owned();
+                        let opened = if ide_core::is_virtual_uri(&uri) {
+                            // The host caches the contents, so the second look costs nothing.
+                            let decompiled = ops::lsp::lsp_virtual_document(&host, &w, uri.clone()).await.map(|v| v.decompiled);
+                            match decompiled {
+                                Ok(decompiled) => {
+                                    ops::doc::doc_open_virtual(&host, &w, uri).await.map(|info| (info, decompiled))
+                                }
+                                Err(e) => Err(e),
+                            }
+                        } else {
+                            ops::doc::doc_open(&host, &w, path).await.map(|info| (info, false))
+                        };
+                        reply.send(opened).ok();
                         Ok(())
                     }
                     DocOp::Close(doc) => ops::doc::doc_close(&host, &w, doc).await,
@@ -2739,7 +2740,7 @@ impl EditorArea {
         cx.spawn_in(window, async move |this, cx| {
             let opened = answer.await.unwrap_or_else(|_| Err(ide_core::IdeError::cancelled()));
             match opened {
-                Ok(info) => {
+                Ok((info, decompiled)) => {
                     this.update_in(cx, |this, window, cx| {
                         let activate = activate && this.wanted.as_ref() == Some(&path);
                         // The file is open already (two opens raced, or a link to it): the host counted this
@@ -2751,8 +2752,18 @@ impl EditorArea {
                             }
                             None => {
                                 let (overlay, services) = (this.overlay.clone(), this.services.clone());
+                                let virtual_doc = ide_core::is_virtual_uri(&path.to_string_lossy());
                                 let view = cx.new(|cx| DocView::new(info, overlay, services, window, cx));
-                                view.update(cx, |v, _| v.root = this.root.clone());
+                                view.update(cx, |v, _| {
+                                    v.root = this.root.clone();
+                                    if virtual_doc {
+                                        v.note = Some(if decompiled {
+                                            "Decompiled .class file: sources are not available."
+                                        } else {
+                                            "Library source (read-only)."
+                                        });
+                                    }
+                                });
                                 cx.subscribe_in(&view, window, Self::on_doc_event).detach();
                                 cx.observe(&view, |_, _, cx| cx.notify()).detach();
                                 this.tabs.push(view.clone());

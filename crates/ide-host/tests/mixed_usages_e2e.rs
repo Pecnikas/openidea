@@ -255,3 +255,37 @@ async fn kotlin_completion_carries_its_edit_and_import() {
     assert!(last.contains("x: BigDecimal)") && last.contains("import java.math.BigDecimal"), "{last}");
     assert!(last.contains("x: LocalDate)") && last.contains("import java.time.LocalDate"), "{last}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn library_targets_open_as_virtual_documents() {
+    let Fixture { root, host, _tmp, .. } = start().await;
+    let kotlin = "core/model/src/test/kotlin/shop/core/model/MoneyTest.kt";
+    let deadline = Instant::now() + Duration::from_secs(420);
+    while Instant::now() < deadline {
+        if goto(&host, &root, kotlin, "Money(", "Money").await.iter().any(|p| p.ends_with("Money.kt")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    for (file, line_has, word, expect) in [
+        ("data/impl/src/main/java/shop/data/impl/TaxCalculator.java", "Math.round", "round", "round("),
+        ("app/src/main/kotlin/shop/app/Main.kt", "listOf(", "listOf", "listOf"),
+    ] {
+        let (doc, at) = offset(&host, &root, file, line_has, word).await;
+        let mut virtuals = Vec::new();
+        while Instant::now() < deadline && virtuals.is_empty() {
+            let found = ops::lsp::lsp_goto(&host, WINDOW, doc, at, GotoKind::Definition).await.unwrap_or_default();
+            virtuals = found.into_iter().filter(|l| l.uri.is_some()).collect();
+            if virtuals.is_empty() {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
+        let target = virtuals.first().unwrap_or_else(|| panic!("{word}: no library target"));
+        let uri = target.path.display().to_string();
+        let opened = ops::doc::doc_open_virtual(&host, WINDOW, uri.clone()).await.unwrap();
+        let shown = ops::lsp::lsp_virtual_document(&host, WINDOW, uri.clone()).await.unwrap();
+        println!("LIB {word}: {uri} read_only={} decompiled={} title={} len={}", opened.read_only, shown.decompiled, shown.title, shown.text.len());
+        assert!(opened.read_only && opened.text.contains(expect), "{word}: {}", &opened.text[..opened.text.len().min(300)]);
+    }
+}
