@@ -531,14 +531,17 @@ fn overrides_later(view: &mut DocView, cx: &mut Context<DocView>) {
                 }
             }
             for (at, methods) in owners {
-                let supers = ide_host::ops::lsp::lsp_type_hierarchy(
+                let Ok(supers) = ide_host::ops::lsp::lsp_type_hierarchy(
                     &host,
                     &w,
                     doc,
                     at,
                     ide_lsp::types::HierarchyDirection::Incoming,
                 )
-                .await?;
+                .await
+                else {
+                    continue;
+                };
                 let supers: Vec<_> = supers.into_iter().filter(|s| s.uri.is_none()).collect();
                 for (row, name) in methods {
                     let places: Vec<(PathBuf, Pos)> = supers
