@@ -117,3 +117,28 @@ fn counts_wait_900_ms_after_an_edit_and_cover_only_what_is_in_view(cx: &mut Test
     wait(&mut rig, "the pass after the edit", 100, |_| count() > asked);
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn a_lens_scrolled_under_the_top_edge_is_cut_there(cx: &mut TestAppContext) {
+    let text: String = (0..60).map(|i| format!("fn f{i}() {{}}\n")).collect();
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", text.as_bytes())]);
+    let view = open(&mut rig);
+    let v = view.clone();
+    wait(&mut rig, "the painted lens", 100, |cx| v.read_with(cx, |v, _| !v.lens.hits.borrow().is_empty()));
+    let area = view.read_with(&rig.cx, |v, cx| v.state.read(cx).input_bounds());
+    for _ in 0..24 {
+        rig.cx.simulate_event(gpui_kit::ScrollWheelEvent {
+            position: area.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-5.))),
+            ..Default::default()
+        });
+        rig.cx.update(|window, _| window.refresh());
+        rig.cx.run_until_parked();
+        view.read_with(&rig.cx, |v, _| {
+            for hit in v.lens.hits.borrow().iter() {
+                assert!(hit.bounds.top() >= area.top(), "{:?} above {:?}", hit.bounds, area);
+            }
+        });
+    }
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}

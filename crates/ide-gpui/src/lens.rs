@@ -343,6 +343,7 @@ pub fn paint(view: &DocView, cx: &App) -> impl IntoElement {
         move |_, _, window, cx| {
             hits.borrow_mut().clear();
             let s = state.read(cx);
+            let area = s.input_bounds();
             let Some(view_rows) = s.visible_row_range() else { return };
             let (text, lh) = (s.text().clone(), s.line_height().unwrap_or(metrics::LH_CODE));
             let spots: Vec<(usize, Row, Point<Pixels>)> = rows
@@ -359,30 +360,31 @@ pub fn paint(view: &DocView, cx: &App) -> impl IntoElement {
                     Some((i, r.clone(), point(b.origin.x, b.origin.y - lh)))
                 })
                 .collect();
-            for (i, row, origin) in spots {
-                let mut x = origin.x;
-                let parts = [(row.usages.map(usages_label), Part::Usages), (row.author.clone(), Part::Author)];
-                for (label, part) in parts {
-                    let Some(label) = label else { continue };
-                    let run = TextRun {
-                        len: label.len(),
-                        font: Font { family: family.clone(), ..Font::default() },
-                        color: p.inlay_fg,
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    };
-                    let line = window.text_system().shape_line(label.into(), metrics::FS_SMALL, &[run], None);
-                    let width = line.width;
-                    line.paint(point(x, origin.y), lh, TextAlign::Left, None, window, cx).ok();
-                    hits.borrow_mut().push(Hit {
-                        bounds: Bounds::new(point(x, origin.y), size(width, lh)),
-                        row: i,
-                        part,
-                    });
-                    x += width + GAP;
+            window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
+                for (i, row, origin) in spots {
+                    let mut x = origin.x;
+                    let parts = [(row.usages.map(usages_label), Part::Usages), (row.author.clone(), Part::Author)];
+                    for (label, part) in parts {
+                        let Some(label) = label else { continue };
+                        let run = TextRun {
+                            len: label.len(),
+                            font: Font { family: family.clone(), ..Font::default() },
+                            color: p.inlay_fg,
+                            background_color: None,
+                            underline: None,
+                            strikethrough: None,
+                        };
+                        let line = window.text_system().shape_line(label.into(), metrics::FS_SMALL, &[run], None);
+                        let width = line.width;
+                        line.paint(point(x, origin.y), lh, TextAlign::Left, None, window, cx).ok();
+                        let bounds = Bounds::new(point(x, origin.y), size(width, lh)).intersect(&area);
+                        if bounds.size.height > px(0.) {
+                            hits.borrow_mut().push(Hit { bounds, row: i, part });
+                        }
+                        x += width + GAP;
+                    }
                 }
-            }
+            });
         },
     )
     .absolute()
