@@ -441,7 +441,9 @@ impl Render for Overlay {
             });
             div()
                 .id("notification-log")
-                .on_mouse_down_out(cx.listener(|_, _, window, cx| cx.defer_in(window, |this, _, cx| this.close_log(cx))))
+                .on_mouse_down_out(
+                    cx.listener(|_, _, window, cx| cx.defer_in(window, |this, _, cx| this.close_log(cx))),
+                )
                 .absolute()
                 .right(px(8.))
                 .bottom(px(30.))

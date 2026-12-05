@@ -116,7 +116,11 @@ fn the_theme_submenu_checks_the_current_theme(cx: &mut TestAppContext) {
     let sub = rig.cx.debug_bounds("gear-menu-sub-0").expect("the Theme row");
     rig.cx.simulate_mouse_move(sub.center(), None, Modifiers::default());
     rig.cx.run_until_parked();
-    let (now, other) = if dark { ("gear-menu-0-1-check", "gear-menu-0-0-check") } else { ("gear-menu-0-0-check", "gear-menu-0-1-check") };
+    let (now, other) = if dark {
+        ("gear-menu-0-1-check", "gear-menu-0-0-check")
+    } else {
+        ("gear-menu-0-0-check", "gear-menu-0-1-check")
+    };
     assert!(rig.cx.debug_bounds(now).is_some(), "the current theme has a check");
     assert!(rig.cx.debug_bounds(other).is_none());
 }

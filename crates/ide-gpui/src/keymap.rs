@@ -21,7 +21,8 @@ use crate::quick::{
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
 use crate::tree;
 use crate::workspace::{
-    CloseNotifications, CloseTab, NextSplitter, NextTab, OpenFolder, PrevSplitter, PrevTab, Quit, ReopenClosedTab, Save, SplitRight,
+    CloseNotifications, CloseTab, NextSplitter, NextTab, OpenFolder, PrevSplitter, PrevTab, Quit, ReopenClosedTab,
+    Save, SplitRight,
 };
 use gpui_kit::component::input::{GoToDefinition, ToggleCodeActions};
 use gpui_kit::*;
