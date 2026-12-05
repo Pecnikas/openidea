@@ -45,6 +45,7 @@ struct RunTab {
     serial: usize,
     exit: Option<Option<i32>>,
     stopping: bool,
+    started: std::time::SystemTime,
     tests: Option<(testtree::Feed, Entity<TestPanel>, Subscription)>,
 }
 
@@ -739,6 +740,7 @@ impl Run {
             serial,
             exit: None,
             stopping: false,
+            started: std::time::SystemTime::now(),
             tests,
         };
         // A finished run of the same configuration is replaced; a running one is left alone.
@@ -861,6 +863,26 @@ impl Run {
         tab.exit = Some(code);
         if let Some((feed, ..)) = &tab.tests {
             feed.lock().unwrap().finish(code);
+            let cwd = tab.config.cwd.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let modules = testtree::gradle_test_modules(&tab.config, &cwd);
+            let since_ms =
+                tab.started.duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_millis() as f64 - 2000.0);
+            if !modules.is_empty() {
+                let feed = feed.clone();
+                let task = self.backend.call_trusted(cx, move |host, w| async move {
+                    let mut cases = Vec::new();
+                    for module in modules {
+                        cases.extend(ops::run::run_test_reports(&host, &w, Some(module.into()), since_ms, None).await?);
+                    }
+                    Ok(cases)
+                });
+                cx.spawn(async move |_, _| {
+                    if let Ok(cases) = task.await {
+                        feed.lock().unwrap().add_reports(cases);
+                    }
+                })
+                .detach();
+            }
         }
         let (id, serial) = (tab.config.id.clone(), tab.serial);
         if let Some(at) = self.restarting.iter().position(|c| c.id == id).filter(|_| !self.is_running(&id)) {

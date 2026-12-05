@@ -1291,6 +1291,46 @@ impl Shared {
     }
 }
 
+/// Folders (below the project root) whose `build/test-results` a Gradle run of module tasks (`:core:model:test`)
+/// wrote: the log of such a run names no test, the XML reports do. `cwd` is the run's working directory.
+pub fn gradle_test_modules(config: &RunConfig, cwd: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for task in config.args.iter().filter(|a| a.starts_with(':')) {
+        let parts: Vec<&str> = task.split(':').filter(|p| !p.is_empty()).collect();
+        let [module @ .., _] = parts.as_slice() else { continue };
+        let dir =
+            std::iter::once(cwd).filter(|c| !c.is_empty()).chain(module.iter().copied()).collect::<Vec<_>>().join("/");
+        if !out.contains(&dir) {
+            out.push(dir);
+        }
+    }
+    out
+}
+
+impl Shared {
+    /// The tests of the XML reports, when the log named none.
+    pub fn add_reports(&mut self, cases: Vec<ide_run::junit::TestCaseReport>) {
+        use ide_run::junit::TestCaseStatus;
+        if self.results.counts() != Counts::default() {
+            return;
+        }
+        let mut events = Vec::new();
+        for case in cases {
+            let path = vec![case.class_name, case.name];
+            let status = match case.status {
+                TestCaseStatus::Passed => Status::Passed,
+                TestCaseStatus::Failed => Status::Failed,
+                TestCaseStatus::Skipped => Status::Skipped,
+            };
+            events.push(result(path.clone(), status, case.duration_ms));
+            let text = [case.message, case.output, case.stdout].into_iter().flatten().collect::<Vec<_>>().join("\n");
+            events.extend(text.lines().map(|l| Event::Output { path: path.clone(), line: l.to_owned() }));
+        }
+        self.results.apply(events);
+        self.wake.unbounded_send(()).ok();
+    }
+}
+
 actions!(testtree, [ExpandAll, CollapseAll]);
 
 pub enum TestEvt {
@@ -1877,6 +1917,32 @@ mod tests {
         let i = at(&r, &["src/b.test.ts", "Cart", "removes item"]).unwrap();
         assert_eq!(r.get(i).unwrap().location.as_ref().and_then(|l| l.line), Some(5));
         assert_eq!(r.counts(), Counts { passed: 1, failed: 1, skipped: 0, running: 0 });
+    }
+
+    #[test]
+    fn module_tasks_name_the_folders_of_their_xml_reports() {
+        let c =
+            cfg("gradle", "./gradlew", &["-Pa=b", ":core:model:test", "--tests", "X", ":app:test", ":test", "test"]);
+        assert_eq!(gradle_test_modules(&c, ""), ["core/model", "app", ""]);
+        assert_eq!(gradle_test_modules(&c, "gshop"), ["gshop/core/model", "gshop/app", "gshop"]);
+        let (feed, _wake) = Shared::new(&c);
+        let case = |name: &str, status| ide_run::junit::TestCaseReport {
+            class_name: "shop.core.model.MoneyTest".into(),
+            name: name.into(),
+            status,
+            duration_ms: Some(3.0),
+            message: None,
+            output: None,
+            stdout: None,
+        };
+        let mut shared = feed.lock().unwrap();
+        shared.finish(Some(0));
+        assert_eq!(shared.results.counts(), Counts::default());
+        shared.add_reports(vec![
+            case("addsCents", ide_run::junit::TestCaseStatus::Passed),
+            case("fails", ide_run::junit::TestCaseStatus::Failed),
+        ]);
+        assert_eq!(shared.results.counts(), Counts { passed: 1, failed: 1, skipped: 0, running: 0 });
     }
 
     #[test]

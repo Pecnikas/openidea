@@ -507,6 +507,18 @@ fn gradle_toolchain_env() -> Option<(String, std::collections::BTreeMap<String, 
     (!names.is_empty()).then(|| (format!("{GRADLE_FROM_ENV}{}", names.join(",")), env))
 }
 
+/// The same toolchain lookup for a Gradle run the IDE builds itself (classpath and model builds), which has no
+/// argument list of a run configuration: Gradle reads the property from `ORG_GRADLE_PROJECT_*` too.
+pub fn add_gradle_toolchain_env(env: &mut std::collections::BTreeMap<String, String>) {
+    if let Some((arg, jdks)) = gradle_toolchain_env() {
+        let property = GRADLE_FROM_ENV.trim_start_matches("-P").trim_end_matches('=');
+        env.insert(format!("ORG_GRADLE_PROJECT_{property}"), arg.trim_start_matches(GRADLE_FROM_ENV).to_owned());
+        for (key, value) in jdks {
+            env.entry(key).or_insert(value);
+        }
+    }
+}
+
 fn add_gradle_installations(c: &mut RunConfig) {
     if !c.args.iter().any(|a| a.starts_with(GRADLE_FROM_ENV))
         && let Some((arg, env)) = gradle_toolchain_env()

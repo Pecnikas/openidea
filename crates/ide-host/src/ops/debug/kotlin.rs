@@ -14,6 +14,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub(super) const KOTLIN_IMPORT_WAIT: Duration = Duration::from_secs(120);
+/// How long a debug start waits for kotlin-lsp to finish a running import and open its debug server (about 2 s once
+/// imported): a zero wait found it "still importing" right after a build, and the session fell back to java-debug.
+const READY_IMPORT_WAIT: Duration = Duration::from_secs(20);
 /// A ready kotlin-lsp answers well within this; only a longer wait shows a task.
 const TASK_DELAY: Duration = Duration::from_millis(500);
 
@@ -83,29 +86,26 @@ pub(super) async fn choose_kotlin_debugger(host: &Host, window: &str, config: La
     }
 }
 
-/// The port of kotlin-lsp's debug server when it is ready now. Otherwise `None`, without a wait for the
-/// import: the caller stays on java-debug, and the window is told once per reason that Kotlin
-/// breakpoints will not stop in that session.
+/// The port of kotlin-lsp's debug server when it is ready within a short wait. Otherwise `None`: the caller stays on
+/// java-debug, and the window is told, in every such session, that Kotlin breakpoints will not stop in it.
 pub async fn ready_debug_port(host: &Host, window: &str, path: PathBuf) -> Option<u16> {
     let project = host.project(window).ok()?;
     let cancel = CancellationToken::new();
-    let ask = project.lsp.kotlin_debug_server(&path, Duration::ZERO, &cancel);
-    let answer = tokio::time::timeout(Duration::from_secs(5), ask).await;
+    let ask = project.lsp.kotlin_debug_server(&path, READY_IMPORT_WAIT, &cancel);
+    let answer = tokio::time::timeout(READY_IMPORT_WAIT + Duration::from_secs(10), ask).await;
     cancel.cancel();
     let reason = match answer {
         Ok(Ok(server)) => return Some(server.port),
         Ok(Err(reason)) => reason,
         Err(_) => KotlinDebugUnavailable::StillImporting,
     };
-    let (key, body) = fallback_notice(&reason);
+    let (_, body) = fallback_notice(&reason);
     tracing::info!("Kotlin breakpoints do not stop with java-debug: {body}");
-    if project.kotlin_debug_notices.lock().insert(key) {
-        project.sink.emit(IdeEvent::Notify {
-            level: NotifyLevel::Warning,
-            title: "Kotlin breakpoints will not stop".into(),
-            body: Some(format!("{body} Java breakpoints in this session still stop.")),
-        });
-    }
+    project.sink.emit(IdeEvent::Notify {
+        level: NotifyLevel::Warning,
+        title: "Kotlin breakpoints will not stop".into(),
+        body: Some(format!("{body} Java breakpoints in this session still stop.")),
+    });
     None
 }
 

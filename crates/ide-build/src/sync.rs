@@ -329,13 +329,26 @@ pub(crate) fn error_summary(output: &Output) -> String {
                 in Settings › Build, Execution, Deployment › Gradle."
             .to_owned();
     }
+    // Gradle's own explanation, including the nested "> Cannot find a Java installation ..." cause lines.
+    if let Some((_, after)) = text.split_once("* What went wrong:") {
+        let cause: Vec<&str> = after
+            .lines()
+            .take_while(|l| !l.starts_with("* Try:") && !l.starts_with("BUILD FAILED"))
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .take(6)
+            .collect();
+        if !cause.is_empty() {
+            return cause.join("\n");
+        }
+    }
     let lines: Vec<&str> = text
         .lines()
         .filter(|l| {
             l.starts_with("[ERROR]")
                 || l.starts_with("FAILURE:")
                 || l.starts_with("* What went wrong")
-                || l.starts_with("> ")
+                || (l.starts_with("> ") && !l.starts_with("> Task ") && !l.starts_with("> Configure "))
         })
         .map(|l| l.trim_start_matches("[ERROR]").trim())
         .filter(|l| !l.is_empty() && !l.starts_with("Re-run Maven") && !l.starts_with("To see the full stack trace"))
@@ -1007,6 +1020,10 @@ mod tests {
         assert_eq!(error_summary(&out("one\nlast line\n\n", false)), "last line");
         let missing_jar = "错误: 找不到或无法加载主类 org.gradle.wrapper.GradleWrapperMain\n";
         assert!(error_summary(&out(missing_jar, false)).starts_with("gradle/wrapper/gradle-wrapper.jar is missing"));
+        let gradle = "> Task :build-logic:jar\n> Task :app:compileJava FAILED\n\nFAILURE: Build failed with an exception.\n\n\
+* What went wrong:\nExecution failed for task ':app:compileJava'.\n> Failed to calculate the value of task\n   > Cannot find a Java installation on your machine\n\n* Try:\n> Run with --stacktrace\n";
+        let summary = error_summary(&out(gradle, false));
+        assert!(summary.contains("Cannot find a Java installation") && !summary.contains("> Task"), "{summary}");
         // A truncated capture says so instead of hiding that lines are missing.
         assert!(error_summary(&out(text, true)).ends_with("this summary may miss lines]"));
     }

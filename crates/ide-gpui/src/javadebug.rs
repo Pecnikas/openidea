@@ -117,7 +117,13 @@ enum Debugger {
     KotlinLsp(u16),
 }
 
-async fn debugger_for(host: &Host, window: &str, dir: &Path, explicit_kotlin: bool, kotlin_breakpoint: bool) -> Debugger {
+async fn debugger_for(
+    host: &Host,
+    window: &str,
+    dir: &Path,
+    explicit_kotlin: bool,
+    kotlin_breakpoint: bool,
+) -> Debugger {
     if explicit_kotlin {
         return Debugger::Kotlin;
     }
@@ -267,17 +273,54 @@ pub async fn java_launch(
     Ok((java_launch_config(&facts, port, project), module))
 }
 
-/// The Java project an attach evaluates in. jdtls names a Gradle project per module, so the top of a
-/// multi-module build has none: java-debug then finds the project of the frame's own class.
+/// The Java project an attach evaluates in. jdtls names a Gradle project per module, and java-debug finds none for an
+/// attach to the top of a multi-module build ("Cannot evaluate, please specify projectName in launch.json"): the
+/// module that applies the `application` plugin stands in for it, when there is exactly one. Its classpath holds
+/// the build's other modules, so the frames of those evaluate too.
 fn attach_project_name(dir: &Path, config: &RunConfig) -> Option<String> {
-    let top = config.kind == "gradle" && (dir.join("settings.gradle").exists() || dir.join("settings.gradle.kts").exists());
-    (!top).then(|| java_project_name(dir))
+    let top =
+        config.kind == "gradle" && (dir.join("settings.gradle").exists() || dir.join("settings.gradle.kts").exists());
+    if !top {
+        return Some(java_project_name(dir));
+    }
+    static APPLICATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?m)^\s*(application\b|id\(\s*["']application["']\s*\)|apply\s+plugin:\s*["']application["'])"#,
+        )
+        .unwrap()
+    });
+    let mut apps = Vec::new();
+    let mut pending = vec![(dir.to_path_buf(), 0)];
+    while let Some((module, depth)) = pending.pop() {
+        let script =
+            ["build.gradle.kts", "build.gradle"].iter().find_map(|f| std::fs::read_to_string(module.join(f)).ok());
+        if depth > 0 && script.is_some_and(|s| APPLICATION.is_match(&s)) {
+            apps.push(module.clone());
+        }
+        if depth < 4 {
+            for entry in std::fs::read_dir(&module).into_iter().flatten().flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let skip =
+                    name.starts_with('.') || matches!(&*name, "build" | "bin" | "src" | "node_modules" | "buildSrc");
+                if entry.file_type().is_ok_and(|t| t.is_dir()) && !skip {
+                    pending.push((entry.path(), depth + 1));
+                }
+            }
+        }
+    }
+    match apps.as_slice() {
+        [only] => Some(java_project_name(only)),
+        _ => None,
+    }
 }
 
 /// The module of a build tool run, relative to the project root: its working directory.
 pub fn run_module(root: &Path, config: &RunConfig) -> String {
     let cwd = config.cwd.as_ref().map(|c| root.join(&c.0)).unwrap_or_else(|| root.to_owned());
-    cwd.strip_prefix(root).map(|m| m.to_string_lossy().into_owned()).unwrap_or_else(|_| cwd.to_string_lossy().into_owned())
+    cwd.strip_prefix(root)
+        .map(|m| m.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| cwd.to_string_lossy().into_owned())
 }
 
 /// The attach request for the JVM a Maven or Gradle run started with a JDWP agent listening on `port`
@@ -439,13 +482,25 @@ mod tests {
     }
 
     #[test]
-    fn the_top_of_a_gradle_build_names_no_project_so_java_debug_finds_the_frames_module() {
+    fn the_top_of_a_gradle_build_names_its_one_application_module() {
         let dir = std::env::temp_dir().join(format!("javadebug-top-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let c = config("gradle", &["run"]);
         assert_eq!(attach_project_name(&dir, &c), Some(java_project_name(&dir)));
         std::fs::write(dir.join("settings.gradle.kts"), "").unwrap();
         assert_eq!(attach_project_name(&dir, &c), None);
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(dir.join("lib/build.gradle.kts"), "plugins {\n    `java-library`\n}\n").unwrap();
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        std::fs::write(
+            dir.join("app/build.gradle.kts"),
+            "plugins {\n    id(\"kotlin-conventions\")\n    application\n}\n",
+        )
+        .unwrap();
+        assert_eq!(attach_project_name(&dir, &c), Some("app".into()));
+        std::fs::create_dir_all(dir.join("tool")).unwrap();
+        std::fs::write(dir.join("tool/build.gradle"), "apply plugin: 'application'\n").unwrap();
+        assert_eq!(attach_project_name(&dir, &c), None, "two applications: no guess");
         assert!(attach_project_name(&dir, &config("maven", &["test"])).is_some());
         std::fs::remove_dir_all(dir).ok();
     }

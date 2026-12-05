@@ -2309,7 +2309,7 @@ impl Render for DebugPanel {
                     "\u{25b8}"
                 }))
                 .child(div().child(name))
-                .child(div().flex_1().truncate().text_color(theme.muted_foreground).child(value))
+                .child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child(value))
                 .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.toggle_node(path.clone(), cx)))
         });
         let eval_rows = self.debugger.read(cx).eval_rows().into_iter().enumerate().map(
@@ -2332,7 +2332,7 @@ impl Render for DebugPanel {
                         "\u{25b8}"
                     }))
                     .child(div().child(name))
-                    .child(div().flex_1().truncate().text_color(theme.muted_foreground).child(value))
+                    .child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child(value))
                     .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.toggle_eval(path.clone(), cx)))
             },
         );
@@ -2374,7 +2374,7 @@ impl Render for DebugPanel {
                 .flex_row()
                 .gap_2()
                 .child(label)
-                .child(div().flex_1().truncate().text_color(theme.muted_foreground).child(value))
+                .child(div().flex_1().min_w_0().text_color(theme.muted_foreground).child(value))
                 .child(
                     div()
                         .id(("dbg-unwatch", i))
