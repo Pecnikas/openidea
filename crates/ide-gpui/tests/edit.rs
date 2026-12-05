@@ -324,3 +324,16 @@ fn a_late_selection_answer_does_not_select_in_newer_text(cx: &mut TestAppContext
     assert_eq!(text(&rig), "let axc = 1;\n");
     assert_eq!(selected(&rig), 6..6);
 }
+
+#[gpui_kit::test]
+fn cmd_home_and_cmd_end_go_to_the_file_ends_and_shift_selects(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "one\ntwo\nthree\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 5..5);
+    press(&mut rig, "cmd-home");
+    assert_eq!(selected(&rig), 0..0);
+    press(&mut rig, "cmd-end");
+    assert_eq!(selected(&rig), 14..14);
+    press(&mut rig, "cmd-shift-home");
+    assert_eq!(selected(&rig), 0..14);
+}

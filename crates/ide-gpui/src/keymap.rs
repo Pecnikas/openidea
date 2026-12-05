@@ -23,7 +23,9 @@ use crate::tree;
 use crate::workspace::{
     CloseTab, NextSplitter, NextTab, OpenFolder, PrevSplitter, PrevTab, Quit, ReopenClosedTab, Save, SplitRight,
 };
-use gpui_kit::component::input::{GoToDefinition, ToggleCodeActions};
+use gpui_kit::component::input::{
+    GoToDefinition, MoveToEnd, MoveToStart, SelectToEnd, SelectToStart, ToggleCodeActions,
+};
 use gpui_kit::*;
 
 /// The editor text field, without the single-line fields of dialogs and search boxes.
@@ -83,6 +85,10 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-r", ReplaceInFile, ed),
         KeyBinding::new("cmd-g", FindNext, ed),
         KeyBinding::new("cmd-shift-g", FindPrevious, ed),
+        KeyBinding::new("cmd-home", MoveToStart, Some("Input")),
+        KeyBinding::new("cmd-end", MoveToEnd, Some("Input")),
+        KeyBinding::new("cmd-shift-home", SelectToStart, Some("Input")),
+        KeyBinding::new("cmd-shift-end", SelectToEnd, Some("Input")),
         KeyBinding::new("cmd-shift-f", FindInFiles, Some("Input")),
         KeyBinding::new("cmd-shift-f", FindInFiles, ws),
         KeyBinding::new("cmd-shift-r", crate::find_popup::ReplaceInFiles, ws),
