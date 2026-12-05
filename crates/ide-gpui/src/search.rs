@@ -240,7 +240,7 @@ impl SearchPanel {
                 }
             }),
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| match event {
-                IntelEvent::References(title, locations, origin) => {
+                IntelEvent::References(title, locations, origin) if !this.popup => {
                     this.show_references(title.clone(), locations.clone(), origin.clone(), window, cx)
                 }
                 _ => {}
@@ -516,6 +516,10 @@ impl SearchPanel {
     pub fn close_other_tabs(&mut self, cx: &mut Context<Self>) {
         self.tabs.clear();
         cx.notify();
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
     }
 
     /// The caret the listed usages were asked from.

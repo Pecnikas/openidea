@@ -160,3 +160,26 @@ fn the_file_mask_checkbox_and_recent_masks_and_pin_window(cx: &mut TestAppContex
     rig.cx.run_until_parked();
     assert!(!popup.read_with(&rig.cx, |p, _| p.is_open()));
 }
+
+#[gpui_kit::test]
+fn the_find_form_after_a_usages_list_has_the_query_field_and_typed_text_goes_to_it(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one needle\n")]);
+    rig.trust();
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = rig.project().join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let intel = rig.ws.read_with(&rig.cx, |w, _| w.intel().clone());
+    let places =
+        vec![(rig.project().join("a.txt"), ide_core::Range::new(ide_core::Pos::new(0, 4), ide_core::Pos::new(0, 10)))];
+    rig.cx.update(|_, cx| intel.update(cx, |i, cx| i.references("Usages of x".into(), places, cx)));
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("cmd-shift-f");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_input("zz");
+    let popup = rig.ws.read_with(&rig.cx, |w, cx| w.find_popup().read(cx).panel().clone());
+    assert!(popup.read_with(&rig.cx, |p, _| p.title().is_none()));
+    let query = popup.read_with(&rig.cx, |p, _| p.query_input().clone());
+    assert_eq!(query.read_with(&rig.cx, |q, _| q.value().to_string()), "zz");
+}
