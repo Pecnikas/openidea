@@ -3,6 +3,7 @@
 
 use super::graph::{self, RefKind};
 use super::revtree::RevisionBrowser;
+use crate::difftab::ChainFile;
 use super::{Git, GitEvent, LogFilter, RepoState, date, day_range, range_label};
 use crate::ctxpop::{self, Row};
 use crate::theme::{self, metrics};
@@ -796,16 +797,19 @@ impl LogPanel {
             let g = self.git.read(cx);
             (g.compare.clone(), g.update_info.clone())
         };
-        div()
+        let ranged = compare.is_some() || info.is_some();
+        let range_row = div()
             .flex_none()
             .flex()
             .flex_row()
             .items_center()
             .gap_1()
             .px_2()
-            .h(px(32.))
+            .h(px(28.))
             .overflow_hidden()
-            .debug_selector(|| "git-filter-bar".to_owned())
+            .debug_selector(|| "git-range-bar".to_owned())
+            .border_b_1()
+            .border_color(p.border)
             .when_some(info, |d, (range, count)| {
                 d.child(
                     Button::new("git-update-info")
@@ -848,7 +852,24 @@ impl LogPanel {
                         .label("Close")
                         .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.end_compare(cx)))),
                 )
-            })
+                .child(div().debug_selector(|| "git-compare-diff".to_owned()).child(
+                    Button::new("git-compare-diff")
+                        .ghost()
+                        .small()
+                        .label("Show Branch Diff")
+                        .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.show_branch_diff(cx)))),
+                ))
+            });
+        let bar = div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .h(px(32.))
+            .overflow_hidden()
+            .debug_selector(|| "git-filter-bar".to_owned())
             .border_b_1()
             .border_color(p.border)
             .child(div().flex_1().min_w(px(80.)).child(Input::new(&self.text)))
@@ -943,7 +964,8 @@ impl LogPanel {
                     .when_some(self.range_error, |d, e| {
                         d.child(div().text_color(p.danger).debug_selector(|| "git-range-error".to_owned()).child(e))
                     })
-            })
+            });
+        div().flex_none().flex().flex_col().when(ranged, |d| d.child(range_row)).child(bar)
     }
 
     pub fn pick_sort(&mut self, id: usize, cx: &mut Context<Self>) {
@@ -1285,8 +1307,13 @@ impl LogPanel {
         let mut files = git.commit_files.clone();
         files.sort_by(|a, b| a.path.cmp(&b.path));
         let mut dir = String::new();
-        let mut file_rows: Vec<(String, Option<(String, ChangeKind, String, Option<String>)>)> = Vec::new();
-        for f in &files {
+        let mut file_rows: Vec<(String, Option<(String, ChangeKind, usize)>)> = Vec::new();
+        let base = git.root().map(Path::to_path_buf).unwrap_or_default();
+        let chain: Vec<ChainFile> = files
+            .iter()
+            .map(|f| ChainFile { path: base.join(&f.path), old: f.old_path.as_ref().map(|o| base.join(o)) })
+            .collect();
+        for (n, f) in files.iter().enumerate() {
             let (parent, name) = f.path.rsplit_once('/').unwrap_or(("", &f.path));
             if parent != dir || file_rows.is_empty() && !parent.is_empty() {
                 dir = parent.to_owned();
@@ -1296,7 +1323,18 @@ impl LogPanel {
             }
             file_rows.push((
                 if parent.is_empty() { String::new() } else { "  ".into() },
-                Some((name.to_owned(), f.kind, f.path.clone(), f.old_path.clone())),
+                Some((
+                    match f.old_path.as_deref().filter(|o| *o != f.path) {
+                        Some(old) => match old.rsplit_once('/') {
+                            Some((dir, old)) if dir == parent => format!("{old} -> {name}"),
+                            None if parent.is_empty() => format!("{old} -> {name}"),
+                            _ => format!("{old} -> {}", f.path),
+                        },
+                        None => name.to_owned(),
+                    },
+                    f.kind,
+                    n,
+                )),
             ));
         }
         let count = file_rows.len();
@@ -1304,17 +1342,15 @@ impl LogPanel {
         let file_list = uniform_list(
             "git-details-files",
             count,
-            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                let root = this.git.read(cx).root().map(Path::to_path_buf);
+            cx.processor(move |_, range: std::ops::Range<usize>, _, cx| {
                 range
                     .map(|n| {
                         let (lead, file) = &file_rows[n];
                         let row = div().w_full().h(px(20.)).flex().flex_row().items_center().gap(px(6.));
                         match file {
                             None => row.text_color(p.fg_secondary).child(lead.clone()).into_any_element(),
-                            Some((name, kind, path, old)) => {
-                                let (path, old, id) = (path.clone(), old.clone(), commit_id.clone());
-                                let root = root.clone().unwrap_or_default();
+                            Some((name, kind, at)) => {
+                                let (at, id, chain) = (*at, commit_id.clone(), chain.clone());
                                 let color = match kind {
                                     ChangeKind::Added | ChangeKind::Untracked => p.vcs_added,
                                     ChangeKind::Deleted => p.vcs_deleted,
@@ -1328,9 +1364,9 @@ impl LogPanel {
                                     .pl(px(if lead.is_empty() { 0. } else { 14. }))
                                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                                         if e.click_count() == 2 {
-                                            let (new, old) = (root.join(&path), old.as_ref().map(|o| root.join(o)));
+                                            let (chain, from) = (chain.clone(), format!("{id}^"));
                                             this.workspace
-                                                .update(cx, |w, cx| w.open_commit_diff(new, old, id.clone(), cx))
+                                                .update(cx, |w, cx| w.open_revs_diff(chain, at, from, id.clone(), cx))
                                                 .ok();
                                         }
                                     }))

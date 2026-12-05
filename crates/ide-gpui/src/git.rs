@@ -54,10 +54,27 @@ pub enum RepoState {
 
 pub enum GitEvent {
     Committed,
+    /// Git's message for the commit that ends a merge ("Merge branch ...").
+    MergeMessage(String),
     TextFilterCleared,
 }
 
 impl EventEmitter<GitEvent> for Git {}
+
+/// Which part of a file's local change a diff shows: all of it (committed against the working tree), what is staged
+/// (committed against the index) or what is not (index against the working tree).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Staging {
+    All,
+    Staged,
+    Unstaged,
+}
+
+/// The earlier path of a staged rename (`renamed_from` is relative to the repository root).
+pub fn renamed_from(c: &FileStatus) -> Option<PathBuf> {
+    let root = c.path.0.ancestors().nth(Path::new(&c.rel_path).components().count())?;
+    Some(root.join(c.renamed_from.as_ref()?))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Shown {
@@ -106,6 +123,8 @@ pub struct Git {
     pub compare: Option<(String, String)>,
     /// What the last update brought in: the range `from..to` and the number of commits.
     pub update_info: Option<(String, usize)>,
+    /// A merge was in progress at the last refresh, and its prepared message was asked for.
+    merge_seen: bool,
     /// Favorite branches of this repository; `None` until the user edits them (then main and master are favorites).
     pub favorites: Option<Vec<String>>,
     /// Lane layout of `log`, computed off the UI thread; it trails `log` by the page being laid out.
@@ -179,6 +198,7 @@ impl Git {
             filter: LogFilter::default(),
             compare: None,
             update_info: None,
+            merge_seen: false,
             favorites: None,
             graph: Vec::new(),
             graph_state: graph::GraphState::default(),
@@ -263,11 +283,16 @@ impl Git {
             Some("Another operation is running")
         } else if message.trim().is_empty() {
             Some("Enter a commit message")
-        } else if !amend && selected == 0 {
+        } else if !amend && selected == 0 && !self.merging() {
             Some("Nothing is selected")
         } else {
             None
         }
+    }
+
+    /// A merge waits for its commit (git's MERGE_HEAD exists).
+    pub fn merging(&self) -> bool {
+        self.info.as_ref().is_some_and(|i| i.operation.as_deref() == Some("merge"))
     }
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -303,6 +328,7 @@ impl Git {
                             this.lists = lists;
                         }
                         this.reload_diff(cx);
+                        this.sync_merge(cx);
                         if this.log_wanted {
                             this.reload_log(cx);
                         }
@@ -760,33 +786,93 @@ impl Git {
         id: String,
         cx: &App,
     ) -> Task<IdeResult<(String, String)>> {
+        self.read_rev_sides(path, old, format!("{id}^"), id, cx)
+    }
+
+    /// The text of `path` at revision `from` (under its earlier path `old`) and at `to`.
+    pub fn read_rev_sides(
+        &self,
+        path: PathBuf,
+        old: Option<PathBuf>,
+        from: String,
+        to: String,
+        cx: &App,
+    ) -> Task<IdeResult<(String, String)>> {
         self.backend.call(cx, move |host, w| async move {
             let old_path = old.unwrap_or_else(|| path.clone());
-            let before = vcs::vcs_file_at(&host, &w, old_path, Some(format!("{id}^"))).await.ok().flatten();
-            let after = vcs::vcs_file_at(&host, &w, path, Some(id)).await?;
+            let before = vcs::vcs_file_at(&host, &w, old_path, Some(from)).await.ok().flatten();
+            let after = vcs::vcs_file_at(&host, &w, path, Some(to)).await?;
             Ok((before.unwrap_or_default(), after.unwrap_or_default()))
         })
     }
 
-    /// The committed text and the working tree text of `path`, read off the UI thread.
-    pub fn read_sides(&self, path: PathBuf, cx: &App) -> Task<IdeResult<(String, String)>> {
+    /// The two texts of the working tree diff of `path`: the committed one (under its earlier name `old` after a
+    /// rename) and the working tree, or the index on one side as `staging` says. Read off the UI thread.
+    pub fn read_sides(
+        &self,
+        path: PathBuf,
+        old: Option<PathBuf>,
+        staging: Staging,
+        cx: &App,
+    ) -> Task<IdeResult<(String, String)>> {
         let is_new = self.changes.iter().any(|c| {
             c.path.0 == path && matches!(c.unstaged.or(c.staged), Some(ChangeKind::Untracked | ChangeKind::Added))
         });
         self.backend.call(cx, move |host, w| async move {
-            let old = match vcs::vcs_file_at(&host, &w, path.clone(), Some("HEAD".into())).await {
-                Ok(text) => text.unwrap_or_default(),
-                Err(_) if is_new => String::new(),
-                Err(e) => return Err(e),
+            let at = |p: PathBuf, rev: &'static str| {
+                let (host, w) = (&host, &w);
+                async move { vcs::vcs_file_at(host, w, p, Some(rev.into())).await }
             };
-            let new = match std::fs::read(&path) {
+            let committed = || async {
+                match at(old.clone().unwrap_or_else(|| path.clone()), "HEAD").await {
+                    Ok(text) => Ok(text.unwrap_or_default()),
+                    Err(_) if is_new => Ok(String::new()),
+                    Err(e) => Err(e),
+                }
+            };
+            let disk = || match std::fs::read(&path) {
                 Ok(bytes) => String::from_utf8(bytes).map_err(|_| {
                     ide_core::IdeError::new(ErrorKind::Unavailable, "Binary file: there is no text diff")
-                })?,
-                Err(_) => String::new(),
+                }),
+                Err(_) => Ok(String::new()),
             };
-            Ok((old, new))
+            match staging {
+                Staging::All => Ok((committed().await?, disk()?)),
+                Staging::Staged => Ok((committed().await?, at(path.clone(), ":0").await?.unwrap_or_default())),
+                Staging::Unstaged => Ok((at(path.clone(), ":0").await?.unwrap_or_default(), disk()?)),
+            }
         })
+    }
+
+    /// Takes change `k` between the two texts of a diff into the index: from `to` on top of `base` when staging
+    /// (`base` is what the index held), back to `base` when unstaging (`to` is what the index held). The diff the user
+    /// saw is checked against the index first, so a change made meanwhile is never overwritten.
+    pub fn change_index(
+        &mut self,
+        path: PathBuf,
+        (base, to): (String, String),
+        k: usize,
+        unstage: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            let Some(staged) = vcs::vcs_staged_text(&host, &w, path.clone()).await? else {
+                return Err(ide_core::IdeError::new(
+                    ErrorKind::Unavailable,
+                    "The file is not in the index: stage the whole file",
+                ));
+            };
+            let text = if unstage {
+                (staged.text == to).then(|| crate::difftab::pick(&base, &to, |i| i != k))
+            } else {
+                (staged.text == base).then(|| crate::difftab::pick(&base, &to, |i| i == k))
+            };
+            let text = text
+                .ok_or_else(|| ide_core::IdeError::new(ErrorKind::Unavailable, "The index changed: the diff was reloaded"))?;
+            vcs::vcs_save_staged_text(&host, &w, path, staged.version, text).await.map(|_| ())
+        });
+        let label = if unstage { "Unstaging the change\u{2026}" } else { "Staging the change\u{2026}" };
+        self.exec(label, task, cx, |_, (), _| {});
     }
 
     pub fn show_file(&mut self, path: PathBuf, staged: bool, cx: &mut Context<Self>) {
@@ -862,6 +948,27 @@ impl Git {
         let mode = self.mode;
         let state = cx.new(|cx| DiffState::new(files, cx).with_mode(mode));
         self.diff = Some(DiffView { title, state, base, stage_path, hunks });
+    }
+
+    /// Stages the changes of the saved file `path` that touch lines `start..start + lines` (a gutter change).
+    pub fn stage_lines(&mut self, path: PathBuf, start: u32, lines: u32, cx: &mut Context<Self>) {
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            let index = vcs::vcs_file_at(&host, &w, path.clone(), Some(":0".into())).await?.unwrap_or_default();
+            let disk = std::fs::read_to_string(&path).unwrap_or_default();
+            let hunks = vcs::vcs_diff_hunks(index, disk).await;
+            let end = start + lines.max(1);
+            let indices: Vec<u32> = (0..hunks.len() as u32)
+                .filter(|&i| {
+                    let h = &hunks[i as usize];
+                    h.start < end && start < h.start + h.lines.max(1)
+                })
+                .collect();
+            if indices.is_empty() {
+                return Err(ide_core::IdeError::new(ErrorKind::Unavailable, "Nothing to stage for this change"));
+            }
+            vcs::vcs_stage_hunks(&host, &w, path, indices).await
+        });
+        self.exec("Staging the change\u{2026}", task, cx, |_, (), _| {});
     }
 
     pub fn stage_hunk(&mut self, index: usize, cx: &mut Context<Self>) {

@@ -46,6 +46,49 @@ impl Git {
         self.exec("Deleting\u{2026}", task, cx, |_, (), _| {});
     }
 
+    /// Abort Merge: back to the state before the merge started.
+    pub fn abort_merge(&mut self, cx: &mut Context<Self>) {
+        let op = GitOperation::Abort { expected: None, expected_rebase: None };
+        self.operation("Aborting the merge\u{2026}", op, "Merge aborted".into(), cx);
+    }
+
+    /// Asks for git's prepared message once per merge and offers it to the Commit window.
+    pub(super) fn sync_merge(&mut self, cx: &mut Context<Self>) {
+        if !self.merging() {
+            self.merge_seen = false;
+            return;
+        }
+        if std::mem::replace(&mut self.merge_seen, true) {
+            return;
+        }
+        let (tx, mut messages) = futures::channel::mpsc::unbounded();
+        let task = self.backend.call(cx, move |host, w| async move {
+            use futures::StreamExt as _;
+            let id = RequestId::next();
+            let out = Channel::new(move |m: ide_vcs::CommitMessages| {
+                tx.unbounded_send(m).ok();
+            });
+            let watch = vcs::vcs_watch_commit_messages(&host, &w, None, id, out);
+            futures::pin_mut!(watch);
+            let first = messages.next();
+            futures::pin_mut!(first);
+            match futures::future::select(watch, first).await {
+                futures::future::Either::Right((message, watch)) => {
+                    host.cancel_request(id);
+                    watch.await.ok();
+                    Ok(message.and_then(|m| m.prepared))
+                }
+                futures::future::Either::Left(..) => Ok(None),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Some(text)) = task.await {
+                this.update(cx, |_, cx| cx.emit(super::GitEvent::MergeMessage(text))).ok();
+            }
+        })
+        .detach();
+    }
+
     fn operation(&mut self, label: &str, op: GitOperation, notice: String, cx: &mut Context<Self>) {
         let label = label.to_owned();
         self.after_saving(move |this, cx| this.run_operation(&label, op, notice, cx), cx);

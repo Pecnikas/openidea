@@ -455,6 +455,20 @@ fn popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                             .disabled(view.read_only)
                             .on_click(cx.listener(move |this, _, window, cx| decor::rollback(this, index, window, cx))),
                     )
+                    .child(div().debug_selector(|| "hunk-stage".into()).child(
+                        Button::new("hunk-stage")
+                            .small()
+                            .ghost()
+                            .label("Stage")
+                            .disabled(view.read_only || view.is_dirty())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let hunk = &this.decor.hunks[index];
+                                let (start, lines) = (hunk.start, hunk.lines);
+                                this.decor.popup = None;
+                                cx.emit(crate::editor::DocEvent::StageHunk(this.path.clone(), start, lines));
+                                cx.notify();
+                            })),
+                    ))
                     .child(div().debug_selector(|| "hunk-diff".into()).child(
                         Button::new("hunk-diff").small().ghost().label("Show Diff").on_click(cx.listener(
                             |this, _, _, cx| {

@@ -47,6 +47,8 @@ use std::time::{Duration, Instant};
 
 pub enum DocEvent {
     ShowDiff(PathBuf),
+    /// Stage the change at these lines (first, count) of the file.
+    StageHunk(PathBuf, u32, u32),
     Run(Box<ide_run::RunConfig>),
     Debug(Box<ide_run::RunConfig>),
     Saved,
@@ -2133,6 +2135,7 @@ type Then = Box<dyn FnOnce(&mut Window, &mut App)>;
 pub enum AreaEvent {
     Changed,
     Diff(PathBuf),
+    StageHunk(PathBuf, u32, u32),
     Run(Box<ide_run::RunConfig>),
     Debug(Box<ide_run::RunConfig>),
 }
@@ -2834,6 +2837,7 @@ impl EditorArea {
     fn on_doc_event(&mut self, view: &Entity<DocView>, event: &DocEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             DocEvent::ShowDiff(path) => cx.emit(AreaEvent::Diff(path.clone())),
+            DocEvent::StageHunk(path, start, lines) => cx.emit(AreaEvent::StageHunk(path.clone(), *start, *lines)),
             DocEvent::Run(config) => cx.emit(AreaEvent::Run(config.clone())),
             DocEvent::Debug(config) => cx.emit(AreaEvent::Debug(config.clone())),
             DocEvent::Refactoring { id, redo } => {

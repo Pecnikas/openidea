@@ -8,6 +8,7 @@ use crate::breakpoints::Breakpoints;
 use crate::debug::{DebugPanel, Debugger};
 use crate::editor::{AreaEvent, DocView, EditorArea};
 use crate::find_popup::{FindPopup, PopupEvent, ReplaceInFiles};
+use crate::difftab::ChainFile;
 use crate::git::{CommitPanel, ConflictsDialog, Git, GitBar, LogPanel, SyncDialog};
 use crate::groups::Dir;
 use crate::icons;
@@ -481,6 +482,11 @@ impl Workspace {
                         cx.defer(move |cx| debugger.update(cx, |d, cx| d.start_with(Some(config), cx)));
                     }
                     AreaEvent::Diff(path) => this.open_diff(path.clone(), cx),
+                    AreaEvent::StageHunk(path, start, lines) => {
+                        let (path, start, lines) = (path.clone(), *start, *lines);
+                        let git = this.git(cx);
+                        cx.defer(move |cx| git.update(cx, |g, cx| g.stage_lines(path, start, lines, cx)));
+                    }
                     AreaEvent::Changed => this.schedule_session_save(cx),
                 }
                 cx.notify()
@@ -722,8 +728,21 @@ impl Workspace {
 
     /// Opens the diff viewer of what commit `id` changed in `path` as a tab of the focused editor group.
     pub fn open_commit_diff(&mut self, path: PathBuf, old: Option<PathBuf>, id: String, cx: &mut Context<Self>) {
+        let (from, chain) = (format!("{id}^"), vec![ChainFile { path, old }]);
+        self.open_revs_diff(chain, 0, from, id, cx);
+    }
+
+    /// Opens the diff viewer of `chain[at]` between revisions `from` and `to`; the tab steps through the chain.
+    pub fn open_revs_diff(
+        &mut self,
+        chain: Vec<ChainFile>,
+        at: usize,
+        from: String,
+        to: String,
+        cx: &mut Context<Self>,
+    ) {
         let (git, weak) = (self.git(cx), cx.weak_entity());
-        let tab = cx.new(|cx| crate::difftab::DiffTab::at_commit(git, weak, path, old, id, cx));
+        let tab = cx.new(|cx| crate::difftab::DiffTab::between(git, weak, chain, at, from, to, cx));
         self.editors.update(cx, |a, cx| a.open_diff(tab, cx));
     }
 

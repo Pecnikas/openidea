@@ -2,15 +2,17 @@
 //! unified, with word emphasis, collapsed unchanged parts and a jump from change to change. Reading
 //! the two sides, diffing and parsing run off the UI thread; an answer that is late is dropped.
 
-use crate::git::Git;
+use crate::git::{Git, Staging, renamed_from};
 use crate::theme::{self, metrics};
 use crate::workspace::Workspace;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::diff::{Diff, DiffFile, DiffInlineUnit, DiffLinePosition, DiffMode, DiffSide, DiffState};
+use gpui_kit::prelude::FluentBuilder as _;
+use ide_vcs::ChangeKind;
+use gpui_kit::component::diff::{DiffGutterMarker, Diff, DiffFile, DiffInlineUnit, DiffLinePosition, DiffMode, DiffSide, DiffState};
 use gpui_kit::component::{Selectable as _, Sizable as _};
 use gpui_kit::*;
 use similar::{Algorithm, DiffOp, capture_diff_slices, group_diff_ops};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 actions!(difftab, [NextChange, PreviousChange]);
 
@@ -23,15 +25,22 @@ fn key(line: &str, ignore_whitespace: bool) -> String {
 
 /// A unified patch of `rel` that holds the whole file as context: the viewer folds the unchanged
 /// parts itself. With `ignore_whitespace` lines that differ only in whitespace count as equal.
-pub fn patch(rel: &str, old: &str, new: &str, ignore_whitespace: bool) -> String {
+/// `old_rel` is the earlier name of a renamed file; a rename without a change is a patch of headers only.
+pub fn patch(rel: &str, old_rel: Option<&str>, old: &str, new: &str, ignore_whitespace: bool) -> String {
+    let from = old_rel.filter(|o| *o != rel).unwrap_or(rel);
+    let rename = if from != rel { format!("rename from {from}\nrename to {rel}\n") } else { String::new() };
     let (a, b): (Vec<&str>, Vec<&str>) = (old.split_inclusive('\n').collect(), new.split_inclusive('\n').collect());
     let keys = |lines: &[&str]| lines.iter().map(|l| key(l, ignore_whitespace)).collect::<Vec<_>>();
     let ops = capture_diff_slices(Algorithm::Myers, &keys(&a), &keys(&b));
     if ops.iter().all(|op| matches!(op, DiffOp::Equal { .. })) {
-        return String::new();
+        return if rename.is_empty() {
+            String::new()
+        } else {
+            format!("diff --git a/{from} b/{rel}\nsimilarity index 100%\n{rename}")
+        };
     }
-    let mut out = format!("diff --git a/{rel} b/{rel}\n");
-    out.push_str(&if old.is_empty() { "--- /dev/null\n".to_owned() } else { format!("--- a/{rel}\n") });
+    let mut out = format!("diff --git a/{from} b/{rel}\n{rename}");
+    out.push_str(&if old.is_empty() { "--- /dev/null\n".to_owned() } else { format!("--- a/{from}\n") });
     out.push_str(&if new.is_empty() { "+++ /dev/null\n".to_owned() } else { format!("+++ b/{rel}\n") });
     let line = |out: &mut String, sign: char, text: &str| {
         out.push(sign);
@@ -67,6 +76,22 @@ pub fn patch(rel: &str, old: &str, new: &str, ignore_whitespace: bool) -> String
                 }
             }
         }
+    }
+    out
+}
+
+/// `base` with the changes `keep` accepts (counted as the marks of [`lane_marks`] are) taken from `to`.
+pub fn pick(base: &str, to: &str, keep: impl Fn(usize) -> bool) -> String {
+    let (a, b): (Vec<&str>, Vec<&str>) = (base.split_inclusive('\n').collect(), to.split_inclusive('\n').collect());
+    let keys = |lines: &[&str]| lines.iter().map(|l| key(l, false)).collect::<Vec<_>>();
+    let (mut out, mut n) = (String::new(), 0);
+    for op in capture_diff_slices(Algorithm::Myers, &keys(&a), &keys(&b)) {
+        let (old, new) = (op.old_range(), op.new_range());
+        let lines = if matches!(op, DiffOp::Equal { .. }) || !keep(n) { &a[old] } else { &b[new] };
+        if !matches!(op, DiffOp::Equal { .. }) {
+            n += 1;
+        }
+        lines.iter().for_each(|l| out.push_str(l));
     }
     out
 }
@@ -110,13 +135,26 @@ pub fn lane_marks(old: &str, new: &str, ignore_whitespace: bool) -> Vec<Mark> {
         .collect()
 }
 
+/// A file of the change a diff tab walks through: a commit, or the files between two branches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainFile {
+    pub path: PathBuf,
+    /// The earlier path of a rename.
+    pub old: Option<PathBuf>,
+}
+
 pub struct DiffTab {
     git: Entity<Git>,
     workspace: WeakEntity<Workspace>,
     pub path: PathBuf,
-    /// The commit whose change of `path` is shown, with the earlier path of a rename.
-    commit: Option<(String, Option<PathBuf>)>,
+    /// The revisions whose difference is shown instead of the working tree: from, to.
+    revs: Option<(String, String)>,
+    chain: Vec<ChainFile>,
+    at: usize,
+    staging: Staging,
+    old: Option<PathBuf>,
     rel: String,
+    old_rel: Option<String>,
     state: Entity<DiffState>,
     mode: DiffMode,
     ignore_whitespace: bool,
@@ -138,32 +176,31 @@ pub struct DiffTab {
 
 impl DiffTab {
     pub fn new(git: Entity<Git>, workspace: WeakEntity<Workspace>, path: PathBuf, cx: &mut Context<Self>) -> Self {
-        Self::build(git, workspace, path, None, cx)
+        Self::build(git, workspace, vec![ChainFile { path, old: None }], 0, None, cx)
     }
 
-    pub fn at_commit(
+    /// The change of `chain[at]` between revisions `from` and `to`, with the other files of the chain a step away.
+    pub fn between(
         git: Entity<Git>,
         workspace: WeakEntity<Workspace>,
-        path: PathBuf,
-        old: Option<PathBuf>,
-        id: String,
+        chain: Vec<ChainFile>,
+        at: usize,
+        from: String,
+        to: String,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(git, workspace, path, Some((id, old)), cx)
+        Self::build(git, workspace, chain, at, Some((from, to)), cx)
     }
 
     fn build(
         git: Entity<Git>,
         workspace: WeakEntity<Workspace>,
-        path: PathBuf,
-        commit: Option<(String, Option<PathBuf>)>,
+        chain: Vec<ChainFile>,
+        at: usize,
+        revs: Option<(String, String)>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mode = git.read(cx).mode;
-        let rel = git.read(cx).changes.iter().find(|c| c.path.0 == path).map_or_else(
-            || path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            |c| c.rel_path.clone(),
-        );
         let state = cx.new(|cx| {
             DiffState::new(Vec::new(), cx)
                 .with_mode(mode)
@@ -171,16 +208,21 @@ impl DiffTab {
                 .with_inline_unit(Some(DiffInlineUnit::Word))
         });
         let subscriptions = vec![cx.observe(&git, |this, git, cx| {
-            if this.commit.is_none() && git.read(cx).revision != this.loaded {
+            if this.revs.is_none() && git.read(cx).revision != this.loaded {
                 this.load(cx);
             }
         })];
         let mut tab = Self {
             git,
             workspace,
-            path,
-            commit,
-            rel,
+            path: chain[at].path.clone(),
+            revs,
+            chain,
+            at,
+            staging: Staging::All,
+            old: None,
+            rel: String::new(),
+            old_rel: None,
             state,
             mode,
             ignore_whitespace: false,
@@ -200,6 +242,97 @@ impl DiffTab {
         };
         tab.load(cx);
         tab
+    }
+
+    /// The names the shown file has in the repository: now and, after a rename, before.
+    fn names(&mut self, cx: &App) {
+        let git = self.git.read(cx);
+        let status = git.changes.iter().find(|c| c.path.0 == self.path);
+        self.old = match &self.revs {
+            Some(_) => self.chain[self.at].old.clone(),
+            None => status.and_then(renamed_from),
+        };
+        let rel = |p: &Path| match git.root().and_then(|r| p.strip_prefix(r).ok()) {
+            Some(rel) => rel.to_string_lossy().into_owned(),
+            None => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        };
+        self.rel = match (&self.revs, status) {
+            (None, Some(c)) => c.rel_path.clone(),
+            _ => rel(&self.path),
+        };
+        self.old_rel = self.old.as_deref().map(rel);
+    }
+
+    /// `old -> new` of a renamed file, else its path.
+    pub fn heading(&self) -> String {
+        match &self.old_rel {
+            Some(old) if *old != self.rel => format!("{old} -> {}", self.rel),
+            _ => self.rel.clone(),
+        }
+    }
+
+    pub fn files(&self) -> &[ChainFile] {
+        &self.chain
+    }
+
+    pub fn file_index(&self) -> usize {
+        self.at
+    }
+
+    pub fn show_file(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(file) = self.chain.get(at) else { return };
+        (self.at, self.path, self.staging) = (at, file.path.clone(), Staging::All);
+        self.load(cx);
+    }
+
+    pub fn next_file(&mut self, cx: &mut Context<Self>) {
+        self.show_file(self.at + 1, cx);
+    }
+
+    pub fn previous_file(&mut self, cx: &mut Context<Self>) {
+        if let Some(at) = self.at.checked_sub(1) {
+            self.show_file(at, cx);
+        }
+    }
+
+    pub fn staging(&self) -> Staging {
+        self.staging
+    }
+
+    pub fn set_staging(&mut self, staging: Staging, cx: &mut Context<Self>) {
+        self.staging = staging;
+        self.load(cx);
+    }
+
+    /// Whether the file of the working tree has a staged and an unstaged part.
+    fn partly_staged(&self, cx: &App) -> bool {
+        self.revs.is_none()
+            && self.git.read(cx).changes.iter().any(|c| {
+                c.path.0 == self.path && c.staged.is_some() && c.unstaged.is_some_and(|k| k != ChangeKind::Untracked)
+            })
+    }
+
+    /// What a hunk button does here: `Some(false)` stages the change, `Some(true)` unstages it.
+    fn index_change(&self, cx: &App) -> Option<bool> {
+        if self.revs.is_some() || self.ignore_whitespace {
+            return None;
+        }
+        let c = self.git.read(cx).changes.iter().find(|c| c.path.0 == self.path)?;
+        match self.staging {
+            Staging::Unstaged => Some(false),
+            Staging::Staged => Some(true),
+            Staging::All => match (c.staged, c.unstaged) {
+                (None, Some(k)) if k != ChangeKind::Untracked => Some(false),
+                (Some(_), None) => Some(true),
+                _ => None,
+            },
+        }
+    }
+
+    pub fn stage_change(&mut self, k: usize, cx: &mut Context<Self>) {
+        let (Some(unstage), Some(sides)) = (self.index_change(cx), self.sides.clone()) else { return };
+        let path = self.path.clone();
+        self.git.update(cx, |g, cx| g.change_index(path, sides, k, unstage, cx));
     }
 
     pub fn title(&self) -> &str {
@@ -246,11 +379,12 @@ impl DiffTab {
         self.generation += 1;
         let generation = self.generation;
         self.loading = true;
+        self.names(cx);
         let revision = self.git.read(cx).revision;
         let git = self.git.read(cx);
-        let read = match &self.commit {
-            Some((id, old)) => git.read_commit_sides(self.path.clone(), old.clone(), id.clone(), cx),
-            None => git.read_sides(self.path.clone(), cx),
+        let read = match &self.revs {
+            Some((from, to)) => git.read_rev_sides(self.path.clone(), self.old.clone(), from.clone(), to.clone(), cx),
+            None => git.read_sides(self.path.clone(), self.old.clone(), self.staging, cx),
         };
         self.task = Some(cx.spawn(async move |this, cx| {
             let result = read.await;
@@ -279,10 +413,11 @@ impl DiffTab {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         let Some((old, new)) = self.sides.clone() else { return };
         self.generation += 1;
-        let (generation, rel, ignore) = (self.generation, self.rel.clone(), self.ignore_whitespace);
+        let (generation, rel, old_rel, ignore) =
+            (self.generation, self.rel.clone(), self.old_rel.clone(), self.ignore_whitespace);
         self.loading = true;
         let work = cx.background_spawn(async move {
-            let text = patch(&rel, &old, &new, ignore);
+            let text = patch(&rel, old_rel.as_deref(), &old, &new, ignore);
             let files =
                 if text.is_empty() { Ok(Vec::new()) } else { DiffFile::parse(&text).map_err(|e| e.to_string()) };
             (files, lane_marks(&old, &new, ignore))
@@ -407,6 +542,45 @@ impl DiffTab {
             }))
     }
 
+    /// The files of the change, the shown one marked; a click shows another.
+    fn file_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let root = self.git.read(cx).root().map(Path::to_path_buf);
+        let name = |path: &Path| match root.as_deref().and_then(|r| path.strip_prefix(r).ok()) {
+            Some(rel) => rel.to_string_lossy().into_owned(),
+            None => path.to_string_lossy().into_owned(),
+        };
+        div()
+            .id("diff-files")
+            .debug_selector(|| "diff-files".to_owned())
+            .flex_none()
+            .w(px(240.))
+            .h_full()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(p.border)
+            .text_size(metrics::FS_SMALL)
+            .children(self.chain.iter().enumerate().map(|(i, f)| {
+                let label = match &f.old {
+                    Some(old) if *old != f.path => format!("{} -> {}", name(old), name(&f.path)),
+                    _ => name(&f.path),
+                };
+                div()
+                    .id(("diff-file", i))
+                    .debug_selector(move || format!("diff-file-{i}"))
+                    .h(px(22.))
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .truncate()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(p.hover))
+                    .when(i == self.at, |d| d.bg(p.selected))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_file(i, cx)))
+                    .child(label)
+            }))
+    }
+
     fn mode_button(
         &self,
         id: &'static str,
@@ -431,6 +605,23 @@ impl Render for DiffTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
         let (path, workspace) = (self.path.clone(), self.workspace.clone());
+        let heading = self.heading();
+        let partly_staged = self.partly_staged(cx);
+        let markers: Vec<DiffGutterMarker> = match self.index_change(cx) {
+            Some(_) => self
+                .marks
+                .iter()
+                .enumerate()
+                .map(|(k, m)| {
+                    let (side, line) =
+                        if m.kind == MarkKind::Removed { (DiffSide::Original, m.old_line) } else { (DiffSide::Modified, m.new_line) };
+                    DiffGutterMarker::new(("diff-stage", k), DiffLinePosition::new(self.rel.clone(), side, line))
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let unstage = self.index_change(cx) == Some(true);
+        let me = cx.entity().downgrade();
         let message = self
             .error
             .clone()
@@ -457,6 +648,16 @@ impl Render for DiffTab {
                     .text_size(metrics::FS_SMALL)
                     .child(self.action("diff-previous", "arrow-up", "Previous Difference", cx, Self::previous_change))
                     .child(self.action("diff-next", "arrow-down", "Next Difference", cx, Self::next_change))
+                    .when(self.chain.len() > 1, |d| {
+                        d.child(self.action(
+                            "diff-previous-file",
+                            "chevron-left",
+                            "Compare Previous File",
+                            cx,
+                            Self::previous_file,
+                        ))
+                        .child(self.action("diff-next-file", "chevron-right", "Compare Next File", cx, Self::next_file))
+                    })
                     .child(self.mode_button(
                         "diff-split",
                         "diff-side-by-side",
@@ -473,6 +674,23 @@ impl Render for DiffTab {
                         Self::set_ignore_whitespace,
                     ))
                     .child(self.toggle("diff-words", "Highlight words", self.words, cx, Self::set_words))
+                    .when(partly_staged, |d| {
+                        d.children([("All", Staging::All), ("Staged", Staging::Staged), ("Unstaged", Staging::Unstaged)]
+                            .map(|(label, staging)| {
+                                let id = format!("diff-staging-{}", label.to_lowercase());
+                                div().debug_selector({
+                                    let id = id.clone();
+                                    move || id.clone()
+                                }).child(
+                                    Button::new(SharedString::from(id))
+                                        .ghost()
+                                        .small()
+                                        .selected(self.staging == staging)
+                                        .label(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| this.set_staging(staging, cx))),
+                                )
+                            }))
+                    })
                     .child(
                         crate::find::icon_button(
                             "diff-fold",
@@ -484,7 +702,17 @@ impl Render for DiffTab {
                         .debug_selector(|| "diff-fold".to_owned())
                         .on_click(cx.listener(|this, _, _, cx| this.set_folded(!this.folded, cx))),
                     )
-                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("diff-heading")
+                            .debug_selector(|| "diff-heading".to_owned())
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .px_2()
+                            .text_color(p.fg_secondary)
+                            .child(heading),
+                    )
                     .child(div().debug_selector(|| "diff-open-file".to_owned()).child(
                         Button::new("diff-open-file").ghost().small().label("Open file").on_click(
                             move |_, window, cx| {
@@ -499,6 +727,13 @@ impl Render for DiffTab {
                 None => div()
                     .flex_1()
                     .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .children((self.chain.len() > 1).then(|| self.file_list(cx)))
+                    .child(div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
                     .font_features(theme::code_features(false))
                     .flex()
                     .flex_row()
@@ -507,9 +742,23 @@ impl Render for DiffTab {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(Diff::new(&self.state).bg(crate::theme::code_background(cx))),
+                            .child(
+                                Diff::new(&self.state)
+                                    .bg(crate::theme::code_background(cx))
+                                    .gutter_markers(markers)
+                                    .render_gutter_marker(move |marker, _, cx| {
+                                        let ElementId::NamedInteger(_, k) = marker.id().clone() else { unreachable!() };
+                                        let (me, k) = (me.clone(), k as usize);
+                                        let tip = if unstage { "Unstage Change" } else { "Stage Change" };
+                                        crate::find::icon_button("diff-stage", if unstage { "minus" } else { "plus" }, tip.into(), false, cx)
+                                            .debug_selector(move || format!("diff-stage-{k}"))
+                                            .on_click(move |_, _, cx| {
+                                                me.update(cx, |t, cx| t.stage_change(k, cx)).ok();
+                                            })
+                                    }),
+                            ),
                     )
-                    .child(self.lane(cx))
+                    .child(self.lane(cx)))
                     .into_any_element(),
             })
     }
@@ -522,15 +771,15 @@ mod tests {
 
     #[test]
     fn a_patch_holds_the_whole_file_and_marks_the_changed_lines() {
-        let p = patch("f", "a\nb\nc\n", "a\nB\nc\nd\n", false);
+        let p = patch("f", None, "a\nb\nc\n", "a\nB\nc\nd\n", false);
         assert!(p.starts_with("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,4 @@\n a\n-b\n+B\n c\n+d\n"), "{p}");
     }
 
     #[test]
     fn whitespace_only_changes_vanish_when_ignored() {
-        assert!(patch("f", "a  b\n", "a b\n", true).is_empty());
-        assert!(!patch("f", "a  b\n", "a b\n", false).is_empty());
-        let p = patch("f", "a  b\nc\n", "a b\nc\nd\n", true);
+        assert!(patch("f", None, "a  b\n", "a b\n", true).is_empty());
+        assert!(!patch("f", None, "a  b\n", "a b\n", false).is_empty());
+        let p = patch("f", None, "a  b\nc\n", "a b\nc\nd\n", true);
         assert!(p.contains("+d\n") && !p.contains("-a"), "{p}");
     }
 
@@ -551,7 +800,26 @@ mod tests {
 
     #[test]
     fn a_new_file_comes_from_nothing() {
-        let p = patch("n", "", "x\n", false);
+        let p = patch("n", None, "", "x\n", false);
         assert!(p.contains("--- /dev/null\n+++ b/n\n@@ -0,0 +1,1 @@\n+x\n"), "{p}");
+    }
+
+    #[test]
+    fn a_rename_names_both_files_and_a_pure_one_has_no_hunks() {
+        let p = patch("new.txt", Some("old.txt"), "a\n", "a\nb\n", false);
+        assert!(p.starts_with("diff --git a/old.txt b/new.txt\nrename from old.txt\nrename to new.txt\n--- a/old.txt\n+++ b/new.txt\n"), "{p}");
+        let pure = patch("new.txt", Some("old.txt"), "a\n", "a\n", false);
+        let files = DiffFile::parse(&pure).unwrap();
+        assert_eq!(files.len(), 1, "{pure}");
+        assert!(patch("same.txt", Some("same.txt"), "a\n", "a\n", false).is_empty());
+    }
+
+    #[test]
+    fn one_change_is_taken_or_left_by_its_number() {
+        let (base, to) = ("a\nb\nc\nd\n", "a\nB\nc\nD\n");
+        assert_eq!(pick(base, to, |i| i == 0), "a\nB\nc\nd\n");
+        assert_eq!(pick(base, to, |i| i == 1), "a\nb\nc\nD\n");
+        assert_eq!(pick(base, to, |i| i != 1), "a\nB\nc\nd\n");
+        assert_eq!(pick(base, to, |_| true), to);
     }
 }
