@@ -1012,6 +1012,11 @@ fn tally_of(list: &[ide_core::Diagnostic]) -> (usize, usize) {
     })
 }
 
+/// A Gradle Kotlin script: kotlin-lsp has no script classpath for it and reports every `plugins`/`java` as unresolved.
+pub fn is_gradle_script(path: &Path) -> bool {
+    path.to_string_lossy().ends_with(".gradle.kts")
+}
+
 impl Intel {
     /// The store of one window, fed by that window's events.
     pub fn new(backend: &Backend, cx: &mut Context<Self>) -> Self {
@@ -1023,6 +1028,9 @@ impl Intel {
         let BackendEvent::Ide(event) = event else { return };
         match event {
             IdeEvent::Diagnostics { path, source, items } => {
+                if is_gradle_script(path) {
+                    return;
+                }
                 let path = path.to_path_buf();
                 let by_source = self.diagnostics.entry(path.clone()).or_default();
                 if items.is_empty() {
