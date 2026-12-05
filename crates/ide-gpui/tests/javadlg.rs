@@ -101,3 +101,19 @@ fn the_interface_card_needs_members_and_sends_them_to_the_host(cx: &mut TestAppC
     let e = error(&mut rig, &view, |v| v.iface.as_ref().and_then(|c| c.error.clone()));
     assert!(e.is_some(), "the host was asked and has no Java server here");
 }
+
+#[gpui_kit::test]
+fn an_edit_of_the_document_closes_the_cards_asked_before_it(cx: &mut TestAppContext) {
+    let (mut rig, view) = view(cx);
+    let info = ExtractInterfaceInfo { class_name: "Shop".into(), members: Vec::new(), packages: Vec::new() };
+    rig.cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.iface = Some(InterfaceCard::new(info, 0, window, cx));
+            cx.notify();
+        })
+    });
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.insert("x".to_owned(), window, cx)));
+    rig.cx.run_until_parked();
+    assert!(view.read_with(&rig.cx, |v, _| v.iface.is_none()));
+}

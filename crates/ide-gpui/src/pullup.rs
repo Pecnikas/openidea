@@ -112,6 +112,9 @@ impl DocView {
                 Ok(ide_host::ops::lsp::lsp_hierarchy_refactor(&host, &w, id, doc, pos, kind, target, choices).await)
             },
             move |this, refactored, window, cx| {
+                if this.hier.is_none() {
+                    return;
+                }
                 let refactored = match refactored {
                     Ok(refactored) => refactored,
                     Err(e) => {
@@ -144,7 +147,11 @@ impl DocView {
                     input: None,
                     choices: vec![
                         Choice::new("Continue", move |_, window, cx| {
-                            view.update(cx, |this, cx| this.hierarchy_apply(edit, window, cx))
+                            view.update(cx, |this, cx| {
+                                if this.hier.is_some() {
+                                    this.hierarchy_apply(edit, window, cx)
+                                }
+                            })
                         })
                         .primary(),
                         Choice::new("Cancel", move |_, _, cx| {
@@ -166,9 +173,16 @@ impl DocView {
 
     fn hierarchy_apply(&mut self, edit: ide_core::WorkspaceEdit, window: &mut Window, cx: &mut Context<Self>) {
         self.ask(
-            move |host, w, _, _, _| async move { ide_host::ops::lsp::apply_workspace_edit(&host, &w, edit).await },
-            |this, (), _, cx| {
-                this.hier = None;
+            move |host, w, _, _, _| async move { Ok(ide_host::ops::lsp::apply_workspace_edit(&host, &w, edit).await) },
+            |this, applied, _, cx| {
+                match applied {
+                    Ok(()) => this.hier = None,
+                    Err(e) => {
+                        if let Some(d) = this.hier.as_mut() {
+                            (d.busy, d.error) = (false, Some(e.message));
+                        }
+                    }
+                }
                 cx.notify();
             },
             window,

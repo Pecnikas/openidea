@@ -122,8 +122,12 @@ fn the_preview_button_shows_the_lines_of_the_selected_file(cx: &mut TestAppConte
 fn the_endpoints_tab_lists_the_routes_of_the_project_and_enter_opens_the_handler(cx: &mut TestAppContext) {
     let java = "@RestController\n@RequestMapping(\"/api\")\nclass Menu {\n    @GetMapping(\"/menu/{id}\")\n    String one() { return \"\"; }\n}\n";
     let mut rig = rig_with(cx, &[("src/Menu.java", java.as_bytes()), ("src/Plain.java", b"class Plain {}\n")]);
+    rig.trust();
     let e = show(&mut rig);
     rig.cx.simulate_input("/endpoints menu");
+    assert!(e.read_with(&rig.cx, |e, _| e.entries(Sec::Endpoints).is_empty()), "the list waits for the typing to pause");
+    rig.cx.run_until_parked();
+    rig.cx.executor().advance_clock(std::time::Duration::from_millis(200));
     let probe = e.clone();
     rig.until("the endpoint", |cx| probe.read_with(cx, |e, _| !e.entries(Sec::Endpoints).is_empty()));
     e.read_with(&rig.cx, |e, _| {

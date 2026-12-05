@@ -814,6 +814,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (ws, label) = (cx.weak_entity(), if restore { "Restore" } else { "Revert" });
+        let unsaved: Vec<String> = self
+            .editors
+            .read(cx)
+            .dirty(cx)
+            .iter()
+            .map(|v| v.read(cx).path.clone())
+            .filter(|p| files.iter().any(|(f, _)| f == p))
+            .map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+            .collect();
+        let question =
+            if unsaved.is_empty() { question } else { format!("{question}\n\nUnsaved changes in {} will be replaced.", unsaved.join(", ")) };
         let prompt = Prompt {
             title: label.into(),
             body: question,

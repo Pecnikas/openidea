@@ -58,10 +58,12 @@ fn the_editor_menu_opens_the_history_and_revert_writes_a_revision_back(cx: &mut 
     let last = rig.cx.debug_bounds(ROWS[n - 1]).unwrap();
     rig.cx.simulate_click(last.center(), Modifiers::none());
     redraw(&mut rig);
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.insert("y".to_owned(), window, cx)));
     let revert = rig.cx.debug_bounds("history-revert").expect("the Revert button");
     rig.cx.simulate_click(revert.center(), Modifiers::none());
     redraw(&mut rig);
     let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    overlay.read_with(&rig.cx, |o, _| assert!(o.body().is_some_and(|b| b.contains("Unsaved changes in a.txt will be replaced"))));
     overlay.read_with(&rig.cx, |o, _| assert_eq!(o.labels(), ["Revert", "Cancel"]));
     rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Revert", window, cx)));
     let on_disk = file.clone();

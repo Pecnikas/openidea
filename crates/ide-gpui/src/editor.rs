@@ -131,6 +131,8 @@ pub struct DocView {
     note: Option<&'static str>,
     /// A library class opened from a language server: its origin and what the banner offers.
     pub library: Option<Library>,
+    /// Counts edit events, so an answer to a question asked before an edit can tell the text moved.
+    edits: u64,
     pub hier: Option<crate::pullup::Dialog>,
     pub sig: Option<crate::javadlg::SignatureCard>,
     pub iface: Option<crate::javadlg::InterfaceCard>,
@@ -337,6 +339,7 @@ impl DocView {
             line_ending: info.line_ending.name().to_owned(),
             read_only: info.read_only || info.too_large,
             library: None,
+            edits: 0,
             hier: None,
             sig: None,
             iface: None,
@@ -694,8 +697,8 @@ impl DocView {
         cx.spawn(async move |this, cx| {
             let found = task.await;
             this.update(cx, |this, cx| {
-                let cancelled = this.library.as_ref().is_some_and(|l| l.busy.is_none());
-                if let Some(l) = this.library.as_mut() {
+                let cancelled = this.library.as_ref().is_some_and(|l| l.busy != Some(request));
+                if let Some(l) = this.library.as_mut().filter(|l| l.busy == Some(request)) {
                     l.busy = None;
                 }
                 match found {
@@ -792,10 +795,14 @@ impl DocView {
         cx: &mut Context<Self>,
     ) {
         let (path, offset) = (self.path.clone(), lsp::offset_of(self.state.read(cx).text(), at));
+        let edits = self.edits;
         self.ask_at(
             Some(offset),
             |host, w, id, doc, pos| async move { hints::references(&host, &w, id, doc, pos, false).await },
             move |this, found, window, cx| {
+                if this.edits != edits {
+                    return this.say(Level::Info, "The file changed while the usages were searched. Try Safe Delete again".into(), cx);
+                }
                 let outside: Vec<_> = found
                     .locations
                     .iter()
@@ -816,7 +823,12 @@ impl DocView {
                             intel.update(cx, |i, cx| i.references(title, outside, cx))
                         }),
                         Choice::new("Delete Anyway", move |_, window, cx| {
-                            view.update(cx, |this, cx| this.delete_rows(start, end, window, cx))
+                            view.update(cx, |this, cx| {
+                                if this.edits != edits {
+                                    return this.say(Level::Info, "The file changed. Try Safe Delete again".into(), cx);
+                                }
+                                this.delete_rows(start, end, window, cx)
+                            })
                         })
                         .danger(),
                         Choice::cancel(),
@@ -1349,6 +1361,9 @@ impl DocView {
         let mut inside = None;
         let mut dedent = None;
         self.block = None;
+        self.edits += 1;
+        // The cards hold a caret offset and the host's answer was computed on the text before this edit.
+        (self.hier, self.sig, self.iface) = (None, None, None);
         let by_char = self.state.update(cx, |s, _| s.take_committed_by_char());
         let accepted =
             self.state.update(cx, |s, _| s.take_accepted_data()).and_then(|d| d.as_u64()).map(|n| n as usize);
@@ -1485,6 +1500,14 @@ impl DocView {
         let handle = self.state.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         window.dispatch_action(ToggleCodeActions.boxed_clone(), cx);
+        // The list reads it when the action runs; an action that never reaches the provider must not leave it for the next alt-enter.
+        cx.spawn(async move |_, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+            if provider.only.get() == Some(only) {
+                provider.only.set(None);
+            }
+        })
+        .detach();
     }
 
     /// alt-shift-enter: the first fix of the list alt-enter shows (quick fixes first, preferred first), without the list.

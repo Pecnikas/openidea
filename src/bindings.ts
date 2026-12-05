@@ -1966,6 +1966,11 @@ export const commands = {
 	/**  Before / after text of `path` for Replace › Preview (unsaved buffer included). */
 	replacePreview: (query: SearchQuery, replacement: string, preserveCase: boolean, path: string, only: Pos[] | null) => typedError<ReplacePreview, IdeError>(__TAURI_INVOKE("replace_preview", { query, replacement, preserveCase, path, only })),
 	/**
+	 *  Search Everywhere's Endpoints tab: the HTTP endpoints of the project's route sources that match `query`.
+	 *  The list is built once per project and read again after a Java, Kotlin or Python file changes.
+	 */
+	routesSearch: (query: string, limit: number) => typedError<Endpoint[], IdeError>(__TAURI_INVOKE("routes_search", { query, limit })),
+	/**
 	 *  `text`, the reStructuredText file `path` as edited, as the HTML body of its preview, with
 	 *  docutils' problems inline. Runs the project's Python interpreter, so needs a trusted project.
 	 *  Cancelling `request` (the text changed again) stops the interpreter.
@@ -9206,6 +9211,20 @@ export type EncodingSettings_Serialize = {
 	 *  relative to the project with `/` separators. The status bar's choice is kept here.
 	 */
 	mappings: { [key in string]: string },
+};
+
+/**  One HTTP endpoint found in a route source, as Search Everywhere lists it (`EndpointEntry` of the web). */
+export type Endpoint = {
+	/**  `GET`, `POST`, ..., or `ANY` for a mapping without a method. */
+	method: string,
+	framework: string,
+	/**  Class-level and method-level mapping joined; `{var}` kept. */
+	url: string,
+	controller: string,
+	methodName: string,
+	path: IpcPath,
+	line: number,
+	col: number,
 };
 
 export type EntryKind = "file" | "dir" | "symlink";

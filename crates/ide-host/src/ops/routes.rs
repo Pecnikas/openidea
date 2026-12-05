@@ -221,7 +221,8 @@ pub(crate) fn endpoints_in(path: &Path, text: &str) -> Vec<Endpoint> {
             }
             continue;
         }
-        if let Some(c) = class.captures(trimmed).filter(|_| !trimmed.starts_with("//")) {
+        let comment = ["//", "/*", "*"].iter().any(|p| trimmed.starts_with(p));
+        if let Some(c) = class.captures(trimmed).filter(|_| !comment) {
             prefix = pending.iter().find(|p| p.0 == "ANY").map_or(String::new(), |p| p.1.clone());
             controller = c[1].to_owned();
             pending.clear();
@@ -253,22 +254,55 @@ fn route_matches(e: &Endpoint, query: &str) -> bool {
     query.split_whitespace().all(|w| hay.contains(&w.to_lowercase()))
 }
 
-/// Search Everywhere's Endpoints tab: the HTTP endpoints of the project's route sources that match `query`.
-#[command(trust = always)]
-pub async fn routes_search(host: &Host, window: &str, query: String, limit: u32) -> IdeResult<Vec<Endpoint>> {
+type EndpointCache = Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<Vec<Endpoint>>>>;
+static ENDPOINTS: std::sync::OnceLock<EndpointCache> = std::sync::OnceLock::new();
+/// Bumped on every invalidation, so a scan that raced with a file change is not stored.
+static EPOCH: AtomicUsize = AtomicUsize::new(0);
+
+fn endpoint_cache() -> &'static EndpointCache {
+    ENDPOINTS.get_or_init(Default::default)
+}
+
+/// The project's route sources changed on disk: its endpoint list is read again on the next search.
+pub(crate) fn sources_changed<'a>(root: &Path, changed: impl IntoIterator<Item = &'a PathBuf>) {
+    let routes = |p: &PathBuf| p.extension().and_then(|e| e.to_str()).is_some_and(|e| matches!(e, "java" | "kt" | "kts" | "py"));
+    if changed.into_iter().any(routes) {
+        EPOCH.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut cache) = endpoint_cache().lock() {
+            cache.remove(root);
+        }
+    }
+}
+
+async fn project_endpoints(host: &Host, window: &str) -> IdeResult<std::sync::Arc<Vec<Endpoint>>> {
+    let root = host.project(window)?.root.clone();
+    if let Some(found) = endpoint_cache().lock().ok().and_then(|c| c.get(&root).cloned()) {
+        return Ok(found);
+    }
+    let epoch = EPOCH.load(Ordering::SeqCst);
     let mut sources = spring_route_sources(host, window).await?;
     sources.extend(python_route_sources(host, window).await?);
-    host.blocking(move || {
-        let mut found: Vec<Endpoint> = sources
-            .iter()
-            .flat_map(|s| endpoints_in(&s.path.0, &s.text))
-            .filter(|e| route_matches(e, &query))
-            .collect();
-        found.sort_by(|a, b| (a.url.len(), &a.url, &a.method).cmp(&(b.url.len(), &b.url, &b.method)));
-        found.truncate(limit as usize);
-        Ok(found)
-    })
-    .await
+    let found = std::sync::Arc::new(host.blocking(move || Ok(index_endpoints(&sources))).await?);
+    if EPOCH.load(Ordering::SeqCst) == epoch
+        && let Ok(mut cache) = endpoint_cache().lock()
+    {
+        cache.insert(root, found.clone());
+    }
+    Ok(found)
+}
+
+fn index_endpoints(sources: &[RouteSource]) -> Vec<Endpoint> {
+    let mut found: Vec<Endpoint> = sources.iter().flat_map(|s| endpoints_in(&s.path.0, &s.text)).collect();
+    found.sort_by(|a, b| (a.url.len(), &a.url, &a.method).cmp(&(b.url.len(), &b.url, &b.method)));
+    found
+}
+
+/// Search Everywhere's Endpoints tab: the HTTP endpoints of the project's route sources that match `query`.
+/// The list is built once per project and read again after a Java, Kotlin or Python file changes.
+#[command(trust = trusted)]
+pub async fn routes_search(host: &Host, window: &str, query: String, limit: u32) -> IdeResult<Vec<Endpoint>> {
+    let all = project_endpoints(host, window).await?;
+    Ok(all.iter().filter(|e| route_matches(e, &query)).take(limit as usize).cloned().collect())
 }
 
 ide_command::domain!(routes: routes_search);
@@ -365,5 +399,23 @@ mod tests {
         let files = sources_in(tmp.path(), &["build/**".to_owned()], SPRING);
         assert_eq!(files.len(), 1, "{:?}", files.iter().map(|f| &f.path).collect::<Vec<_>>());
         assert!(files[0].path.ends_with("module/src/A.java"), "{:?}", files[0].path);
+    }
+
+    #[test]
+    fn a_comment_that_says_class_does_not_start_a_controller() {
+        let java = "@RestController\nclass Menu {\n    /**\n     * A class of its own.\n     */\n    @GetMapping(\"/a\")\n    void a() {}\n}\n";
+        let found = endpoints_in(Path::new("Menu.java"), java);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].controller, "Menu");
+    }
+
+    #[test]
+    fn a_changed_route_source_drops_the_cached_endpoints_of_its_project() {
+        let root = PathBuf::from("/p/cache-test");
+        endpoint_cache().lock().unwrap().insert(root.clone(), Default::default());
+        sources_changed(&root, &[PathBuf::from("/p/cache-test/notes.txt")]);
+        assert!(endpoint_cache().lock().unwrap().contains_key(&root));
+        sources_changed(&root, &[PathBuf::from("/p/cache-test/A.kt")]);
+        assert!(!endpoint_cache().lock().unwrap().contains_key(&root));
     }
 }
