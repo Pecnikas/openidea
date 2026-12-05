@@ -358,3 +358,36 @@ async fn pull_up_moves_a_method_to_the_superclass() {
     assert!(base_now.contains("count()"), "{base_now}");
     assert!(!child_now.contains("count()"), "{child_now}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn change_signature_renames_a_method_and_its_call() {
+    let Fixture { root, host, _tmp, .. } = start().await;
+    let dir = "data/impl/src/main/java/shop/data/impl";
+    let text = "package shop.data.impl;\n\npublic class Counter {\n    int count(int step) {\n        return step;\n    }\n\n    int twice() {\n        return count(1) * 2;\n    }\n}\n";
+    std::fs::write(root.join(dir).join("Counter.java"), text).unwrap();
+    let file = format!("{dir}/Counter.java");
+    let deadline = Instant::now() + Duration::from_secs(420);
+    let mut found = None;
+    while Instant::now() < deadline && found.is_none() {
+        let (doc, at) = offset(&host, &root, &file, "int count(", "count").await;
+        match ops::lsp::lsp_signature_info(&host, WINDOW, ide_core::RequestId::next(), doc, at).await {
+            Ok(info) => found = Some((doc, at, info)),
+            Err(e) => {
+                println!("not yet: {e:?}");
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+    }
+    let (doc, at, mut info) = found.expect("the signature of count");
+    info.method_name = "total".into();
+    let refactored = ops::lsp::lsp_change_signature(&host, WINDOW, ide_core::RequestId::next(), doc, at, info, false, None)
+        .await
+        .unwrap();
+    println!("PROBLEMS {:?}", refactored.problems);
+    ops::lsp::apply_workspace_edit(&host, WINDOW, refactored.edit.expect("an edit")).await.unwrap();
+    let opened = ops::doc::doc_open(&host, WINDOW, root.join(&file)).await.unwrap();
+    let now = ops::doc::doc_snapshot(&host, WINDOW, opened.id).await.unwrap().text;
+    println!("AFTER {now}");
+    assert!(now.contains("int total(int step)") && now.contains("total(1) * 2"), "{now}");
+}
