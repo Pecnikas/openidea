@@ -52,6 +52,7 @@ pub enum RepoState {
 
 pub enum GitEvent {
     Committed,
+    TextFilterCleared,
 }
 
 impl EventEmitter<GitEvent> for Git {}

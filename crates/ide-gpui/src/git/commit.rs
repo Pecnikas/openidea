@@ -202,6 +202,7 @@ impl CommitPanel {
                     this.amended = None;
                     this.message.update(cx, |m, cx| m.set_value("", window, cx));
                 }
+                GitEvent::TextFilterCleared => {}
             }),
         ];
         Self {

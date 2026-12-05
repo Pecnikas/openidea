@@ -1115,7 +1115,7 @@ fn a_tag_is_made_on_the_commit_and_a_bad_or_taken_name_is_refused(cx: &mut TestA
 #[gpui_kit::test]
 fn the_branch_menu_updates_compares_and_keeps_favorites(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
-    let (git, dir, _panel) = linear(&mut rig);
+    let (git, dir, panel) = linear(&mut rig);
     let remote = bare_remote(&rig, &dir);
     let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
     git_cli(&dir, &["push", "-q", "-u", "origin", &base]);
@@ -1146,13 +1146,24 @@ fn the_branch_menu_updates_compares_and_keeps_favorites(cx: &mut TestAppContext)
     wait(&mut rig, &git, "the update", |_| dir.join("e.txt").exists());
     assert_eq!(git_cli(&dir, &["rev-parse", "HEAD"]), git_cli(&other, &["rev-parse", "HEAD"]));
 
-    // compare: the log shows exactly what git says for each side
+    // compare: the log shows exactly what git says for each side, whatever text filter was typed before
+    let text = panel.read_with(&rig.cx, |p, _| p.text_input().clone());
+    rig.cx.update(|window, cx| {
+        text.update(cx, |t, cx| t.set_value("no such commit", window, cx));
+        git.update(cx, |g, cx| {
+            let mut f = g.filter.clone();
+            f.text = "no such commit".into();
+            g.set_filter(f, cx)
+        })
+    });
+    wait(&mut rig, &git, "the text filter", |g| g.filter.text == "no such commit");
     rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(topic.clone(), 8, window, cx)));
     let incoming = git_cli(&dir, &["log", "--format=%s", &format!("{base}..topic")]);
     wait(&mut rig, &git, "the incoming side", |g| {
         g.log.iter().map(|c| c.summary.clone()).collect::<Vec<_>>() == incoming.lines().collect::<Vec<_>>()
             && !g.log.is_empty()
     });
+    assert_eq!(text.read_with(&rig.cx, |t, _| t.value().to_string()), "");
     rig.cx.update(|_, cx| git.update(cx, |g, cx| g.compare_side(false, cx)));
     let outgoing = git_cli(&dir, &["log", "--format=%s", &format!("topic..{base}")]);
     wait(&mut rig, &git, "the outgoing side", |g| {
