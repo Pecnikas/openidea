@@ -1,6 +1,7 @@
 //! The per-branch menu shared by the branch popup and the branches pane of the log.
 
 use super::{Git, GitEvent};
+use crate::difftab::ChainFile;
 use crate::ctxpop::Row;
 use gpui_kit::*;
 use ide_core::RequestId;
@@ -184,6 +185,34 @@ impl Git {
             cx.emit(GitEvent::TextFilterCleared);
         }
         self.set_filter(filter, cx);
+    }
+
+    /// Show Branch Diff: the files that differ between the two branches, as a diff tab that steps through them.
+    pub fn show_branch_diff(&mut self, cx: &mut Context<Self>) {
+        let (Some((other, current)), Some(root)) = (self.compare.clone(), self.key.clone()) else { return };
+        let (from, to) = (other.clone(), current.clone());
+        let task = self
+            .backend
+            .call(cx, move |host, w| async move { vcs::vcs_diff_revisions(&host, &w, None, from, to).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(files) if files.is_empty() => this.done(format!("No differences between {other} and {current}"), cx),
+                Ok(files) => {
+                    let chain = files
+                        .into_iter()
+                        .map(|f| ChainFile { path: root.join(&f.path), old: f.old_path.map(|o| root.join(o)) })
+                        .collect();
+                    let workspace = this.workspace.clone();
+                    cx.defer(move |cx| {
+                        workspace.update(cx, |w, cx| w.open_revs_diff(chain, 0, other, current, cx)).ok();
+                    });
+                }
+                Err(e) => this.output = e.message,
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn end_compare(&mut self, cx: &mut Context<Self>) {

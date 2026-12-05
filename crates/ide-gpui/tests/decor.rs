@@ -399,6 +399,35 @@ fn the_hunk_popup_opens_the_diff_of_the_file(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_hunk_popup_stages_its_change(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\ntwo\n")]);
+    rig.trust();
+    let dir = rig.project();
+    git_cli(&dir, &["init", "-q"]);
+    for args in
+        [["config", "user.name", "T"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]]
+    {
+        git_cli(&dir, &args);
+    }
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-q", "-m", "first"]);
+    let view = open(&mut rig, "a.txt");
+    edit(&mut rig, &view, Position::new(1, 0), "x");
+    rig.cx.update(|_, cx| view.update(cx, |v, cx| v.save(cx)));
+    wait(&mut rig, "saved with a hunk", |cx| view.read_with(cx, |v, _| !v.is_dirty() && v.decor.hunks.len() == 1));
+    rig.cx.update(|window, cx| view.update(cx, |v, cx| decor::goto_hunk(v, 0, window, cx)));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let at = rig.cx.debug_bounds("hunk-stage").expect("the Stage button").center();
+    rig.cx.simulate_click(at, gpui_kit::Modifiers::none());
+    wait(&mut rig, "the change in the index", |_| {
+        let out = std::process::Command::new("git").args(["diff", "--cached"]).current_dir(&dir).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).contains("+xtwo")
+    });
+}
+
+#[gpui_kit::test]
 fn the_branch_widget_is_as_wide_as_its_name(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("a.txt", b"x\n")]);
     let dir = rig.project();

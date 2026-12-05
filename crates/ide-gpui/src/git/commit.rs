@@ -210,6 +210,11 @@ impl CommitPanel {
                     this.amended = None;
                     this.message.update(cx, |m, cx| m.set_value("", window, cx));
                 }
+                GitEvent::MergeMessage(text) => {
+                    if this.message.read(cx).value().trim().is_empty() {
+                        this.message.update(cx, |m, cx| m.set_value(text.clone(), window, cx));
+                    }
+                }
                 GitEvent::TextFilterCleared => {}
             }),
         ];
@@ -384,7 +389,7 @@ impl CommitPanel {
             sign_off: self.sign_off,
             author: Some(self.author.read(cx).value().to_string()),
             no_hooks: !self.hooks,
-            include: Some(self.checked()),
+            include: (!self.git.read(cx).merging()).then(|| self.checked()),
             push,
         };
         self.git.update(cx, |g, cx| g.commit_with(request, cx));
@@ -740,6 +745,10 @@ impl CommitPanel {
             Item::Dir { name } => (name.clone(), file_count(row.files.len()), p.fg, format!("commit-dir-{name}")),
             Item::File { path, rel } => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = match status(path).and_then(|c| c.renamed_from.as_deref()) {
+                    Some(from) => format!("{} -> {name}", from.rsplit('/').next().unwrap_or(from)),
+                    None => name,
+                };
                 let dir = Path::new(rel).parent().filter(|d| !self.by_dir && !d.as_os_str().is_empty());
                 let kind = status(path).and_then(|c| c.unstaged.or(c.staged));
                 let tone = match kind {
@@ -870,6 +879,39 @@ impl CommitPanel {
             )
             .into_any_element(),
         )
+    }
+
+    /// The merge waiting for its commit: what it is and how to give it up.
+    fn merge_banner(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let git = self.git.read(cx);
+        let conflicts = git.changes.iter().filter(|c| c.unstaged == Some(ChangeKind::Conflicted)).count();
+        let text = match git.branch_name() {
+            Some(b) => format!("Merging into '{b}'"),
+            None => "Merging".to_owned(),
+        };
+        let text = if conflicts > 0 { format!("{text} \u{b7} {conflicts} conflicts") } else { format!("{text} \u{b7} commit to conclude") };
+        div()
+            .id("commit-merge-banner")
+            .debug_selector(|| "commit-merge-banner".to_owned())
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .h(px(28.))
+            .border_t_1()
+            .border_color(p.border)
+            .text_size(metrics::FS_SMALL)
+            .child(div().flex_1().min_w_0().truncate().child(text))
+            .child(div().debug_selector(|| "commit-abort-merge".to_owned()).child(
+                Button::new("commit-abort-merge")
+                    .ghost()
+                    .small()
+                    .label("Abort Merge")
+                    .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.abort_merge(cx)))),
+            ))
     }
 
     fn commit_box(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1128,6 +1170,7 @@ impl Render for CommitPanel {
                     .child(list)
                     .when(empty, |d| d.child(div().p_2().text_color(p.fg_muted).child("No changes"))),
             )
+            .children(self.git.read(cx).merging().then(|| self.merge_banner(cx)))
             .child(self.commit_box(cx))
             .children(self.menu_view(cx))
             .children(self.view_menu_view(cx))
