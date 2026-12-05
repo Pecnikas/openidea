@@ -591,6 +591,7 @@ impl Hints {
                 .snap_to_window_with_margin(px(8.))
                 .child(
                     div()
+                        .occlude()
                         .max_w(px(720.))
                         .px_2()
                         .py_1()

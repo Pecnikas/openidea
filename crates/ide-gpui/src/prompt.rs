@@ -372,6 +372,7 @@ impl Render for Overlay {
             div()
                 .id(("balloon", id as usize))
                 .debug_selector(move || format!("balloon-{id}"))
+                .occlude()
                 .w(px(360.))
                 .p_2()
                 .gap_1()
@@ -441,6 +442,7 @@ impl Render for Overlay {
             });
             div()
                 .id("notification-log")
+                .occlude()
                 .on_mouse_down_out(
                     cx.listener(|_, _, window, cx| cx.defer_in(window, |this, _, cx| this.close_log(cx))),
                 )
