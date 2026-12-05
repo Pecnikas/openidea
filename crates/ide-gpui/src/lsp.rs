@@ -51,7 +51,9 @@ actions!(
         RefactorSignature,
         RefactorInterface,
         RefactorTypeAlias,
-        RefactorSafeDelete
+        RefactorSafeDelete,
+        RefactorPullUp,
+        RefactorPushDown
     ]
 );
 

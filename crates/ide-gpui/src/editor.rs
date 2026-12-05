@@ -15,7 +15,7 @@ use crate::icons;
 use crate::lens::{self, Lens};
 use crate::lsp::{
     self, ApplyQuickFix, Diag, GenerateCode, RefactorConstant, RefactorInline, RefactorMethod, RefactorMove,
-    RefactorInterface, RefactorSafeDelete, RefactorSignature, RefactorThis, RefactorTypeAlias, RefactorVariable, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod,
+    RefactorInterface, RefactorPullUp, RefactorPushDown, RefactorSafeDelete, RefactorSignature, RefactorThis, RefactorTypeAlias, RefactorVariable, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod,
     GotoTypeDeclaration, Intel, IntelEvent, NextProblem, ParameterInfo, PrevProblem, Provider, QuickDocumentation,
     RenameSymbol, ShowUsages,
 };
@@ -126,6 +126,7 @@ pub struct DocView {
     note: Option<&'static str>,
     /// A library class opened from a language server: its origin and what the banner offers.
     pub library: Option<Library>,
+    pub hier: Option<crate::hierarchy::Dialog>,
     /// The file changed (`Some(false)`) or vanished (`Some(true)`) on disk under unsaved edits.
     pub conflict: Option<bool>,
     sync: DocSync,
@@ -319,6 +320,7 @@ impl DocView {
             line_ending: info.line_ending.name().to_owned(),
             read_only: info.read_only || info.too_large,
             library: None,
+            hier: None,
             note: if info.too_large {
                 Some("The file is too large: editing and code insight are disabled.")
             } else if info.read_only {
@@ -591,6 +593,10 @@ impl DocView {
             }
         })
         .detach();
+    }
+
+    pub(crate) fn ask_prompt(&self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
     pub(crate) fn say(&self, level: Level, text: String, cx: &mut Context<Self>) {
@@ -2227,6 +2233,12 @@ impl Render for DocView {
             .on_action(cx.listener(|this, _: &RefactorInterface, w, cx| this.actions_only(Only::Interface, w, cx)))
             .on_action(cx.listener(|this, _: &RefactorTypeAlias, w, cx| this.actions_only(Only::TypeAlias, w, cx)))
             .on_action(cx.listener(|this, _: &RefactorSafeDelete, w, cx| this.safe_delete(w, cx)))
+            .on_action(cx.listener(|this, _: &RefactorPullUp, w, cx| {
+                this.start_hierarchy(ide_lsp::types::HierarchyRefactoring::PullUp, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RefactorPushDown, w, cx| {
+                this.start_hierarchy(ide_lsp::types::HierarchyRefactoring::PushDown, w, cx)
+            }))
             .on_action(cx.listener(|this, _: &ParameterInfo, _, cx| {
                 if let Some(provider) = this.provider.clone() {
                     let state = this.state.clone();
@@ -2323,6 +2335,7 @@ impl Render for DocView {
                         .child(self.hints.paint_bulb(&self.state, cx))
                         .children(signature)
                         .children(quick_doc)
+                        .children(self.hierarchy_view(cx))
                         .children(deco_ui::overlays(self, cx))
                         .children(crate::ctxmenu::menu_view(self, window, cx))
                         .children(self.surround.as_ref().map(|s| crate::tplui::view(s, &cx.entity(), cx)))

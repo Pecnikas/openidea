@@ -296,3 +296,65 @@ async fn library_targets_open_as_virtual_documents() {
         assert!(opened.read_only && opened.text.contains(expect), "{word}: {}", &opened.text[..opened.text.len().min(300)]);
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn pull_up_moves_a_method_to_the_superclass() {
+    let Fixture { root, host, _tmp, .. } = start().await;
+    let dir = "data/impl/src/main/java/shop/data/impl";
+    std::fs::write(root.join(dir).join("Base.java"), "package shop.data.impl;\n\npublic abstract class Base {\n}\n").unwrap();
+    let child = "package shop.data.impl;\n\npublic class Child extends Base {\n    int count() {\n        return 1;\n    }\n}\n";
+    std::fs::write(root.join(dir).join("Child.java"), child).unwrap();
+    ops::doc::doc_open(&host, WINDOW, root.join(dir).join("Base.java")).await.unwrap();
+    let file = format!("{dir}/Child.java");
+    let deadline = Instant::now() + Duration::from_secs(420);
+    let mut found = None;
+    while Instant::now() < deadline && found.is_none() {
+        let (doc, at) = offset(&host, &root, &file, "class Child", "Child").await;
+        let result = ops::lsp::lsp_hierarchy_members(
+            &host,
+            WINDOW,
+            ide_core::RequestId::next(),
+            doc,
+            at,
+            ide_lsp::types::HierarchyRefactoring::PullUp,
+        )
+        .await;
+        match result {
+            Ok(info) if info.members.iter().any(|m| m.label.contains("count")) && !info.targets.is_empty() => {
+                found = Some((doc, at, info))
+            }
+            other => {
+                println!("not yet: {other:?}");
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+    }
+    let (doc, at, info) = found.expect("members and targets of Child");
+    println!("MEMBERS {:?} TARGETS {:?}", info.members, info.targets);
+    let member = info.members.iter().find(|m| m.label.contains("count")).unwrap();
+    let target = info.targets.iter().find(|t| t.name == "Base").expect("Base is a destination");
+    let refactored = ops::lsp::lsp_hierarchy_refactor(
+        &host,
+        WINDOW,
+        ide_core::RequestId::next(),
+        doc,
+        at,
+        ide_lsp::types::HierarchyRefactoring::PullUp,
+        Some(target.id.clone()),
+        vec![ide_lsp::types::HierarchyChoice { id: member.id.clone(), make_abstract: false }],
+    )
+    .await
+    .unwrap();
+    println!("PROBLEMS {:?}", refactored.problems);
+    let edit = refactored.edit.expect("an edit");
+    ops::lsp::apply_workspace_edit(&host, WINDOW, edit).await.unwrap();
+    let base = std::fs::read_to_string(root.join(dir).join("Base.java")).unwrap();
+    let moved = ops::doc::doc_open(&host, WINDOW, root.join(dir).join("Child.java")).await.unwrap();
+    let child_now = ops::doc::doc_snapshot(&host, WINDOW, moved.id).await.unwrap().text;
+    let base_doc = ops::doc::doc_open(&host, WINDOW, root.join(dir).join("Base.java")).await.unwrap();
+    let base_now = ops::doc::doc_snapshot(&host, WINDOW, base_doc.id).await.unwrap().text;
+    println!("BASE {base}\nBASE DOC {base_now}\nCHILD {child_now}");
+    assert!(base_now.contains("count()"), "{base_now}");
+    assert!(!child_now.contains("count()"), "{child_now}");
+}
