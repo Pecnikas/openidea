@@ -102,3 +102,18 @@ fn cmd_shift_a_opens_search_everywhere_on_actions(cx: &mut TestAppContext) {
         assert_eq!(e.tab(), Tab::Actions);
     });
 }
+
+#[gpui_kit::test]
+fn the_preview_button_shows_the_lines_of_the_selected_file(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("needle.txt", b"say needle here\nsecond\n")]);
+    let e = show(&mut rig);
+    rig.cx.simulate_input("/files needle");
+    let probe = e.clone();
+    rig.until("the file", |cx| probe.read_with(cx, |e, _| !e.entries(Sec::Files).is_empty()));
+    rig.cx.update(|window, _| window.refresh());
+    let at = rig.cx.debug_bounds("se-preview").expect("the preview button").center();
+    rig.cx.simulate_click(at, gpui_kit::Modifiers::none());
+    let probe = e.clone();
+    rig.until("the preview", |cx| probe.read_with(cx, |e, _| !e.preview_lines().is_empty()));
+    assert_eq!(e.read_with(&rig.cx, |e, _| e.preview_lines()), vec!["say needle here", "second"]);
+}

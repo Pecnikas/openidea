@@ -6,6 +6,7 @@ use crate::lsp::Intel;
 use crate::quick::{QuickClose, QuickDown, QuickUp};
 use crate::theme::{self, metrics};
 use futures::StreamExt as _;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -87,6 +88,8 @@ pub fn sections_for(tab: Tab, empty: bool) -> Vec<Sec> {
     }
 }
 
+const PREVIEW_BEFORE: u32 = 4;
+const PREVIEW_AFTER: u32 = 8;
 const ALL_LIMIT: u32 = 6;
 const TAB_LIMIT: u32 = 50;
 const MORE_ALL: u32 = 15;
@@ -315,7 +318,20 @@ pub fn split_mask(mask: &str) -> (Vec<String>, Vec<String>) {
     (include, exclude)
 }
 
+/// The lines around the selected entry that the preview pane shows.
+struct Preview {
+    key: (PathBuf, u32),
+    first: u32,
+    hit: u32,
+    lines: Vec<String>,
+    styles: Vec<crate::syntax::LineStyles>,
+}
+
 pub struct Everywhere {
+    preview_on: bool,
+    preview: Option<Preview>,
+    preview_key: Option<(PathBuf, u32)>,
+    preview_task: Option<Task<()>>,
     filters: Filters,
     mask: Entity<InputState>,
     filter_open: bool,
@@ -360,6 +376,10 @@ impl Everywhere {
             }
         });
         Self {
+            preview_on: false,
+            preview: None,
+            preview_key: None,
+            preview_task: None,
             filters: Filters::default(),
             mask,
             filter_open: false,
@@ -382,6 +402,85 @@ impl Everywhere {
             backend,
             _subscription: subscription,
         }
+    }
+
+    pub fn preview_lines(&self) -> Vec<String> {
+        self.preview.as_ref().map(|p| p.lines.clone()).unwrap_or_default()
+    }
+
+    pub fn toggle_preview(&mut self, cx: &mut Context<Self>) {
+        self.preview_on = !self.preview_on;
+        self.preview_key = None;
+        self.preview = None;
+        cx.notify();
+    }
+
+    /// Loads the lines around the selected file, symbol or text hit when it is not what the pane shows.
+    fn sync_preview(&mut self, cx: &mut Context<Self>) {
+        let entry = match self.rows.get(self.selected) {
+            Some(Row::Entry(sec, n)) => self.sections[sec.index()].entries.get(*n),
+            _ => None,
+        };
+        let key = entry.filter(|e| e.action.is_none() && e.path.is_file()).map(|e| (e.path.clone(), e.pos.map_or(0, |p| p.line)));
+        if key == self.preview_key {
+            return;
+        }
+        self.preview_key = key.clone();
+        let Some((path, line)) = key else {
+            self.preview = None;
+            return;
+        };
+        let first = line.saturating_sub(PREVIEW_BEFORE);
+        let read = cx.background_spawn({
+            let path = path.clone();
+            async move {
+                let text = std::fs::read_to_string(path).unwrap_or_default();
+                text.lines()
+                    .skip(first as usize)
+                    .take((line - first + PREVIEW_AFTER) as usize)
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            }
+        });
+        self.preview_task = Some(cx.spawn(async move |this, cx| {
+            let lines = read.await;
+            this.update(cx, |this, cx| {
+                if this.preview_key.as_ref() == Some(&(path.clone(), line)) {
+                    let lang = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+                    let styles = crate::syntax::line_styles(&lang, &lines, cx);
+                    this.preview = Some(Preview { key: (path, line), first, hit: line, lines, styles });
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn preview_pane(&self, cx: &App) -> Option<Div> {
+        let p = self.preview.as_ref().filter(|p| Some(&p.key) == self.preview_key.as_ref())?;
+        let theme = cx.theme();
+        let lines = p.lines.iter().zip(&p.styles).enumerate().map(|(n, (text, styles))| {
+            let line = p.first + n as u32;
+            div()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .px_2()
+                .h(px(18.))
+                .when(line == p.hit, |d| d.bg(theme::palette(cx).current_line))
+                .child(div().w(px(36.)).text_color(theme.muted_foreground).child(format!("{}", line + 1)))
+                .child(StyledText::new(text.clone()).with_highlights(styles.clone()))
+        });
+        Some(
+            div()
+                .h(px(160.))
+                .flex_none()
+                .font_family(theme.mono_font_family.clone())
+                .overflow_hidden()
+                .border_t_1()
+                .border_color(theme.border)
+                .children(lines),
+        )
     }
 
     /// Whether the funnel of the shown tab leaves something out.
@@ -810,6 +909,9 @@ impl Render for Everywhere {
         if std::mem::take(&mut self.focus_pending) {
             self.input.update(cx, |i, cx| i.focus(window, cx));
         }
+        if self.preview_on {
+            self.sync_preview(cx);
+        }
         let p = *theme::palette(cx);
         let tabs = TABS
             .iter()
@@ -828,12 +930,27 @@ impl Render for Everywhere {
                     .on_click(cx.listener(move |this, _, window, cx| this.set_tab(tab, window, cx)))
             })
             .collect::<Vec<_>>();
+        let eye = div()
+            .id("se-preview")
+            .debug_selector(|| "se-preview".to_owned())
+            .ml_auto()
+            .size(px(26.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(metrics::CONTROL_RADIUS)
+            .cursor_pointer()
+            .tooltip(theme::tooltip("Preview"))
+            .when(self.preview_on, |d| d.bg(p.selected))
+            .when(!self.preview_on, |d| d.hover(|d| d.bg(p.hover)))
+            .child(crate::icons::icon("editor-preview", metrics::ICON, cx))
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_preview(cx)));
+        let pane = self.preview_on.then(|| self.preview_pane(cx)).flatten();
         let funnel = matches!(self.tab, Tab::Files | Tab::Classes | Tab::Symbols | Tab::Text).then(|| {
             let on = self.filter_active(cx);
             div()
                 .id("se-filter")
                 .debug_selector(|| "se-filter".to_owned())
-                .ml_auto()
                 .size(px(26.))
                 .flex()
                 .items_center()
@@ -968,10 +1085,12 @@ impl Render for Everywhere {
                             .gap_1()
                             .items_center()
                             .children(tabs)
+                            .child(eye)
                             .children(funnel),
                     )
                     .child(div().h(px(30.)).px_2().child(Input::new(&self.input)))
                     .child(list)
+                    .children(pane)
                     .children(popup),
             )
             .into_any_element()
