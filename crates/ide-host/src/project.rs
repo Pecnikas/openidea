@@ -337,6 +337,7 @@ impl Host {
                 if cfg.name == "kotlin-lsp" {
                     ide_sdk::apply::configure_gradle_toolchains(cfg);
                 }
+                ide_sdk::apply::hold_gradle_import_without_toolchain(cfg, server_root);
                 if cfg.name == "jdtls" {
                     let problem = ide_lsp::jdtls::configure_formatter(
                         cfg,

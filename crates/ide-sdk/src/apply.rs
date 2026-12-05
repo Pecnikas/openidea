@@ -564,6 +564,17 @@ pub fn configure_gradle_toolchains(cfg: &mut LanguageServerConfig) {
     merge(settings, json!({"java": {"import": {"gradle": {"arguments": all}}}}));
 }
 
+/// jdtls writes `bin/` into every module of a Gradle import that fails for want of the toolchain JDK, and keeps
+/// it when a later import goes elsewhere: no Gradle import until the JDK exists. The env marker makes the change
+/// restart the server when the JDK arrives.
+pub fn hold_gradle_import_without_toolchain(cfg: &mut LanguageServerConfig, build_dir: &Path) {
+    if cfg.name != "jdtls" || missing_gradle_toolchain(build_dir).is_none() {
+        return;
+    }
+    merge(cfg.settings.get_or_insert_with(|| json!({})), json!({"java": {"import": {"gradle": {"enabled": false}}}}));
+    cfg.env.insert("OPENIDEA_GRADLE_IMPORT_HELD".into(), "1".into());
+}
+
 /// Buildship keeps a project's Gradle arguments in the jdtls workspace and an import that failed leaves the ones
 /// it started with: a workspace from before [`configure_gradle_toolchains`] listed every JDK (or one that listed
 /// only the JDKs installed then) would never see a JDK installed later. Rewrites that argument in place; call
@@ -3275,6 +3286,20 @@ mod maven_linkage_tests {
         let mut other = custom_server("jdtls", &LanguageServerSettings::default());
         configure_kotlin_gradle_jvm(&mut other, root, root, &settings);
         assert!(other.env.get("JAVA_HOME").is_none());
+    }
+
+    #[test]
+    fn jdtls_gradle_import_waits_for_the_toolchain_jdk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut held = custom_server("jdtls", &LanguageServerSettings::default());
+        std::fs::write(dir.path().join("build.gradle.kts"), "kotlin { jvmToolchain(99) }").unwrap();
+        hold_gradle_import_without_toolchain(&mut held, dir.path());
+        assert_eq!(held.settings.unwrap().pointer("/java/import/gradle/enabled"), Some(&json!(false)));
+        assert_eq!(held.env["OPENIDEA_GRADLE_IMPORT_HELD"], "1");
+        let mut free = custom_server("jdtls", &LanguageServerSettings::default());
+        std::fs::write(dir.path().join("build.gradle.kts"), "plugins { java }").unwrap();
+        hold_gradle_import_without_toolchain(&mut free, dir.path());
+        assert!(free.settings.is_none() && free.env.is_empty());
     }
 
     #[test]

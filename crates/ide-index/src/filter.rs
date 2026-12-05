@@ -59,6 +59,13 @@ pub fn walk_skips(root: &Path, dir: &Path) -> bool {
     !walker.flatten().any(|e| e.path() == dir)
 }
 
+/// The `bin/` folder jdtls compiles into next to the `.project` and `.classpath` it wrote: copies of the sources
+/// (Kotlin files too), not the user's. Hidden from the index, never deleted.
+fn jdt_output(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|n| n == "bin")
+        && dir.parent().is_some_and(|p| p.join(".classpath").is_file() && p.join(".project").is_file())
+}
+
 /// Exclude globs as gitignore reads them: a leading `/` anchors at the root, a bare name matches at any depth.
 fn glob_set(exclude_globs: &[String]) -> GlobSet {
     let mut set = GlobSetBuilder::new();
@@ -273,7 +280,7 @@ impl PathFilter {
                 prefix.push('/');
             }
             prefix.push_str(seg);
-            if excludes.is_match(&prefix) {
+            if excludes.is_match(&prefix) || (seg == "bin" && jdt_output(&base.join(&prefix))) {
                 return true;
             }
         }
@@ -294,6 +301,7 @@ impl PathFilter {
         builder.standard_filters(false).follow_links(false).filter_entry(move |e| {
             !Self::skip_name(&e.file_name().to_string_lossy())
                 && !glob_excluded(&excludes, &root, e.path())
+                && !jdt_output(e.path())
                 && !extra.iter().any(|r| e.path() == r)
         });
         Some(builder)
@@ -449,6 +457,28 @@ mod tests {
         assert!(filter.is_excluded(&root.join(".git/HEAD")));
         assert!(filter.is_excluded(Path::new("/elsewhere/x.rs")));
         assert!(!filter.is_excluded(&root.join("src/new.rs")));
+    }
+
+    #[test]
+    fn jdtls_bin_copies_stay_out_but_a_users_bin_stays_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(dir.path()).unwrap();
+        for f in [
+            "core/.project",
+            "core/.classpath",
+            "core/bin/main/Money.kt",
+            "core/src/main/Money.kt",
+            "tools/bin/run.sh",
+        ] {
+            touch(&root, f);
+        }
+        let filter = PathFilter::new(&root, &vec![].into(), &[]);
+        let mut found: Vec<String> =
+            filter.walk(&root, &AtomicBool::new(false)).iter().filter_map(|f| filter.rel(&f.path)).collect();
+        found.sort();
+        assert_eq!(found, vec!["core/.classpath", "core/.project", "core/src/main/Money.kt", "tools/bin/run.sh"]);
+        assert!(filter.is_excluded(&root.join("core/bin/test/MoneyTest.kt")));
+        assert!(!filter.is_excluded(&root.join("tools/bin/run.sh")));
     }
 
     #[test]
