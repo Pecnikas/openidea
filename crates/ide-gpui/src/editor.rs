@@ -2630,7 +2630,11 @@ impl EditorArea {
     pub fn activate(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.cur().tabs.len() {
             if let Some(old) = self.active().cloned() {
-                old.update(cx, |v, _| v.away += 1);
+                old.update(cx, |v, cx| {
+                    v.away += 1;
+                    v.state.update(cx, |s, cx| s.clear_hover_state(cx));
+                    v.quick.close_unpinned();
+                });
             }
             self.cur_mut().active = index;
             self.cur_mut().diff_front = false;

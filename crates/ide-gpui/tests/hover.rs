@@ -106,3 +106,28 @@ fn a_quick_fix_key_closes_the_hover(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     assert!(state.read_with(&rig.cx, |s, _| s.hover_popover().is_none()));
 }
+
+#[gpui_kit::test]
+fn a_hover_does_not_stay_on_a_tab_that_was_left(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"let value = 1;\n"), ("b.fk", b"let other = 2;\n")]);
+    for name in ["a.fk", "b.fk"] {
+        let file = rig.project().join(name);
+        rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+        let ws = rig.ws.clone();
+        let want = if name == "a.fk" { 1 } else { 2 };
+        rig.until("the tab", move |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == want));
+    }
+    let editors = rig.ws.read_with(&rig.cx, |w, _| w.editors().clone());
+    editors.update(&mut rig.cx, |e, cx| e.activate(0, cx));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let hover = lsp_types::Hover {
+        contents: lsp_types::HoverContents::Scalar(lsp_types::MarkedString::String("x".into())),
+        range: None,
+    };
+    state.update(&mut rig.cx, |s, cx| s.present_hover(4..9, hover, cx));
+    assert!(state.read_with(&rig.cx, |s, _| s.hover_popover().is_some()));
+    editors.update(&mut rig.cx, |e, cx| e.activate(1, cx));
+    rig.cx.run_until_parked();
+    assert!(state.read_with(&rig.cx, |s, _| s.hover_popover().is_none()));
+}
