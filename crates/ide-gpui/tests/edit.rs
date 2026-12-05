@@ -305,7 +305,7 @@ fn the_context_menu_lists_the_web_items_in_order_and_each_can_run(cx: &mut TestA
     );
     assert_eq!(
         labels(&entries(false, false)),
-        "Show Context Actions|-|Paste|Column Selection Mode|-|Find Usages|Go To|-|Folding|-|Rename\u{2026}|-|Split Right"
+        "Show Context Actions|-|Paste|Column Selection Mode|-|Find Usages|Go To|-|Folding|-|Rename\u{2026}|-|Split Right|Git"
     );
     fn leaves(list: Vec<Entry>, out: &mut Vec<Box<dyn gpui_kit::Action>>) {
         for e in list {
