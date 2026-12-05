@@ -832,3 +832,29 @@ fn the_more_button_opens_the_menu_of_force_and_smart_steps(cx: &mut TestAppConte
         assert!(rig.cx.debug_bounds(key).is_some(), "row {id}");
     }
 }
+
+#[gpui_kit::test]
+fn up_and_down_in_the_console_field_walk_the_typed_expressions(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| {
+        dbg.update(cx, |d, cx| {
+            d.remember(true, "one");
+            d.remember(true, "two");
+            d.show_tab(ide_gpui::debug::DebugTab::Console, cx);
+        })
+    });
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Debug, cx)));
+    rig.cx.run_until_parked();
+    let field = rig.cx.debug_bounds("dbg-console-field").expect("the console field").center();
+    rig.cx.simulate_click(field, Modifiers::default());
+    let newest = |rig: &Rig| dbg.read_with(&rig.cx, |d, _| d.history(true).first().cloned());
+    rig.cx.simulate_keystrokes("up up enter");
+    rig.cx.run_until_parked();
+    assert_eq!(newest(&rig).as_deref(), Some("one"));
+    rig.cx.simulate_keystrokes("up down up up enter");
+    rig.cx.run_until_parked();
+    assert_eq!(newest(&rig).as_deref(), Some("two"));
+}

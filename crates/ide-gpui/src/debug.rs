@@ -2268,7 +2268,7 @@ impl Render for DebugPanel {
                             .track_scroll(&self.console_scroll)
                             .children(lines),
                     )
-                    .child(self.console_eval.clone())
+                    .child(div().debug_selector(|| "dbg-console-field".into()).child(self.console_eval.clone()))
                     .into_any_element()
             }
             DebugTab::Breakpoints => {

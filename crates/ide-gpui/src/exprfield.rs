@@ -46,6 +46,7 @@ pub struct ExprField {
     seq: u64,
     task: Option<Task<()>>,
     history: bool,
+    recall: Option<usize>,
     _sub: Subscription,
 }
 
@@ -81,6 +82,7 @@ impl ExprField {
             seq: 0,
             task: None,
             history: false,
+            recall: None,
             _sub: sub,
         }
     }
@@ -116,6 +118,10 @@ impl ExprField {
     fn typed(&mut self, cx: &mut Context<Self>) {
         self.history = false;
         let (text, caret) = self.state(cx);
+        let recalled = self.recall.and_then(|i| self.debugger.read(cx).history(true).get(i));
+        if recalled.is_none_or(|r| *r != text) && !(self.recall.is_none() && text.is_empty()) {
+            self.recall = None;
+        }
         if !self.asked.is_empty() {
             self.shown = dbgdata::matching(&self.asked, dbgdata::prefix(&text, caret));
             self.index = 0;
@@ -185,6 +191,23 @@ impl ExprField {
         cx.notify();
     }
 
+    /// Up and Down in the console walk the typed expressions, newest first; past the newest the field is empty.
+    fn recall(&mut self, older: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.debugger.read(cx).history(true).to_vec();
+        let next = match (self.recall, older) {
+            (None, true) => Some(0),
+            (Some(i), true) => Some((i + 1).min(list.len().saturating_sub(1))),
+            (Some(0), false) | (None, false) => None,
+            (Some(i), false) => Some(i - 1),
+        };
+        if list.is_empty() || (next.is_none() && self.recall.is_none()) {
+            return;
+        }
+        let text = next.map_or("", |i| list[i].as_str()).to_owned();
+        self.set_text(&text, window, cx);
+        self.recall = next;
+    }
+
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let n = self.shown.len() as isize;
         self.index = (self.index as isize + by).rem_euclid(n) as usize;
@@ -248,13 +271,25 @@ impl Render for ExprField {
         div()
             .key_context("ExprField")
             .on_action(cx.listener(
-                |this, _: &ExprDown, _, cx| {
-                    if this.shown.is_empty() { cx.propagate() } else { this.step(1, cx) }
+                |this, _: &ExprDown, window, cx| {
+                    if !this.shown.is_empty() {
+                        this.step(1, cx)
+                    } else if this.console {
+                        this.recall(false, window, cx)
+                    } else {
+                        cx.propagate()
+                    }
                 },
             ))
             .on_action(cx.listener(
-                |this, _: &ExprUp, _, cx| {
-                    if this.shown.is_empty() { cx.propagate() } else { this.step(-1, cx) }
+                |this, _: &ExprUp, window, cx| {
+                    if !this.shown.is_empty() {
+                        this.step(-1, cx)
+                    } else if this.console {
+                        this.recall(true, window, cx)
+                    } else {
+                        cx.propagate()
+                    }
                 },
             ))
             .on_action(cx.listener(
