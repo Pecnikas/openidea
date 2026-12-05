@@ -201,7 +201,7 @@ def handle(req):
         elif before.endswith("k"):
             asked["at"] = (params["textDocument"]["uri"], pos)
             reply(req, {"isIncomplete": False, "items": [
-                {"label": "kot", "kind": 2, "detail": "()", "sortText": "1", "insertText": "",
+                {"label": "kot", "kind": 2, "detail": "(x: Int)", "sortText": "1", "insertText": "",
                  "command": {"title": "Apply Completion", "command": "fake.apply", "arguments": [1]}}]})
         elif before.endswith("b"):
             reply(req, {"isIncomplete": False, "items": [

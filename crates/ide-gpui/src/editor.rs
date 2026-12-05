@@ -127,6 +127,8 @@ pub struct DocView {
     pub(crate) key_hover: bool,
     plain_tab: bool,
     away: u64,
+    /// Where a Kotlin call that takes arguments was accepted: the caret goes inside the `()` the server inserts there.
+    pub(crate) call_inside: Option<usize>,
     pub(crate) quick: crate::quickdoc::QuickDoc,
     pub(crate) rename: Option<crate::rename::Session>,
     pub(crate) rename_old: Option<(String, usize)>,
@@ -266,7 +268,8 @@ impl DocView {
             }),
             cx.subscribe_in(&state, window, |this, _, event: &InputEvent, _, cx| {
                 if let (InputEvent::CompletionAccepted(data), Some(p)) = (event, &this.provider) {
-                    p.accepted(data.as_ref().and_then(|d| d.as_u64()).map(|n| n as usize), cx);
+                    let calls = p.accepted(data.as_ref().and_then(|d| d.as_u64()).map(|n| n as usize), cx);
+                    this.call_inside = calls.then(|| this.state.read(cx).cursor());
                 }
             }),
             cx.subscribe_in(&events, window, |this, _, event: &BackendEvent, window, cx| {
@@ -321,6 +324,7 @@ impl DocView {
             key_hover: false,
             plain_tab: false,
             away: 0,
+            call_inside: None,
             quick: Default::default(),
             rename: None,
             rename_old: None,
@@ -1791,6 +1795,7 @@ impl DocView {
         if replaces.is_empty() {
             return;
         }
+        let inside = self.call_inside.take();
         self.state.update(cx, |state, cx| {
             let selection = state.selected_range();
             let (mut start, mut end) = (selection.start, selection.end);
@@ -1803,6 +1808,10 @@ impl DocView {
             for r in &replaces {
                 edits.push((r.start..r.end, r.text.clone()));
                 (start, end) = (shift(start, r), shift(end, r));
+            }
+            let landed = |r: &&Replace| inside.is_some_and(|at| r.start <= at && at <= r.end && r.text.ends_with("()"));
+            if selection.is_empty() && inside == Some(selection.start) && replaces.iter().any(|r| landed(&r)) {
+                (start, end) = (start - 1, end - 1);
             }
             state.edit_atomic(&edits, &[(start..end, false)], window, cx);
         });
