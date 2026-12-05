@@ -6,6 +6,7 @@ use common::rig_with;
 use gpui_kit::{AppContext as _, TestAppContext};
 use ide_core::IdeEvent;
 use ide_gpui::backend::BackendEvent;
+use ide_gpui::everywhere::{Sec, Tab};
 use ide_gpui::quick::{Mode, QuickOpen};
 
 #[gpui_kit::test]
@@ -49,4 +50,21 @@ fn the_file_opened_last_is_the_active_tab_even_when_it_loads_first(cx: &mut Test
     rig.cx.run_until_parked();
     let active = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx).unwrap().read(cx).path.clone());
     assert_eq!(active, rig.project().join("small.txt"));
+}
+
+#[gpui_kit::test]
+fn search_everywhere_asks_again_when_the_index_is_ready(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("needle.txt", b"x\n")]);
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.search_everywhere(Tab::Files, window, cx)));
+    let e = rig.ws.read_with(&rig.cx, |w, _| w.everywhere().clone());
+    rig.cx.simulate_input("needle");
+    rig.cx.run_until_parked();
+    let before = e.read_with(&rig.cx, |e, _| e.generation(Sec::Files));
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let index_state = |indexing| BackendEvent::Ide(IdeEvent::IndexState { indexing, files: 1, symbols: 0 });
+
+    rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(index_state(true))));
+    assert_eq!(e.read_with(&rig.cx, |e, _| e.generation(Sec::Files)), before, "still indexing: nothing to ask");
+    rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(index_state(false))));
+    assert!(e.read_with(&rig.cx, |e, _| e.generation(Sec::Files)) > before, "indexing finished: ask again");
 }

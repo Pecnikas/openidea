@@ -1,7 +1,7 @@
 //! Search Everywhere: one popup over classes, files, symbols, actions and text, with a tab per kind.
 //! Web source: `src/features/search/everywhere/model.ts` (tabs, sections, limits).
 
-use crate::backend::Backend;
+use crate::backend::{Backend, BackendEvent};
 use crate::lsp::Intel;
 use crate::quick::{QuickClose, QuickDown, QuickUp};
 use crate::theme::{self, metrics};
@@ -10,7 +10,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_core::{Pos, RequestId, SymbolKind};
+use ide_core::{IdeEvent, Pos, RequestId, SymbolKind};
 use ide_host::ops::{self, Channel, search::SearchEvent};
 use ide_index::SymbolFilter;
 use ide_search::{SearchContext, SearchQuery, SearchScope};
@@ -336,6 +336,7 @@ pub struct Everywhere {
     backend: Backend,
     _subscription: Subscription,
     _mask_subscription: Subscription,
+    _index_subscription: Subscription,
 }
 
 impl Everywhere {
@@ -352,12 +353,19 @@ impl Everywhere {
                 this.query_changed(window, cx);
             }
         });
+        // A query asked while the index was still filling came back empty: ask again when it is done.
+        let on_index = cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, window, cx| {
+            if matches!(event, BackendEvent::Ide(IdeEvent::IndexState { indexing: false, .. })) && this.open {
+                this.query_changed(window, cx);
+            }
+        });
         Self {
             filters: Filters::default(),
             mask,
             filter_open: false,
             seen: BTreeSet::new(),
             _mask_subscription: on_mask,
+            _index_subscription: on_index,
             input,
             tab: Tab::All,
             open: false,
@@ -411,6 +419,10 @@ impl Everywhere {
 
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    pub fn generation(&self, sec: Sec) -> u64 {
+        self.sections[sec.index()].generation
     }
 
     pub fn tab(&self) -> Tab {
