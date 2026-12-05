@@ -108,6 +108,8 @@ const TAB_LIMIT: u32 = 50;
 const MORE_ALL: u32 = 15;
 const MORE_TAB: u32 = 50;
 const RECENT_LIMIT: usize = 15;
+/// Typing pauses this long before the endpoint list is asked for.
+const ENDPOINTS_DELAY: Duration = Duration::from_millis(150);
 const DOUBLE_SHIFT: Duration = Duration::from_millis(300);
 
 /// `/files foo` is the Files tab with the query `foo`.
@@ -666,7 +668,7 @@ impl Everywhere {
             }
             Sec::Endpoints => {
                 let want = limit + 1;
-                let call = backend.call(cx, move |host, w| async move {
+                let call = move |cx: &App| backend.call_trusted(cx, move |host, w| async move {
                     let root = host.project(&w)?.root.clone();
                     let found = ops::routes::routes_search(&host, &w, query, want).await?;
                     Ok(found
@@ -688,6 +690,8 @@ impl Everywhere {
                         .collect::<Vec<_>>())
                 });
                 self.tasks[i] = Some(cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(ENDPOINTS_DELAY).await;
+                    let Ok(call) = cx.update(|_, cx| call(cx)) else { return };
                     let entries = call.await.unwrap_or_default();
                     this.update(cx, |this, cx| publish(this, entries, cx)).ok();
                 }));
