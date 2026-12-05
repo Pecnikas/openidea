@@ -99,7 +99,13 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     on!(true, ViewBookmarks, |this, window, cx| this.open_tool(ToolId::Bookmarks, window, cx));
     let editing = ws.active_editor(cx).is_some();
     on!(editing, crate::bookmarks::ToggleBookmark, |this, _, cx| {
-        this.bookmarks().update(cx, |b, cx| b.toggle_at_caret(None, cx))
+        this.bookmarks_panel().update(cx, |b, cx| b.toggle_at_caret(None, cx))
+    });
+    on!(editing, crate::bookmarks::ToggleBookmarkWithMnemonic, |this, window, cx| {
+        this.bookmarks_panel().update(cx, |b, cx| b.ask_mnemonic(window, cx))
+    });
+    on!(editing, crate::bookmarks::RenameBookmarkAtCaret, |this, window, cx| {
+        this.bookmarks_panel().update(cx, |b, cx| b.rename_at_caret(window, cx))
     });
     on!(true, crate::bookmarks::ShowBookmarks, |this, window, cx| this.show_bookmarks_popup(window, cx));
     on!(editing, crate::hierarchy::TypeHierarchy, |this, window, cx| {
@@ -111,10 +117,10 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     macro_rules! mnemonics {
         ($($toggle:ident $goto:ident $c:literal),*) => {$(
             on!(editing, crate::bookmarks::$toggle, |this, _, cx| {
-                this.bookmarks().update(cx, |b, cx| b.toggle_at_caret(Some($c), cx))
+                this.bookmarks_panel().update(cx, |b, cx| b.toggle_at_caret(Some($c), cx))
             });
             on!(true, crate::bookmarks::$goto, |this, window, cx| {
-                this.bookmarks().update(cx, |b, cx| b.goto_mnemonic($c, window, cx))
+                this.bookmarks_panel().update(cx, |b, cx| b.goto_mnemonic($c, window, cx))
             });
         )*};
     }

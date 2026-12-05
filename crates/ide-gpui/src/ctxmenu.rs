@@ -9,7 +9,7 @@ use crate::lsp::{FindReferences, GotoImplementation, GotoSuperMethod, GotoTypeDe
 use crate::menus::GitShowHistory;
 use crate::search::FindInFiles;
 use crate::workspace::SplitRight;
-use gpui_kit::component::input::{Copy, Cut, GoToDefinition, Paste, ToggleCodeActions};
+use gpui_kit::component::input::{Copy, Cut, GoToDefinition, Paste, Position, ToggleCodeActions};
 use gpui_kit::*;
 
 pub enum Entry {
@@ -66,16 +66,24 @@ pub fn entries(selection: bool, read_only: bool) -> Vec<Entry> {
 /// The right-click menu of an editor that is open.
 #[derive(Clone, Copy)]
 pub enum Menu {
-    Gutter(Point<Pixels>),
+    Gutter(Point<Pixels>, usize),
     Text(Point<Pixels>),
 }
 
 pub mod gutter {
     pub const ANNOTATE: usize = 0;
+    pub const BOOKMARK: usize = 1;
+    pub const RENAME_BOOKMARK: usize = 2;
 }
 
-pub fn gutter_rows(annotating: bool) -> Vec<Row> {
-    vec![Row::item(gutter::ANNOTATE, if annotating { "Close Annotations" } else { "Annotate with Git Blame" })]
+pub fn gutter_rows(annotating: bool, bookmarked: bool) -> Vec<Row> {
+    let mut rows =
+        vec![Row::item(gutter::ANNOTATE, if annotating { "Close Annotations" } else { "Annotate with Git Blame" })];
+    if bookmarked {
+        rows.push(Row::item(gutter::RENAME_BOOKMARK, "Rename Bookmark\u{2026}"));
+    }
+    rows.push(Row::item(gutter::BOOKMARK, if bookmarked { "Delete Bookmark" } else { "Add Bookmark" }).hint("F3"));
+    rows
 }
 
 /// How a keystroke is written in a menu: modifiers as macOS draws them, then the key.
@@ -141,7 +149,10 @@ pub fn menu_view(view: &DocView, window: &Window, cx: &mut Context<DocView>) -> 
     let me = cx.entity();
     let mut actions: Vec<Box<dyn Action>> = Vec::new();
     let (at, list, prefix) = match view.menu? {
-        Menu::Gutter(at) => (at, gutter_rows(view.blame.read(cx).annotate), "gutter-menu"),
+        Menu::Gutter(at, row) => {
+            let marked = view.bookmarks.read(cx).lines_in(&view.path).contains(&(row as u32));
+            (at, gutter_rows(view.blame.read(cx).annotate, marked), "gutter-menu")
+        }
         Menu::Text(at) => {
             let selection = !view.state.read(cx).selected_range().is_empty();
             let focus = view.state.read(cx).focus_handle(cx);
@@ -149,6 +160,10 @@ pub fn menu_view(view: &DocView, window: &Window, cx: &mut Context<DocView>) -> 
         }
     };
     let text = matches!(view.menu, Some(Menu::Text(_)));
+    let gutter_row = match view.menu {
+        Some(Menu::Gutter(_, row)) => Some(row),
+        _ => None,
+    };
     let actions = std::rc::Rc::new(actions);
     let (pick, close) = (me.clone(), me);
     Some(
@@ -163,6 +178,21 @@ pub fn menu_view(view: &DocView, window: &Window, cx: &mut Context<DocView>) -> 
                         v.menu = None;
                         if !text && id == gutter::ANNOTATE {
                             v.blame.update(cx, |b, cx| b.toggle_annotate(cx));
+                        }
+                        if let (Some(row), true) = (gutter_row, id == gutter::BOOKMARK || id == gutter::RENAME_BOOKMARK)
+                        {
+                            let state = v.state.clone();
+                            state.update(cx, |s, cx| s.set_cursor_position(Position::new(row as u32, 0), window, cx));
+                            let action: Box<dyn Action> = if id == gutter::BOOKMARK {
+                                Box::new(crate::bookmarks::ToggleBookmark)
+                            } else {
+                                Box::new(crate::bookmarks::RenameBookmarkAtCaret)
+                            };
+                            let handle = state.read(cx).focus_handle(cx);
+                            window.defer(cx, move |window, cx| {
+                                window.focus(&handle, cx);
+                                window.dispatch_action(action, cx)
+                            });
                         }
                         cx.notify();
                         v.state.read(cx).focus_handle(cx)

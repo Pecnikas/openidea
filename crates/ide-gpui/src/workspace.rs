@@ -68,6 +68,7 @@ pub struct Services {
     pub backend: Backend,
     pub intel: Entity<Intel>,
     pub breakpoints: Entity<Breakpoints>,
+    pub bookmarks: Entity<crate::bookmarks::Bookmarks>,
     pub debugger: Entity<Debugger>,
     pub recovery: Recovery,
 }
@@ -261,6 +262,7 @@ pub struct Workspace {
     right: Option<ToolId>,
     bottom: Option<ToolId>,
     bookmarks_popup: Option<Point<Pixels>>,
+    bookmarks: Entity<crate::bookmarks::Bookmarks>,
     /// Tools whose stripe button stays; the others are under More Tool Windows until opened.
     pinned: std::collections::HashSet<ToolId>,
     more: Option<Point<Pixels>>,
@@ -290,10 +292,12 @@ impl Workspace {
         let intel = cx.new(|cx| Intel::new(&backend, cx));
         let breakpoints = cx.new(|_| Breakpoints::new(backend.clone()));
         let debugger = cx.new(|cx| Debugger::new(backend.clone(), breakpoints.clone(), intel.clone(), cx));
+        let bookmarks = cx.new(|_| crate::bookmarks::Bookmarks::new(backend.dirs.data.clone()));
         let services = Services {
             backend: backend.clone(),
             intel: intel.clone(),
             breakpoints: breakpoints.clone(),
+            bookmarks: bookmarks.clone(),
             debugger: debugger.clone(),
             recovery: Recovery::new(backend.store.clone()),
         };
@@ -304,6 +308,7 @@ impl Workspace {
             cx.new(|cx| crate::toolprompt::ToolPrompts::new(backend.clone(), overlay.clone(), &intel, cx));
         let editors = cx.new(|cx| EditorArea::new(overlay.clone(), services, cx));
         let tree = cx.new(|cx| Tree::new(overlay.clone(), editors.clone(), backend.clone(), window, cx));
+        tree.update(cx, |t, _| t.set_bookmarks(bookmarks.clone()));
         let welcome = cx.new(|cx| Welcome::new(backend.clone(), cx));
         let run = cx.new(|cx| Run::new(weak.clone(), backend.clone(), cx));
         let term = cx.new(|cx| TermPanel::new(weak.clone(), backend.clone(), cx));
@@ -340,7 +345,11 @@ impl Workspace {
         let panels: Vec<(ToolId, AnyView)> = vec![
             (ToolId::Project, tree.clone().into()),
             (ToolId::Structure, cx.new(|cx| crate::structure::StructurePanel::new(editors.clone(), window, cx)).into()),
-            (ToolId::Bookmarks, cx.new(|_| crate::bookmarks::BookmarksPanel::new(editors.clone(), backend.dirs.data.clone())).into()),
+            (
+                ToolId::Bookmarks,
+                cx.new(|cx| crate::bookmarks::BookmarksPanel::new(editors.clone(), bookmarks.clone(), overlay.clone(), cx))
+                    .into(),
+            ),
             (ToolId::Hierarchy, cx.new(|_| crate::hierarchy::HierarchyPanel::new(editors.clone(), backend.clone())).into()),
             (ToolId::Commit, cx.new(|cx| CommitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
             (ToolId::Git, cx.new(|cx| LogPanel::new(git.clone(), weak.clone(), window, cx)).into()),
@@ -555,6 +564,7 @@ impl Workspace {
             left_low: None,
             right: None,
             bookmarks_popup: None,
+            bookmarks: bookmarks.clone(),
             pinned: ToolId::PINNED.into_iter().collect(),
             more: None,
             stripe_menu: None,
@@ -704,8 +714,12 @@ impl Workspace {
         &self.project_widget
     }
 
-    pub fn bookmarks(&self) -> Entity<crate::bookmarks::BookmarksPanel> {
+    pub fn bookmarks_panel(&self) -> Entity<crate::bookmarks::BookmarksPanel> {
         self.panel(ToolId::Bookmarks).downcast().expect("the bookmarks panel")
+    }
+
+    pub fn bookmarks(&self) -> Entity<crate::bookmarks::Bookmarks> {
+        self.bookmarks.clone()
     }
 
     pub fn hierarchy(&self) -> Entity<crate::hierarchy::HierarchyPanel> {
@@ -1411,7 +1425,7 @@ impl Workspace {
                             banner_dismissed: false,
                         });
                         this.tree.update(cx, |t, cx| t.set_root(Some(root.clone()), window, cx));
-                        this.bookmarks().update(cx, |b, cx| b.set_root(Some(root.clone()), cx));
+                        this.bookmarks.update(cx, |b, cx| b.set_root(Some(root.clone()), cx));
                         this.editors.update(cx, |a, cx| a.set_root(Some(root.clone()), cx));
                         this.restore_session(&root, window, cx);
                         this.session_root = Some(root);
@@ -1962,8 +1976,8 @@ impl Render for Workspace {
             .into_any_element()
         });
         let bookmarks_menu = self.bookmarks_popup.map(|at| {
-            let bookmarks = self.bookmarks();
-            let rows = bookmarks.read(cx).popup_rows();
+            let bookmarks = self.bookmarks_panel();
+            let rows = bookmarks.read(cx).popup_rows(cx);
             let (pick, close) = (me.clone(), me.clone());
             crate::ctxpop::menu(
                 "bookmarks-popup",

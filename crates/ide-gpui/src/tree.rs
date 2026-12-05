@@ -90,6 +90,7 @@ mod cmd {
     pub const SAFE_DELETE: usize = 35;
     pub const ASSOCIATED_APP: usize = 36;
     pub const GIT_HISTORY: usize = 37;
+    pub const BOOKMARK: usize = 38;
     pub const NEW_PACKAGE: usize = 100;
     pub const NEW_PY_PACKAGE: usize = 101;
     /// `NEW_TEMPLATE + template * KINDS + kind`: an entry of `newfile::TEMPLATES`.
@@ -434,6 +435,7 @@ pub struct Tree {
     roots: Vec<SourceFolder>,
     focus: FocusHandle,
     overlay: Entity<Overlay>,
+    bookmarks: Option<Entity<crate::bookmarks::Bookmarks>>,
     editors: Entity<EditorArea>,
     backend: Backend,
     scroll: UniformListScrollHandle,
@@ -496,6 +498,7 @@ impl Tree {
             roots: Vec::new(),
             focus: cx.focus_handle(),
             overlay,
+            bookmarks: None,
             editors,
             backend,
             scroll: UniformListScrollHandle::new(),
@@ -1134,6 +1137,21 @@ impl Tree {
         blocked
     }
 
+    pub fn set_bookmarks(&mut self, bookmarks: Entity<crate::bookmarks::Bookmarks>) {
+        self.bookmarks = Some(bookmarks);
+    }
+
+    fn toggle_bookmark(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = self.bookmarks.clone() else { return };
+        let targets: Vec<crate::bookmarks::PathBookmark> = self
+            .selection()
+            .into_iter()
+            .filter(|p| Some(p) != self.root.as_ref())
+            .map(|path| crate::bookmarks::PathBookmark { dir: path.is_dir(), path })
+            .collect();
+        store.update(cx, |s, cx| s.toggle_paths(&targets, cx));
+    }
+
     pub fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.selected_item(cx) else { return };
         if self.blocked_by_unsaved(&path, cx) {
@@ -1238,7 +1256,10 @@ impl Tree {
         let single = sel.len() == 1;
         let file = single && self.rows.iter().any(|r| Some(&r.path) == sel.first() && !r.dir);
         let inside = self.root.is_some();
-        let _ = cx;
+        let bookmarked = self.bookmarks.as_ref().is_some_and(|b| {
+            let b = b.read(cx);
+            !sel.is_empty() && sel.iter().all(|p| b.has_path(p))
+        });
         let mut rows = vec![
             MenuRow::Sub { label: "New".into(), rows: self.new_rows_here() },
             MenuRow::Sep,
@@ -1293,6 +1314,9 @@ impl Tree {
             MenuRow::Sep,
             MenuRow::item(REFORMAT, "Reformat Code").hint("\u{2325}\u{2318}L").when(file),
             MenuRow::item(OPTIMIZE_IMPORTS, "Optimize Imports").hint("\u{2303}\u{2325}O").when(file),
+            MenuRow::Sep,
+            MenuRow::item(BOOKMARK, if bookmarked { "Remove Bookmark" } else { "Add Bookmark" })
+                .when(!sel.is_empty() && self.bookmarks.is_some()),
             MenuRow::Sep,
             MenuRow::item(BESIDE, "Open in Right Split").when(file),
             MenuRow::Sub {
@@ -1492,6 +1516,7 @@ impl Tree {
                     None => self.overlay.update(cx, |o, cx| o.notify(Level::Info, "Nothing to run in this file", cx)),
                 }
             }
+            BOOKMARK => self.toggle_bookmark(cx),
             MOVE | COPY_TO => self.ask_destination(command == MOVE, window, cx),
             AUTOSCROLL => {
                 let on = !self.autoscroll;

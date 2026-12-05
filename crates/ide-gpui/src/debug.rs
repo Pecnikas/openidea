@@ -1746,6 +1746,8 @@ pub fn open_evaluate(debugger: Entity<Debugger>, window: &mut Window, cx: &mut A
 struct Gutter {
     path: PathBuf,
     breakpoints: Entity<Breakpoints>,
+    bookmarks: Entity<crate::bookmarks::Bookmarks>,
+    has_bookmarks: std::cell::Cell<bool>,
     debugger: Entity<Debugger>,
     marks: Rc<crate::decor::Marks>,
 }
@@ -1797,6 +1799,15 @@ impl LineDecorationProvider for Gutter {
             }
             out.push(decoration);
         }
+        let marked = self.bookmarks.read(cx).lines_in(&self.path);
+        self.has_bookmarks.set(!marked.is_empty());
+        for line in marked.into_iter().filter(|l| rows.contains(&(*l as usize))) {
+            out.push(
+                LineDecoration::new(line as usize)
+                    .with_gutter_icon(crate::icons::GUTTER_BOOKMARK, look.accent)
+                    .with_slot(area + 1),
+            );
+        }
         if let Some(line) = stopped.filter(|line| rows.contains(line)) {
             out.push(LineDecoration::new(line).with_background(look.debug_line));
         }
@@ -1808,7 +1819,7 @@ impl LineDecorationProvider for Gutter {
     }
 
     fn gutter_icon_slots(&self) -> usize {
-        self.area_slots() + 1
+        self.area_slots() + 1 + usize::from(self.has_bookmarks.get())
     }
 }
 
@@ -1817,11 +1828,12 @@ pub fn install_gutter(
     state: &mut EditorState,
     path: PathBuf,
     breakpoints: Entity<Breakpoints>,
+    bookmarks: Entity<crate::bookmarks::Bookmarks>,
     debugger: Entity<Debugger>,
     marks: Rc<crate::decor::Marks>,
     cx: &mut Context<EditorState>,
 ) {
-    let provider = Rc::new(Gutter { path, breakpoints, debugger, marks });
+    let provider = Rc::new(Gutter { path, breakpoints, bookmarks, has_bookmarks: Default::default(), debugger, marks });
     state.create_line_decorations_collection(provider, cx);
 }
 

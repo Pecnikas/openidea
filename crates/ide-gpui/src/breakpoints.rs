@@ -81,6 +81,11 @@ pub struct RowEdit {
 /// Moves the breakpoints of one file with an edit: a breakpoint follows its line, and one whose line is
 /// removed or merged into the one above goes away.
 pub fn shift(list: &mut Vec<Bp>, edit: RowEdit) {
+    shift_by(list, edit, |bp| &mut bp.line);
+}
+
+/// `shift` for any list of lines: `at` reaches the row of an entry.
+pub fn shift_by<T>(list: &mut Vec<T>, edit: RowEdit, at: impl Fn(&mut T) -> &mut u32) {
     let (start, old_end, new_end) = (edit.start.0 as i64, edit.old_end.0 as i64, edit.new_end.0 as i64);
     if start == old_end && start == new_end {
         return;
@@ -93,7 +98,7 @@ pub fn shift(list: &mut Vec<Bp>, edit: RowEdit) {
     let whole_lines = edit.start.1 == 0 && edit.old_end.1 == 0 && removed > 0 && edit.new_end == (edit.start.0, 0);
     let inserted_above = edit.start.1 == 0 && removed == 0 && added > 0;
     list.retain_mut(|bp| {
-        let line = i64::from(bp.line);
+        let line = i64::from(*at(bp));
         let moved = if whole_lines {
             match line {
                 l if l < start => l,
@@ -108,11 +113,13 @@ pub fn shift(list: &mut Vec<Bp>, edit: RowEdit) {
                 l => l + added - removed,
             }
         };
-        bp.line = moved as u32;
+        *at(bp) = moved as u32;
         true
     });
-    list.sort_by_key(|b| b.line);
-    list.dedup_by_key(|b| b.line);
+    let mut keyed: Vec<(u32, T)> = list.drain(..).map(|mut t| (*at(&mut t), t)).collect();
+    keyed.sort_by_key(|k| k.0);
+    keyed.dedup_by_key(|k| k.0);
+    list.extend(keyed.into_iter().map(|k| k.1));
 }
 
 type Files = BTreeMap<PathBuf, Vec<Bp>>;

@@ -143,6 +143,7 @@ pub struct DocView {
     overlay: Entity<Overlay>,
     pub(crate) intel: Entity<Intel>,
     breakpoints: Entity<Breakpoints>,
+    pub(crate) bookmarks: Entity<crate::bookmarks::Bookmarks>,
     backend_dirty: bool,
     pub(crate) features: FontFeatures,
     /// Names this view's requests among those of the other views of the same document.
@@ -194,7 +195,7 @@ impl DocView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let Services { backend, intel, breakpoints, debugger, recovery } = services;
+        let Services { backend, intel, breakpoints, bookmarks, debugger, recovery } = services;
         let plain = info.too_large || info.large;
         let language = info.language.0.clone();
         let language_id = language.clone();
@@ -246,11 +247,12 @@ impl DocView {
             state.update(cx, |state, cx| lens.install(state, cx));
         }
         state.update(cx, |state, cx| {
-            debug::install_gutter(state, path, breakpoints.clone(), debugger.clone(), decor.marks.clone(), cx)
+            debug::install_gutter(state, path, breakpoints.clone(), bookmarks.clone(), debugger.clone(), decor.marks.clone(), cx)
         });
         let events = backend.events.clone();
         let subscriptions = vec![
             cx.observe(&breakpoints, |this, _, cx| this.state.update(cx, |_, cx| cx.notify())),
+            cx.observe(&bookmarks, |this, _, cx| this.state.update(cx, |_, cx| cx.notify())),
             cx.observe(&debugger, |this, _, cx| this.state.update(cx, |_, cx| cx.notify())),
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| {
                 if matches!(event, IntelEvent::Diagnostics(path) if *path == this.path) {
@@ -335,6 +337,7 @@ impl DocView {
             overlay,
             intel,
             breakpoints: breakpoints.clone(),
+            bookmarks: bookmarks.clone(),
             backend_dirty: info.dirty,
             features,
             client: cx.entity_id().as_u64(),
@@ -823,11 +826,17 @@ impl DocView {
             return;
         }
         let path = self.path.clone();
+        if event.button == MouseButton::Left && event.modifiers.platform {
+            cx.stop_propagation();
+            let text = self.state.read(cx).text().to_string().lines().nth(row).unwrap_or_default().to_owned();
+            self.bookmarks.update(cx, |b, cx| b.toggle(&path, row as u32, &text, None, cx));
+            return;
+        }
         let on_breakpoint = column == Some(GutterColumn::Icons)
             && self.breakpoints.read(cx).in_file(&path).iter().any(|b| b.line as usize == row);
         if event.button == MouseButton::Right && !on_breakpoint {
             cx.stop_propagation();
-            self.menu = Some(crate::ctxmenu::Menu::Gutter(event.position));
+            self.menu = Some(crate::ctxmenu::Menu::Gutter(event.position, row));
             cx.notify();
             return;
         }
@@ -1082,6 +1091,7 @@ impl DocView {
         let mut last = None;
         let mut pasted_cr = false;
         let breakpoints = self.breakpoints.clone();
+        let bookmarks = self.bookmarks.clone();
         let mut inside = None;
         let mut dedent = None;
         self.block = None;
@@ -1108,6 +1118,7 @@ impl DocView {
             decor::shifted(self, row_edit);
             self.blame.update(cx, |b, cx| b.edited(row_edit.start.0, row_edit.old_end.0, row_edit.new_end.0, cx));
             breakpoints.update(cx, |b, cx| b.shift(&path, row_edit, cx));
+            bookmarks.update(cx, |b, cx| b.shift(&path, row_edit, cx));
             let insert = after.slice(edit.start_byte..edit.new_end_byte).to_string();
             for d in &mut self.diags {
                 d.range = lsp::shift(d.range.clone(), edit.start_byte, edit.old_end_byte, edit.new_end_byte);

@@ -2,9 +2,9 @@
 
 mod common;
 
-use common::rig_with;
+use common::{Rig, rig_with};
 use gpui_kit::component::input::Position;
-use gpui_kit::{Modifiers, MouseButton, TestAppContext};
+use gpui_kit::{Modifiers, MouseButton, TestAppContext, point, px};
 
 #[gpui_kit::test]
 fn f3_and_mnemonics_fill_the_window_and_a_click_goes_to_the_line(cx: &mut TestAppContext) {
@@ -43,7 +43,9 @@ fn f3_and_mnemonics_fill_the_window_and_a_click_goes_to_the_line(cx: &mut TestAp
     let row = rig.cx.debug_bounds("bookmark-row-0").expect("the first bookmark").center();
     rig.cx.simulate_click(row, Modifiers::default());
     rig.cx.run_until_parked();
-    assert_eq!(line(&rig), 1, "a click goes to the bookmarked line");
+    assert_eq!(line(&rig), 0, "a click only selects");
+    rig.cx.simulate_keystrokes("enter");
+    assert_eq!(line(&rig), 1, "Enter goes to the bookmarked line");
 
     at(&mut rig, 0);
     rig.cx.simulate_keystrokes("ctrl-1");
@@ -57,4 +59,122 @@ fn f3_and_mnemonics_fill_the_window_and_a_click_goes_to_the_line(cx: &mut TestAp
     rig.cx.simulate_click(delete, Modifiers::default());
     rig.cx.run_until_parked();
     assert_eq!(items(&rig), [(2, Some('1'))]);
+}
+
+fn open_a(rig: &mut Rig) -> gpui_kit::Entity<ide_gpui::editor::DocView> {
+    let file = rig.project().join("a.txt");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.active_editor(cx).is_some()));
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap()
+}
+
+fn gutter_at(rig: &mut Rig, view: &gpui_kit::Entity<ide_gpui::editor::DocView>, row: usize) -> gpui_kit::Point<gpui_kit::Pixels> {
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.run_until_parked();
+    let bounds = state.read_with(&rig.cx, |s, _| s.row_bounds(row)).expect("the row is laid out");
+    point(bounds.origin.x + px(6.), bounds.origin.y + bounds.size.height / 2.)
+}
+
+fn type_into_prompt(rig: &mut Rig, text: &str) {
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    let input = overlay.read_with(&rig.cx, |o, _| o.input().cloned()).expect("the prompt field");
+    rig.cx.update(|window, cx| input.update(cx, |s, cx| s.set_value(text.to_owned(), window, cx)));
+}
+
+fn answer(rig: &mut Rig, label: &'static str) {
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose(label, window, cx)));
+    rig.cx.run_until_parked();
+}
+
+fn title(rig: &Rig) -> Option<String> {
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    overlay.read_with(&rig.cx, |o, _| o.title().map(str::to_owned))
+}
+
+#[gpui_kit::test]
+fn the_gutter_menu_and_cmd_click_bookmark_a_line_and_rename_it(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\ntwo\nthree\n")]);
+    let view = open_a(&mut rig);
+    let store = rig.ws.read_with(&rig.cx, |w, _| w.bookmarks());
+    let items = |rig: &Rig| store.read_with(&rig.cx, |b, _| b.items().iter().map(|i| (i.line, i.label())).collect::<Vec<_>>());
+    let at = gutter_at(&mut rig, &view, 1);
+    rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    rig.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    rig.cx.run_until_parked();
+    let add = rig.cx.debug_bounds("gutter-menu-1").expect("Add Bookmark").center();
+    rig.cx.simulate_click(add, Modifiers::default());
+    rig.cx.run_until_parked();
+    assert_eq!(items(&rig), [(1, "two".to_owned())]);
+
+    rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    rig.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    rig.cx.run_until_parked();
+    let rename = rig.cx.debug_bounds("gutter-menu-2").expect("Rename Bookmark").center();
+    rig.cx.simulate_click(rename, Modifiers::default());
+    rig.cx.run_until_parked();
+    assert_eq!(title(&rig).as_deref(), Some("Rename Bookmark"));
+    type_into_prompt(&mut rig, "the second");
+    answer(&mut rig, "Rename");
+    assert_eq!(items(&rig), [(1, "the second".to_owned())]);
+
+    let third = gutter_at(&mut rig, &view, 2);
+    rig.cx.simulate_mouse_down(third, MouseButton::Left, Modifiers { platform: true, ..Modifiers::none() });
+    rig.cx.simulate_mouse_up(third, MouseButton::Left, Modifiers { platform: true, ..Modifiers::none() });
+    rig.cx.run_until_parked();
+    assert_eq!(items(&rig).len(), 2, "cmd-click in the gutter toggles a bookmark");
+}
+
+#[gpui_kit::test]
+fn alt_f3_asks_for_a_mnemonic_and_f2_in_the_window_renames(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\ntwo\nthree\n")]);
+    let view = open_a(&mut rig);
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.focus(window, cx);
+        s.set_cursor_position(Position::new(2, 0), window, cx);
+    });
+    rig.cx.simulate_keystrokes("alt-f3");
+    assert_eq!(title(&rig).as_deref(), Some("Bookmark with Mnemonic"));
+    type_into_prompt(&mut rig, "k");
+    answer(&mut rig, "Set");
+    let store = rig.ws.read_with(&rig.cx, |w, _| w.bookmarks());
+    assert_eq!(store.read_with(&rig.cx, |b, _| b.items()[0].mnemonic), Some('K'));
+
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Bookmarks, cx)));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    let row = rig.cx.debug_bounds("bookmark-row-0").expect("the bookmark").center();
+    rig.cx.simulate_click(row, Modifiers::default());
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("f2");
+    assert_eq!(title(&rig).as_deref(), Some("Rename Bookmark"));
+    type_into_prompt(&mut rig, "last");
+    answer(&mut rig, "Rename");
+    assert_eq!(store.read_with(&rig.cx, |b, _| b.items()[0].label()), "last");
+}
+
+#[gpui_kit::test]
+fn the_project_tree_bookmarks_a_file_and_the_window_lists_it(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\n")]);
+    rig.until("the file row", |cx| {
+        cx.update(|window, _| window.refresh());
+        cx.debug_bounds("tree-row-0").is_some()
+    });
+    let row = rig.cx.debug_bounds("tree-row-0").expect("the file row").center();
+    rig.cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
+    rig.cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::none());
+    rig.cx.run_until_parked();
+    let add = rig.cx.debug_bounds("tree-menu-38").expect("Add Bookmark in the tree menu").center();
+    rig.cx.simulate_click(add, Modifiers::default());
+    rig.cx.run_until_parked();
+    let store = rig.ws.read_with(&rig.cx, |w, _| w.bookmarks());
+    let paths = store.read_with(&rig.cx, |b, _| b.paths().iter().map(|p| p.path.file_name().unwrap().to_owned()).collect::<Vec<_>>());
+    assert_eq!(paths, ["a.txt"]);
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Bookmarks, cx)));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    assert!(rig.cx.debug_bounds("bookmark-row-0").is_some());
 }
