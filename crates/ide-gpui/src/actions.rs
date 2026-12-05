@@ -601,17 +601,28 @@ pub fn tab_out(before: Option<char>, after: Option<char>) -> Option<usize> {
     pair.then_some(after.len_utf8())
 }
 
-/// A file opens with its import block folded (the web editor does the same).
+/// A file opens with its import block folded (the web editor does the same). A run of single-line imports is no
+/// syntax node, so it becomes a fold candidate here.
 pub fn fold_imports(state: &mut EditorState, cx: &mut Context<EditorState>) {
     let text = state.text().to_string();
     let lines: Vec<&str> = text.lines().collect();
-    let first = state.fold_candidates().iter().find(|f| {
-        f.end_line > f.start_line
-            && lines.get(f.start_line).is_some_and(|l| l.starts_with("import ") || l.starts_with("use "))
-    });
-    if let Some(f) = first.map(|f| f.start_line) {
-        state.set_folded(f, true, cx);
-    }
+    let import = |row: usize| lines.get(row).is_some_and(|l| l.starts_with("import ") || l.starts_with("use "));
+    let mut candidates = state.fold_candidates().to_vec();
+    let first = match candidates.iter().find(|f| f.end_line > f.start_line && import(f.start_line)) {
+        Some(f) => f.start_line,
+        None => {
+            let Some(start) = (0..lines.len()).find(|&r| import(r)) else { return };
+            let end = (start..lines.len()).take_while(|&r| import(r)).count() + start;
+            if end - start < 2 {
+                return;
+            }
+            candidates.push(gpui_kit::component::input::FoldRange::new(start, end));
+            candidates.sort_by_key(|f| f.start_line);
+            state.apply_highlighter_fold_candidates(candidates, cx);
+            start
+        }
+    };
+    state.set_folded(first, true, cx);
 }
 
 /// Every selection of the editor, the active one first.
