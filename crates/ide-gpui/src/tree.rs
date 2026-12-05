@@ -1584,7 +1584,10 @@ impl Focusable for Tree {
 }
 
 impl Render for Tree {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.focus.contains_focused(window, cx) {
+            self.query.clear();
+        }
         let p = *theme::palette(cx);
         let show_root_paths = self.show_root_paths;
         let root = self.root_label().zip(self.root.clone()).map(|((name, path), root)| {

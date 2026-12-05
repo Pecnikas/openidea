@@ -162,6 +162,26 @@ fn arrow_keys_and_speed_search_move_the_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn speed_search_text_is_dropped_when_the_tree_loses_focus(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.click("tree-row-1");
+    rig.focus_tree();
+    rig.cx.simulate_keystrokes("b e");
+    assert_eq!(rig.tree().read_with(&rig.cx, |t, _| t.query().to_owned()), "be");
+    let rig_ws = rig.ws.clone();
+    rig.cx.update(|window, cx| {
+        let other = gpui_kit::Focusable::focus_handle(rig_ws.read(cx), cx);
+        window.focus(&other, cx)
+    });
+    rig.cx.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::none());
+    rig.cx.run_until_parked();
+    let tree = rig.tree();
+    let on = rig.cx.update(|window, cx| gpui_kit::Focusable::focus_handle(tree.read(cx), cx).is_focused(window));
+    assert!(!on, "tree still focused");
+    assert!(rig.tree().read_with(&rig.cx, |t, _| t.query().is_empty()));
+}
+
+#[gpui_kit::test]
 fn the_context_menu_and_the_new_popup_work(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     let at = rig.bounds("tree-row-2").center();
