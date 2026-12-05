@@ -738,9 +738,7 @@ impl LogPanel {
                     Ok(details) => {
                         this.signatures.extend(wanted.into_iter().zip(details.into_iter().map(|d| d.signature)))
                     }
-                    Err(_) => wanted.iter().for_each(|id| {
-                        this.signatures_asked.remove(id);
-                    }),
+                    Err(_) => this.signatures.extend(wanted.into_iter().map(|id| (id, "E".to_owned()))),
                 }
                 cx.notify();
             })
