@@ -209,7 +209,7 @@ async fn kotlin_completion_carries_its_edit_and_import() {
     let path = root.join(file);
     let text = std::fs::read_to_string(&path).unwrap().replace(
         "    fun summaries(): List<OrderSummary> = repo.all().map(::summarize)",
-        "    fun summaries(): List<OrderSummary> = repo.all().map(::summarize)\n    fun a() = repo.al\n    fun b(x: BigDecim) = 1\n    fun c(x: LocalDa) = 1",
+        "    fun summaries(): List<OrderSummary> = repo.all().map(::summarize)\n    fun a() = repo.al\n    fun b(x: BigDecim) = 1\n    fun c(x: LocalDa) = 1\n    fun d(o: Order) = repo.sav",
     );
     std::fs::write(&path, &text).unwrap();
     let deadline = Instant::now() + Duration::from_secs(420);
@@ -221,7 +221,12 @@ async fn kotlin_completion_carries_its_edit_and_import() {
     }
     let mut all = Vec::new();
     for (line_has, word, label) in
-        [("fun a()", "repo.al", "all"), ("fun b(", "BigDecim", "BigDecimal"), ("fun c(", "LocalDa", "LocalDate")]
+        [
+            ("fun a()", "repo.al", "all"),
+            ("fun b(", "BigDecim", "BigDecimal"),
+            ("fun c(", "LocalDa", "LocalDate"),
+            ("fun d(", "repo.sav", "save"),
+        ]
     {
         let (doc, at) = offset(&host, &root, file, line_has, word).await;
         let at = Pos::new(at.line, at.col + word.encode_utf16().count() as u32);
@@ -235,6 +240,7 @@ async fn kotlin_completion_carries_its_edit_and_import() {
             }
         }
         let item = found.unwrap_or_else(|| panic!("no {label}"));
+        println!("ITEM {label}: detail={:?} label_detail={:?} description={:?}", item.detail, item.label_detail, item.label_description);
         let command = item.command.clone().expect("the item's command");
         assert!(item.insert_text.is_empty(), "{item:?}");
         ops::lsp::lsp_execute_command(&host, WINDOW, doc, command).await.unwrap();
@@ -251,6 +257,7 @@ async fn kotlin_completion_carries_its_edit_and_import() {
         all.push(now);
     }
     let last = all.last().unwrap();
+    assert!(last.contains("repo.save("), "{last}");
     assert!(last.contains("repo.all()"), "{last}");
     assert!(last.contains("x: BigDecimal)") && last.contains("import java.math.BigDecimal"), "{last}");
     assert!(last.contains("x: LocalDate)") && last.contains("import java.time.LocalDate"), "{last}");
