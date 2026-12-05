@@ -261,7 +261,7 @@ fn cmd_e_opens_recent_files_with_the_tool_windows_at_the_left(cx: &mut TestAppCo
     rig.cx.run_until_parked();
     assert!(quick.read_with(&rig.cx, |q, _| *q.mode() == Mode::Recent));
     assert!(rig.cx.debug_bounds("recent-tools").is_some(), "the tool windows stand at the left");
-    rig.cx.simulate_keystrokes("left down down down down down down enter");
+    rig.cx.simulate_keystrokes("left down down down down down down down enter");
     rig.cx.run_until_parked();
     assert_eq!(rig.ws.read_with(&rig.cx, |w, _| w.open_tools().1), Some(ToolId::Terminal));
 }
