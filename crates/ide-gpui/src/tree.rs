@@ -343,6 +343,19 @@ pub fn package_segments(raw: &str, kind: PackageKind) -> Result<Vec<String>, Str
     if segments.iter().all(|s| ident(s)) { Ok(segments) } else { Err(format!("Not a valid package name: '{name}'")) }
 }
 
+fn template_row(t: usize) -> MenuRow {
+    use cmd::*;
+    let template = &crate::newfile::TEMPLATES[t];
+    let id = |kind: usize| NEW_TEMPLATE + t * KINDS + kind;
+    match template.kinds {
+        [_] => MenuRow::item(id(0), template.name),
+        kinds => MenuRow::Sub {
+            label: template.name.into(),
+            rows: kinds.iter().enumerate().map(|(i, k)| MenuRow::item(id(i), k.label)).collect(),
+        },
+    }
+}
+
 /// The New entries of a folder: a package replaces Directory in a JVM source root, a Python package comes after it.
 fn new_rows(kind: Option<PackageKind>, templates: &[usize]) -> Vec<MenuRow> {
     use cmd::*;
@@ -358,17 +371,12 @@ fn new_rows(kind: Option<PackageKind>, templates: &[usize]) -> Vec<MenuRow> {
     if !templates.is_empty() {
         rows.push(MenuRow::Sep);
     }
-    for &t in templates {
-        let template = &crate::newfile::TEMPLATES[t];
-        let id = |kind: usize| NEW_TEMPLATE + t * KINDS + kind;
-        rows.push(match template.kinds {
-            [_] => MenuRow::item(id(0), template.name),
-            kinds => MenuRow::Sub {
-                label: template.name.into(),
-                rows: kinds.iter().enumerate().map(|(i, k)| MenuRow::item(id(i), k.label)).collect(),
-            },
-        });
-    }
+    rows.extend(templates.iter().map(|&t| template_row(t)));
+    rows.push(MenuRow::Sep);
+    rows.push(MenuRow::Sub {
+        label: "From Template\u{2026}".into(),
+        rows: (0..crate::newfile::TEMPLATES.len()).map(template_row).collect(),
+    });
     rows
 }
 

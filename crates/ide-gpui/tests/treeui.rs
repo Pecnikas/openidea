@@ -230,6 +230,35 @@ fn an_item_of_a_submenu_runs_and_a_click_outside_closes_the_menu(cx: &mut TestAp
     assert!(rig.cx.debug_bounds("tree-menu-10").is_none(), "a click outside closes the menu");
 }
 
+#[gpui_kit::test]
+fn from_template_in_the_new_menu_offers_every_template_even_without_its_build_file(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let name = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let rust = ide_gpui::newfile::TEMPLATES.iter().position(|t| t.name == "Rust File").unwrap();
+    assert!(!rig.project.join("Cargo.toml").exists());
+    right_click(&mut rig, "tree-row-0");
+    let hover = |rig: &mut Rig, selector: &'static str| {
+        let at = rig.bounds(selector).center();
+        rig.cx.simulate_mouse_move(at, None, Modifiers::none());
+        rig.cx.run_until_parked();
+    };
+    hover(&mut rig, "tree-menu-sub-0");
+    let from = (2..40)
+        .rfind(|m| rig.cx.debug_bounds(name(format!("tree-menu-0-sub-{m}"))).is_some())
+        .expect("the From Template submenu");
+    hover(&mut rig, name(format!("tree-menu-0-sub-{from}")));
+    hover(&mut rig, name(format!("tree-menu-0-{from}-sub-{rust}")));
+    rig.click(name(format!("tree-menu-0-{from}-{rust}-{}", 1000 + rust * 16 + 1)));
+    for _ in 0..40 {
+        rig.cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    rig.cx.simulate_input("made");
+    rig.cx.simulate_keystrokes("enter");
+    rig.until("the new file", |r| r.project.join("sub/made.rs").is_file());
+    assert!(std::fs::read_to_string(rig.project.join("sub/made.rs")).unwrap().contains("pub struct"));
+}
+
 fn right_click(rig: &mut Rig, selector: &'static str) {
     let at = rig.bounds(selector).center();
     rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
