@@ -3,8 +3,8 @@
 //! change and computes the edit, problems are confirmed first (`confirmation` token) and the edit is applied as one change.
 
 use crate::editor::DocView;
-use crate::pullup::{conflicts, fatal};
 use crate::prompt::{Choice, Level, Prompt};
+use crate::pullup::{conflicts, fatal};
 use crate::theme::{self, metrics};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -102,7 +102,12 @@ impl SignatureCard {
             if p.original < 0 && default.is_empty() {
                 return Err("Default value is not specified for a new parameter".into());
             }
-            parameters.push(SignatureParameter { type_name: kind, name: pname, default_value: default, original_index: p.original });
+            parameters.push(SignatureParameter {
+                type_name: kind,
+                name: pname,
+                default_value: default,
+                original_index: p.original,
+            });
         }
         Ok(MethodSignature { method_name: name, return_type: returns, parameters, ..self.info.clone() })
     }
@@ -132,7 +137,9 @@ fn next(refactored: ServerRefactored) -> Next {
     if let Some(text) = fatal(&refactored.problems) {
         return Next::Fail(text.to_owned());
     }
-    let Some(edit) = refactored.edit.filter(|e| !e.files.is_empty()) else { return Next::Fail("Nothing to change".into()) };
+    let Some(edit) = refactored.edit.filter(|e| !e.files.is_empty()) else {
+        return Next::Fail("Nothing to change".into());
+    };
     let found = conflicts(&refactored.problems);
     match refactored.confirmation {
         Some(token) if !found.is_empty() => Next::Confirm(found, token),
@@ -163,7 +170,9 @@ impl DocView {
         }
         let at = self.state.read(cx).cursor();
         self.ask(
-            |host, w, id, doc, pos| async move { ide_host::ops::lsp::lsp_extract_interface_info(&host, &w, id, doc, pos).await },
+            |host, w, id, doc, pos| async move {
+                ide_host::ops::lsp::lsp_extract_interface_info(&host, &w, id, doc, pos).await
+            },
             move |this, info, window, cx| {
                 this.iface = Some(InterfaceCard::new(info, at, window, cx));
                 cx.notify();
@@ -225,7 +234,18 @@ impl DocView {
         self.ask_at(
             Some(at),
             move |host, w, id, doc, pos| async move {
-                Ok(ide_host::ops::lsp::lsp_extract_interface(&host, &w, id, doc, pos, members, name, destination, token).await)
+                Ok(ide_host::ops::lsp::lsp_extract_interface(
+                    &host,
+                    &w,
+                    id,
+                    doc,
+                    pos,
+                    members,
+                    name,
+                    destination,
+                    token,
+                )
+                .await)
             },
             |this, refactored, window, cx| this.card_next(refactored, false, window, cx),
             window,
@@ -233,7 +253,13 @@ impl DocView {
         );
     }
 
-    fn card_next(&mut self, refactored: ide_core::IdeResult<ServerRefactored>, signature: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn card_next(
+        &mut self,
+        refactored: ide_core::IdeResult<ServerRefactored>,
+        signature: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let refactored = match refactored {
             Ok(r) => r,
             Err(e) => return self.card_failed(e.message, cx),
@@ -345,24 +371,39 @@ impl DocView {
                     .child(div().w(px(130.)).child(Input::new(&r.name)))
                     .child(div().w(px(110.)).child(Input::new(&r.default)))
                     .child(div().debug_selector(move || format!("sig-remove-{i}")).child(
-                        Button::new(("sig-remove", i)).small().label("\u{d7}").on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(c) = this.sig.as_mut().filter(|c| i < c.params.len()) {
-                                c.params.remove(i);
-                            }
-                            cx.notify();
-                        })),
+                        Button::new(("sig-remove", i)).small().label("\u{d7}").on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if let Some(c) = this.sig.as_mut().filter(|c| i < c.params.len()) {
+                                    c.params.remove(i);
+                                }
+                                cx.notify();
+                            },
+                        )),
                     ))
             });
             let ready = !c.busy;
             return Some(
                 shell("sig-card")
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Change Signature of '{}'", c.info.method_name)))
-                    .child(div().flex().flex_row().gap_2().child(div().w(px(150.)).child(Input::new(&c.returns))).child(div().flex_1().child(Input::new(&c.name))))
-                    .child(div().text_color(p.fg_secondary).child("Parameters: type, name, default value for a new one"))
-                    .child(div().id("sig-params").flex().flex_col().gap_1().overflow_y_scroll().children(rows))
                     .child(
-                        div().debug_selector(|| "sig-add".to_owned()).child(Button::new("sig-add").small().label("Add parameter").on_click(
-                            cx.listener(|this, _, window, cx| {
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("Change Signature of '{}'", c.info.method_name)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_2()
+                            .child(div().w(px(150.)).child(Input::new(&c.returns)))
+                            .child(div().flex_1().child(Input::new(&c.name))),
+                    )
+                    .child(
+                        div().text_color(p.fg_secondary).child("Parameters: type, name, default value for a new one"),
+                    )
+                    .child(div().id("sig-params").flex().flex_col().gap_1().overflow_y_scroll().children(rows))
+                    .child(div().debug_selector(|| "sig-add".to_owned()).child(
+                        Button::new("sig-add").small().label("Add parameter").on_click(cx.listener(
+                            |this, _, window, cx| {
                                 if let Some(c) = this.sig.as_mut() {
                                     c.params.push(ParamRow {
                                         kind: input("", window, cx),
@@ -372,13 +413,17 @@ impl DocView {
                                     });
                                 }
                                 cx.notify();
-                            }),
+                            },
                         )),
-                    )
+                    ))
                     .child(
                         div()
                             .debug_selector(|| "sig-delegate".to_owned())
-                            .child(Checkbox::new("sig-delegate-box").label("Delegate via overloading method").checked(c.delegate))
+                            .child(
+                                Checkbox::new("sig-delegate-box")
+                                    .label("Delegate via overloading method")
+                                    .checked(c.delegate),
+                            )
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
@@ -443,7 +488,11 @@ impl DocView {
         let ready = !c.busy && c.checked.iter().any(|b| *b);
         Some(
             shell("iface-card")
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Extract Interface from '{}'", c.info.class_name)))
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("Extract Interface from '{}'", c.info.class_name)),
+                )
                 .child(Input::new(&c.name))
                 .child(div().text_color(p.fg_secondary).child("Package:"))
                 .child(div().flex().flex_col().max_h(px(90.)).overflow_hidden().children(packages))

@@ -6,11 +6,13 @@ use crate::editor::DocView;
 use crate::prompt::{Choice, Level, Prompt};
 use crate::theme::{self, metrics};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_lsp::types::{HierarchyChoice, HierarchyMemberKind, HierarchyMembers, HierarchyRefactoring, ProblemSeverity, RefactoringProblem};
+use ide_lsp::types::{
+    HierarchyChoice, HierarchyMemberKind, HierarchyMembers, HierarchyRefactoring, ProblemSeverity, RefactoringProblem,
+};
 
 pub struct Dialog {
     pub kind: HierarchyRefactoring,
@@ -207,7 +209,11 @@ impl DocView {
                         div()
                             .id(("hier-abstract", i))
                             .debug_selector(move || format!("hier-abstract-{i}"))
-                            .child(Checkbox::new(("hier-abstract-box", i)).label("Make abstract").checked(forced || d.make_abstract[i]))
+                            .child(
+                                Checkbox::new(("hier-abstract-box", i))
+                                    .label("Make abstract")
+                                    .checked(forced || d.make_abstract[i]),
+                            )
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, _, cx| {
@@ -268,7 +274,11 @@ impl DocView {
                 .bg(p.island)
                 .text_size(metrics::FS_UI)
                 .shadow_md()
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} from '{}'", d.title(), d.info.class_name)))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                    "{} from '{}'",
+                    d.title(),
+                    d.info.class_name
+                )))
                 .children(targets)
                 .child(div().id("hier-members").flex().flex_col().overflow_y_scroll().children(members))
                 .children(d.error.clone().map(|e| div().text_color(cx.theme().danger).child(e)))
@@ -278,16 +288,23 @@ impl DocView {
                         .flex_row()
                         .justify_end()
                         .gap_2()
-                        .child(div().debug_selector(|| "hier-ok".to_owned()).child(
-                            Button::new("hier-ok").small().primary().label("Refactor").disabled(!ready).on_click(
-                                cx.listener(|this, _, window, cx| this.hierarchy_submit(window, cx)),
+                        .child(
+                            div().debug_selector(|| "hier-ok".to_owned()).child(
+                                Button::new("hier-ok")
+                                    .small()
+                                    .primary()
+                                    .label("Refactor")
+                                    .disabled(!ready)
+                                    .on_click(cx.listener(|this, _, window, cx| this.hierarchy_submit(window, cx))),
                             ),
-                        ))
+                        )
                         .child(div().debug_selector(|| "hier-cancel".to_owned()).child(
-                            Button::new("hier-cancel").small().label("Cancel").on_click(cx.listener(|this, _, _, cx| {
-                                this.hier = None;
-                                cx.notify();
-                            })),
+                            Button::new("hier-cancel").small().label("Cancel").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.hier = None;
+                                    cx.notify();
+                                },
+                            )),
                         )),
                 )
                 .into_any_element(),

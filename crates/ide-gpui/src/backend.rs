@@ -360,5 +360,7 @@ impl Backend {
 }
 
 fn is_gradle(root: &Path) -> bool {
-    ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"].iter().any(|f| root.join(f).is_file())
+    ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"]
+        .iter()
+        .any(|f| root.join(f).is_file())
 }

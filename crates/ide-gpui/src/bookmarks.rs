@@ -10,6 +10,7 @@ use gpui_kit::*;
 use ide_core::Pos;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 actions!(
     bookmarks,
@@ -126,17 +127,37 @@ fn file(data: &Path, root: &Path) -> PathBuf {
     data.join("bookmarks").join(format!("{:016x}.json", crate::recovery::hash(&root.display().to_string())))
 }
 
+fn write((file, bytes): (PathBuf, Vec<u8>)) {
+    let written =
+        std::fs::create_dir_all(file.parent().unwrap_or(Path::new("."))).and_then(|_| std::fs::write(&file, bytes));
+    if let Err(e) = written {
+        tracing::warn!("bookmarks {}: {e}", file.display());
+    }
+}
+
 /// The bookmarks of the project: what the gutters, the keys and the tool window share.
 pub struct Bookmarks {
     data: PathBuf,
     root: Option<PathBuf>,
     items: Vec<Bookmark>,
     paths: Vec<PathBookmark>,
+    dirty: bool,
+    pending: Option<Task<()>>,
+}
+
+const SAVE_AFTER: Duration = Duration::from_millis(400);
+
+impl Drop for Bookmarks {
+    fn drop(&mut self) {
+        if let Some(job) = self.snapshot() {
+            write(job);
+        }
+    }
 }
 
 impl Bookmarks {
     pub fn new(data: PathBuf) -> Self {
-        Self { data, root: None, items: Vec::new(), paths: Vec::new() }
+        Self { data, root: None, items: Vec::new(), paths: Vec::new(), dirty: false, pending: None }
     }
 
     pub fn set_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -167,16 +188,20 @@ impl Bookmarks {
         self.paths.iter().any(|b| b.path == path)
     }
 
+    /// What `save` has to write: the file and its bytes.
+    fn snapshot(&mut self) -> Option<(PathBuf, Vec<u8>)> {
+        let root = self.root.as_ref().filter(|_| std::mem::take(&mut self.dirty))?;
+        let stored = Stored { items: self.items.clone(), paths: self.paths.clone() };
+        Some((file(&self.data, root), serde_json::to_vec(&stored).unwrap_or_default()))
+    }
+
     fn save(&mut self, cx: &mut Context<Self>) {
-        if let Some(root) = &self.root {
-            let file = file(&self.data, root);
-            let stored = Stored { items: self.items.clone(), paths: self.paths.clone() };
-            let written = std::fs::create_dir_all(file.parent().unwrap_or(&self.data))
-                .and_then(|_| std::fs::write(&file, serde_json::to_vec(&stored).unwrap_or_default()));
-            if let Err(e) = written {
-                tracing::warn!("bookmarks {}: {e}", file.display());
-            }
-        }
+        self.dirty = true;
+        self.pending = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAVE_AFTER).await;
+            let Some(job) = this.update(cx, |this, _| this.snapshot()).ok().flatten() else { return };
+            cx.background_executor().spawn(async move { write(job) }).await;
+        }));
         cx.notify();
     }
 
@@ -278,6 +303,20 @@ impl BookmarksPanel {
     pub fn toggle_at_caret(&mut self, mnemonic: Option<char>, cx: &mut Context<Self>) {
         let Some((path, line, text)) = self.caret(cx) else { return };
         self.store.update(cx, |s, cx| s.toggle(&path, line, &text, mnemonic, cx));
+    }
+
+    fn ask_remove_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let prompt = Prompt {
+            title: "Remove All Bookmarks".into(),
+            body: "Remove all bookmarks of this project?".into(),
+            input: None,
+            choices: vec![
+                Choice::new("Remove All", move |_, _, cx| store.update(cx, |s, cx| s.remove_all(cx))).danger(),
+                Choice::cancel(),
+            ],
+        };
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
     /// Alt+F3: asks for the mnemonic (0-9, A-Z) of the caret line's bookmark.
@@ -517,7 +556,7 @@ impl Render for BookmarksPanel {
             .hover(|d| d.bg(p.hover))
             .child(icons::icon("trash", metrics::ICON, cx))
             .tooltip(theme::tooltip("Remove All Bookmarks".to_owned()))
-            .on_click(cx.listener(|this, _, _, cx| this.store.update(cx, |s, cx| s.remove_all(cx))));
+            .on_click(cx.listener(|this, _, window, cx| this.ask_remove_all(window, cx)));
         div()
             .key_context("BookmarksPanel")
             .track_focus(&self.focus)

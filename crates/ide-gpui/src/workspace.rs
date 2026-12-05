@@ -6,9 +6,9 @@
 use crate::backend::{Backend, BackendEvent};
 use crate::breakpoints::Breakpoints;
 use crate::debug::{DebugPanel, Debugger};
+use crate::difftab::ChainFile;
 use crate::editor::{AreaEvent, DocView, EditorArea};
 use crate::find_popup::{FindPopup, PopupEvent, ReplaceInFiles};
-use crate::difftab::ChainFile;
 use crate::git::{CommitPanel, ConflictsDialog, Git, GitBar, LogPanel, SyncDialog};
 use crate::groups::Dir;
 use crate::icons;
@@ -349,10 +349,15 @@ impl Workspace {
             (ToolId::Structure, cx.new(|cx| crate::structure::StructurePanel::new(editors.clone(), window, cx)).into()),
             (
                 ToolId::Bookmarks,
-                cx.new(|cx| crate::bookmarks::BookmarksPanel::new(editors.clone(), bookmarks.clone(), overlay.clone(), cx))
-                    .into(),
+                cx.new(|cx| {
+                    crate::bookmarks::BookmarksPanel::new(editors.clone(), bookmarks.clone(), overlay.clone(), cx)
+                })
+                .into(),
             ),
-            (ToolId::Hierarchy, cx.new(|_| crate::hierarchy::HierarchyPanel::new(editors.clone(), backend.clone())).into()),
+            (
+                ToolId::Hierarchy,
+                cx.new(|_| crate::hierarchy::HierarchyPanel::new(editors.clone(), backend.clone())).into(),
+            ),
             (ToolId::Commit, cx.new(|cx| CommitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
             (ToolId::Git, cx.new(|cx| LogPanel::new(git.clone(), weak.clone(), window, cx)).into()),
             (
@@ -822,7 +827,10 @@ impl Workspace {
                             w.update(cx, |w, cx| match result {
                                 Ok(()) => {
                                     let what = match files.as_slice() {
-                                        [(path, _)] => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                                        [(path, _)] => path
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_default(),
                                         many => format!("{} files", many.len()),
                                     };
                                     w.notify(Level::Info, format!("{what} reverted"), cx);
@@ -2037,7 +2045,9 @@ impl Render for Workspace {
                 ),
         );
         let strip = |buttons: Vec<_>| div().flex().flex_col().gap(px(10.)).children(buttons);
-        let shown = |t: &ToolId| self.pinned.contains(t) || [self.left, self.left_low, self.right, self.bottom].contains(&Some(*t));
+        let shown = |t: &ToolId| {
+            self.pinned.contains(t) || [self.left, self.left_low, self.right, self.bottom].contains(&Some(*t))
+        };
         let more_tools: Vec<ToolId> = ToolId::ALL.into_iter().filter(|t| !shown(t)).collect();
         let mut top: Vec<_> =
             ToolId::ALL.into_iter().filter(|t| t.is_left() && shown(t)).map(|t| self.stripe_button(t, cx)).collect();
@@ -2237,8 +2247,11 @@ impl Render for Workspace {
             )
             .into_any_element()
         });
-        let low: Vec<_> =
-            ToolId::ALL.into_iter().filter(|t| !t.is_left() && !t.is_right() && shown(t)).map(|t| self.stripe_button(t, cx)).collect();
+        let low: Vec<_> = ToolId::ALL
+            .into_iter()
+            .filter(|t| !t.is_left() && !t.is_right() && shown(t))
+            .map(|t| self.stripe_button(t, cx))
+            .collect();
         let right_buttons: Vec<_> =
             ToolId::ALL.into_iter().filter(|t| t.is_right() && shown(t)).map(|t| self.stripe_button(t, cx)).collect();
         let right_strip = (!right_buttons.is_empty()).then(|| {
@@ -2328,34 +2341,41 @@ impl Render for Workspace {
         }
         root.child(title)
             .children(banner)
-            .child(div().flex_1().min_h_0().flex().flex_row().child(left_strip).child(
-                div().flex_1().min_w_0().pr(metrics::ISLAND_GAP).children(maximized).when(
-                    self.maximized.is_none(),
-                    |d| {
-                        d.child(
-                            h_resizable("side-split")
-                                .with_state(&self.side_split)
-                                .child(
-                                    resizable_panel()
-                                        .visible(side.is_some())
-                                        .size(px(260.))
-                                        .size_range(px(120.)..px(700.))
-                                        .fixed()
-                                        .children(side),
-                                )
-                                .child(resizable_panel().child(center))
-                                .child(
-                                    resizable_panel()
-                                        .visible(right.is_some())
-                                        .size(px(280.))
-                                        .size_range(px(160.)..px(700.))
-                                        .fixed()
-                                        .children(right),
-                                ),
-                        )
-                    },
-                ),
-            ).children(right_strip))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .child(left_strip)
+                    .child(div().flex_1().min_w_0().pr(metrics::ISLAND_GAP).children(maximized).when(
+                        self.maximized.is_none(),
+                        |d| {
+                            d.child(
+                                h_resizable("side-split")
+                                    .with_state(&self.side_split)
+                                    .child(
+                                        resizable_panel()
+                                            .visible(side.is_some())
+                                            .size(px(260.))
+                                            .size_range(px(120.)..px(700.))
+                                            .fixed()
+                                            .children(side),
+                                    )
+                                    .child(resizable_panel().child(center))
+                                    .child(
+                                        resizable_panel()
+                                            .visible(right.is_some())
+                                            .size(px(280.))
+                                            .size_range(px(160.)..px(700.))
+                                            .fixed()
+                                            .children(right),
+                                    ),
+                            )
+                        },
+                    ))
+                    .children(right_strip),
+            )
             .child(self.status_bar.clone())
             .children(more_menu)
             .children(gear_menu)

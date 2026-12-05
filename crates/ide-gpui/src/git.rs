@@ -871,9 +871,8 @@ impl Git {
                 }
             };
             let disk = || match std::fs::read(&path) {
-                Ok(bytes) => String::from_utf8(bytes).map_err(|_| {
-                    ide_core::IdeError::new(ErrorKind::Unavailable, "Binary file: there is no text diff")
-                }),
+                Ok(bytes) => String::from_utf8(bytes)
+                    .map_err(|_| ide_core::IdeError::new(ErrorKind::Unavailable, "Binary file: there is no text diff")),
                 Err(_) => Ok(String::new()),
             };
             match staging {
@@ -907,8 +906,9 @@ impl Git {
             } else {
                 (staged.text == base).then(|| crate::difftab::pick(&base, &to, |i| i == k))
             };
-            let text = text
-                .ok_or_else(|| ide_core::IdeError::new(ErrorKind::Unavailable, "The index changed: the diff was reloaded"))?;
+            let text = text.ok_or_else(|| {
+                ide_core::IdeError::new(ErrorKind::Unavailable, "The index changed: the diff was reloaded")
+            })?;
             vcs::vcs_save_staged_text(&host, &w, path, staged.version, text).await.map(|_| ())
         });
         let label = if unstage { "Unstaging the change\u{2026}" } else { "Staging the change\u{2026}" };

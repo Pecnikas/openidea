@@ -14,9 +14,10 @@ use crate::hints::{self, Hints, Only};
 use crate::icons;
 use crate::lens::{self, Lens};
 use crate::lsp::{
-    self, ApplyQuickFix, Diag, GenerateCode, RefactorConstant, RefactorInline, RefactorMethod, RefactorMove,
-    RefactorInterface, RefactorPullUp, RefactorPushDown, RefactorSafeDelete, RefactorSignature, RefactorThis, RefactorTypeAlias, RefactorVariable, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod,
+    self, ApplyQuickFix, Diag, FindReferences, FormatDocument, GenerateCode, GotoImplementation, GotoSuperMethod,
     GotoTypeDeclaration, Intel, IntelEvent, NextProblem, ParameterInfo, PrevProblem, Provider, QuickDocumentation,
+    RefactorConstant, RefactorInline, RefactorInterface, RefactorMethod, RefactorMove, RefactorPullUp,
+    RefactorPushDown, RefactorSafeDelete, RefactorSignature, RefactorThis, RefactorTypeAlias, RefactorVariable,
     RenameSymbol, ShowUsages,
 };
 use crate::nav::{History, Place, Visit, Visits};
@@ -32,8 +33,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{
-    Editor, EditorState, GutterColumn, IndentInline, InlayHint, InputEditsEvent, InputEvent, InputHitArea, OutdentInline, Position,
-    RopeExt as _, TabSize, ToggleCodeActions,
+    Editor, EditorState, GutterColumn, IndentInline, InlayHint, InputEditsEvent, InputEvent, InputHitArea,
+    OutdentInline, Position, RopeExt as _, TabSize, ToggleCodeActions,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -49,7 +50,11 @@ use std::time::{Duration, Instant};
 pub enum DocEvent {
     ShowDiff(PathBuf),
     /// The sources of a library class were found: open them at `Pos` and close the class tab (`from`).
-    OpenSources { from: PathBuf, to: PathBuf, at: Pos },
+    OpenSources {
+        from: PathBuf,
+        to: PathBuf,
+        at: Pos,
+    },
     /// Stage the change at these lines (first, count) of the file.
     StageHunk(PathBuf, u32, u32),
     Run(Box<ide_run::RunConfig>),
@@ -280,7 +285,15 @@ impl DocView {
             state.update(cx, |state, cx| lens.install(state, cx));
         }
         state.update(cx, |state, cx| {
-            debug::install_gutter(state, path, breakpoints.clone(), bookmarks.clone(), debugger.clone(), decor.marks.clone(), cx)
+            debug::install_gutter(
+                state,
+                path,
+                breakpoints.clone(),
+                bookmarks.clone(),
+                debugger.clone(),
+                decor.marks.clone(),
+                cx,
+            )
         });
         let events = backend.events.clone();
         let subscriptions = vec![
@@ -625,9 +638,7 @@ impl DocView {
         let word = self.word(cx);
         let origin = (self.path.clone(), lsp::pos_at(self.state.read(cx).text(), self.state.read(cx).cursor()));
         self.ask(
-            |host, w, id, doc, pos| async move {
-                hints::references(&host, &w, id, doc, pos, false).await
-            },
+            |host, w, id, doc, pos| async move { hints::references(&host, &w, id, doc, pos, false).await },
             move |this, found, _, cx| {
                 if found.locations.is_empty() {
                     return this.say(Level::Info, format!("No references to {word}"), cx);
@@ -673,7 +684,10 @@ impl DocView {
         if let Some(l) = self.library.as_mut() {
             (l.busy, l.message) = (Some(request), None);
         }
-        let (uri, caret) = (self.path.to_string_lossy().into_owned(), lsp::pos_at(self.state.read(cx).text(), self.state.read(cx).cursor()));
+        let (uri, caret) = (
+            self.path.to_string_lossy().into_owned(),
+            lsp::pos_at(self.state.read(cx).text(), self.state.read(cx).cursor()),
+        );
         let task = self.backend.call_trusted(cx, move |host, w| async move {
             ops::lsp::lsp_library_sources(&host, &w, request, uri, caret, sources).await
         });
@@ -732,7 +746,20 @@ impl DocView {
             .map(|i| outline.node(i))
             .filter(|n| {
                 n.at.0 == row
-                    && matches!(n.kind, Class | Interface | Struct | Enum | Trait | Function | Method | Constructor | Field | Property | Constant)
+                    && matches!(
+                        n.kind,
+                        Class
+                            | Interface
+                            | Struct
+                            | Enum
+                            | Trait
+                            | Function
+                            | Method
+                            | Constructor
+                            | Field
+                            | Property
+                            | Constant
+                    )
             })
             .last()
             .map(|n| (n.name.clone(), n.kind, n.start, n.end, Pos::new(n.at.0, n.at.1)));
@@ -755,7 +782,15 @@ impl DocView {
         self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
-    fn safe_delete_usages(&mut self, name: String, start: u32, end: u32, at: Pos, window: &mut Window, cx: &mut Context<Self>) {
+    fn safe_delete_usages(
+        &mut self,
+        name: String,
+        start: u32,
+        end: u32,
+        at: Pos,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (path, offset) = (self.path.clone(), lsp::offset_of(self.state.read(cx).text(), at));
         self.ask_at(
             Some(offset),
@@ -864,9 +899,7 @@ impl DocView {
         let (owner_at, name) = (Pos::new(at.0, at.1), self.decor.outline.node(*method).name.clone());
         let intel = self.intel.clone();
         self.ask(
-            move |host, w, _, doc, _| async move {
-                hints::super_methods(&host, &w, doc, owner_at, &name).await
-            },
+            move |host, w, _, doc, _| async move { hints::super_methods(&host, &w, doc, owner_at, &name).await },
             move |this, found, _, cx| match found.as_slice() {
                 [] => this.say(Level::Info, "No super method".into(), cx),
                 [(_, path, pos)] => intel.update(cx, |i, cx| i.open(path.clone(), Some(*pos), cx)),
@@ -887,12 +920,10 @@ impl DocView {
         let intel = self.intel.clone();
         self.ask(
             move |host, w, _, doc, pos| async move { ide_host::ops::lsp::lsp_goto(&host, &w, doc, pos, kind).await },
-            move |this, found, _, cx| {
-                match found.as_slice() {
-                    [] => this.say(Level::Info, format!("No {} found", title.to_lowercase()), cx),
-                    [one] => intel.update(cx, |i, cx| i.open(one.path.to_path_buf(), Some(one.range.start), cx)),
-                    _ => intel.update(cx, |i, cx| i.pick(title, hints::goto_items(&found), cx)),
-                }
+            move |this, found, _, cx| match found.as_slice() {
+                [] => this.say(Level::Info, format!("No {} found", title.to_lowercase()), cx),
+                [one] => intel.update(cx, |i, cx| i.open(one.path.to_path_buf(), Some(one.range.start), cx)),
+                _ => intel.update(cx, |i, cx| i.pick(title, hints::goto_items(&found), cx)),
             },
             window,
             cx,
@@ -2150,7 +2181,11 @@ impl Render for DocView {
                         .min_w_0()
                         .children(shown.map(|m| div().child(m)))
                         .children(l.description.clone().map(|d| {
-                            div().id("library-detail").debug_selector(|| "library-detail".to_owned()).truncate().child(d)
+                            div()
+                                .id("library-detail")
+                                .debug_selector(|| "library-detail".to_owned())
+                                .truncate()
+                                .child(d)
                         }))
                         .children(l.links().into_iter().map(|label| {
                             let id = match label {
@@ -2244,8 +2279,20 @@ impl Render for DocView {
             .on_action(cx.listener(|this, _: &RefactorConstant, w, cx| this.actions_only(Only::Constant, w, cx)))
             .on_action(cx.listener(|this, _: &RefactorMethod, w, cx| this.actions_only(Only::Method, w, cx)))
             .on_action(cx.listener(|this, _: &RefactorInline, w, cx| this.actions_only(Only::Inline, w, cx)))
-            .on_action(cx.listener(|this, _: &RefactorSignature, w, cx| { if this.language == "java" { this.start_signature(w, cx) } else { this.actions_only(Only::Signature, w, cx) } }))
-            .on_action(cx.listener(|this, _: &RefactorInterface, w, cx| { if this.language == "java" { this.start_interface(w, cx) } else { this.actions_only(Only::Interface, w, cx) } }))
+            .on_action(cx.listener(|this, _: &RefactorSignature, w, cx| {
+                if this.language == "java" {
+                    this.start_signature(w, cx)
+                } else {
+                    this.actions_only(Only::Signature, w, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RefactorInterface, w, cx| {
+                if this.language == "java" {
+                    this.start_interface(w, cx)
+                } else {
+                    this.actions_only(Only::Interface, w, cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &RefactorTypeAlias, w, cx| this.actions_only(Only::TypeAlias, w, cx)))
             .on_action(cx.listener(|this, _: &RefactorSafeDelete, w, cx| this.safe_delete(w, cx)))
             .on_action(cx.listener(|this, _: &RefactorPullUp, w, cx| {
@@ -2574,8 +2621,15 @@ impl EditorArea {
                                     let trusted = host.project(&w).is_ok_and(|p| p.is_trusted());
                                     let choose = decompiled && trusted && library;
                                     let download = choose
-                                        && ops::lsp::lsp_can_download_sources(&host, &w, uri.clone()).await.unwrap_or(false);
-                                    let info = Library { description: document.description, choose, download, ..Default::default() };
+                                        && ops::lsp::lsp_can_download_sources(&host, &w, uri.clone())
+                                            .await
+                                            .unwrap_or(false);
+                                    let info = Library {
+                                        description: document.description,
+                                        choose,
+                                        download,
+                                        ..Default::default()
+                                    };
                                     ops::doc::doc_open_virtual(&host, &w, uri).await.map(|doc| (doc, decompiled, info))
                                 }
                                 Err(e) => Err(e),

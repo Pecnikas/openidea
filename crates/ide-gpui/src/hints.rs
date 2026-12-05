@@ -224,13 +224,12 @@ impl Only {
         let title = a.title.to_lowercase();
         let named = |re: &str| regex::Regex::new(re).is_ok_and(|re| re.is_match(&title));
         match self {
-            Only::Generate => {
-                kind == "source.addTest" || under("source.generate") || GENERATE_TITLE.is_match(&a.title)
-            }
+            Only::Generate => kind == "source.addTest" || under("source.generate") || GENERATE_TITLE.is_match(&a.title),
             Only::Refactor => under("refactor"),
             Only::Move => under("refactor.move") || (generic && title.starts_with("move")),
             Only::Signature => {
-                under("refactor") && (kind.contains("signature") || named(r"\bchange signature\b|\breorder (parameters|arguments)\b"))
+                under("refactor")
+                    && (kind.contains("signature") || named(r"\bchange signature\b|\breorder (parameters|arguments)\b"))
             }
             Only::Interface => under("refactor") && named(r"^extract to interface$"),
             Only::TypeAlias => under("refactor") && named(r"^extract to (type alias|typedef)$"),
@@ -244,7 +243,11 @@ impl Only {
                     && match self {
                         Only::Method => method,
                         Only::Constant => constant,
-                        _ => !method && !constant && (what.contains("variable") || what.contains("local") || what.contains("let")),
+                        _ => {
+                            !method
+                                && !constant
+                                && (what.contains("variable") || what.contains("local") || what.contains("let"))
+                        }
                     }
             }
         }

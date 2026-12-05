@@ -2143,7 +2143,9 @@ impl Render for DebugPanel {
             .py_0p5()
             .border_b_1()
             .border_color(theme.border)
-            .child(self.tool("dbg-rerun", "rerun", "Rerun (\u{2318}R)", can_rerun, false, None, cx, |d, cx| d.rerun(cx)))
+            .child(
+                self.tool("dbg-rerun", "rerun", "Rerun (\u{2318}R)", can_rerun, false, None, cx, |d, cx| d.rerun(cx)),
+            )
             .child(
                 self.tool("dbg-stop", "stop", "Stop (\u{2318}F2)", live, false, Some(p.danger), cx, |d, cx| d.stop(cx)),
             )

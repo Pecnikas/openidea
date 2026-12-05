@@ -70,7 +70,11 @@ fn open_a(rig: &mut Rig) -> gpui_kit::Entity<ide_gpui::editor::DocView> {
     rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap()
 }
 
-fn gutter_at(rig: &mut Rig, view: &gpui_kit::Entity<ide_gpui::editor::DocView>, row: usize) -> gpui_kit::Point<gpui_kit::Pixels> {
+fn gutter_at(
+    rig: &mut Rig,
+    view: &gpui_kit::Entity<ide_gpui::editor::DocView>,
+    row: usize,
+) -> gpui_kit::Point<gpui_kit::Pixels> {
     let state = view.read_with(&rig.cx, |v, _| v.state.clone());
     rig.cx.run_until_parked();
     let bounds = state.read_with(&rig.cx, |s, _| s.row_bounds(row)).expect("the row is laid out");
@@ -99,7 +103,8 @@ fn the_gutter_menu_and_cmd_click_bookmark_a_line_and_rename_it(cx: &mut TestAppC
     let mut rig = rig_with(cx, &[("a.txt", b"one\ntwo\nthree\n")]);
     let view = open_a(&mut rig);
     let store = rig.ws.read_with(&rig.cx, |w, _| w.bookmarks());
-    let items = |rig: &Rig| store.read_with(&rig.cx, |b, _| b.items().iter().map(|i| (i.line, i.label())).collect::<Vec<_>>());
+    let items =
+        |rig: &Rig| store.read_with(&rig.cx, |b, _| b.items().iter().map(|i| (i.line, i.label())).collect::<Vec<_>>());
     let at = gutter_at(&mut rig, &view, 1);
     rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     rig.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
@@ -171,10 +176,53 @@ fn the_project_tree_bookmarks_a_file_and_the_window_lists_it(cx: &mut TestAppCon
     rig.cx.simulate_click(add, Modifiers::default());
     rig.cx.run_until_parked();
     let store = rig.ws.read_with(&rig.cx, |w, _| w.bookmarks());
-    let paths = store.read_with(&rig.cx, |b, _| b.paths().iter().map(|p| p.path.file_name().unwrap().to_owned()).collect::<Vec<_>>());
+    let paths = store.read_with(&rig.cx, |b, _| {
+        b.paths().iter().map(|p| p.path.file_name().unwrap().to_owned()).collect::<Vec<_>>()
+    });
     assert_eq!(paths, ["a.txt"]);
     rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Bookmarks, cx)));
     rig.cx.run_until_parked();
     rig.cx.update(|window, _| window.refresh());
     assert!(rig.cx.debug_bounds("bookmark-row-0").is_some());
+}
+
+#[gpui_kit::test]
+fn a_bookmark_edit_is_written_later_and_off_the_ui_thread(cx: &mut TestAppContext) {
+    use gpui_kit::AppContext as _;
+    let data = tempfile::tempdir().unwrap();
+    let store = cx.new(|_| ide_gpui::bookmarks::Bookmarks::new(data.path().to_owned()));
+    let root = std::path::PathBuf::from("/proj");
+    store.update(cx, |b, cx| {
+        b.set_root(Some(root), cx);
+        b.toggle(std::path::Path::new("/proj/a.txt"), 3, "x", None, cx);
+    });
+    let written = || std::fs::read_dir(data.path().join("bookmarks")).is_ok_and(|mut d| d.next().is_some());
+    cx.run_until_parked();
+    assert!(!written(), "the edit is not written at once");
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if written() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(written(), "the edit is written after the pause");
+}
+
+#[gpui_kit::test]
+fn remove_all_asks_first(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\n")]);
+    let store = rig.ws.read_with(&rig.cx, |w, _| w.bookmarks());
+    rig.cx.update(|_, cx| store.update(cx, |b, cx| b.toggle(std::path::Path::new("/p/a.txt"), 0, "x", None, cx)));
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Bookmarks, cx)));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    let trash = rig.cx.debug_bounds("bookmarks-remove-all").expect("the trash button").center();
+    rig.cx.simulate_click(trash, Modifiers::default());
+    rig.cx.run_until_parked();
+    assert_eq!(title(&rig).as_deref(), Some("Remove All Bookmarks"));
+    assert_eq!(store.read_with(&rig.cx, |b, _| b.items().len()), 1);
+    answer(&mut rig, "Remove All");
+    assert_eq!(store.read_with(&rig.cx, |b, _| b.items().len()), 0);
 }

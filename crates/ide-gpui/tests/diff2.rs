@@ -42,7 +42,11 @@ fn repo(rig: &mut Rig) -> (Entity<Git>, PathBuf) {
     rig.cx.update(|_, cx| git.update(cx, |g, cx| g.init_repository(cx)));
     wait(rig, &git, "init", |g| g.repo == RepoState::Repo);
     let dir = rig.project();
-    for args in [["config", "user.name", "Tester"], ["config", "user.email", "t@example.com"], ["config", "commit.gpgsign", "false"]] {
+    for args in [
+        ["config", "user.name", "Tester"],
+        ["config", "user.email", "t@example.com"],
+        ["config", "commit.gpgsign", "false"],
+    ] {
         git_cli(&dir, &args);
     }
     std::fs::write(dir.join("a.txt"), lines(40)).unwrap();
@@ -81,7 +85,12 @@ fn double_click(rig: &mut Rig, at: gpui_kit::Point<gpui_kit::Pixels>) {
             click_count,
             first_mouse: false,
         });
-        rig.cx.simulate_event(MouseUpEvent { position: at, button: MouseButton::Left, modifiers: Modifiers::none(), click_count });
+        rig.cx.simulate_event(MouseUpEvent {
+            position: at,
+            button: MouseButton::Left,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
     }
 }
 
@@ -114,16 +123,30 @@ fn a_commit_opens_as_one_diff_with_its_file_list_and_next_and_previous_file(cx: 
     double_click(&mut rig, at);
     let tab = diff_tab(&rig);
     loaded(&mut rig, &tab, "the first file");
-    assert_eq!(tab.read_with(&rig.cx, |t, _| (t.files().len(), t.file_index(), t.heading())), (3, 0, "a.txt".to_owned()));
+    assert_eq!(
+        tab.read_with(&rig.cx, |t, _| (t.files().len(), t.file_index(), t.heading())),
+        (3, 0, "a.txt".to_owned())
+    );
     for i in 0..3 {
-        assert!(rig.cx.debug_bounds(Box::leak(format!("diff-file-{i}").into_boxed_str())).is_some(), "file {i} is listed");
+        assert!(
+            rig.cx.debug_bounds(Box::leak(format!("diff-file-{i}").into_boxed_str())).is_some(),
+            "file {i} is listed"
+        );
     }
     assert!(rig.cx.debug_bounds("diff-previous-file").is_some());
     click(&mut rig, "diff-next-file");
-    rig.until("the second file", |cx| tab.read_with(cx, |t, cx| t.file_index() == 1 && !t.is_loading() && !t.state().read(cx).files().is_empty()));
+    rig.until("the second file", |cx| {
+        tab.read_with(cx, |t, cx| t.file_index() == 1 && !t.is_loading() && !t.state().read(cx).files().is_empty())
+    });
     assert_eq!(tab.read_with(&rig.cx, |t, _| t.heading()), "b.txt");
     click(&mut rig, "diff-file-2");
-    rig.until("the third file", |cx| tab.read_with(cx, |t, cx| t.file_index() == 2 && !t.is_loading() && t.state().read(cx).files().first().is_some_and(|f| f.additions() == 1 && f.deletions() == 0)));
+    rig.until("the third file", |cx| {
+        tab.read_with(cx, |t, cx| {
+            t.file_index() == 2
+                && !t.is_loading()
+                && t.state().read(cx).files().first().is_some_and(|f| f.additions() == 1 && f.deletions() == 0)
+        })
+    });
     click(&mut rig, "diff-previous-file");
     rig.until("back to the second", |cx| tab.read_with(cx, |t, _| t.file_index() == 1));
 }
@@ -152,7 +175,9 @@ fn comparing_with_a_branch_lists_the_changed_files_and_opens_their_diff(cx: &mut
     rig.until("the diff tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).diff_tab().is_some()));
     let tab = diff_tab(&rig);
     loaded(&mut rig, &tab, "the first file");
-    let names = tab.read_with(&rig.cx, |t, _| t.files().iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>());
+    let names = tab.read_with(&rig.cx, |t, _| {
+        t.files().iter().map(|f| f.path.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>()
+    });
     assert_eq!(names, ["a.txt", "t.txt"]);
     let (add, del) = tab.read_with(&rig.cx, |t, cx| {
         let f = &t.state().read(cx).files()[0];
@@ -172,7 +197,8 @@ fn a_rename_shows_old_to_new_with_no_changes_when_the_content_is_the_same(cx: &m
     rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Commit, cx)));
     rig.cx.run_until_parked();
     assert!(rig.cx.debug_bounds("commit-file-moved.txt").is_some(), "the Commit tree has the row");
-    let moved = git.read_with(&rig.cx, |g, _| g.changes.iter().find(|c| c.rel_path == "moved.txt").unwrap().path.0.clone());
+    let moved =
+        git.read_with(&rig.cx, |g, _| g.changes.iter().find(|c| c.rel_path == "moved.txt").unwrap().path.0.clone());
     rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.open_diff(moved.clone(), cx)));
     let tab = diff_tab(&rig);
     loaded(&mut rig, &tab, "the staged rename");
@@ -193,7 +219,9 @@ fn a_rename_shows_old_to_new_with_no_changes_when_the_content_is_the_same(cx: &m
     double_click(&mut rig, row.center());
     let ws = rig.ws.clone();
     rig.until("the committed rename", |cx| {
-        ws.read_with(cx, |w, cx| w.editors().read(cx).diff_tab().is_some_and(|t| t.0.read(cx).heading() == "moved.txt -> again.txt"))
+        ws.read_with(cx, |w, cx| {
+            w.editors().read(cx).diff_tab().is_some_and(|t| t.0.read(cx).heading() == "moved.txt -> again.txt")
+        })
     });
     let tab = diff_tab(&rig);
     loaded(&mut rig, &tab, "the committed rename");
@@ -230,7 +258,9 @@ fn one_change_of_a_file_is_staged_from_the_diff_and_unstaged_again(cx: &mut Test
 
     rig.until("both parts offered", |cx| rig_has(cx, "diff-staging-staged"));
     click(&mut rig, "diff-staging-staged");
-    rig.until("the staged part", |cx| tab.read_with(cx, |t, _| t.staging() == ide_gpui::git::Staging::Staged && !t.is_loading()));
+    rig.until("the staged part", |cx| {
+        tab.read_with(cx, |t, _| t.staging() == ide_gpui::git::Staging::Staged && !t.is_loading())
+    });
     rig.cx.run_until_parked();
     click(&mut rig, "diff-stage-0");
     wait(&mut rig, &git, "unstaged again", |g| g.staged().is_empty());

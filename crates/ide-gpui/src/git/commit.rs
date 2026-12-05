@@ -890,7 +890,11 @@ impl CommitPanel {
             Some(b) => format!("Merging into '{b}'"),
             None => "Merging".to_owned(),
         };
-        let text = if conflicts > 0 { format!("{text} \u{b7} {conflicts} conflicts") } else { format!("{text} \u{b7} commit to conclude") };
+        let text = if conflicts > 0 {
+            format!("{text} \u{b7} {conflicts} conflicts")
+        } else {
+            format!("{text} \u{b7} commit to conclude")
+        };
         div()
             .id("commit-merge-banner")
             .debug_selector(|| "commit-merge-banner".to_owned())
@@ -905,13 +909,15 @@ impl CommitPanel {
             .border_color(p.border)
             .text_size(metrics::FS_SMALL)
             .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(div().debug_selector(|| "commit-abort-merge".to_owned()).child(
-                Button::new("commit-abort-merge")
-                    .ghost()
-                    .small()
-                    .label("Abort Merge")
-                    .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.abort_merge(cx)))),
-            ))
+            .child(
+                div().debug_selector(|| "commit-abort-merge".to_owned()).child(
+                    Button::new("commit-abort-merge")
+                        .ghost()
+                        .small()
+                        .label("Abort Merge")
+                        .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.abort_merge(cx)))),
+                ),
+            )
     }
 
     fn commit_box(&self, cx: &mut Context<Self>) -> impl IntoElement {

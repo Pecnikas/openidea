@@ -369,14 +369,14 @@ impl Render for ProblemsPanel {
             .child(toggle("show-errors", "error", Opt::Errors, o.errors, cx))
             .child(toggle("show-warnings", "warning", Opt::Warnings, o.warnings, cx))
             .child(toggle("show-infos", "info", Opt::Infos, o.infos, cx))
-            .child(self.button("problems-options", "more", self.menu.is_some(), &p, cx)
-                .debug_selector(|| "problems-options".to_owned())
-                .on_click(cx.listener(
-                |this, _, window, cx| {
-                    this.menu = Some(window.mouse_position());
-                    cx.notify()
-                },
-            )));
+            .child(
+                self.button("problems-options", "more", self.menu.is_some(), &p, cx)
+                    .debug_selector(|| "problems-options".to_owned())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.menu = Some(window.mouse_position());
+                        cx.notify()
+                    })),
+            );
         let menu = self.menu.map(|at| {
             let rows = vec![
                 ctxpop::Row::item(OPTION_SORT, "Sort By").when(false),

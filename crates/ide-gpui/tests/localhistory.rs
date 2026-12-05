@@ -6,7 +6,8 @@ mod common;
 use common::{Rig, rig_with};
 use gpui_kit::{Modifiers, MouseButton, TestAppContext};
 
-const ROWS: [&str; 6] = ["history-row-0", "history-row-1", "history-row-2", "history-row-3", "history-row-4", "history-row-5"];
+const ROWS: [&str; 6] =
+    ["history-row-0", "history-row-1", "history-row-2", "history-row-3", "history-row-4", "history-row-5"];
 
 fn redraw(rig: &mut Rig) {
     rig.cx.run_until_parked();
@@ -125,7 +126,10 @@ fn recent_changes_open_a_file_history_whose_selected_revisions_diff_each_other(c
         redraw(&mut rig);
         let tab = the_tab(&rig);
         rows = tab.read_with(&rig.cx, |t, _| {
-            t.history.as_ref().map(|h| h.entries.iter().map(|e| (e.path.0.clone(), e.size)).collect()).unwrap_or_default()
+            t.history
+                .as_ref()
+                .map(|h| h.entries.iter().map(|e| (e.path.0.clone(), e.size)).collect())
+                .unwrap_or_default()
         });
         if rows.len() >= 3 {
             break;
@@ -134,7 +138,10 @@ fn recent_changes_open_a_file_history_whose_selected_revisions_diff_each_other(c
     }
     let tab = the_tab(&rig);
     assert!(tab.read_with(&rig.cx, |t, _| t.history.as_ref().unwrap().folder()), "a folder lists the files under it");
-    assert!(rows.iter().any(|(p, _)| p.ends_with("a.txt")) && rows.iter().any(|(p, _)| p.ends_with("b.txt")), "{rows:?}");
+    assert!(
+        rows.iter().any(|(p, _)| p.ends_with("a.txt")) && rows.iter().any(|(p, _)| p.ends_with("b.txt")),
+        "{rows:?}"
+    );
 
     let row = |size: u64| rows.iter().position(|(p, s)| p.ends_with("a.txt") && *s == size).expect("a revision");
     let (newer, older) = (row(5), row(4));
@@ -153,5 +160,9 @@ fn recent_changes_open_a_file_history_whose_selected_revisions_diff_each_other(c
         }
         rig.cx.executor().advance_clock(std::time::Duration::from_millis(50));
     }
-    assert_eq!(sides, Some(("one\n".to_owned(), "xone\n".to_owned())), "two selected revisions diff each other, not the disk");
+    assert_eq!(
+        sides,
+        Some(("one\n".to_owned(), "xone\n".to_owned())),
+        "two selected revisions diff each other, not the disk"
+    );
 }

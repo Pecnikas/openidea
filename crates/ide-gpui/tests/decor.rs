@@ -479,7 +479,9 @@ fn a_pinned_line_number_of_three_digits_stays_on_one_line_in_the_gutter(cx: &mut
     redraw(&mut rig);
     redraw(&mut rig);
     let number = rig.cx.debug_bounds("sticky-number-0").expect("the pinned number is drawn");
-    let (_, width) = state.read_with(&rig.cx, |s, _| s.gutter_column_span(gpui_kit::component::input::GutterColumn::LineNumbers).unwrap());
+    let (_, width) = state.read_with(&rig.cx, |s, _| {
+        s.gutter_column_span(gpui_kit::component::input::GutterColumn::LineNumbers).unwrap()
+    });
     assert!(number.size.height < gpui_kit::px(22.) * 1.5, "one line, not wrapped: {number:?}");
     assert!(number.size.width <= width + gpui_kit::px(1.), "{number:?} in a column of {width:?}");
 }

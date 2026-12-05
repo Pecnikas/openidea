@@ -938,12 +938,9 @@ impl Tree {
     fn new_rows_here(&self) -> Vec<MenuRow> {
         let kind = self.package_kind_here();
         let templates = match (self.target_dir().or_else(|| self.root.clone()), self.root.as_deref()) {
-            (Some(dir), Some(root)) => crate::newfile::offered(
-                &dir,
-                root,
-                kind == Some(PackageKind::Jvm),
-                kind == Some(PackageKind::Python),
-            ),
+            (Some(dir), Some(root)) => {
+                crate::newfile::offered(&dir, root, kind == Some(PackageKind::Jvm), kind == Some(PackageKind::Python))
+            }
             _ => Vec::new(),
         };
         new_rows(kind, &templates)
@@ -1343,10 +1340,7 @@ impl Tree {
             .when(inside),
             MenuRow::Sub {
                 label: "Local History".into(),
-                rows: vec![
-                    MenuRow::item(LOCAL_HISTORY, "Show History"),
-                    MenuRow::item(PUT_LABEL, "Put Label\u{2026}"),
-                ],
+                rows: vec![MenuRow::item(LOCAL_HISTORY, "Show History"), MenuRow::item(PUT_LABEL, "Put Label\u{2026}")],
             }
             .when(single),
         ];

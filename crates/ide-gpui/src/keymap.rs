@@ -10,9 +10,10 @@ use crate::debug::{
 };
 use crate::find::{FindInFile, ReplaceInFile};
 use crate::lsp::{
-    ApplyQuickFix, GenerateCode, RefactorConstant, RefactorInline, RefactorMethod, RefactorMove, RefactorThis,
-    RefactorSafeDelete, RefactorSignature, RefactorVariable, FindReferences, FormatDocument, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, NavBack,
-    NavForward, NextProblem, ParameterInfo, PrevProblem, QuickDocumentation, RenameSymbol, ShowUsages,
+    ApplyQuickFix, FindReferences, FormatDocument, GenerateCode, GotoImplementation, GotoSuperMethod,
+    GotoTypeDeclaration, NavBack, NavForward, NextProblem, ParameterInfo, PrevProblem, QuickDocumentation,
+    RefactorConstant, RefactorInline, RefactorMethod, RefactorMove, RefactorSafeDelete, RefactorSignature,
+    RefactorThis, RefactorVariable, RenameSymbol, ShowUsages,
 };
 use crate::menus::*;
 use crate::quick::{
@@ -258,7 +259,32 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("enter", ResultOpen, Some("SearchResults")),
     ]);
     // the shell and its programs own these
-    for key in ["ctrl-h", "ctrl-alt-h", "f3", "alt-f3", "ctrl-0", "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9", "ctrl-shift-0", "ctrl-shift-1", "ctrl-shift-2", "ctrl-shift-3", "ctrl-shift-4", "ctrl-shift-5", "ctrl-shift-6", "ctrl-shift-7", "ctrl-shift-8", "ctrl-shift-9"] {
+    for key in [
+        "ctrl-h",
+        "ctrl-alt-h",
+        "f3",
+        "alt-f3",
+        "ctrl-0",
+        "ctrl-1",
+        "ctrl-2",
+        "ctrl-3",
+        "ctrl-4",
+        "ctrl-5",
+        "ctrl-6",
+        "ctrl-7",
+        "ctrl-8",
+        "ctrl-9",
+        "ctrl-shift-0",
+        "ctrl-shift-1",
+        "ctrl-shift-2",
+        "ctrl-shift-3",
+        "ctrl-shift-4",
+        "ctrl-shift-5",
+        "ctrl-shift-6",
+        "ctrl-shift-7",
+        "ctrl-shift-8",
+        "ctrl-shift-9",
+    ] {
         cx.bind_keys([KeyBinding::new(key, NoAction, Some("Terminal"))]);
     }
 }

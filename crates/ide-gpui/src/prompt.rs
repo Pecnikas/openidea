@@ -177,7 +177,13 @@ impl Overlay {
         cx: &mut Context<Self>,
     ) {
         self.notice = Some((level, text.clone()));
-        let left = if stay { u64::MAX } else if level == Level::Error { STICKY_MS } else { BALLOON_MS };
+        let left = if stay {
+            u64::MAX
+        } else if level == Level::Error {
+            STICKY_MS
+        } else {
+            BALLOON_MS
+        };
         self.next_id += 1;
         self.log.push(Entry {
             id: self.next_id,

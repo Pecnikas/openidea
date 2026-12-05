@@ -1006,7 +1006,11 @@ pub enum IntelEvent {
     /// A language server became ready: answers asked while it started may have been empty.
     Ready,
     /// A server could not start: its program is missing, or its configuration cannot launch it.
-    Unavailable { name: String, status: ServerStatus, message: Option<String> },
+    Unavailable {
+        name: String,
+        status: ServerStatus,
+        message: Option<String>,
+    },
 }
 
 impl EventEmitter<IntelEvent> for Intel {}

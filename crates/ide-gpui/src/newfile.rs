@@ -189,13 +189,13 @@ pub const TEMPLATES: &[Template] = &[
 /// inside the project (`jvm` is the package kind the tree found for the folder).
 pub fn offered(dir: &Path, project: &Path, jvm: bool, python: bool) -> Vec<usize> {
     let marks = |names: &[&str]| {
-        dir.ancestors()
-            .take_while(|d| d.starts_with(project))
-            .any(|d| names.iter().any(|n| d.join(n).exists()))
+        dir.ancestors().take_while(|d| d.starts_with(project)).any(|d| names.iter().any(|n| d.join(n).exists()))
     };
     let have = |needs: Needs| match needs {
         Needs::Anywhere => true,
-        Needs::Jvm => jvm || marks(&["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "pom.xml"]),
+        Needs::Jvm => {
+            jvm || marks(&["build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "pom.xml"])
+        }
         Needs::Cargo => marks(&["Cargo.toml"]),
         Needs::Python => python || marks(&["pyproject.toml", "setup.py", "requirements.txt"]),
         Needs::Go => marks(&["go.mod"]),
@@ -234,7 +234,9 @@ pub fn styled(name: &str, style: Style) -> String {
             if s.is_empty() { name.to_owned() } else { s }
         }
         Style::Pascal => {
-            if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && name.chars().all(|c| c.is_ascii_alphanumeric()) {
+            if name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                && name.chars().all(|c| c.is_ascii_alphanumeric())
+            {
                 return name.to_owned();
             }
             let s: String = parts
@@ -294,17 +296,20 @@ pub fn jvm_package(rel: &str, roots: &[SourceFolder]) -> String {
     let skip = match nearest {
         Some(r) => r.path.split('/').filter(|s| !s.is_empty()).count(),
         None => match segs.iter().rposition(|s| *s == "src") {
-            Some(src) => match segs.iter().skip(src + 1).rposition(|s| matches!(*s, "java" | "kotlin" | "scala" | "groovy")) {
-                Some(i) => src + 1 + i + 1,
-                None => src + 1 + usize::from(matches!(segs.get(src + 1), Some(&"main" | &"test"))),
-            },
+            Some(src) => {
+                match segs.iter().skip(src + 1).rposition(|s| matches!(*s, "java" | "kotlin" | "scala" | "groovy")) {
+                    Some(i) => src + 1 + i + 1,
+                    None => src + 1 + usize::from(matches!(segs.get(src + 1), Some(&"main" | &"test"))),
+                }
+            }
             None => segs.len(),
         },
     };
     let parts: Vec<String> = segs.iter().skip(skip).map(|s| s.replace('-', "_")).collect();
     let ident = |s: &String| {
         let mut c = s.chars();
-        c.next().is_some_and(|f| f.is_alphabetic() || f == '_' || f == '$') && c.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+        c.next().is_some_and(|f| f.is_alphabetic() || f == '_' || f == '$')
+            && c.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
     };
     if parts.iter().all(ident) { parts.join(".") } else { String::new() }
 }
@@ -342,7 +347,12 @@ pub fn render(body: &str, name: &str, file: &str, package: &str) -> String {
         }
         lines = out;
     }
-    lines.join("\n").replace("$NAME$", name).replace("$FILE_NAME$", file).replace("$PACKAGE$", package).replace("$END$", "")
+    lines
+        .join("\n")
+        .replace("$NAME$", name)
+        .replace("$FILE_NAME$", file)
+        .replace("$PACKAGE$", package)
+        .replace("$END$", "")
 }
 
 pub fn target(dir: &Path, subfolders: &[String], file: &str) -> PathBuf {
@@ -362,7 +372,10 @@ mod tests {
     fn a_dotted_name_makes_package_folders_and_the_file_is_pascal_case() {
         let (t, kind) = kotlin();
         let (dirs, name, file) = plan(t, kind, "com.acme.order_item.kt").unwrap();
-        assert_eq!((dirs, name.as_str(), file.as_str()), (vec!["com".into(), "acme".into()], "OrderItem", "OrderItem.kt"));
+        assert_eq!(
+            (dirs, name.as_str(), file.as_str()),
+            (vec!["com".into(), "acme".into()], "OrderItem", "OrderItem.kt")
+        );
         assert!(plan(t, kind, "../x").is_none());
         assert!(plan(t, kind, "  ").is_none());
     }

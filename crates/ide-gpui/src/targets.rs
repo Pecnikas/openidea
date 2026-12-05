@@ -423,7 +423,8 @@ fn jvm(text: &str, kotlin: bool) -> Vec<Target> {
                 let c = class.clone().map_or_else(String::new, |c| c.0);
                 // A Kotlin `main` outside a class belongs to the file's `<File>Kt` class.
                 let top_level = kotlin && !raw.starts_with([' ', '\t']);
-                let path = if top_level { vec![package.clone().unwrap_or_default(), "top-level".into()] } else { vec![c] };
+                let path =
+                    if top_level { vec![package.clone().unwrap_or_default(), "top-level".into()] } else { vec![c] };
                 out.push(Target { row, kind: Kind::Main, name: "main".into(), path });
             }
             pending = false;
@@ -557,7 +558,8 @@ fn main_config(target: &Target, file: &Path, project: &Path, module_dir: &Path) 
     let top_level = target.path.len() > 1;
     let class = if top_level {
         let stem = file.file_stem()?.to_string_lossy();
-        let stem: String = stem.chars().enumerate().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect();
+        let stem: String =
+            stem.chars().enumerate().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect();
         match target.path[0].as_str() {
             "" => format!("{stem}Kt"),
             package => format!("{package}.{stem}Kt"),
@@ -677,7 +679,13 @@ pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
                     return main_config(target, file, project, root);
                 }
                 if root.join("pom.xml").exists() {
-                    ("maven", wrapper(root, "mvnw", "./mvnw", "mvn"), vec!["test".into(), format!("-Dtest={selector}")], true, Some(root))
+                    (
+                        "maven",
+                        wrapper(root, "mvnw", "./mvnw", "mvn"),
+                        vec!["test".into(), format!("-Dtest={selector}")],
+                        true,
+                        Some(root),
+                    )
                 } else {
                     // The build is the nearest settings.gradle* above the file, the wrapper the nearest
                     // gradlew at or above it inside the project; the module's own task runs from the build.
@@ -842,7 +850,8 @@ mod tests {
         assert_eq!(c.cwd.as_ref().unwrap().0, dir.path(), "runs where the wrapper is");
         assert_eq!(c.args[..2], [":feature:billing:test", "--tests"]);
         let main = find("feature/billing/src/main/kotlin/Main.kt", "package shop.billing\n\nfun main() {\n}\n");
-        let c = config(&main[0], &module.join("src/main/kotlin/Main.kt"), "feature/billing/src/main/kotlin/Main.kt").unwrap();
+        let c = config(&main[0], &module.join("src/main/kotlin/Main.kt"), "feature/billing/src/main/kotlin/Main.kt")
+            .unwrap();
         assert_eq!((c.kind.as_str(), c.command.as_str(), c.is_test), ("application", "java", false));
         assert_eq!(c.args, ["-cp", "${classpath}", "shop.billing.MainKt"]);
         assert_eq!(c.extras.module.as_deref(), Some("feature/billing"));

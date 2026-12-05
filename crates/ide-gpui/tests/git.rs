@@ -1595,7 +1595,11 @@ fn dragging_a_header_border_of_the_log_resizes_the_two_columns_beside_it(cx: &mu
     let at = rig.cx.debug_bounds("git-resize-date").expect("the border between Author and Date").center();
     rig.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
     for dx in [-10., -20., -30.] {
-        rig.cx.simulate_mouse_move(gpui_kit::point(at.x + gpui_kit::px(dx), at.y), MouseButton::Left, Modifiers::none());
+        rig.cx.simulate_mouse_move(
+            gpui_kit::point(at.x + gpui_kit::px(dx), at.y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
     }
     rig.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     assert_eq!((width(&rig, "Author"), width(&rig, "Date")), (100., 170.));
@@ -1610,7 +1614,8 @@ fn the_signature_column_marks_signed_commits_of_the_rows_on_screen(cx: &mut Test
     git_cli(&dir, &["commit", "-qm", "second"]);
     let raw = git_cli(&dir, &["cat-file", "commit", "HEAD"]);
     let (head, rest) = raw.split_once("\n\n").unwrap();
-    let signed = format!("{head}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\n{rest}");
+    let signed =
+        format!("{head}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\n{rest}");
     let mut child = std::process::Command::new("git")
         .current_dir(&dir)
         .args(["hash-object", "-t", "commit", "-w", "--stdin"])

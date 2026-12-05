@@ -34,16 +34,8 @@ pub enum Sec {
     Text,
 }
 
-const SECTIONS: [Sec; 8] = [
-    Sec::Recent,
-    Sec::RecentActions,
-    Sec::Classes,
-    Sec::Files,
-    Sec::Symbols,
-    Sec::Endpoints,
-    Sec::Actions,
-    Sec::Text,
-];
+const SECTIONS: [Sec; 8] =
+    [Sec::Recent, Sec::RecentActions, Sec::Classes, Sec::Files, Sec::Symbols, Sec::Endpoints, Sec::Actions, Sec::Text];
 
 impl Sec {
     fn title(self) -> &'static str {
@@ -434,7 +426,9 @@ impl Everywhere {
             Some(Row::Entry(sec, n)) => self.sections[sec.index()].entries.get(*n),
             _ => None,
         };
-        let key = entry.filter(|e| e.action.is_none() && e.path.is_file()).map(|e| (e.path.clone(), e.pos.map_or(0, |p| p.line)));
+        let key = entry
+            .filter(|e| e.action.is_none() && e.path.is_file())
+            .map(|e| (e.path.clone(), e.pos.map_or(0, |p| p.line)));
         if key == self.preview_key {
             return;
         }

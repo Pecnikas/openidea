@@ -1860,7 +1860,10 @@ mod tests {
         assert_eq!(c.args, ["test", "-v", "-run", "^TestSum$"]);
         assert_eq!(with_reporting(c.clone()).args, c.args);
         assert_eq!(with_reporting(cfg("go", "go", &["run", "."])).args, ["run", "."]);
-        assert_eq!(with_reporting(cfg("go", "go", &["test", "./...", "-args", "-v"])).args, ["test", "-v", "./...", "-args", "-v"]);
+        assert_eq!(
+            with_reporting(cfg("go", "go", &["test", "./...", "-args", "-v"])).args,
+            ["test", "-v", "./...", "-args", "-v"]
+        );
         let r = parse(
             &c,
             "=== RUN   TestSum\n=== RUN   TestSum/empty\n=== RUN   TestSum/one\n--- PASS: TestSum (0.00s)\n    --- PASS: TestSum/empty (0.00s)\n    --- PASS: TestSum/one (0.01s)\nPASS\nok  \texample.com/shop/pkg/money\t0.004s\n",

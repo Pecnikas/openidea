@@ -78,14 +78,7 @@ impl ToolPrompts {
                 this.on_unavailable(name, *status, message.as_deref(), cx);
             }
         });
-        Self {
-            backend,
-            overlay,
-            prompted: HashSet::new(),
-            offered: HashSet::new(),
-            running: HashSet::new(),
-            _intel,
-        }
+        Self { backend, overlay, prompted: HashSet::new(), offered: HashSet::new(), running: HashSet::new(), _intel }
     }
 
     fn on_unavailable(&mut self, name: &str, status: ServerStatus, message: Option<&str>, cx: &mut Context<Self>) {
@@ -108,7 +101,8 @@ impl ToolPrompts {
             this.update(cx, |this, cx| {
                 let Some(tool) = installable(&tools, &name, &this.offered) else { return };
                 this.offered.insert(name.clone());
-                let langs = if tool.languages.is_empty() { "these files".to_owned() } else { tool.languages.join(", ") };
+                let langs =
+                    if tool.languages.is_empty() { "these files".to_owned() } else { tool.languages.join(", ") };
                 let how = tool.install_method.clone().unwrap_or_default();
                 let text = format!(
                     "{} is not installed: code insight for {langs} needs {}. Install it via {how}?",
@@ -130,7 +124,10 @@ impl ToolPrompts {
     /// Shows `text` with a "Download JDK" action when it is a failure a JDK fixes: the version comes from
     /// the message ("needs JDK N or newer"), else from the Gradle version of the project.
     pub fn notify(&mut self, level: Level, text: String, cx: &mut Context<Self>) {
-        let named = jdk_need(&text).filter(|(_, language_server)| !language_server).map(|(v, _)| v).or_else(|| toolchain_need(&text));
+        let named = jdk_need(&text)
+            .filter(|(_, language_server)| !language_server)
+            .map(|(v, _)| v)
+            .or_else(|| toolchain_need(&text));
         if named.is_none() && !gradle_jdk_failure(&text) && !PHASED_FAILURE.iter().any(|m| text.contains(m)) {
             return self.overlay.update(cx, |o, cx| o.notify(level, text, cx));
         }
@@ -178,7 +175,8 @@ impl ToolPrompts {
     /// server fails on it (kotlin-lsp only logs "No locally installed toolchains match").
     pub fn check_toolchain(&mut self, cx: &mut Context<Self>) {
         self.prompted.retain(|k| !k.starts_with("toolchain:"));
-        let missing = self.backend.call(cx, |host, w| async move { ops::tools::gradle_toolchain_missing(&host, &w).await });
+        let missing =
+            self.backend.call(cx, |host, w| async move { ops::tools::gradle_toolchain_missing(&host, &w).await });
         cx.spawn(async move |this, cx| {
             let Some(version) = missing.await.ok().flatten() else { return };
             this.update(cx, |this, cx| {
@@ -204,7 +202,14 @@ impl ToolPrompts {
     }
 
     /// Progress of a long job in the status bar's background tasks.
-    fn progress(backend: &Backend, id: TaskId, title: &str, message: Option<String>, fraction: Option<f32>, done: bool) {
+    fn progress(
+        backend: &Backend,
+        id: TaskId,
+        title: &str,
+        message: Option<String>,
+        fraction: Option<f32>,
+        done: bool,
+    ) {
         backend.emit(IdeEvent::Task { id, title: title.to_owned(), message, fraction, done, cancellable: false });
     }
 
@@ -246,10 +251,18 @@ impl ToolPrompts {
             tokio::spawn(async move { ops::lsp::lsp_restart_named(&host, &key).await });
             Ok(info)
         });
-        self.finish(id, title, name, task, |info| match info.version {
-            Some(v) => format!("{} installed, version {v}", info.display_name),
-            None => format!("{} installed", info.display_name),
-        }, display, cx);
+        self.finish(
+            id,
+            title,
+            name,
+            task,
+            |info| match info.version {
+                Some(v) => format!("{} installed, version {v}", info.display_name),
+                None => format!("{} installed", info.display_name),
+            },
+            display,
+            cx,
+        );
     }
 
     pub fn download_jdk(&mut self, version: u32, _language_server: bool, cx: &mut Context<Self>) {
@@ -339,7 +352,8 @@ mod tests {
     fn a_missing_server_is_offered_once_and_a_served_language_stays_quiet() {
         let tools = [tool("gopls", ToolStatus::Missing, &[])];
         assert!(installable(&tools, "gopls", &HashSet::new()).is_some());
-        let mut with_fallback = [tool("a", ToolStatus::Missing, &["a", "b"]), tool("b", ToolStatus::Missing, &["a", "b"])];
+        let mut with_fallback =
+            [tool("a", ToolStatus::Missing, &["a", "b"]), tool("b", ToolStatus::Missing, &["a", "b"])];
         let offered: HashSet<String> = ["a".to_owned()].into();
         assert!(installable(&with_fallback, "b", &offered).is_none(), "a fallback of an offered server is quiet");
         with_fallback[1].status = ToolStatus::OnPath;

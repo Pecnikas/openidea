@@ -6,13 +6,15 @@ use crate::git::{Git, Staging, renamed_from};
 use crate::theme::{self, metrics};
 use crate::workspace::Workspace;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::prelude::FluentBuilder as _;
-use ide_vcs::ChangeKind;
-use gpui_kit::component::diff::{DiffGutterMarker, Diff, DiffFile, DiffInlineUnit, DiffLinePosition, DiffMode, DiffSide, DiffState};
+use gpui_kit::component::diff::{
+    Diff, DiffFile, DiffGutterMarker, DiffInlineUnit, DiffLinePosition, DiffMode, DiffSide, DiffState,
+};
 use gpui_kit::component::{Selectable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use similar::{Algorithm, DiffOp, capture_diff_slices, group_diff_ops};
+use ide_vcs::ChangeKind;
 use ide_workspace::{HistoryEntry, HistoryKind};
+use similar::{Algorithm, DiffOp, capture_diff_slices, group_diff_ops};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -208,7 +210,10 @@ pub fn recent_changes(mut entries: Vec<HistoryEntry>) -> Vec<HistoryEntry> {
     entries.sort_by(|a, b| b.timestamp_ms.total_cmp(&a.timestamp_ms));
     let mut out: Vec<HistoryEntry> = Vec::new();
     for e in entries {
-        if out.last().is_some_and(|p| !Hist::is_label(p) && !Hist::is_label(&e) && p.path == e.path && p.label == e.label) {
+        if out
+            .last()
+            .is_some_and(|p| !Hist::is_label(p) && !Hist::is_label(&e) && p.path == e.path && p.label == e.label)
+        {
             continue;
         }
         out.push(e);
@@ -230,7 +235,12 @@ pub fn recent_label(e: &HistoryEntry, root: &Path) -> String {
 /// `YYYY-MM-DD HH:MM` (UTC) of a time in milliseconds.
 pub fn stamp(ms: f64) -> String {
     let ms = ms as i64;
-    format!("{} {:02}:{:02}", crate::lens::day(ms), ms.rem_euclid(86_400_000) / 3_600_000, ms.rem_euclid(3_600_000) / 60_000)
+    format!(
+        "{} {:02}:{:02}",
+        crate::lens::day(ms),
+        ms.rem_euclid(86_400_000) / 3_600_000,
+        ms.rem_euclid(3_600_000) / 60_000
+    )
 }
 
 pub struct DiffTab {
@@ -284,7 +294,12 @@ impl DiffTab {
     }
 
     /// Local History of a file: its revisions on the left, the chosen one against the text on disk.
-    pub fn local_history(git: Entity<Git>, workspace: WeakEntity<Workspace>, path: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn local_history(
+        git: Entity<Git>,
+        workspace: WeakEntity<Workspace>,
+        path: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self::build(git, workspace, vec![ChainFile { path, old: None }], 0, None, true, cx)
     }
 
@@ -633,7 +648,8 @@ impl DiffTab {
         let row = hist.entries.get(hist.active)?;
         let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if Hist::is_label(row) && hist.folder() {
-            let files: Vec<_> = hist.before(row.timestamp_ms).into_iter().map(|e| (e.path.0.clone(), e.id.clone())).collect();
+            let files: Vec<_> =
+                hist.before(row.timestamp_ms).into_iter().map(|e| (e.path.0.clone(), e.id.clone())).collect();
             let question = format!("Revert {} files under {} to label '{}'?", files.len(), name(&hist.root), row.label);
             return (!files.is_empty()).then_some((files, question));
         }
@@ -687,11 +703,15 @@ impl DiffTab {
                     .cursor_pointer()
                     .hover(|d| d.bg(p.hover))
                     .when(i == hist.active || hist.extra.contains(&i), |d| d.bg(p.selected))
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                        this.click_revision(i, ev.modifiers(), cx)
-                    }))
+                    .on_click(
+                        cx.listener(move |this, ev: &ClickEvent, _, cx| this.click_revision(i, ev.modifiers(), cx)),
+                    )
                     .child(div().truncate().child(e.label.clone()))
-                    .children(rel.map(|r| div().truncate().text_color(if gone { p.fg_muted } else { p.fg_secondary }).child(r)))
+                    .children(
+                        rel.map(|r| {
+                            div().truncate().text_color(if gone { p.fg_muted } else { p.fg_secondary }).child(r)
+                        }),
+                    )
                     .child(div().truncate().text_color(p.fg_muted).child(format!("{}{size}", stamp(e.timestamp_ms))))
             }))
     }
@@ -899,8 +919,11 @@ impl Render for DiffTab {
                 .iter()
                 .enumerate()
                 .map(|(k, m)| {
-                    let (side, line) =
-                        if m.kind == MarkKind::Removed { (DiffSide::Original, m.old_line) } else { (DiffSide::Modified, m.new_line) };
+                    let (side, line) = if m.kind == MarkKind::Removed {
+                        (DiffSide::Original, m.old_line)
+                    } else {
+                        (DiffSide::Modified, m.new_line)
+                    };
                     DiffGutterMarker::new(("diff-stage", k), DiffLinePosition::new(self.rel.clone(), side, line))
                 })
                 .collect(),
@@ -945,7 +968,13 @@ impl Render for DiffTab {
                             cx,
                             Self::previous_file,
                         ))
-                        .child(self.action("diff-next-file", "chevron-right", "Compare Next File", cx, Self::next_file))
+                        .child(self.action(
+                            "diff-next-file",
+                            "chevron-right",
+                            "Compare Next File",
+                            cx,
+                            Self::next_file,
+                        ))
                     })
                     .child(self.mode_button(
                         "diff-split",
@@ -964,21 +993,28 @@ impl Render for DiffTab {
                     ))
                     .child(self.toggle("diff-words", "Highlight words", self.words, cx, Self::set_words))
                     .when(partly_staged, |d| {
-                        d.children([("All", Staging::All), ("Staged", Staging::Staged), ("Unstaged", Staging::Unstaged)]
-                            .map(|(label, staging)| {
-                                let id = format!("diff-staging-{}", label.to_lowercase());
-                                div().debug_selector({
-                                    let id = id.clone();
-                                    move || id.clone()
-                                }).child(
-                                    Button::new(SharedString::from(id))
-                                        .ghost()
-                                        .small()
-                                        .selected(self.staging == staging)
-                                        .label(label)
-                                        .on_click(cx.listener(move |this, _, _, cx| this.set_staging(staging, cx))),
-                                )
-                            }))
+                        d.children(
+                            [("All", Staging::All), ("Staged", Staging::Staged), ("Unstaged", Staging::Unstaged)].map(
+                                |(label, staging)| {
+                                    let id = format!("diff-staging-{}", label.to_lowercase());
+                                    div()
+                                        .debug_selector({
+                                            let id = id.clone();
+                                            move || id.clone()
+                                        })
+                                        .child(
+                                            Button::new(SharedString::from(id))
+                                                .ghost()
+                                                .small()
+                                                .selected(self.staging == staging)
+                                                .label(label)
+                                                .on_click(
+                                                    cx.listener(move |this, _, _, cx| this.set_staging(staging, cx)),
+                                                ),
+                                        )
+                                },
+                            ),
+                        )
                     })
                     .child(
                         crate::find::icon_button(
@@ -1033,36 +1069,50 @@ impl Render for DiffTab {
                     .flex_row()
                     .children((self.chain.len() > 1 && !history).then(|| self.file_list(cx)))
                     .children(history.then(|| self.revision_list(cx)))
-                    .child(div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .font_features(theme::code_features(false))
-                    .flex()
-                    .flex_row()
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .children(note.clone().map(|n| div().p_2().text_color(p.fg_muted).child(n)))
-                            .when(note.is_none(), |d| d.child(
-                                Diff::new(&self.state)
-                                    .bg(crate::theme::code_background(cx))
-                                    .gutter_markers(markers)
-                                    .render_gutter_marker(move |marker, _, cx| {
-                                        let ElementId::NamedInteger(_, k) = marker.id().clone() else { unreachable!() };
-                                        let (me, k) = (me.clone(), k as usize);
-                                        let tip = if unstage { "Unstage Change" } else { "Stage Change" };
-                                        crate::find::icon_button("diff-stage", if unstage { "minus" } else { "plus" }, tip.into(), false, cx)
-                                            .debug_selector(move || format!("diff-stage-{k}"))
-                                            .on_click(move |_, _, cx| {
-                                                me.update(cx, |t, cx| t.stage_change(k, cx)).ok();
-                                            })
+                            .font_features(theme::code_features(false))
+                            .flex()
+                            .flex_row()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .children(note.clone().map(|n| div().p_2().text_color(p.fg_muted).child(n)))
+                                    .when(note.is_none(), |d| {
+                                        d.child(
+                                            Diff::new(&self.state)
+                                                .bg(crate::theme::code_background(cx))
+                                                .gutter_markers(markers)
+                                                .render_gutter_marker(move |marker, _, cx| {
+                                                    let ElementId::NamedInteger(_, k) = marker.id().clone() else {
+                                                        unreachable!()
+                                                    };
+                                                    let (me, k) = (me.clone(), k as usize);
+                                                    let tip = if unstage { "Unstage Change" } else { "Stage Change" };
+                                                    crate::find::icon_button(
+                                                        "diff-stage",
+                                                        if unstage { "minus" } else { "plus" },
+                                                        tip.into(),
+                                                        false,
+                                                        cx,
+                                                    )
+                                                    .debug_selector(move || format!("diff-stage-{k}"))
+                                                    .on_click(
+                                                        move |_, _, cx| {
+                                                            me.update(cx, |t, cx| t.stage_change(k, cx)).ok();
+                                                        },
+                                                    )
+                                                }),
+                                        )
                                     }),
-                            )),
+                            )
+                            .child(self.lane(cx)),
                     )
-                    .child(self.lane(cx)))
                     .into_any_element(),
             })
     }
@@ -1111,7 +1161,12 @@ mod tests {
     #[test]
     fn a_rename_names_both_files_and_a_pure_one_has_no_hunks() {
         let p = patch("new.txt", Some("old.txt"), "a\n", "a\nb\n", false);
-        assert!(p.starts_with("diff --git a/old.txt b/new.txt\nrename from old.txt\nrename to new.txt\n--- a/old.txt\n+++ b/new.txt\n"), "{p}");
+        assert!(
+            p.starts_with(
+                "diff --git a/old.txt b/new.txt\nrename from old.txt\nrename to new.txt\n--- a/old.txt\n+++ b/new.txt\n"
+            ),
+            "{p}"
+        );
         let pure = patch("new.txt", Some("old.txt"), "a\n", "a\n", false);
         let files = DiffFile::parse(&pure).unwrap();
         assert_eq!(files.len(), 1, "{pure}");

@@ -407,7 +407,9 @@ fn cmd_b_on_a_library_symbol_opens_its_source_read_only_with_the_banner(cx: &mut
     let ws = rig.ws.clone();
     rig.until("the library source", |cx| {
         cx.executor().advance_clock(std::time::Duration::from_millis(200));
-        ws.read_with(cx, |w, cx| w.active_editor(cx).is_some_and(|v| v.read(cx).path.to_string_lossy().starts_with("jar:")))
+        ws.read_with(cx, |w, cx| {
+            w.active_editor(cx).is_some_and(|v| v.read(cx).path.to_string_lossy().starts_with("jar:"))
+        })
     });
     let lib = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
     lib.read_with(&rig.cx, |v, cx| {

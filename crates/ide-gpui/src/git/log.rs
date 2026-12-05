@@ -6,6 +6,7 @@ use super::revtree::RevisionBrowser;
 use super::{Git, GitEvent, LogFilter, RepoState, date, day_range, range_label};
 use crate::ctxpop::{self, Row};
 use crate::difftab::ChainFile;
+use crate::icons;
 use crate::theme::{self, metrics};
 use crate::workspace::Workspace;
 use gpui_kit::component::ActiveTheme as _;
@@ -15,7 +16,6 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use crate::icons;
 use ide_host::ops::vcs::commands as vcs;
 use ide_vcs::{Branch, ChangeKind, LogOrder};
 use std::collections::HashSet;
@@ -663,25 +663,25 @@ impl LogPanel {
                 )
                 .children(self.shown().into_iter().map(|col| {
                     if col == Col::Signature {
-                    let code = signature.as_deref().filter(|c| *c != "N");
-                    let cell = div().w(px(self.width(col))).flex_none().flex().items_center();
-                    return match code {
-                        Some(code) => cell
-                            .id(("git-signature", i))
-                            .debug_selector(move || format!("git-sig-{i}"))
-                            .child(icons::icon(
-                                match code {
-                                    "G" => "success",
-                                    "B" => "error",
-                                    _ => "warning",
-                                },
-                                metrics::ICON,
-                                cx,
-                            ))
-                            .tooltip(theme::tooltip(signature_label(code).to_owned()))
-                            .into_any_element(),
-                        None => cell.into_any_element(),
-                    };
+                        let code = signature.as_deref().filter(|c| *c != "N");
+                        let cell = div().w(px(self.width(col))).flex_none().flex().items_center();
+                        return match code {
+                            Some(code) => cell
+                                .id(("git-signature", i))
+                                .debug_selector(move || format!("git-sig-{i}"))
+                                .child(icons::icon(
+                                    match code {
+                                        "G" => "success",
+                                        "B" => "error",
+                                        _ => "warning",
+                                    },
+                                    metrics::ICON,
+                                    cx,
+                                ))
+                                .tooltip(theme::tooltip(signature_label(code).to_owned()))
+                                .into_any_element(),
+                            None => cell.into_any_element(),
+                        };
                     }
                     let (text, color) = match col {
                         Col::Author => (author.clone(), p.fg),
@@ -779,7 +779,10 @@ impl LogPanel {
     }
 
     pub fn width_of(&self, title: &str) -> Option<f32> {
-        [Col::Author, Col::Date, Col::Hash, Col::Signature].into_iter().find(|c| c.title() == title).map(|c| self.width(c))
+        [Col::Author, Col::Date, Col::Hash, Col::Signature]
+            .into_iter()
+            .find(|c| c.title() == title)
+            .map(|c| self.width(c))
     }
 
     /// The titles of the columns shown, left to right.

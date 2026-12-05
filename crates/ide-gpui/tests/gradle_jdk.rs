@@ -52,7 +52,8 @@ fn the_app_jdk_folder_is_scanned_and_a_mismatch_offers_the_jdk_gradle_runs_on(cx
     let mut rig = rig_fake_with(cx, &[], gradle_project).0;
     let data = rig.cx.update(|_, cx| Backend::data_dir(cx));
     fake_jdk(&ide_tools::jdk::jdks_dir(&data), 11);
-    let found = ide_sdk::java::rescan_jdks().iter().any(|j| j.major == 11 && j.home.starts_with(data.canonicalize().unwrap()));
+    let found =
+        ide_sdk::java::rescan_jdks().iter().any(|j| j.major == 11 && j.home.starts_with(data.canonicalize().unwrap()));
     assert!(found, "the folder Download JDK writes to is not a JDK root");
 
     let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
@@ -137,9 +138,9 @@ fn a_toolchain_the_build_asks_for_is_offered_and_gradle_sees_the_app_jdks(cx: &m
     assert!(shown[0].0.contains("needs JDK 17"), "{shown:?}");
     let needed = Arc::new(Mutex::new(None));
     let slot = needed.clone();
-    let task = rig.cx.update(|_, cx| {
-        backend.call(cx, |host, w| async move { ops::tools::gradle_jdk_needed(&host, &w).await })
-    });
+    let task = rig
+        .cx
+        .update(|_, cx| backend.call(cx, |host, w| async move { ops::tools::gradle_jdk_needed(&host, &w).await }));
     rig.cx.spawn(async move |_| *slot.lock().unwrap() = Some(task.await.unwrap())).detach();
     rig.until("the version", |_| needed.lock().unwrap().is_some());
     assert_eq!(*needed.lock().unwrap(), Some(Some(17)));

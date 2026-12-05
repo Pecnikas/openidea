@@ -10,8 +10,9 @@ pub const GRADLE_SCRIPT_NAME: &str = "openidea-gradle-debug";
 const GRADLE_FLAG: &str = "-Dopenidea.run.debug=true";
 const AGENT: &str = "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:0";
 
-static LISTENING: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"Listening for transport dt_socket at address:\s*(?:[\w.\[\]:-]*:)?(\d+)\s*$").unwrap());
+static LISTENING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"Listening for transport dt_socket at address:\s*(?:[\w.\[\]:-]*:)?(\d+)\s*$").unwrap()
+});
 static BANNER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:\[INFO\])?\s*T E S T S$").unwrap());
 static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new("\x1b\\[[0-9;]*m").unwrap());
 
@@ -84,11 +85,14 @@ pub fn launch(config: &RunConfig, pinned: Option<u16>, script: Option<&str>) -> 
     out.allow_parallel = true;
     let args = &config.args;
     if is_maven(config) {
-        if args.iter().any(|a| a == "spring-boot:run" || (a.contains(":spring-boot-maven-plugin:") && a.ends_with(":run")))
+        if args
+            .iter()
+            .any(|a| a == "spring-boot:run" || (a.contains(":spring-boot-maven-plugin:") && a.ends_with(":run")))
         {
             out.args = with_property(args, "spring-boot.run.jvmArguments", AGENT);
         } else if needs_pinned_port(config) {
-            let agent = pinned.map_or_else(|| AGENT.to_owned(), |p| AGENT.replace("127.0.0.1:0", &format!("127.0.0.1:{p}")));
+            let agent =
+                pinned.map_or_else(|| AGENT.to_owned(), |p| AGENT.replace("127.0.0.1:0", &format!("127.0.0.1:{p}")));
             out.args = with_property(args, "maven.surefire.debug", &agent);
             if args.iter().any(|a| a.contains("integration-test") || a.contains("verify") || a.contains("failsafe")) {
                 out.args = with_property(&out.args, "maven.failsafe.debug", &agent);

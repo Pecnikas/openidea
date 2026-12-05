@@ -113,5 +113,9 @@ fn an_item_its_server_inserts_runs_its_command_and_the_edit_arrives(cx: &mut Tes
         s.read_with(cx, |s, _| s.text().to_string() == "kot()")
     });
     assert_eq!(rig.asked("workspace/executeCommand"), 1);
-    assert_eq!(state.read_with(&rig.cx, |s, _| s.cursor()), 4, "the caret is inside the parentheses of a call with arguments");
+    assert_eq!(
+        state.read_with(&rig.cx, |s, _| s.cursor()),
+        4,
+        "the caret is inside the parentheses of a call with arguments"
+    );
 }

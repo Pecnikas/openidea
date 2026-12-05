@@ -28,7 +28,10 @@ fn the_pull_up_card_collects_the_members_and_the_destination_from_clicks(cx: &mu
     let info = HierarchyMembers {
         class_name: "Child".into(),
         targets: vec![target("Base", false), target("Api", true)],
-        members: vec![member("count", HierarchyMemberKind::Method, true), member("size", HierarchyMemberKind::Method, false)],
+        members: vec![
+            member("count", HierarchyMemberKind::Method, true),
+            member("size", HierarchyMemberKind::Method, false),
+        ],
     };
     view.update(&mut rig.cx, |v, cx| {
         v.hier = Some(Dialog::new(HierarchyRefactoring::PullUp, info, 0));

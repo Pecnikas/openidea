@@ -6,8 +6,9 @@ use crate::actions::{FoldAll, ToggleColumnMode, UnfoldAll};
 use crate::ctxpop::{self, Row};
 use crate::editor::DocView;
 use crate::lsp::{
-    FindReferences, GenerateCode, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, RefactorConstant, RefactorInline,
-    RefactorInterface, RefactorMethod, RefactorPullUp, RefactorPushDown, RefactorMove, RefactorSafeDelete, RefactorSignature, RefactorTypeAlias, RefactorThis, RefactorVariable, RenameSymbol,
+    FindReferences, GenerateCode, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, RefactorConstant,
+    RefactorInline, RefactorInterface, RefactorMethod, RefactorMove, RefactorPullUp, RefactorPushDown,
+    RefactorSafeDelete, RefactorSignature, RefactorThis, RefactorTypeAlias, RefactorVariable, RenameSymbol,
 };
 use crate::menus::{GitShowHistory, LocalHistoryPutLabel, LocalHistoryShow};
 use crate::search::FindInFiles;
@@ -85,7 +86,10 @@ pub fn entries(selection: bool, read_only: bool) -> Vec<Entry> {
     v.push(item("Split Right", Box::new(SplitRight)));
     v.push(Entry::Sub(
         "Local History",
-        vec![item("Show History", Box::new(LocalHistoryShow)), item("Put Label\u{2026}", Box::new(LocalHistoryPutLabel))],
+        vec![
+            item("Show History", Box::new(LocalHistoryShow)),
+            item("Put Label\u{2026}", Box::new(LocalHistoryPutLabel)),
+        ],
     ));
     v.push(Entry::Sub("Git", vec![item("Show History", Box::new(GitShowHistory))]));
     v

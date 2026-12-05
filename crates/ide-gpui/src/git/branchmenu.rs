@@ -1,8 +1,8 @@
 //! The per-branch menu shared by the branch popup and the branches pane of the log.
 
 use super::{Git, GitEvent};
-use crate::difftab::ChainFile;
 use crate::ctxpop::Row;
+use crate::difftab::ChainFile;
 use gpui_kit::*;
 use ide_core::RequestId;
 use ide_host::ops::Channel;

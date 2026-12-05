@@ -27,10 +27,7 @@ fn gshop_layout(project: &Path) {
     );
     write("gradlew", "#!/bin/sh\necho \"GRADLEW $*\"\n");
     std::fs::set_permissions(project.join("gradlew"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    write(
-        TEST,
-        "package shop.core.model\n\nclass MoneyTest {\n    @Test\n    fun addsCents() {\n    }\n}\n",
-    );
+    write(TEST, "package shop.core.model\n\nclass MoneyTest {\n    @Test\n    fun addsCents() {\n    }\n}\n");
 }
 
 #[gpui_kit::test]
@@ -71,7 +68,8 @@ fn the_gutter_run_of_a_module_test_goes_through_the_wrapper_of_the_build(cx: &mu
         overlay.read_with(cx, |o, _| o.balloons().iter().map(|e| e.text.clone()).collect::<Vec<_>>())
     };
     rig.until("the run or a message", |cx| {
-        balloons(cx).iter().any(|b| b.contains("Cannot")) || run.read_with(cx, |r, cx| r.view(0).is_some_and(|v| v.read(cx).text().contains("GRADLEW")))
+        balloons(cx).iter().any(|b| b.contains("Cannot"))
+            || run.read_with(cx, |r, cx| r.view(0).is_some_and(|v| v.read(cx).text().contains("GRADLEW")))
     });
     let failed: Vec<_> = balloons(&rig.cx).into_iter().filter(|b| b.contains("Cannot")).collect();
     assert_eq!(failed, Vec::<String>::new());

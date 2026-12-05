@@ -263,7 +263,8 @@ fn the_notification_log_closes_on_escape_and_on_a_click_elsewhere(cx: &mut TestA
 fn the_x_of_a_long_balloon_closes_it(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[]);
     let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
-    let long = "jdtls: Security Warning! The gradle wrapper could be malicious and runs code from the network ".repeat(3);
+    let long =
+        "jdtls: Security Warning! The gradle wrapper could be malicious and runs code from the network ".repeat(3);
     rig.cx.update(|_, cx| overlay.update(cx, |o, cx| o.notify(ide_gpui::prompt::Level::Error, long, cx)));
     rig.cx.run_until_parked();
     let id = overlay.read_with(&rig.cx, |o, _| o.balloons()[0].id);
