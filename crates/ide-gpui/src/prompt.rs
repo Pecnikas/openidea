@@ -409,7 +409,15 @@ impl Render for Overlay {
                     div().flex().flex_row().gap_2().child(div().flex_1().min_w_0().child(e.text.clone())).child(
                         div()
                             .id(("balloon-close", id as usize))
+                            .debug_selector(move || format!("balloon-close-{id}"))
+                            .size(px(18.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
                             .cursor_pointer()
+                            .hover(|d| d.bg(p.hover))
                             .child("\u{00d7}")
                             .on_click(cx.listener(move |this, _, _, cx| this.dismiss_balloon(id, cx))),
                     ),
