@@ -168,3 +168,15 @@ fn a_server_becoming_ready_recounts_the_usages(cx: &mut TestAppContext) {
     wait(&mut rig, "the recount", 100, |cx| rows(cx, &v)[0].1 == Some(1));
     assert!(rig.asked("textDocument/references") > before);
 }
+
+#[gpui_kit::test]
+fn a_count_the_server_could_not_give_is_asked_again(cx: &mut TestAppContext) {
+    let (mut rig, log) = rig_fake(cx, &[("a.fk", b"fn alpha() {}\n")]);
+    std::fs::write(format!("{}.refs_fail", log.display()), "").unwrap();
+    let view = open(&mut rig);
+    let v = view.clone();
+    wait(&mut rig, "the retried count", 500, |cx| rows(cx, &v).len() == 1);
+    assert_eq!(rows(&rig.cx, &view)[0].1, Some(1));
+    assert!(rig.asked("textDocument/references") >= 2);
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}

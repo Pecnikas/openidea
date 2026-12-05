@@ -237,6 +237,9 @@ def handle(req):
             reply(req, [{"uri": "jar:file://" + root + "/lib.jar!/Lib.java", "range": loc["range"]}])
         elif method.endswith("definition"):
             reply(req, [loc])
+        elif log and os.path.exists(log.name + ".refs_fail"):
+            os.remove(log.name + ".refs_fail")
+            send({"jsonrpc": "2.0", "id": req["id"], "error": {"code": -32803, "message": "still indexing"}})
         elif log and os.path.exists(log.name + ".refs_empty"):
             reply(req, [])
         else:
