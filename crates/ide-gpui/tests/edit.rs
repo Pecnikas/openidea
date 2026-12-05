@@ -356,3 +356,18 @@ fn cmd_home_and_cmd_end_go_to_the_file_ends_and_shift_selects(cx: &mut TestAppCo
     press(&mut rig, "cmd-shift-home");
     assert_eq!(selected(&rig), 0..14);
 }
+
+#[gpui_kit::test]
+fn shift_down_twice_does_not_open_search_everywhere(cx: &mut TestAppContext) {
+    use gpui_kit::Modifiers;
+    let mut rig = rig_with(cx, &files(&[("a.rs", "ab\ncd\nef\n")]));
+    open(&mut rig, "a.rs");
+    select(&mut rig, 0..0);
+    let shift = Modifiers { shift: true, ..Default::default() };
+    for _ in 0..2 {
+        rig.cx.simulate_modifiers_change(shift);
+        press(&mut rig, "shift-down");
+        rig.cx.simulate_modifiers_change(Modifiers::none());
+    }
+    assert!(!rig.ws.read_with(&rig.cx, |w, cx| w.everywhere().read(cx).is_open()));
+}

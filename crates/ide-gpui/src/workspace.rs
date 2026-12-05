@@ -406,6 +406,7 @@ impl Workspace {
                     this.save_session(cx);
                 }
             }),
+            cx.observe_keystrokes(|this, _, _, _| this.double_shift.key()),
             cx.observe(&overlay, |_, _, cx| cx.notify()),
             cx.observe(&quick, |_, _, cx| cx.notify()),
             cx.observe(&everywhere, |_, _, cx| cx.notify()),
@@ -1699,7 +1700,6 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|this, _: &crate::quick::OpenClass, window, cx| this.quick_open(Mode::Classes, window, cx)),
             )
-            .capture_key_down(cx.listener(|this, _, _, _| this.double_shift.key()))
             .on_modifiers_changed(cx.listener(|this, ev: &ModifiersChangedEvent, window, cx| {
                 let m = ev.modifiers;
                 let others = m.control || m.alt || m.platform || m.function;
