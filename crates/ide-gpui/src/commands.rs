@@ -75,19 +75,23 @@ fn run(command: Command, last: &mut Option<WeakEntity<Workspace>>, cx: &mut App)
     }
 }
 
-/// Runs each complete line appended to `file`, polling every 500 ms. Lines already there are run too.
+/// The complete lines of `bytes` after the first `done` bytes, and the new offset.
+fn fresh(bytes: &[u8], done: usize) -> (Vec<String>, usize) {
+    let done = if bytes.len() < done { 0 } else { done };
+    let fresh = &bytes[done..];
+    let end = fresh.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+    (String::from_utf8_lossy(&fresh[..end]).lines().map(str::to_owned).collect(), done + end)
+}
+
+/// Runs each complete line appended to `file` after the start, polling every 500 ms. Lines of an earlier
+/// run are not replayed: a project window closed since stays closed.
 pub fn watch(file: PathBuf, cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let (mut done, mut last) = (0usize, None);
+        let mut done = fresh(&std::fs::read(&file).unwrap_or_default(), 0).1;
+        let mut last = None;
         loop {
-            let bytes = std::fs::read(&file).unwrap_or_default();
-            if bytes.len() < done {
-                done = 0;
-            }
-            let fresh = &bytes[done..];
-            let end = fresh.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
-            let lines: Vec<String> = String::from_utf8_lossy(&fresh[..end]).lines().map(str::to_owned).collect();
-            done += end;
+            let (lines, end) = fresh(&std::fs::read(&file).unwrap_or_default(), done);
+            done = end;
             for command in lines.iter().filter_map(|l| parse(l)) {
                 cx.update(|cx| run(command, &mut last, cx));
             }
@@ -100,6 +104,16 @@ pub fn watch(file: PathBuf, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_run_skips_the_lines_of_the_old_one() {
+        let old = b"project /a\nproject /b\npartial";
+        let (_, start) = fresh(old, 0);
+        let (none, same) = fresh(old, start);
+        assert!(none.is_empty() && same == start);
+        let grown = b"project /a\nproject /b\npartial /c\n";
+        assert_eq!(fresh(grown, start).0, vec!["partial /c".to_string()]);
+    }
 
     #[test]
     fn parses_known_lines_and_ignores_the_rest() {

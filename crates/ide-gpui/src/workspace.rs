@@ -1377,6 +1377,7 @@ impl Workspace {
                             this.open_file(file, None, window, cx);
                         }
                         this.offer_recovery(window, cx);
+                        this.tool_prompts.update(cx, |t, cx| t.check_toolchain(cx));
                         cx.notify();
                     }
                     Err(e) => {

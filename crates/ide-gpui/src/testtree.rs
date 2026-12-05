@@ -407,6 +407,16 @@ pub fn framework_of(config: &RunConfig) -> Option<Framework> {
     }
 }
 
+/// `go test` prints a line per test only with `-v`; without it a passing package is the only node in the tree.
+pub fn with_reporting(mut config: RunConfig) -> RunConfig {
+    let go_test = framework_of(&config) == Some(Framework::Go) && config.args.first().is_some_and(|a| a == "test");
+    let tool_args = config.args.iter().take_while(|a| !matches!(a.as_str(), "-args" | "--"));
+    if go_test && !tool_args.clone().any(|a| a == "-v" || a == "-json" || a.starts_with("-v=")) {
+        config.args.insert(1, "-v".into());
+    }
+    config
+}
+
 /// Whether a run's output has tests this module can read.
 pub fn recognised(config: &RunConfig) -> bool {
     match framework_of(config) {
@@ -1841,6 +1851,25 @@ mod tests {
             parse(&c, "--- FAIL: TestSub (0.00s)\n    math_test.go:9: nope\nFAIL\nFAIL\texample.com/calc\t0.002s\n");
         let i = at(&r, &["example.com/calc", "TestSub"]).unwrap();
         assert_eq!(r.get(i).unwrap().location.as_ref().and_then(|l| l.line), Some(9));
+    }
+
+    #[test]
+    fn a_go_test_run_gets_v_and_shows_its_test_and_subtests() {
+        let gutter = cfg("go", "go", &["test", "-run", "^TestSum$"]);
+        let c = with_reporting(gutter.clone());
+        assert_eq!(c.args, ["test", "-v", "-run", "^TestSum$"]);
+        assert_eq!(with_reporting(c.clone()).args, c.args);
+        assert_eq!(with_reporting(cfg("go", "go", &["run", "."])).args, ["run", "."]);
+        assert_eq!(with_reporting(cfg("go", "go", &["test", "./...", "-args", "-v"])).args, ["test", "-v", "./...", "-args", "-v"]);
+        let r = parse(
+            &c,
+            "=== RUN   TestSum\n=== RUN   TestSum/empty\n=== RUN   TestSum/one\n--- PASS: TestSum (0.00s)\n    --- PASS: TestSum/empty (0.00s)\n    --- PASS: TestSum/one (0.01s)\nPASS\nok  \texample.com/shop/pkg/money\t0.004s\n",
+        );
+        let pkg = "example.com/shop/pkg/money";
+        assert_eq!(own(&r, &[pkg, "TestSum"]), Some(Status::Passed));
+        assert_eq!(own(&r, &[pkg, "TestSum", "empty"]), Some(Status::Passed));
+        assert_eq!(own(&r, &[pkg, "TestSum", "one"]), Some(Status::Passed));
+        assert!(r.get(at(&r, &[pkg, "TestSum", "one"]).unwrap()).unwrap().ms.is_some());
     }
 
     const PYTEST: &str = "============================= test session starts ==============================\ncollected 4 items\n\ntests/test_math.py::test_add PASSED                                      [ 25%]\ntests/test_math.py::test_sub FAILED                                      [ 50%]\ntests/test_math.py::TestDiv::test_zero[1] SKIPPED (no zero)              [ 75%]\ntests/test_math.py::TestDiv::test_ok PASSED                              [100%]\n\n=================================== FAILURES ===================================\n___________________________________ test_sub ___________________________________\n\n    def test_sub():\n>       assert 1 - 1 == 1\nE       assert 0 == 1\n\ntests/test_math.py:7: AssertionError\n=========================== short test summary info ============================\nFAILED tests/test_math.py::test_sub - assert 0 == 1\n=============== 1 failed, 2 passed, 1 skipped in 0.12s ===============\n";

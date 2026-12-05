@@ -703,6 +703,7 @@ impl Run {
     }
 
     fn launch(&mut self, config: RunConfig, mut job: Job, cx: &mut Context<Self>) {
+        let config = testtree::with_reporting(config);
         let pty = config.extras.emulate_terminal;
         let id = Rc::new(Cell::new(None::<RunId>));
         let (sink, feed) = pipe();

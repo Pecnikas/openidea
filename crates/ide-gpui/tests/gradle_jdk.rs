@@ -218,3 +218,22 @@ fn a_gutter_run_in_a_module_uses_the_wrapper_of_the_build(cx: &mut TestAppContex
     assert_eq!(*failed.lock().unwrap(), None);
     assert!(out.lock().unwrap().contains("JAVA_HOME="), "{:?}", out.lock().unwrap());
 }
+
+#[gpui_kit::test]
+fn a_missing_toolchain_jdk_is_offered_at_the_project_open_without_any_server_error(cx: &mut TestAppContext) {
+    let mut rig = rig_fake_with(cx, &[], |project| {
+        gradle_project(project);
+        let plugins = project.join("build-logic/src/main/kotlin");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("kotlin-conventions.gradle.kts"), "kotlin { jvmToolchain(17) }").unwrap();
+    })
+    .0;
+    let ws = rig.ws.clone();
+    rig.until("the balloon", |cx| {
+        let overlay = ws.read_with(cx, |w, _| w.overlay().clone());
+        overlay.read_with(cx, |o, _| o.balloons().iter().any(|e| e.actions.iter().any(|a| a.0 == "Download JDK")))
+    });
+    let shown = balloons(&rig);
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].0.contains("This build needs JDK 17"), "{shown:?}");
+}
