@@ -106,6 +106,7 @@ pub enum ToolId {
     Project,
     Commit,
     Structure,
+    Bookmarks,
     Search,
     Run,
     Terminal,
@@ -113,14 +114,16 @@ pub enum ToolId {
     Problems,
     Git,
     Build,
+    Hierarchy,
 }
 
 impl ToolId {
     /// In stripe order: the upper group, then the bottom tools as the web orders them.
-    pub const ALL: [ToolId; 10] = [
+    pub const ALL: [ToolId; 12] = [
         ToolId::Project,
         ToolId::Commit,
         ToolId::Structure,
+        ToolId::Bookmarks,
         ToolId::Search,
         ToolId::Build,
         ToolId::Run,
@@ -128,6 +131,7 @@ impl ToolId {
         ToolId::Debug,
         ToolId::Problems,
         ToolId::Git,
+        ToolId::Hierarchy,
     ];
 
     pub fn label(self) -> &'static str {
@@ -135,6 +139,8 @@ impl ToolId {
             ToolId::Project => "Project",
             ToolId::Commit => "Commit",
             ToolId::Structure => "Structure",
+            ToolId::Bookmarks => "Bookmarks",
+            ToolId::Hierarchy => "Hierarchy",
             ToolId::Git => "Git",
             ToolId::Problems => "Problems",
             ToolId::Search => "Find",
@@ -147,11 +153,15 @@ impl ToolId {
 
     /// Structure stands below Project, in the lower half of the left side.
     pub fn is_left_low(self) -> bool {
-        self == ToolId::Structure
+        matches!(self, ToolId::Structure | ToolId::Bookmarks)
     }
 
     pub fn is_left(self) -> bool {
-        matches!(self, ToolId::Project | ToolId::Commit | ToolId::Structure)
+        matches!(self, ToolId::Project | ToolId::Commit | ToolId::Structure | ToolId::Bookmarks)
+    }
+
+    pub fn is_right(self) -> bool {
+        self == ToolId::Hierarchy
     }
 
     /// The icon of the tool window's stripe button.
@@ -160,6 +170,8 @@ impl ToolId {
             ToolId::Project => "toolwindow-project",
             ToolId::Commit => "toolwindow-commit",
             ToolId::Structure => "toolwindow-structure",
+            ToolId::Bookmarks => "toolwindow-bookmarks",
+            ToolId::Hierarchy => "toolwindow-hierarchy",
             ToolId::Git => "toolwindow-git",
             ToolId::Problems => "toolwindow-problems",
             ToolId::Search => "toolwindow-find",
@@ -177,6 +189,7 @@ impl ToolId {
     pub fn shortcut(self) -> Option<&'static str> {
         match self {
             ToolId::Project => Some("\u{2318}1"),
+            ToolId::Bookmarks => Some("\u{2318}2"),
             ToolId::Search => Some("\u{2318}3"),
             ToolId::Run => Some("\u{2318}4"),
             ToolId::Debug => Some("\u{2318}5"),
@@ -185,7 +198,7 @@ impl ToolId {
             ToolId::Git => Some("\u{2318}9"),
             ToolId::Commit => Some("\u{2318}0"),
             ToolId::Terminal => Some("\u{2325}F12"),
-            ToolId::Build => None,
+            ToolId::Build | ToolId::Hierarchy => None,
         }
     }
 }
@@ -245,7 +258,9 @@ pub struct Workspace {
     panels: Vec<(ToolId, AnyView)>,
     left: Option<ToolId>,
     left_low: Option<ToolId>,
+    right: Option<ToolId>,
     bottom: Option<ToolId>,
+    bookmarks_popup: Option<Point<Pixels>>,
     /// Tools whose stripe button stays; the others are under More Tool Windows until opened.
     pinned: std::collections::HashSet<ToolId>,
     more: Option<Point<Pixels>>,
@@ -325,6 +340,8 @@ impl Workspace {
         let panels: Vec<(ToolId, AnyView)> = vec![
             (ToolId::Project, tree.clone().into()),
             (ToolId::Structure, cx.new(|cx| crate::structure::StructurePanel::new(editors.clone(), window, cx)).into()),
+            (ToolId::Bookmarks, cx.new(|_| crate::bookmarks::BookmarksPanel::new(editors.clone(), backend.dirs.data.clone())).into()),
+            (ToolId::Hierarchy, cx.new(|_| crate::hierarchy::HierarchyPanel::new(editors.clone(), backend.clone())).into()),
             (ToolId::Commit, cx.new(|cx| CommitPanel::new(git.clone(), weak.clone(), window, cx)).into()),
             (ToolId::Git, cx.new(|cx| LogPanel::new(git.clone(), weak.clone(), window, cx)).into()),
             (
@@ -536,6 +553,8 @@ impl Workspace {
             panels,
             left: Some(ToolId::Project),
             left_low: None,
+            right: None,
+            bookmarks_popup: None,
             pinned: ToolId::PINNED.into_iter().collect(),
             more: None,
             stripe_menu: None,
@@ -683,6 +702,27 @@ impl Workspace {
 
     pub fn project_widget(&self) -> &Entity<crate::titlebar::ProjectWidget> {
         &self.project_widget
+    }
+
+    pub fn bookmarks(&self) -> Entity<crate::bookmarks::BookmarksPanel> {
+        self.panel(ToolId::Bookmarks).downcast().expect("the bookmarks panel")
+    }
+
+    pub fn hierarchy(&self) -> Entity<crate::hierarchy::HierarchyPanel> {
+        self.panel(ToolId::Hierarchy).downcast().expect("the hierarchy panel")
+    }
+
+    /// Ctrl+H / Ctrl+Alt+H: the hierarchy of the symbol at the caret of the active editor.
+    pub fn show_hierarchy(&mut self, mode: crate::hierarchy::Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.active_editor(cx) else { return };
+        self.show_tool(ToolId::Hierarchy, cx);
+        self.hierarchy().update(cx, |h, cx| h.show(mode, &view, window, cx));
+    }
+
+    /// Cmd+F3: the bookmarks as a list.
+    pub fn show_bookmarks_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bookmarks_popup = Some(point(window.viewport_size().width / 2. - px(180.), px(140.)));
+        cx.notify();
     }
 
     pub fn structure(&self) -> Entity<crate::structure::StructurePanel> {
@@ -846,6 +886,7 @@ impl Workspace {
 
     fn slot(&mut self, tool: ToolId) -> &mut Option<ToolId> {
         match (tool.is_left_low(), tool.is_left()) {
+            _ if tool.is_right() => &mut self.right,
             (true, _) => &mut self.left_low,
             (_, true) => &mut self.left,
             _ => &mut self.bottom,
@@ -1370,6 +1411,7 @@ impl Workspace {
                             banner_dismissed: false,
                         });
                         this.tree.update(cx, |t, cx| t.set_root(Some(root.clone()), window, cx));
+                        this.bookmarks().update(cx, |b, cx| b.set_root(Some(root.clone()), cx));
                         this.editors.update(cx, |a, cx| a.set_root(Some(root.clone()), cx));
                         this.restore_session(&root, window, cx);
                         this.session_root = Some(root);
@@ -1481,7 +1523,7 @@ impl Workspace {
     }
 
     fn stripe_button(&self, tool: ToolId, cx: &mut Context<Self>) -> Stateful<Div> {
-        let active = [self.left, self.left_low, self.bottom].contains(&Some(tool));
+        let active = [self.left, self.left_low, self.right, self.bottom].contains(&Some(tool));
         let p = *theme::palette(cx);
         let tip = match tool.shortcut() {
             Some(keys) => format!("{} ({keys})", tool.label()),
@@ -1871,7 +1913,7 @@ impl Render for Workspace {
                 ),
         );
         let strip = |buttons: Vec<_>| div().flex().flex_col().gap(px(10.)).children(buttons);
-        let shown = |t: &ToolId| self.pinned.contains(t) || [self.left, self.left_low, self.bottom].contains(&Some(*t));
+        let shown = |t: &ToolId| self.pinned.contains(t) || [self.left, self.left_low, self.right, self.bottom].contains(&Some(*t));
         let more_tools: Vec<ToolId> = ToolId::ALL.into_iter().filter(|t| !shown(t)).collect();
         let mut top: Vec<_> =
             ToolId::ALL.into_iter().filter(|t| t.is_left() && shown(t)).map(|t| self.stripe_button(t, cx)).collect();
@@ -1912,6 +1954,35 @@ impl Render for Workspace {
                 move |_, cx| {
                     close.update(cx, |w, cx| {
                         w.more = None;
+                        cx.notify();
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
+        let bookmarks_menu = self.bookmarks_popup.map(|at| {
+            let bookmarks = self.bookmarks();
+            let rows = bookmarks.read(cx).popup_rows();
+            let (pick, close) = (me.clone(), me.clone());
+            crate::ctxpop::menu(
+                "bookmarks-popup",
+                at,
+                &rows,
+                move |id| {
+                    let ws = pick.clone();
+                    let bookmarks = bookmarks.clone();
+                    Box::new(move |_, window, cx| {
+                        ws.update(cx, |w, cx| {
+                            w.bookmarks_popup = None;
+                            cx.notify();
+                        });
+                        bookmarks.update(cx, |b, cx| b.open(id, window, cx));
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |w, cx| {
+                        w.bookmarks_popup = None;
                         cx.notify();
                     })
                 },
@@ -1998,7 +2069,21 @@ impl Render for Workspace {
             .into_any_element()
         });
         let low: Vec<_> =
-            ToolId::ALL.into_iter().filter(|t| !t.is_left() && shown(t)).map(|t| self.stripe_button(t, cx)).collect();
+            ToolId::ALL.into_iter().filter(|t| !t.is_left() && !t.is_right() && shown(t)).map(|t| self.stripe_button(t, cx)).collect();
+        let right_buttons: Vec<_> =
+            ToolId::ALL.into_iter().filter(|t| t.is_right() && shown(t)).map(|t| self.stripe_button(t, cx)).collect();
+        let right_strip = (!right_buttons.is_empty()).then(|| {
+            div()
+                .flex_none()
+                .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::ISLAND_GAP)
+                .flex()
+                .flex_col()
+                .pr(metrics::STRIPE_PAD)
+                .pl(metrics::ISLAND_GAP)
+                .pt(px(5.))
+                .child(strip(right_buttons))
+        });
+        let right = self.right.map(|t| div().size_full().pl(metrics::ISLAND_GAP / 2.).child(self.island(t, cx)));
         let left_strip = div()
             .flex_none()
             .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::ISLAND_GAP)
@@ -2048,7 +2133,7 @@ impl Render for Workspace {
         };
         let maximized = self
             .maximized
-            .filter(|t| [self.left, self.left_low, self.bottom].contains(&Some(*t)))
+            .filter(|t| [self.left, self.left_low, self.right, self.bottom].contains(&Some(*t)))
             .map(|t| div().size_full().pl(half).pb(half).child(self.island(t, cx)));
         let left_open = side.is_some();
         if self.sizes_pending {
@@ -2089,14 +2174,23 @@ impl Render for Workspace {
                                         .fixed()
                                         .children(side),
                                 )
-                                .child(resizable_panel().child(center)),
+                                .child(resizable_panel().child(center))
+                                .child(
+                                    resizable_panel()
+                                        .visible(right.is_some())
+                                        .size(px(280.))
+                                        .size_range(px(160.)..px(700.))
+                                        .fixed()
+                                        .children(right),
+                                ),
                         )
                     },
                 ),
-            ))
+            ).children(right_strip))
             .child(self.status_bar.clone())
             .children(more_menu)
             .children(gear_menu)
+            .children(bookmarks_menu)
             .children(options_menu)
             .children(stripe_menu)
             .child(self.quick.clone())

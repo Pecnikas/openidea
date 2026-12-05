@@ -23,6 +23,7 @@ actions!(
         ViewGit,
         ViewProblems,
         ViewStructure,
+        ViewBookmarks,
         ViewTerminal,
         ViewRun,
         ViewDebug,
@@ -95,6 +96,34 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     on!(true, ViewCommit, |this, window, cx| this.open_tool(ToolId::Commit, window, cx));
     on!(true, ViewGit, |this, window, cx| this.open_tool(ToolId::Git, window, cx));
     on!(true, ViewProblems, |this, window, cx| this.open_tool(ToolId::Problems, window, cx));
+    on!(true, ViewBookmarks, |this, window, cx| this.open_tool(ToolId::Bookmarks, window, cx));
+    let editing = ws.active_editor(cx).is_some();
+    on!(editing, crate::bookmarks::ToggleBookmark, |this, _, cx| {
+        this.bookmarks().update(cx, |b, cx| b.toggle_at_caret(None, cx))
+    });
+    on!(true, crate::bookmarks::ShowBookmarks, |this, window, cx| this.show_bookmarks_popup(window, cx));
+    on!(editing, crate::hierarchy::TypeHierarchy, |this, window, cx| {
+        this.show_hierarchy(crate::hierarchy::Mode::Type, window, cx)
+    });
+    on!(editing, crate::hierarchy::CallHierarchy, |this, window, cx| {
+        this.show_hierarchy(crate::hierarchy::Mode::Call, window, cx)
+    });
+    macro_rules! mnemonics {
+        ($($toggle:ident $goto:ident $c:literal),*) => {$(
+            on!(editing, crate::bookmarks::$toggle, |this, _, cx| {
+                this.bookmarks().update(cx, |b, cx| b.toggle_at_caret(Some($c), cx))
+            });
+            on!(true, crate::bookmarks::$goto, |this, window, cx| {
+                this.bookmarks().update(cx, |b, cx| b.goto_mnemonic($c, window, cx))
+            });
+        )*};
+    }
+    mnemonics!(
+        ToggleMnemonic0 GotoMnemonic0 '0', ToggleMnemonic1 GotoMnemonic1 '1', ToggleMnemonic2 GotoMnemonic2 '2',
+        ToggleMnemonic3 GotoMnemonic3 '3', ToggleMnemonic4 GotoMnemonic4 '4', ToggleMnemonic5 GotoMnemonic5 '5',
+        ToggleMnemonic6 GotoMnemonic6 '6', ToggleMnemonic7 GotoMnemonic7 '7', ToggleMnemonic8 GotoMnemonic8 '8',
+        ToggleMnemonic9 GotoMnemonic9 '9'
+    );
     on!(true, ViewStructure, |this, window, cx| this.open_tool(ToolId::Structure, window, cx));
     on!(true, ViewTerminal, |this, window, cx| this.open_tool(ToolId::Terminal, window, cx));
     on!(true, ViewRun, |this, window, cx| this.open_tool(ToolId::Run, window, cx));
@@ -149,6 +178,7 @@ fn tools() -> Vec<MenuItem> {
         MenuItem::action("Git", ViewGit),
         MenuItem::action("Problems", ViewProblems),
         MenuItem::action("Structure", ViewStructure),
+        MenuItem::action("Bookmarks", ViewBookmarks),
         MenuItem::action("Find in Files", FindInFiles),
         MenuItem::action("Terminal", ViewTerminal),
         MenuItem::action("Run", ViewRun),

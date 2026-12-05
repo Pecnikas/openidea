@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod backend;
 pub mod blame;
+pub mod bookmarks;
 pub mod breakpoints;
 pub mod build;
 pub mod carets;
@@ -25,6 +26,7 @@ pub mod fuzzy;
 pub mod gfx;
 pub mod git;
 pub mod groups;
+pub mod hierarchy;
 pub mod hints;
 pub mod icons;
 pub mod indent;

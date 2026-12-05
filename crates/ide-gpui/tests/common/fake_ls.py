@@ -112,6 +112,7 @@ def handle(req):
             "referencesProvider": True,
             "documentSymbolProvider": True,
             "typeHierarchyProvider": True,
+            "callHierarchyProvider": True,
             "documentHighlightProvider": True,
             "codeActionProvider": True,
             "documentFormattingProvider": True,
@@ -260,6 +261,40 @@ def handle(req):
             if path != target and stem in open(path).read():
                 refs.append({"file": path, "start": {"line": 1, "offset": 1}, "end": {"line": 1, "offset": 5}})
         reply(req, {"body": {"refs": refs}})
+    elif method == "textDocument/prepareCallHierarchy":
+        uri = params["textDocument"]["uri"]
+        n = params["position"]["line"]
+        name = re.search(r"fn (\w+)", lines_of(uri)[n]).group(1)
+        reply(req, [{"name": name, "kind": 12, "uri": uri, "data": uri,
+                     "range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": 1}},
+                     "selectionRange": {"start": {"line": n, "character": 3}, "end": {"line": n, "character": 4}}}])
+    elif method == "callHierarchy/incomingCalls":
+        uri = params["item"]["uri"]
+        name = params["item"]["name"]
+        ls = lines_of(uri)
+        out = []
+        for i, l in enumerate(ls):
+            if re.search(r"\b" + name + r"\(", l) and not re.search(r"fn " + name, l):
+                j = max(k for k in range(i + 1) if ls[k].lstrip().startswith("fn "))
+                caller = re.search(r"fn (\w+)", ls[j]).group(1)
+                out.append({"from": {"name": caller, "kind": 12, "uri": uri,
+                                     "range": {"start": {"line": j, "character": 0}, "end": {"line": j, "character": 1}},
+                                     "selectionRange": {"start": {"line": j, "character": 3}, "end": {"line": j, "character": 4}}},
+                            "fromRanges": [{"start": {"line": i, "character": 2}, "end": {"line": i, "character": 3}}]})
+        reply(req, out)
+    elif method == "callHierarchy/outgoingCalls":
+        reply(req, [])
+    elif method == "typeHierarchy/subtypes":
+        uri = params["item"]["uri"]
+        name = params["item"]["name"]
+        out = []
+        for i, l in enumerate(lines_of(uri)):
+            m = re.match(r"class (\w+) < " + name + r"\b", l)
+            if m:
+                out.append({"name": m.group(1), "kind": 5, "uri": uri,
+                            "range": {"start": {"line": i, "character": 0}, "end": {"line": i, "character": 1}},
+                            "selectionRange": {"start": {"line": i, "character": 6}, "end": {"line": i, "character": 7}}})
+        reply(req, out)
     elif method == "typeHierarchy/supertypes":
         uri = params["item"]["uri"]
         ls = lines_of(uri)
