@@ -204,3 +204,14 @@ fn reopening_the_popup_selects_the_old_query(cx: &mut TestAppContext) {
     let query = panel.read_with(&rig.cx, |p, cx| p.query_input().read(cx).value().to_string());
     assert_eq!(query, "x");
 }
+
+#[gpui_kit::test]
+fn the_first_hit_is_previewed_without_a_click(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one needle\ntwo\n")]);
+    let panel = popup_panel(&mut rig, false);
+    rig.cx.simulate_input("needle");
+    rig.cx.executor().advance_clock(DEBOUNCE);
+    let p = panel.clone();
+    rig.until("the preview", move |cx| p.read_with(cx, |p, _| !p.preview_lines().is_empty()));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.preview_lines()), vec!["one needle", "two"]);
+}
