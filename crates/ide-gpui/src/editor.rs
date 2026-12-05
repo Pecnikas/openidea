@@ -48,6 +48,8 @@ use std::time::{Duration, Instant};
 
 pub enum DocEvent {
     ShowDiff(PathBuf),
+    /// The sources of a library class were found: open them at `Pos` and close the class tab (`from`).
+    OpenSources { from: PathBuf, to: PathBuf, at: Pos },
     /// Stage the change at these lines (first, count) of the file.
     StageHunk(PathBuf, u32, u32),
     Run(Box<ide_run::RunConfig>),
@@ -67,6 +69,29 @@ pub enum DocEvent {
 }
 
 impl EventEmitter<DocEvent> for DocView {}
+
+/// The banner of a library class (`librarySources.ts`): where it comes from, and Download / Choose Sources.
+#[derive(Clone, Default, Debug)]
+pub struct Library {
+    pub description: Option<String>,
+    pub choose: bool,
+    pub download: bool,
+    pub busy: Option<ide_core::RequestId>,
+    pub message: Option<&'static str>,
+}
+
+impl Library {
+    /// The links of the banner, in the web's order: Cancel while a download runs, else Download and Choose.
+    pub fn links(&self) -> Vec<&'static str> {
+        if self.busy.is_some() {
+            return vec!["Cancel"];
+        }
+        [(self.download, "Download Sources"), (self.choose, "Choose Sources\u{2026}")]
+            .into_iter()
+            .filter_map(|(on, label)| on.then_some(label))
+            .collect()
+    }
+}
 
 /// The last refactoring that changed this file, while the text is still what it left.
 /// What a second view tells its owner about edits the host has not taken.
@@ -99,6 +124,8 @@ pub struct DocView {
     pub read_only: bool,
     /// Why the editor cannot be typed in, when the file is not simply read-only by choice.
     note: Option<&'static str>,
+    /// A library class opened from a language server: its origin and what the banner offers.
+    pub library: Option<Library>,
     /// The file changed (`Some(false)`) or vanished (`Some(true)`) on disk under unsaved edits.
     pub conflict: Option<bool>,
     sync: DocSync,
@@ -291,6 +318,7 @@ impl DocView {
             has_bom: info.has_bom,
             line_ending: info.line_ending.name().to_owned(),
             read_only: info.read_only || info.too_large,
+            library: None,
             note: if info.too_large {
                 Some("The file is too large: editing and code insight are disabled.")
             } else if info.read_only {
@@ -599,6 +627,81 @@ impl DocView {
             window,
             cx,
         );
+    }
+
+    /// Download Sources / Choose Sources of a library class: asks the host for the sources and opens them in its place.
+    pub(crate) fn retrieve_sources(&mut self, choose: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.library.as_ref().is_none_or(|l| l.busy.is_some()) {
+            return;
+        }
+        let chosen = choose.then(|| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Choose Sources\u{2026}".into()),
+            })
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let sources = match chosen {
+                Some(answer) => match answer.await {
+                    Ok(Ok(Some(paths))) if !paths.is_empty() => Some(paths[0].clone()),
+                    _ => return,
+                },
+                None => None,
+            };
+            this.update_in(cx, |this, _, cx| this.fetch_sources(sources, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn fetch_sources(&mut self, sources: Option<PathBuf>, cx: &mut Context<Self>) {
+        let request = ide_core::RequestId::next();
+        if let Some(l) = self.library.as_mut() {
+            (l.busy, l.message) = (Some(request), None);
+        }
+        let (uri, caret) = (self.path.to_string_lossy().into_owned(), lsp::pos_at(self.state.read(cx).text(), self.state.read(cx).cursor()));
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            ops::lsp::lsp_library_sources(&host, &w, request, uri, caret, sources).await
+        });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            this.update(cx, |this, cx| {
+                let cancelled = this.library.as_ref().is_some_and(|l| l.busy.is_none());
+                if let Some(l) = this.library.as_mut() {
+                    l.busy = None;
+                }
+                match found {
+                    Ok(Some(place)) => cx.emit(DocEvent::OpenSources {
+                        from: this.path.clone(),
+                        to: place.path.to_path_buf(),
+                        at: place.range.start,
+                    }),
+                    Ok(None) if !cancelled => {
+                        if let Some(l) = this.library.as_mut() {
+                            l.message = Some("Sources not found");
+                        }
+                    }
+                    Err(e) if !cancelled => {
+                        this.say(Level::Error, format!("Cannot load library sources: {}", e.message), cx);
+                        if let Some(l) = this.library.as_mut() {
+                            l.message = Some("Cannot load library sources");
+                        }
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn cancel_sources(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.library.as_mut().and_then(|l| l.busy.take()) {
+            self.backend.host.cancel_request(request);
+            cx.notify();
+        }
     }
 
     /// Safe Delete: asks, looks for usages outside the declaration, deletes its lines or lists what still uses it.
@@ -2002,6 +2105,7 @@ impl Render for DocView {
                         .on_click(cx.listener(|this, _, _, cx| this.keep_mine(cx))),
                 )
         });
+        let library = self.library.clone();
         let note = self.note.map(|text| {
             let name = if text.contains("too large") { "info" } else { "lock" };
             div()
@@ -2015,6 +2119,34 @@ impl Render for DocView {
                 .text_color(theme.muted_foreground)
                 .child(icons::icon(name, px(16.), cx))
                 .child(text)
+                .children(library.as_ref().map(|l| {
+                    let shown = l.busy.is_some().then_some("Loading library sources\u{2026}").or(l.message);
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .children(shown.map(|m| div().child(m)))
+                        .children(l.description.clone().map(|d| {
+                            div().id("library-detail").debug_selector(|| "library-detail".to_owned()).truncate().child(d)
+                        }))
+                        .children(l.links().into_iter().map(|label| {
+                            let id = match label {
+                                "Cancel" => "library-cancel",
+                                "Download Sources" => "library-download",
+                                _ => "library-choose",
+                            };
+                            div().debug_selector(move || id.to_owned()).child(
+                                Button::new(id).small().label(label).on_click(cx.listener(
+                                    move |this, _, window, cx| match id {
+                                        "library-cancel" => this.cancel_sources(cx),
+                                        _ => this.retrieve_sources(id == "library-choose", window, cx),
+                                    },
+                                )),
+                            )
+                        }))
+                }))
         });
         if let Some(provider) = self.provider.clone() {
             let state = self.state.clone();
@@ -2257,7 +2389,7 @@ mod format_tests {
 }
 
 enum DocOp {
-    Open(PathBuf, futures::channel::oneshot::Sender<ide_core::IdeResult<(DocumentInfo, bool)>>),
+    Open(PathBuf, futures::channel::oneshot::Sender<ide_core::IdeResult<(DocumentInfo, bool, Library)>>),
     Close(DocId),
 }
 
@@ -2405,15 +2537,22 @@ impl EditorArea {
                         let uri = path.to_string_lossy().into_owned();
                         let opened = if ide_core::is_virtual_uri(&uri) {
                             // The host caches the contents, so the second look costs nothing.
-                            let decompiled = ops::lsp::lsp_virtual_document(&host, &w, uri.clone()).await.map(|v| v.decompiled);
-                            match decompiled {
-                                Ok(decompiled) => {
-                                    ops::doc::doc_open_virtual(&host, &w, uri).await.map(|info| (info, decompiled))
+                            let document = ops::lsp::lsp_virtual_document(&host, &w, uri.clone()).await;
+                            match document {
+                                Ok(document) => {
+                                    let decompiled = document.decompiled;
+                                    let library = uri.starts_with("jdt:") || uri.starts_with("jar:");
+                                    let trusted = host.project(&w).is_ok_and(|p| p.is_trusted());
+                                    let choose = decompiled && trusted && library;
+                                    let download = choose
+                                        && ops::lsp::lsp_can_download_sources(&host, &w, uri.clone()).await.unwrap_or(false);
+                                    let info = Library { description: document.description, choose, download, ..Default::default() };
+                                    ops::doc::doc_open_virtual(&host, &w, uri).await.map(|doc| (doc, decompiled, info))
                                 }
                                 Err(e) => Err(e),
                             }
                         } else {
-                            ops::doc::doc_open(&host, &w, path).await.map(|info| (info, false))
+                            ops::doc::doc_open(&host, &w, path).await.map(|info| (info, false, Library::default()))
                         };
                         reply.send(opened).ok();
                         Ok(())
@@ -2879,7 +3018,7 @@ impl EditorArea {
         cx.spawn_in(window, async move |this, cx| {
             let opened = answer.await.unwrap_or_else(|_| Err(ide_core::IdeError::cancelled()));
             match opened {
-                Ok((info, decompiled)) => {
+                Ok((info, decompiled, library)) => {
                     this.update_in(cx, |this, window, cx| {
                         let activate = activate && this.wanted.as_ref() == Some(&path);
                         // The file is open already (two opens raced, or a link to it): the host counted this
@@ -2896,6 +3035,7 @@ impl EditorArea {
                                 view.update(cx, |v, _| {
                                     v.root = this.root.clone();
                                     if virtual_doc {
+                                        v.library = Some(library);
                                         v.note = Some(if decompiled {
                                             "Decompiled .class file: sources are not available."
                                         } else {
@@ -3000,6 +3140,13 @@ impl EditorArea {
     fn on_doc_event(&mut self, view: &Entity<DocView>, event: &DocEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             DocEvent::ShowDiff(path) => cx.emit(AreaEvent::Diff(path.clone())),
+            DocEvent::OpenSources { from, to, at } => {
+                self.open(to.clone(), Some(*at), window, cx);
+                if self.tabs.iter().any(|t| t.read(cx).path == *to) {
+                    self.close(view, window, cx);
+                }
+                let _ = from;
+            }
             DocEvent::StageHunk(path, start, lines) => cx.emit(AreaEvent::StageHunk(path.clone(), *start, *lines)),
             DocEvent::Run(config) => cx.emit(AreaEvent::Run(config.clone())),
             DocEvent::Debug(config) => cx.emit(AreaEvent::Debug(config.clone())),
