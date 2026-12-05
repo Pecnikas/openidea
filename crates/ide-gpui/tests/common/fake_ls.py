@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import time
 
 docs = {}
 log = open(os.environ["FAKE_LS_LOG"], "a", buffering=1) if os.environ.get("FAKE_LS_LOG") else None
@@ -94,6 +95,8 @@ def handle(req):
     if log:
         log.write(method + " " + json.dumps(params) + "\n")
     if method == "initialize":
+        if log:
+            open(log.name + ".pid", "w").write(str(os.getpid()))
         reply(req, {"capabilities": {
             "textDocumentSync": 1,
             "inlayHintProvider": True,
@@ -265,6 +268,8 @@ def handle(req):
         else:
             reply(req, {"changes": {uri: [{"range": r, "newText": params["newName"]} for r in spans]}})
     elif method == "shutdown":
+        if log and os.path.exists(log.name + ".slow"):
+            time.sleep(1)
         reply(req, None)
     elif method == "exit":
         sys.exit(0)
