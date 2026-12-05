@@ -599,6 +599,7 @@ pub struct InputBaseState<M: InputModeKind> {
     /// supplies its own.
     pub(super) scrollbar_renderer: Option<crate::input::EditorScrollbarRenderer>,
     pub(super) overview_lane_width: Option<Pixels>,
+    pub(super) corner_inset: Pixels,
 
     /// The mask pattern for formatting the input text
     pub(crate) mask_pattern: MaskPattern,
@@ -1130,6 +1131,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             accessibility: None,
             scrollbar_renderer: None,
             overview_lane_width: None,
+            corner_inset: px(0.),
             diagnostic_popover: None,
             spelling: None,
             context_menu_handler: None,
@@ -1313,6 +1315,11 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// OpenIDEA: width of the overview marks' track, independent of the theme's scrollbar track.
     pub fn set_overview_lane_width(&mut self, width: Option<Pixels>) {
         self.overview_lane_width = width;
+    }
+
+    /// OpenIDEA: room at the end of the longest line for a widget drawn over the text area's top right corner.
+    pub fn set_corner_inset(&mut self, width: Pixels) {
+        self.corner_inset = width;
     }
 
     pub fn overview_lane_width(&self) -> Option<Pixels> {

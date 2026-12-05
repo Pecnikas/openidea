@@ -254,6 +254,17 @@ pub fn inspection_counts(diags: &[crate::lsp::Diag]) -> [usize; 4] {
     ]
 }
 
+/// The room the widget takes at the end of a line: its padding, the counts (dot, gap, digits) and the two arrows, or the tick.
+pub fn corner_inset(counts: [usize; 4]) -> Pixels {
+    let shown: Vec<_> = counts.iter().filter(|n| **n > 0).collect();
+    let body = if shown.is_empty() {
+        14.
+    } else {
+        shown.iter().map(|n| 11. + 7. * n.to_string().len() as f32 + 6.).sum::<f32>() + 36.
+    };
+    px(12. + body + 4.)
+}
+
 fn inspection(view: &DocView, cx: &mut Context<DocView>) -> AnyElement {
     let p = *theme::palette(cx);
     let [errors, warnings, weak, typos] = view.inspections;

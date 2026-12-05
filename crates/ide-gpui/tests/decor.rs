@@ -413,3 +413,27 @@ fn the_branch_widget_is_as_wide_as_its_name(cx: &mut TestAppContext) {
     let bar = rig.ws.read_with(&rig.cx, |w, _| w.status_bar().clone());
     wait(&mut rig, "the long name", |cx| cx.update(|window, cx| bar.read(cx).branch_width(window, cx) > 220.));
 }
+
+#[gpui_kit::test]
+fn long_lines_wrap_clear_of_the_inspection_widget(cx: &mut TestAppContext) {
+    let long = format!("fn main() {{ {} }}\n", "let value = 1; ".repeat(60));
+    let mut rig = rig_with(cx, &[("long.rs", long.as_bytes())]);
+    let view = open(&mut rig, "long.rs");
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let end = long.trim_end().len();
+    let widest = |rig: &mut Rig| {
+        rig.cx.run_until_parked();
+        rig.cx.update(|window, _| window.refresh());
+        rig.cx.run_until_parked();
+        state.read_with(&rig.cx, |s, _| {
+            (0..end).filter_map(|at| s.range_to_bounds(&(at..at + 1))).map(|b| b.right()).reduce(|a, b| a.max(b))
+        })
+    };
+    let clean = widest(&mut rig).expect("the line is laid out");
+    let file = rig.project().join("long.rs");
+    let shown = (0..3).map(|i| (Pos::new(0, i), Pos::new(0, i + 1), Severity::Error)).collect::<Vec<_>>();
+    fake_diagnostics(&mut rig, &file, &shown);
+    wait(&mut rig, "the counts", |cx| view.read_with(cx, |v, cx| v.diagnostics_shown(cx) == 3));
+    let counted = widest(&mut rig).expect("laid out again");
+    assert!(counted < clean, "text reaches {counted:?} with the widget, {clean:?} without: its corner covers it");
+}
