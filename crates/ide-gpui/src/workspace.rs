@@ -364,6 +364,12 @@ impl Workspace {
                         this.show_file_history(path.clone(), cx);
                     }
                 }
+                TreeEvent::Git(crate::tree::GitCommand::LocalHistory, paths) => {
+                    if let Some(path) = paths.first() {
+                        this.open_local_history(path.clone(), cx);
+                    }
+                }
+                TreeEvent::Git(crate::tree::GitCommand::PutLabel, _) => this.put_label(window, cx),
                 TreeEvent::Git(command, paths) => {
                     let (git, paths) = (this.git(cx), paths.clone());
                     let command = *command;
@@ -372,7 +378,9 @@ impl Workspace {
                             crate::tree::GitCommand::Add => g.stage(paths, cx),
                             crate::tree::GitCommand::Unstage => g.unstage(paths, cx),
                             crate::tree::GitCommand::Rollback => g.confirm_rollback(paths, window, cx),
-                            crate::tree::GitCommand::History => {}
+                            crate::tree::GitCommand::History
+                            | crate::tree::GitCommand::LocalHistory
+                            | crate::tree::GitCommand::PutLabel => {}
                         })
                     })
                 }
@@ -724,6 +732,87 @@ impl Workspace {
     pub fn show_file_history(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.git(cx).update(cx, |g, cx| g.show_history(&path, cx));
         self.show_tool(ToolId::Git, cx);
+    }
+
+    /// Opens the Local History of `path`: its revisions and the diff of the chosen one against the text on disk.
+    pub fn open_local_history(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let (git, weak) = (self.git(cx), cx.weak_entity());
+        let tab = cx.new(|cx| crate::difftab::DiffTab::local_history(git, weak, path, cx));
+        self.editors.update(cx, |a, cx| a.open_diff(tab, cx));
+    }
+
+    /// Revert asks first, then writes the snapshot back and reads the history again.
+    pub fn confirm_revert(
+        &mut self,
+        tab: WeakEntity<crate::difftab::DiffTab>,
+        path: PathBuf,
+        id: String,
+        question: String,
+        restore: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (ws, label) = (cx.weak_entity(), if restore { "Restore" } else { "Revert" });
+        let prompt = Prompt {
+            title: label.into(),
+            body: question,
+            input: None,
+            choices: vec![
+                Choice::new(label, move |_, _, cx| {
+                    ws.update(cx, |w, cx| {
+                        let done = w.git(cx).read(cx).restore_history(path.clone(), id, cx);
+                        cx.spawn(async move |w, cx| {
+                            let result = done.await;
+                            w.update(cx, |w, cx| match result {
+                                Ok(()) => {
+                                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                                    w.notify(Level::Info, format!("{} reverted", name.unwrap_or_default()), cx);
+                                    tab.update(cx, |t, cx| t.load(cx)).ok();
+                                }
+                                Err(e) => w.notify(Level::Error, e.message, cx),
+                            })
+                            .ok();
+                        })
+                        .detach();
+                    })
+                    .ok();
+                })
+                .primary(),
+                Choice::cancel(),
+            ],
+        };
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
+    }
+
+    /// Local History > Put Label...: names the state of every file of the project.
+    pub fn put_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = cx.weak_entity();
+        let prompt = Prompt {
+            title: "Put Label".into(),
+            body: "Label name:".into(),
+            input: Some(String::new()),
+            choices: vec![
+                Choice::new("OK", move |name, _, cx| {
+                    let Some(name) = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()) else { return };
+                    ws.update(cx, |w, cx| {
+                        let done = w.git(cx).read(cx).put_label(name.clone(), cx);
+                        cx.spawn(async move |w, cx| {
+                            let result = done.await;
+                            w.update(cx, |w, cx| match result {
+                                Ok(()) => w.notify(Level::Info, format!("Label '{name}' added to Local History"), cx),
+                                Err(e) => w.notify(Level::Error, e.message, cx),
+                            })
+                            .ok();
+                        })
+                        .detach();
+                    })
+                    .ok();
+                })
+                .primary(),
+                Choice::cancel(),
+            ],
+        };
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
     /// Opens the diff viewer of what commit `id` changed in `path` as a tab of the focused editor group.

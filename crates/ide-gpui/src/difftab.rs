@@ -12,6 +12,8 @@ use gpui_kit::component::diff::{DiffGutterMarker, Diff, DiffFile, DiffInlineUnit
 use gpui_kit::component::{Selectable as _, Sizable as _};
 use gpui_kit::*;
 use similar::{Algorithm, DiffOp, capture_diff_slices, group_diff_ops};
+use ide_workspace::{HistoryEntry, HistoryKind};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 actions!(difftab, [NextChange, PreviousChange]);
@@ -143,7 +145,38 @@ pub struct ChainFile {
     pub old: Option<PathBuf>,
 }
 
+/// The revisions of the Local History tab: the active row decides which snapshot is diffed against the text on disk.
+#[derive(Default)]
+pub struct Hist {
+    pub entries: Vec<HistoryEntry>,
+    deleted: HashSet<PathBuf>,
+    pub active: usize,
+    loaded: bool,
+}
+
+impl Hist {
+    fn is_label(e: &HistoryEntry) -> bool {
+        e.kind == HistoryKind::Label
+    }
+
+    /// The snapshot the row stands for: itself, or for a label the newest one of the file before it.
+    fn snapshot(&self, path: &Path, row: usize) -> Option<&HistoryEntry> {
+        let e = self.entries.get(row)?;
+        if !Self::is_label(e) {
+            return Some(e);
+        }
+        self.entries.iter().find(|s| !Self::is_label(s) && s.path.0 == path && s.timestamp_ms < e.timestamp_ms)
+    }
+}
+
+/// `YYYY-MM-DD HH:MM` (UTC) of a time in milliseconds.
+pub fn stamp(ms: f64) -> String {
+    let ms = ms as i64;
+    format!("{} {:02}:{:02}", crate::lens::day(ms), ms.rem_euclid(86_400_000) / 3_600_000, ms.rem_euclid(3_600_000) / 60_000)
+}
+
 pub struct DiffTab {
+    pub history: Option<Hist>,
     git: Entity<Git>,
     workspace: WeakEntity<Workspace>,
     pub path: PathBuf,
@@ -176,7 +209,7 @@ pub struct DiffTab {
 
 impl DiffTab {
     pub fn new(git: Entity<Git>, workspace: WeakEntity<Workspace>, path: PathBuf, cx: &mut Context<Self>) -> Self {
-        Self::build(git, workspace, vec![ChainFile { path, old: None }], 0, None, cx)
+        Self::build(git, workspace, vec![ChainFile { path, old: None }], 0, None, false, cx)
     }
 
     /// The change of `chain[at]` between revisions `from` and `to`, with the other files of the chain a step away.
@@ -189,7 +222,12 @@ impl DiffTab {
         to: String,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(git, workspace, chain, at, Some((from, to)), cx)
+        Self::build(git, workspace, chain, at, Some((from, to)), false, cx)
+    }
+
+    /// Local History of a file: its revisions on the left, the chosen one against the text on disk.
+    pub fn local_history(git: Entity<Git>, workspace: WeakEntity<Workspace>, path: PathBuf, cx: &mut Context<Self>) -> Self {
+        Self::build(git, workspace, vec![ChainFile { path, old: None }], 0, None, true, cx)
     }
 
     fn build(
@@ -198,6 +236,7 @@ impl DiffTab {
         chain: Vec<ChainFile>,
         at: usize,
         revs: Option<(String, String)>,
+        history: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let mode = git.read(cx).mode;
@@ -208,11 +247,12 @@ impl DiffTab {
                 .with_inline_unit(Some(DiffInlineUnit::Word))
         });
         let subscriptions = vec![cx.observe(&git, |this, git, cx| {
-            if this.revs.is_none() && git.read(cx).revision != this.loaded {
+            if this.revs.is_none() && this.history.is_none() && git.read(cx).revision != this.loaded {
                 this.load(cx);
             }
         })];
         let mut tab = Self {
+            history: history.then(Hist::default),
             git,
             workspace,
             path: chain[at].path.clone(),
@@ -265,6 +305,9 @@ impl DiffTab {
 
     /// `old -> new` of a renamed file, else its path.
     pub fn heading(&self) -> String {
+        if self.history.is_some() {
+            return format!("Local History: {}", self.rel);
+        }
         match &self.old_rel {
             Some(old) if *old != self.rel => format!("{old} -> {}", self.rel),
             _ => self.rel.clone(),
@@ -380,6 +423,9 @@ impl DiffTab {
         let generation = self.generation;
         self.loading = true;
         self.names(cx);
+        if self.history.is_some() {
+            return self.load_history(generation, cx);
+        }
         let revision = self.git.read(cx).revision;
         let git = self.git.read(cx);
         let read = match &self.revs {
@@ -408,6 +454,135 @@ impl DiffTab {
             })
             .ok();
         }));
+    }
+
+    fn load_history(&mut self, generation: u64, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        let list = self.git.read(cx).read_history(path.clone(), cx);
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let result = list.await;
+            this.update(cx, |this, cx| {
+                if generation != this.generation {
+                    return;
+                }
+                match result {
+                    Ok(found) => {
+                        let hist = this.history.get_or_insert_default();
+                        hist.entries = found.entries;
+                        hist.deleted = found.deleted.into_iter().map(|p| p.0).collect();
+                        hist.active = hist.active.min(hist.entries.len().saturating_sub(1));
+                        hist.loaded = true;
+                        this.error = None;
+                        this.show_revision(cx);
+                    }
+                    Err(e) => {
+                        this.loading = false;
+                        this.error = Some(e.message);
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Diffs the snapshot of the active row against the text on disk.
+    fn show_revision(&mut self, cx: &mut Context<Self>) {
+        let Some(hist) = &self.history else { return };
+        let Some(id) = hist.snapshot(&self.path, hist.active).map(|e| e.id.clone()) else {
+            self.sides = None;
+            self.changed = false;
+            self.loading = false;
+            self.state.update(cx, |s, cx| s.set_files(Vec::new(), cx));
+            cx.notify();
+            return;
+        };
+        self.generation += 1;
+        let (generation, read) = (self.generation, self.git.read(cx).read_history_sides(self.path.clone(), id, cx));
+        self.loading = true;
+        self.task = Some(cx.spawn(async move |this, cx| {
+            let result = read.await;
+            this.update(cx, |this, cx| {
+                if generation != this.generation {
+                    return;
+                }
+                match result {
+                    Ok(sides) => {
+                        this.error = None;
+                        this.sides = Some(sides);
+                        this.rebuild(cx);
+                    }
+                    Err(e) => {
+                        this.loading = false;
+                        this.error = Some(e.message);
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        }));
+    }
+
+    pub fn select_revision(&mut self, row: usize, cx: &mut Context<Self>) {
+        if let Some(hist) = self.history.as_mut().filter(|h| row < h.entries.len()) {
+            hist.active = row;
+            self.show_revision(cx);
+        }
+    }
+
+    /// What Revert writes back: the file, the snapshot and the question to ask first.
+    pub fn revert_target(&self) -> Option<(PathBuf, String, String)> {
+        let hist = self.history.as_ref()?;
+        let row = hist.entries.get(hist.active)?;
+        let snap = hist.snapshot(&self.path, hist.active)?;
+        let name = self.path.file_name()?.to_string_lossy().into_owned();
+        let question = if Hist::is_label(row) {
+            format!("Revert {name} to label '{}'?", row.label)
+        } else {
+            format!("Revert {name} to the revision from {} ({})?", stamp(row.timestamp_ms), row.label)
+        };
+        Some((snap.path.0.clone(), snap.id.clone(), question))
+    }
+
+    pub fn reverts_a_deleted_file(&self) -> bool {
+        self.history.as_ref().is_some_and(|h| {
+            h.entries.get(h.active).is_some_and(|e| !Hist::is_label(e) && h.deleted.contains(&e.path.0))
+        })
+    }
+
+    fn revision_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let hist = self.history.as_ref().expect("a history tab");
+        div()
+            .id("history-list")
+            .debug_selector(|| "history-list".to_owned())
+            .flex_none()
+            .w(px(240.))
+            .h_full()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(p.border)
+            .text_size(metrics::FS_SMALL)
+            .when(hist.loaded && hist.entries.is_empty(), |d| {
+                d.child(div().p_2().text_color(p.fg_muted).child("No local history for this path yet"))
+            })
+            .children(hist.entries.iter().enumerate().map(|(i, e)| {
+                let size = if Hist::is_label(e) { String::new() } else { format!(" \u{b7} {} B", e.size) };
+                div()
+                    .id(("history-row", i))
+                    .debug_selector(move || format!("history-row-{i}"))
+                    .h(px(44.))
+                    .px_2()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(|d| d.bg(p.hover))
+                    .when(i == hist.active, |d| d.bg(p.selected))
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_revision(i, cx)))
+                    .child(div().truncate().child(e.label.clone()))
+                    .child(div().truncate().text_color(p.fg_muted).child(format!("{}{size}", stamp(e.timestamp_ms))))
+            }))
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
@@ -622,10 +797,12 @@ impl Render for DiffTab {
         };
         let unstage = self.index_change(cx) == Some(true);
         let me = cx.entity().downgrade();
-        let message = self
-            .error
-            .clone()
-            .or_else(|| (!self.loading && !self.changed && self.sides.is_some()).then(|| "No differences".to_owned()));
+        let message = self.error.clone().or_else(|| {
+            (self.history.is_none() && !self.loading && !self.changed && self.sides.is_some())
+                .then(|| "No differences".to_owned())
+        });
+        let history = self.history.is_some();
+        let revert_label = if self.reverts_a_deleted_file() { "Restore" } else { "Revert" };
         div()
             .key_context("DiffTab")
             .track_focus(&self.focus)
@@ -713,6 +890,19 @@ impl Render for DiffTab {
                             .text_color(p.fg_secondary)
                             .child(heading),
                     )
+                    .when(history, |d| {
+                        d.child(div().debug_selector(|| "history-revert".to_owned()).child(
+                            Button::new("history-revert").ghost().small().label(revert_label).on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    let Some((path, id, question)) = this.revert_target() else { return };
+                                    let (tab, restore) = (cx.weak_entity(), this.reverts_a_deleted_file());
+                                    this.workspace
+                                        .update(cx, |w, cx| w.confirm_revert(tab, path, id, question, restore, window, cx))
+                                        .ok();
+                                },
+                            )),
+                        ))
+                    })
                     .child(div().debug_selector(|| "diff-open-file".to_owned()).child(
                         Button::new("diff-open-file").ghost().small().label("Open file").on_click(
                             move |_, window, cx| {
@@ -729,7 +919,8 @@ impl Render for DiffTab {
                     .min_h_0()
                     .flex()
                     .flex_row()
-                    .children((self.chain.len() > 1).then(|| self.file_list(cx)))
+                    .children((self.chain.len() > 1 && !history).then(|| self.file_list(cx)))
+                    .children(history.then(|| self.revision_list(cx)))
                     .child(div()
                     .flex_1()
                     .min_w_0()

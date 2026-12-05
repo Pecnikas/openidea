@@ -162,7 +162,7 @@ pub fn author_label(blame: &[BlameLine], from: usize, to: usize) -> Option<Strin
 }
 
 /// `YYYY-MM-DD` of a time in milliseconds since the epoch (UTC).
-fn day(ms: i64) -> String {
+pub(crate) fn day(ms: i64) -> String {
     let z = ms.div_euclid(86_400_000) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);

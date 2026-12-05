@@ -9,7 +9,7 @@ use crate::lsp::{
     FindReferences, GenerateCode, GotoImplementation, GotoSuperMethod, GotoTypeDeclaration, RefactorConstant, RefactorInline,
     RefactorMethod, RefactorMove, RefactorThis, RefactorVariable, RenameSymbol,
 };
-use crate::menus::GitShowHistory;
+use crate::menus::{GitShowHistory, LocalHistoryPutLabel, LocalHistoryShow};
 use crate::search::FindInFiles;
 use crate::workspace::SplitRight;
 use gpui_kit::component::input::{Copy, Cut, GoToDefinition, Paste, ToggleCodeActions};
@@ -76,6 +76,10 @@ pub fn entries(selection: bool, read_only: bool) -> Vec<Entry> {
     v.push(edit("Generate\u{2026}", Box::new(GenerateCode)));
     v.push(Entry::Sep);
     v.push(item("Split Right", Box::new(SplitRight)));
+    v.push(Entry::Sub(
+        "Local History",
+        vec![item("Show History", Box::new(LocalHistoryShow)), item("Put Label\u{2026}", Box::new(LocalHistoryPutLabel))],
+    ));
     v.push(Entry::Sub("Git", vec![item("Show History", Box::new(GitShowHistory))]));
     v
 }
