@@ -113,13 +113,62 @@ async fn find_module(host: &Host, window: &str, root: &Path, main: &str) -> IdeR
     Ok((modules.len() == 1).then(|| modules.into_iter().next().unwrap_or_default()))
 }
 
+/// `java` arguments split into VM options, main class and program arguments (`parseJavaArgs`).
+#[derive(Debug, Default, PartialEq)]
+pub struct JavaArgs {
+    pub vm_args: Vec<String>,
+    pub main_class: Option<String>,
+    pub program_args: Vec<String>,
+    pub explicit_classpath: Option<String>,
+}
+
+pub fn parse_java_args(args: &[String]) -> JavaArgs {
+    let mut out = JavaArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "-jar" {
+            out.program_args = args.get(i + 2..).unwrap_or_default().to_vec();
+            return out;
+        }
+        if matches!(a, "-cp" | "-classpath" | "--class-path") {
+            let value = args.get(i + 1).cloned().unwrap_or_default();
+            if value != CLASSPATH && value != TEST_CLASSPATH {
+                out.explicit_classpath = Some(value);
+            }
+            i += 2;
+        } else if WITH_VALUE.contains(&a) {
+            out.vm_args.push(a.to_owned());
+            out.vm_args.push(args.get(i + 1).cloned().unwrap_or_default());
+            i += 2;
+        } else if a.starts_with('-') {
+            out.vm_args.push(a.to_owned());
+            i += 1;
+        } else {
+            out.main_class = Some(a.to_owned());
+            out.program_args = args[i + 1..].to_vec();
+            return out;
+        }
+    }
+    out
+}
+
+/// What a resolved launch is made of: the configuration, the host's launch facts and the module.
+pub struct Resolved {
+    pub config: RunConfig,
+    pub info: JavaLaunchInfo,
+    pub module: String,
+}
+
 /// Builds the module and resolves the classpath: the configuration to start, or the reason it cannot start.
+/// `debug` asks the host for the debug build of the module (`prepareJavaLaunch`).
 pub async fn resolve(
     host: &Host,
     window: &str,
     root: &Path,
     config: RunConfig,
-) -> IdeResult<Result<RunConfig, String>> {
+    debug: bool,
+) -> IdeResult<Result<Resolved, String>> {
     let (main, test) = main_class(&config.args);
     let Some(main) = main.map(str::to_owned) else {
         return Ok(Err(format!(
@@ -140,7 +189,7 @@ pub async fn resolve(
         window,
         PathBuf::from(&module),
         test == Some(true),
-        false,
+        debug,
         policy,
         RequestId::next(),
         Channel::new(|_: ide_build::compile::BuildEvent| {}),
@@ -181,8 +230,8 @@ pub async fn resolve(
             out.cwd = Some(PathBuf::from(dir).into());
         }
     }
-    out.extras.module = Some(module);
-    Ok(Ok(out))
+    out.extras.module = Some(module.clone());
+    Ok(Ok(Resolved { config: out, info, module }))
 }
 
 #[cfg(test)]
@@ -212,6 +261,21 @@ mod tests {
         assert_eq!(out.args, ["-ea", "-cp", "/m/target/classes:/m/lib/a.jar", "app.Main", "x"]);
         let test_args = ["-cp", "${testClasspath}", "T"].map(String::from);
         assert_eq!(main_class(&test_args), (Some("T"), Some(true)));
+    }
+
+    fn strings(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn java_args_split_into_vm_options_main_class_and_program_arguments() {
+        let a = parse_java_args(&strings(&["-ea", "--add-opens", "a/b=c", "-cp", "x.jar", "app.Main", "-v", "y"]));
+        assert_eq!(a.vm_args, ["-ea", "--add-opens", "a/b=c"]);
+        assert_eq!((a.main_class.as_deref(), a.explicit_classpath.as_deref()), (Some("app.Main"), Some("x.jar")));
+        assert_eq!(a.program_args, ["-v", "y"]);
+        let placeholder = parse_java_args(&strings(&["-cp", "${classpath}", "M"]));
+        assert_eq!((placeholder.explicit_classpath, placeholder.main_class.as_deref()), (None, Some("M")));
+        assert_eq!(parse_java_args(&strings(&["-Xmx1g", "-jar", "a.jar", "p"])).main_class, None);
     }
 
     #[test]

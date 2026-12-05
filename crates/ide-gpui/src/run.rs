@@ -604,9 +604,9 @@ impl Run {
             return self.ready(config, job, cx);
         }
         let root = self.key.as_ref().map(|k| PathBuf::from(&k.0)).unwrap_or_default();
-        let task = self
-            .backend
-            .call_trusted(cx, move |host, w| async move { crate::javarun::resolve(&host, &w, &root, config).await });
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            crate::javarun::resolve(&host, &w, &root, config, false).await.map(|r| r.map(|r| r.config))
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| match result {

@@ -27,6 +27,7 @@ use gpui_kit::*;
 use ide_core::{DebugSessionId, IdeError, IdeEvent, IdeResult, Pos};
 use ide_dap::{DebugCapabilities, StackFrame, StepInTarget, StepKind, ThreadInfo, Variable};
 use ide_host::ops;
+use ide_lsp::jdtls::JavaBuildStatus;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -70,7 +71,8 @@ actions!(
         RerunDebug,
         ViewBreakpoints,
         ShowExecutionPoint,
-        EvaluateDialog
+        EvaluateDialog,
+        ReloadChangedClasses
     ]
 );
 
@@ -169,6 +171,8 @@ struct Session {
     exit: Option<i32>,
     /// The run configuration this session was started from.
     config: Option<String>,
+    /// The Java module whose jdtls built the program: HotSwap compiles it again.
+    module: Option<String>,
     /// Answers that arrive for a stop or frame the user has moved on from are dropped.
     epoch: u64,
 }
@@ -191,6 +195,7 @@ impl Session {
             console: Vec::new(),
             exit: None,
             config: None,
+            module: None,
             epoch: 0,
         }
     }
@@ -248,7 +253,7 @@ pub struct Missing {
 }
 
 enum Started {
-    Session(DebugSessionId),
+    Session(DebugSessionId, Option<String>),
     Missing(Box<ide_tools::ToolInfo>),
 }
 
@@ -1189,6 +1194,60 @@ impl Debugger {
         cx.notify();
     }
 
+    /// HotSwap (`reloadChangedClasses`): compiles the modules of the sessions that can reload classes, then reloads them.
+    pub fn reload_changed_classes(&mut self, cx: &mut Context<Self>) {
+        let sessions: Vec<(DebugSessionId, String)> = self
+            .sessions
+            .iter()
+            .filter(|s| ops::debug::debug_capabilities(&self.backend.host, s.id).is_ok_and(|c| c.hot_code_replace))
+            .map(|s| (s.id, s.module.clone().unwrap_or_default()))
+            .collect();
+        if sessions.is_empty() {
+            return self.tell(Level::Info, "No debug session can reload classes".into(), cx);
+        }
+        if let Some(workspace) = self.workspace.clone() {
+            workspace.update(cx, |w, cx| w.editors().update(cx, |a, cx| a.save_all(cx))).ok();
+        }
+        self.tell(Level::Info, "Compiling changed classes\u{2026}".into(), cx);
+        let task = self.backend.call_trusted(cx, move |host, w| async move {
+            let mut built = std::collections::BTreeSet::new();
+            for (_, module) in &sessions {
+                if !built.insert(module.clone()) {
+                    continue;
+                }
+                match ops::java::java_build_workspace(&host, &w, PathBuf::from(module), None).await? {
+                    JavaBuildStatus::Succeeded => {}
+                    JavaBuildStatus::Cancelled => return Ok((Level::Info, "Hot Swap cancelled".to_owned())),
+                    _ => {
+                        return Ok((
+                            Level::Error,
+                            "Hot Swap failed: compilation failed, fix the errors and reload again.".into(),
+                        ));
+                    }
+                }
+            }
+            let (mut changed, mut errors) = (std::collections::BTreeSet::new(), Vec::new());
+            for (id, _) in sessions {
+                match ops::debug::debug_redefine_classes(&host, id).await {
+                    Ok(r) => {
+                        changed.extend(r.changed_classes);
+                        errors.extend(r.error_message);
+                    }
+                    Err(e) => errors.push(e.message),
+                }
+            }
+            Ok(hot_swap_message(changed.len(), &errors))
+        });
+        cx.spawn(async move |this, cx| {
+            let (level, text) = match task.await {
+                Ok(m) => m,
+                Err(e) => (Level::Error, format!("Hot Swap failed: {}", e.message)),
+            };
+            this.update(cx, |this, cx| this.tell(level, text, cx)).ok();
+        })
+        .detach();
+    }
+
     pub fn show_execution_point(&mut self, cx: &mut Context<Self>) {
         if let Some((path, line)) = self.location() {
             self.intel.update(cx, |i, cx| i.open(path, Some(Pos::new(line, 0)), cx));
@@ -1242,7 +1301,26 @@ impl Debugger {
                 config.env = env;
             }
             let root = root.to_string_lossy();
-            let mut launch = launch::launch_config(&config, &root).map_err(IdeError::unavailable)?;
+            let jvm = crate::javarun::needs_resolve(&config)
+                && config.debug_adapter.as_deref().is_none_or(crate::javadebug::is_jvm_adapter);
+            let mut module = None;
+            let mut launch = if jvm {
+                match crate::javadebug::java_launch(&host, &w, Path::new(root.as_ref()), config.clone()).await {
+                    Ok((launch, m)) => {
+                        module = Some(m);
+                        launch
+                    }
+                    Err(e) if e.message.contains("java-debug") => {
+                        return Ok(match missing_tool(&host, &w, "java-debug").await {
+                            Some(info) => Started::Missing(Box::new(info)),
+                            None => return Err(e),
+                        });
+                    }
+                    Err(e) => return Err(e),
+                }
+            } else {
+                launch::launch_config(&config, &root).map_err(IdeError::unavailable)?
+            };
             // CodeLLDB is what a detected configuration names; the host picks lldb-dap for its own adapter.
             let mut codelldb_missing = None;
             if launch.adapter == "codelldb" {
@@ -1256,7 +1334,7 @@ impl Debugger {
             // The session starts with exactly this window's list, even if a push is still on its way.
             ops::debug::debug_replace_breakpoints(&host, &w, files).await?;
             match ops::debug::debug_start(&host, &w, launch).await {
-                Ok(id) => Ok(Started::Session(id)),
+                Ok(id) => Ok(Started::Session(id, module)),
                 Err(e) => {
                     let tool = match codelldb_missing {
                         Some(info) => e.message.starts_with(ide_dap::native::NO_NATIVE_DEBUGGER).then_some(info),
@@ -1269,9 +1347,11 @@ impl Debugger {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| match result {
-                Ok(Started::Session(id)) => {
+                Ok(Started::Session(id, module)) => {
                     this.starting = false;
-                    this.session_mut(id).config = Some(config_id);
+                    let session = this.session_mut(id);
+                    session.config = Some(config_id);
+                    session.module = module;
                     this.active = Some(id);
                     this.finished = None;
                     cx.notify();
@@ -1370,7 +1450,7 @@ impl Debugger {
 
 /// The adapters the host can install; `lldb-dap` and the like come with the system.
 async fn missing_tool(host: &ide_host::Host, window: &str, name: &str) -> Option<ide_tools::ToolInfo> {
-    if !matches!(name, "codelldb" | "debugpy" | "js-debug" | "delve") {
+    if !matches!(name, "codelldb" | "debugpy" | "js-debug" | "delve" | "java-debug") {
         return None;
     }
     let list = ops::tools::tools_list(host, window).await.ok()?;
@@ -1432,6 +1512,7 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     on!(live && !stopped, PauseDebug, |d, cx| d.pause(cx));
     on!(live, StopDebug, |d, cx| d.stop(cx));
     on!(stopped && editor, RunToCursor, |d, cx| d.run_to_cursor(cx));
+    on!(live, ReloadChangedClasses, |d, cx| d.reload_changed_classes(cx));
     on!(live, RerunDebug, |d, cx| d.rerun(cx));
     on!(true, ViewBreakpoints, |d, cx| d.show_tab(DebugTab::Breakpoints, cx));
     if stopped {
@@ -1443,6 +1524,27 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     }
     on!(stopped, ShowExecutionPoint, |d, cx| d.show_execution_point(cx));
     root
+}
+
+/// The notification of a reload (`hotSwapMessage`, IDEA's wording).
+fn hot_swap_message(changed: usize, errors: &[String]) -> (Level, String) {
+    // java-debug reports this after redefineClasses succeeded.
+    let obsolete = |e: &String| e.trim() == "JVM contains obsolete methods";
+    if errors.iter().any(|e| !obsolete(e)) {
+        return (Level::Error, format!("Hot Swap failed: {}", errors.join("\n")));
+    }
+    if !errors.is_empty() {
+        return (
+            Level::Warning,
+            "Classes reloaded. Active frames keep running the old code until they return. New calls use the reloaded code."
+                .into(),
+        );
+    }
+    match changed {
+        0 => (Level::Info, "Loaded classes are up to date. Nothing to reload.".into()),
+        1 => (Level::Info, "1 class reloaded".into()),
+        n => (Level::Info, format!("{n} classes reloaded")),
+    }
 }
 
 /// Alt-F8: an expression field with history and completion, and the result as a tree.
@@ -2380,6 +2482,18 @@ impl Debugger {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_reload_result_is_worded_as_in_idea() {
+        use super::*;
+        assert_eq!(hot_swap_message(0, &[]).1, "Loaded classes are up to date. Nothing to reload.");
+        assert_eq!(hot_swap_message(1, &[]).1, "1 class reloaded");
+        assert_eq!(hot_swap_message(3, &[]).1, "3 classes reloaded");
+        let obsolete = ["JVM contains obsolete methods".to_owned()];
+        assert_eq!(hot_swap_message(1, &obsolete).0, Level::Warning);
+        let (level, text) = hot_swap_message(0, &["add method not implemented".to_owned()]);
+        assert_eq!((level, text.as_str()), (Level::Error, "Hot Swap failed: add method not implemented"));
+    }
+
     use super::{DbgMenu, DebugSessionId, Kind, MAX_CONSOLE, Node, Session, flatten, menu_rows, node_at};
     use crate::ctxpop::Row;
     use ide_dap::DebugCapabilities;

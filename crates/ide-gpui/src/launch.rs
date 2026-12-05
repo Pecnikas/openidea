@@ -11,7 +11,7 @@ fn is_absolute(p: &str) -> bool {
     p.starts_with('/') || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
 }
 
-fn join(base: &str, p: &str) -> String {
+pub(crate) fn join(base: &str, p: &str) -> String {
     if is_absolute(p) {
         return p.to_owned();
     }
@@ -353,7 +353,7 @@ fn unsupported_reason(rc: &RunConfig, adapter: &str) -> Option<String> {
     let name = command_name(&rc.command);
     let unsupported = |what: &str| Some(format!("Debugging {what} is not supported yet in this editor."));
     if adapter == "java-debug" {
-        return unsupported("Java configurations");
+        return unsupported("Java configurations without a main class to launch (Maven and Gradle tasks)");
     }
     if adapter == "js-debug" && (rc.kind == "bun" || (name == "bun" && rc.kind != "npm")) {
         return Some(

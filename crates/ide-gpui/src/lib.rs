@@ -27,6 +27,7 @@ pub mod groups;
 pub mod hints;
 pub mod icons;
 pub mod indent;
+pub mod javadebug;
 pub mod javarun;
 pub mod keymap;
 pub mod lane;
