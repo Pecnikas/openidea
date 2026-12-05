@@ -163,6 +163,8 @@ pub struct CommitPanel {
     workspace: WeakEntity<Workspace>,
     message: Entity<TextareaState>,
     amend: bool,
+    /// The message Amend filled in and the text it replaced.
+    amended: Option<(String, String)>,
     sign_off: bool,
     hooks: bool,
     options_open: bool,
@@ -197,8 +199,10 @@ impl CommitPanel {
             cx.subscribe_in(&git, window, |this, _, event: &GitEvent, window, cx| match event {
                 GitEvent::Committed => {
                     this.amend = false;
+                    this.amended = None;
                     this.message.update(cx, |m, cx| m.set_value("", window, cx));
                 }
+                GitEvent::TextFilterCleared => {}
             }),
         ];
         Self {
@@ -206,6 +210,7 @@ impl CommitPanel {
             workspace,
             message,
             amend: false,
+            amended: None,
             sign_off: false,
             hooks: true,
             options_open: false,
@@ -235,8 +240,27 @@ impl CommitPanel {
         &self.message
     }
 
-    pub fn set_amend(&mut self, amend: bool, cx: &mut Context<Self>) {
+    pub fn set_amend(&mut self, amend: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.amend = amend;
+        if amend {
+            let last = self.git.read(cx).last_message(cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let Some(text) = last.await else { return };
+                this.update_in(cx, |this, window, cx| {
+                    let before = this.message.read(cx).value().to_string();
+                    if this.amend && this.amended.is_none() && !text.is_empty() {
+                        this.message.update(cx, |m, cx| m.set_value(text.clone(), window, cx));
+                        this.amended = Some((text, before));
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        } else if let Some((filled, before)) = self.amended.take()
+            && self.message.read(cx).value() == filled
+        {
+            self.message.update(cx, |m, cx| m.set_value(before, window, cx));
+        }
         cx.notify();
     }
 
@@ -842,12 +866,11 @@ impl CommitPanel {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .child(
-                        Checkbox::new("git-amend")
-                            .label("Amend")
-                            .checked(self.amend)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_amend(*checked, cx))),
-                    )
+                    .child(div().debug_selector(|| "git-amend".to_owned()).child(
+                        Checkbox::new("git-amend").label("Amend").checked(self.amend).on_click(
+                            cx.listener(|this, checked: &bool, window, cx| this.set_amend(*checked, window, cx)),
+                        ),
+                    ))
                     .child(div().flex_1())
                     .child(
                         div().debug_selector(|| "commit-history-button".to_owned()).child(
@@ -972,7 +995,7 @@ impl Render for CommitPanel {
         root.relative()
             .key_context("CommitPanel")
             .on_action(cx.listener(|this, _: &CommitAndPush, _, cx| this.commit_and_push(cx)))
-            .on_action(cx.listener(|this, _: &ToggleAmend, _, cx| this.set_amend(!this.amend, cx)))
+            .on_action(cx.listener(|this, _: &ToggleAmend, window, cx| this.set_amend(!this.amend, window, cx)))
             .on_action(cx.listener(|this, _: &ShowHistory, _, cx| this.toggle_history(cx)))
             .child(
                 div()

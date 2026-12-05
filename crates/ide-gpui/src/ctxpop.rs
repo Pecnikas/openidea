@@ -218,6 +218,7 @@ fn rows(
             Row::Sep => div().h(px(1.)).mx(px(4.)).my(px(4.)).bg(p.border).into_any_element(),
             Row::Item { id, label, hint, enabled, active } => {
                 let key = format!("{prefix}-{id}");
+                let check = format!("{key}-check");
                 let base = div()
                     .id(SharedString::from(key.clone()))
                     .debug_selector(move || key.clone())
@@ -230,6 +231,7 @@ fn rows(
                     .gap(px(16.))
                     .rounded(metrics::CONTROL_RADIUS)
                     .child(div().flex_1().truncate().child(label.clone()))
+                    .when(*active, |d| d.child(div().debug_selector(move || check.clone()).child("\u{2713}")))
                     .children(hint.clone().map(|h| div().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(h)));
                 let lit = if steered { marked == Some(n) } else { *active };
                 let base = if lit { base.bg(p.hover) } else { base };
@@ -266,10 +268,13 @@ fn rows(
                     .child(icons_chevron(cx))
                     .when(open, |d| {
                         d.child(
-                            div().absolute().left_full().top(px(-4.)).child(frame(
-                                rows(root, &format!("{prefix}-{n}"), &path, &deeper, inner, pick, cx),
-                                cx,
-                            )),
+                            div().absolute().left_full().top(px(-4.)).child(
+                                deferred(anchored().snap_to_window_with_margin(px(8.)).child(frame(
+                                    rows(root, &format!("{prefix}-{n}"), &path, &deeper, inner, pick, cx),
+                                    cx,
+                                )))
+                                .with_priority(3),
+                            ),
                         )
                     })
                     .into_any_element()

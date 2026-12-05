@@ -201,6 +201,13 @@ impl Overlay {
         cx.notify();
     }
 
+    pub fn close_log(&mut self, cx: &mut Context<Self>) {
+        if self.log_open {
+            self.log_open = false;
+            cx.notify();
+        }
+    }
+
     pub fn clear_log(&mut self, cx: &mut Context<Self>) {
         self.log.clear();
         cx.notify();
@@ -434,6 +441,9 @@ impl Render for Overlay {
             });
             div()
                 .id("notification-log")
+                .on_mouse_down_out(
+                    cx.listener(|_, _, window, cx| cx.defer_in(window, |this, _, cx| this.close_log(cx))),
+                )
                 .absolute()
                 .right(px(8.))
                 .bottom(px(30.))

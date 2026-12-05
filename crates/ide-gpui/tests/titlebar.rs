@@ -105,3 +105,38 @@ fn the_run_chooser_ends_with_edit_configurations(cx: &mut TestAppContext) {
     assert!(!bar.read_with(&rig.cx, |b, _| b.menu_open()));
     assert!(bar.read_with(&rig.cx, |b, _| b.form().is_some()), "the dialog opened");
 }
+
+#[gpui_kit::test]
+fn the_theme_submenu_stays_inside_the_window(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.run_until_parked();
+    let gear = rig.cx.debug_bounds("title-gear").expect("the gear button");
+    rig.cx.simulate_click(gear.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    let sub = rig.cx.debug_bounds("gear-menu-sub-0").expect("the Theme row");
+    rig.cx.simulate_mouse_move(sub.center(), None, Modifiers::default());
+    rig.cx.run_until_parked();
+    let item = rig.cx.debug_bounds("gear-menu-0-0").expect("the theme row");
+    let width = rig.cx.update(|window, _| window.viewport_size().width);
+    assert!(item.right() <= width, "{item:?} in {width:?}");
+}
+
+#[gpui_kit::test]
+fn the_theme_submenu_checks_the_current_theme(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.run_until_parked();
+    let dark = rig.cx.update(|_, cx| cx.global::<ide_gpui::theme::Setting>().is_dark(false));
+    let gear = rig.cx.debug_bounds("title-gear").expect("the gear button");
+    rig.cx.simulate_click(gear.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    let sub = rig.cx.debug_bounds("gear-menu-sub-0").expect("the Theme row");
+    rig.cx.simulate_mouse_move(sub.center(), None, Modifiers::default());
+    rig.cx.run_until_parked();
+    let (now, other) = if dark {
+        ("gear-menu-0-1-check", "gear-menu-0-0-check")
+    } else {
+        ("gear-menu-0-0-check", "gear-menu-0-1-check")
+    };
+    assert!(rig.cx.debug_bounds(now).is_some(), "the current theme has a check");
+    assert!(rig.cx.debug_bounds(other).is_none());
+}

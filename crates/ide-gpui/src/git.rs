@@ -52,6 +52,7 @@ pub enum RepoState {
 
 pub enum GitEvent {
     Committed,
+    TextFilterCleared,
 }
 
 impl EventEmitter<GitEvent> for Git {}
@@ -866,6 +867,13 @@ impl Git {
             .backend
             .call_trusted(cx, move |host, w| async move { vcs::vcs_stage_hunks(&host, &w, path, indices).await });
         self.exec("Staging the hunk\u{2026}", task, cx, |_, (), _| {});
+    }
+
+    /// The message of HEAD, whatever the log filter says.
+    pub fn last_message(&self, cx: &App) -> Task<Option<String>> {
+        let query = LogQuery { limit: 1, ..Default::default() };
+        let task = self.backend.call(cx, move |host, w| async move { vcs::vcs_log(&host, &w, None, query).await });
+        cx.spawn(async move |_| task.await.ok()?.into_iter().next().map(|c| c.message))
     }
 
     /// Loads the first page of the log the first time it is shown.

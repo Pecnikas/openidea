@@ -21,7 +21,8 @@ use crate::quick::{
 use crate::search::{FindInFiles, ResultDown, ResultOpen, ResultUp};
 use crate::tree;
 use crate::workspace::{
-    CloseTab, NextSplitter, NextTab, OpenFolder, PrevSplitter, PrevTab, Quit, ReopenClosedTab, Save, SplitRight,
+    CloseNotifications, CloseTab, NextSplitter, NextTab, OpenFolder, PrevSplitter, PrevTab, Quit, ReopenClosedTab,
+    Save, SplitRight,
 };
 use gpui_kit::component::input::{
     GoToDefinition, MoveToEnd, MoveToStart, SelectToEnd, SelectToStart, ToggleCodeActions,
@@ -40,6 +41,7 @@ pub fn bind(cx: &mut App) {
         // navigate.back / forward (Meta+[ Meta+]) belong to history; the kit's indent on those keys is gone.
         KeyBinding::new("cmd-[", Unbind("input::Outdent".into()), Some("Input")),
         KeyBinding::new("cmd-]", Unbind("input::Indent".into()), Some("Input")),
+        KeyBinding::new("escape", CloseNotifications, ws),
         KeyBinding::new("cmd-[", NavBack, ws),
         KeyBinding::new("cmd-]", NavForward, ws),
         KeyBinding::new("cmd-alt-left", NavBack, ws),

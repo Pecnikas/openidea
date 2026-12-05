@@ -1115,7 +1115,7 @@ fn a_tag_is_made_on_the_commit_and_a_bad_or_taken_name_is_refused(cx: &mut TestA
 #[gpui_kit::test]
 fn the_branch_menu_updates_compares_and_keeps_favorites(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
-    let (git, dir, _panel) = linear(&mut rig);
+    let (git, dir, panel) = linear(&mut rig);
     let remote = bare_remote(&rig, &dir);
     let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
     git_cli(&dir, &["push", "-q", "-u", "origin", &base]);
@@ -1146,13 +1146,24 @@ fn the_branch_menu_updates_compares_and_keeps_favorites(cx: &mut TestAppContext)
     wait(&mut rig, &git, "the update", |_| dir.join("e.txt").exists());
     assert_eq!(git_cli(&dir, &["rev-parse", "HEAD"]), git_cli(&other, &["rev-parse", "HEAD"]));
 
-    // compare: the log shows exactly what git says for each side
+    // compare: the log shows exactly what git says for each side, whatever text filter was typed before
+    let text = panel.read_with(&rig.cx, |p, _| p.text_input().clone());
+    rig.cx.update(|window, cx| {
+        text.update(cx, |t, cx| t.set_value("no such commit", window, cx));
+        git.update(cx, |g, cx| {
+            let mut f = g.filter.clone();
+            f.text = "no such commit".into();
+            g.set_filter(f, cx)
+        })
+    });
+    wait(&mut rig, &git, "the text filter", |g| g.filter.text == "no such commit");
     rig.cx.update(|window, cx| git.update(cx, |g, cx| g.branch_action(topic.clone(), 8, window, cx)));
     let incoming = git_cli(&dir, &["log", "--format=%s", &format!("{base}..topic")]);
     wait(&mut rig, &git, "the incoming side", |g| {
         g.log.iter().map(|c| c.summary.clone()).collect::<Vec<_>>() == incoming.lines().collect::<Vec<_>>()
             && !g.log.is_empty()
     });
+    assert_eq!(text.read_with(&rig.cx, |t, _| t.value().to_string()), "");
     rig.cx.update(|_, cx| git.update(cx, |g, cx| g.compare_side(false, cx)));
     let outgoing = git_cli(&dir, &["log", "--format=%s", &format!("topic..{base}")]);
     wait(&mut rig, &git, "the outgoing side", |g| {
@@ -1587,4 +1598,24 @@ fn checkout_tag_or_revision_detaches_head_and_reports_an_unknown_revision(cx: &m
     wait(&mut rig, &git, "a detached HEAD", |g| g.branch_name() != base.as_deref());
     assert_eq!(git_cli(&dir, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(), "HEAD");
     assert!(!dir.join("later.txt").exists());
+}
+
+#[gpui_kit::test]
+fn a_click_on_a_branch_of_the_popup_opens_its_menu_and_does_not_check_it_out(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let base = git.read_with(&rig.cx, |g, _| g.branch_name().unwrap().to_owned());
+    git_cli(&dir, &["branch", "side"]);
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "both branches", |g| g.branches.len() == 2);
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.git_bar().update(cx, |b, cx| b.toggle(cx))));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let row = rig.cx.debug_bounds("git-branch-row-side").expect("the branch row");
+    assert!(rig.cx.debug_bounds("git-branch-arrow-side").is_some(), "a submenu arrow on the row");
+    rig.cx.simulate_click(row.center(), gpui_kit::Modifiers::none());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("git-popup-branch-menu-0").is_some(), "the branch menu with Checkout");
+    assert_eq!(git_cli(&dir, &["branch", "--show-current"]).trim(), base);
 }

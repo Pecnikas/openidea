@@ -3,7 +3,7 @@
 
 use super::graph::{self, RefKind};
 use super::revtree::RevisionBrowser;
-use super::{Git, LogFilter, RepoState, date, day_range, range_label};
+use super::{Git, GitEvent, LogFilter, RepoState, date, day_range, range_label};
 use crate::ctxpop::{self, Row};
 use crate::theme::{self, metrics};
 use crate::workspace::Workspace;
@@ -218,6 +218,12 @@ impl LogPanel {
                 }
             }),
             cx.observe(&git, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&git, window, |this, _, event: &GitEvent, window, cx| {
+                if matches!(event, GitEvent::TextFilterCleared) {
+                    this.debounce = None;
+                    this.text.update(cx, |t, cx| t.set_value("", window, cx));
+                }
+            }),
             cx.subscribe(&text, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.debounce = Some(cx.spawn(async move |this, cx| {

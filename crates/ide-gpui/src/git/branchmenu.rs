@@ -1,6 +1,6 @@
 //! The per-branch menu shared by the branch popup and the branches pane of the log.
 
-use super::Git;
+use super::{Git, GitEvent};
 use crate::ctxpop::Row;
 use gpui_kit::*;
 use ide_core::RequestId;
@@ -180,6 +180,9 @@ impl Git {
         let range = if incoming { format!("{current}..{other}") } else { format!("{other}..{current}") };
         let mut filter = self.filter.clone();
         filter.range = Some(range);
+        if !std::mem::take(&mut filter.text).is_empty() {
+            cx.emit(GitEvent::TextFilterCleared);
+        }
         self.set_filter(filter, cx);
     }
 

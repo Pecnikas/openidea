@@ -369,3 +369,18 @@ fn go_to_line_leaves_context_below_the_target(cx: &mut TestAppContext) {
     assert!(rows.start + 5 <= row && row + 5 <= rows.end, "line 28 has context: visible {rows:?}, row {row}");
     rig.cx.executor().advance_clock(std::time::Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn activating_a_tab_makes_its_file_the_most_recent(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"x\n"), ("b.fk", b"y\n")]);
+    open(&mut rig, "a.fk");
+    open(&mut rig, "b.fk");
+    let tab = rig.cx.debug_bounds("tab-0").expect("the first tab").center();
+    rig.cx.simulate_click(tab, gpui_kit::Modifiers::default());
+    rig.cx.run_until_parked();
+    let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
+    rig.until("a.fk at the top", |_| {
+        let recent = ide_host::ops::nav::recent_files(&backend.host, &backend.window).unwrap();
+        recent.first().is_some_and(|p| p.to_path_buf().ends_with("a.fk"))
+    });
+}

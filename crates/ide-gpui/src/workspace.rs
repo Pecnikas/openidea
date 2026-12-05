@@ -56,7 +56,8 @@ actions!(
         Unsplit,
         UnsplitAll,
         ChangeSplitterOrientation,
-        MaximizeEditor
+        MaximizeEditor,
+        CloseNotifications
     ]
 );
 
@@ -248,6 +249,7 @@ pub struct Workspace {
     more: Option<Point<Pixels>>,
     stripe_menu: Option<(ToolId, Point<Pixels>)>,
     gear: Option<Point<Pixels>>,
+    recent_marked: Option<PathBuf>,
     maximized: Option<ToolId>,
     options_menu: Option<(ToolId, Point<Pixels>)>,
     /// x, y, width, height of the window while it is not zoomed or full screen.
@@ -392,6 +394,7 @@ impl Workspace {
             }),
             cx.observe_in(&editors, window, |this, editors, window, cx| {
                 let path = editors.read(cx).active().map(|v| v.read(cx).path.clone());
+                this.mark_recent(path.clone(), cx);
                 this.tree.update(cx, |t, cx| t.follow(path, window, cx));
                 cx.notify()
             }),
@@ -520,6 +523,7 @@ impl Workspace {
             more: None,
             stripe_menu: None,
             gear: None,
+            recent_marked: None,
             maximized: None,
             options_menu: None,
             window_place: None,
@@ -743,6 +747,13 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    /// A file is recent when its tab becomes active, not only when it is opened (`tracking.ts`).
+    fn mark_recent(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        let Some(path) = path.filter(|p| self.recent_marked.as_ref() != Some(p)) else { return };
+        self.recent_marked = Some(path.clone());
+        self.backend.call(cx, move |host, w| async move { ide_host::ops::nav::mark_recent(&host, &w, path) }).detach();
     }
 
     /// A window that comes to the front asks the host for external changes its watchers missed.
@@ -1621,6 +1632,13 @@ impl Render for Workspace {
             .bg(p.frame)
             .text_color(p.fg)
             .text_size(metrics::FS_UI)
+            .on_action(cx.listener(|this, _: &CloseNotifications, _, cx| {
+                if this.overlay.read(cx).log_open() {
+                    this.overlay.update(cx, |o, cx| o.close_log(cx));
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &crate::lsp::RecentLocations, _, cx| {
                 this.editors.update(cx, |a, cx| a.recent_locations(cx))
             }))
