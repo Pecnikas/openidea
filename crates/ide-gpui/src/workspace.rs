@@ -206,6 +206,7 @@ pub struct Workspace {
     focus: FocusHandle,
     backend: Backend,
     intel: Entity<Intel>,
+    _tool_prompts: Entity<crate::toolprompt::ToolPrompts>,
     breakpoints: Entity<Breakpoints>,
     debugger: Entity<Debugger>,
     recovery: Recovery,
@@ -283,6 +284,8 @@ impl Workspace {
         let recovery = services.recovery.clone();
         let weak = cx.entity().downgrade();
         let overlay = cx.new(Overlay::new);
+        let tool_prompts =
+            cx.new(|cx| crate::toolprompt::ToolPrompts::new(backend.clone(), overlay.clone(), &intel, cx));
         let editors = cx.new(|cx| EditorArea::new(overlay.clone(), services, cx));
         let tree = cx.new(|cx| Tree::new(overlay.clone(), editors.clone(), backend.clone(), window, cx));
         let welcome = cx.new(|cx| Welcome::new(backend.clone(), cx));
@@ -493,6 +496,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             backend,
             intel,
+            _tool_prompts: tool_prompts,
             breakpoints,
             debugger,
             recovery,

@@ -544,6 +544,11 @@ pub fn title(t: &Target) -> String {
     }
 }
 
+/// The project's wrapper script when it has one, as the detected build configurations do (`ide-run` `wrapper`).
+fn wrapper(root: &Path, file: &str, wrapped: &'static str, plain: &'static str) -> &'static str {
+    if !cfg!(windows) && root.join(file).is_file() { wrapped } else { plain }
+}
+
 /// The configuration that runs `target`; `file` is the absolute path, `rel` the one inside the project.
 pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
     let dir = file.parent()?;
@@ -628,11 +633,11 @@ pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
                     return None;
                 }
                 if root.join("pom.xml").exists() {
-                    ("maven", "mvn", vec!["test".into(), format!("-Dtest={selector}")], true, Some(root))
+                    ("maven", wrapper(root, "mvnw", "./mvnw", "mvn"), vec!["test".into(), format!("-Dtest={selector}")], true, Some(root))
                 } else {
                     (
                         "gradle",
-                        "gradle",
+                        wrapper(root, "gradlew", "./gradlew", "gradle"),
                         vec!["test".into(), "--tests".into(), selector.replace('#', ".")],
                         true,
                         Some(root),
@@ -659,7 +664,7 @@ pub fn config(target: &Target, file: &Path, rel: &str) -> Option<RunConfig> {
         env: Default::default(),
         detected: false,
         is_test: test,
-        debug_adapter: None,
+        debug_adapter: (kind == "go").then(|| "delve".to_owned()),
         allow_parallel: false,
         extras: Default::default(),
     })
@@ -747,5 +752,22 @@ mod tests {
         assert_eq!(args(&t[1]), ["test", "--", "tests::adds", "--exact"]);
         assert_eq!(args(&t[0]), ["test", "--", "tests::"], "a module runs its own tests, not `more_tests`");
         assert!(config(&t[1], Path::new("/p/src/lib.rs"), "src/lib.rs").unwrap().is_test);
+    }
+
+    #[test]
+    fn a_gradle_test_uses_the_wrapper_and_a_go_test_has_a_debugger() {
+        let dir = tempfile::tempdir().unwrap();
+        let kt = dir.path().join("src/test/kotlin/MoneyTest.kt");
+        std::fs::create_dir_all(kt.parent().unwrap()).unwrap();
+        std::fs::write(dir.path().join("build.gradle.kts"), "").unwrap();
+        let found = find("src/test/kotlin/MoneyTest.kt", "class MoneyTest {\n  @Test fun adds() {}\n}\n");
+        let test = found.iter().find(|t| t.kind == Kind::Test).unwrap();
+        let command = |file: &Path| config(test, file, "src/test/kotlin/MoneyTest.kt").unwrap().command;
+        assert_eq!(command(&kt), "gradle");
+        std::fs::write(dir.path().join("gradlew"), "").unwrap();
+        assert_eq!(command(&kt), if cfg!(windows) { "gradle" } else { "./gradlew" });
+        let go = find("a_test.go", "package main\n\nfunc TestAdd(t *testing.T) {\n}\n");
+        let go = config(&go[0], Path::new("/p/a_test.go"), "a_test.go").unwrap();
+        assert_eq!(go.debug_adapter.as_deref(), Some("delve"));
     }
 }

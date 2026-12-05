@@ -892,6 +892,22 @@ fn one_line(text: &str) -> String {
     text.replace(['\n', '\r', '\t'], "")
 }
 
+/// A run that ended without an exit code and was not stopped never started (the launch failed): it is an error too.
+fn tab_icon(exit: Option<Option<i32>>, stopping: bool, is_test: bool) -> &'static str {
+    let failed = match exit {
+        Some(Some(code)) => code != 0,
+        Some(None) => !stopping,
+        None => false,
+    };
+    match exit {
+        None if is_test => "check",
+        None => "run",
+        Some(_) if failed => "error",
+        Some(_) if is_test => "check",
+        Some(_) => "config",
+    }
+}
+
 const STEPS: [&str; 5] = ["build", "run", "command", "maven", "gradle"];
 
 fn step_label(task: &ide_run::BeforeLaunchTask, configs: &[RunConfig]) -> String {
@@ -1119,14 +1135,7 @@ impl Render for Run {
             .iter()
             .enumerate()
             .map(|(i, tab)| {
-                let failed = matches!(tab.exit, Some(Some(code)) if code != 0);
-                let icon = match tab.exit {
-                    None if tab.config.is_test => "check",
-                    None => "run",
-                    Some(_) if failed => "error",
-                    Some(_) if tab.config.is_test => "check",
-                    Some(_) => "config",
-                };
+                let icon = tab_icon(tab.exit, tab.stopping, tab.config.is_test);
                 let name = tab.config.name.clone();
                 let ghost = DraggedTab(i, name.clone());
                 div()
@@ -2820,5 +2829,18 @@ mod tests {
             [("A", "1"), ("B", "two words"), ("C", "q\"uote\\"), ("D", "")].map(|(k, v)| (k.into(), v.into())).into();
         assert_eq!(parse_env(&format_env(&env)), env);
         assert_eq!(split_args("-c \"echo hi\" 'x y'"), ["-c", "echo hi", "x y"]);
+    }
+}
+
+#[cfg(test)]
+mod tab_icon_tests {
+    use super::tab_icon;
+
+    #[test]
+    fn a_launch_that_failed_is_not_a_green_tick() {
+        assert_eq!(tab_icon(Some(None), false, true), "error");
+        assert_eq!(tab_icon(Some(Some(127)), false, true), "error");
+        assert_eq!(tab_icon(Some(None), true, true), "check");
+        assert_eq!(tab_icon(Some(Some(0)), false, true), "check");
     }
 }

@@ -901,8 +901,21 @@ impl DefinitionProvider for Provider {
             ide_host::ops::lsp::lsp_goto(&host, &w, doc, pos, GotoKind::Definition).await
         });
         let cell = self.definitions.clone();
-        cx.spawn(async move |_| {
-            let found: Vec<Location> = ask.await?.into_iter().filter(|l| l.uri.is_none()).collect();
+        let view = self.view.clone();
+        cx.spawn(async move |cx| {
+            let found = match ask.await {
+                Ok(found) => found,
+                Err(e) => {
+                    let unavailable = e
+                        .downcast_ref::<ide_core::IdeError>()
+                        .is_some_and(|e| e.kind == ide_core::error::ErrorKind::Unavailable);
+                    if unavailable {
+                        view.update(cx, |v, cx| v.say(crate::prompt::Level::Error, e.to_string(), cx)).ok();
+                    }
+                    return Err(e);
+                }
+            };
+            let found: Vec<Location> = found.into_iter().filter(|l| l.uri.is_none()).collect();
             let word = text
                 .word_range(offset)
                 .map(|r| lsp_types::Range::new(text.offset_to_position(r.start), text.offset_to_position(r.end)));
@@ -940,6 +953,8 @@ pub enum IntelEvent {
     Changed,
     /// A language server became ready: answers asked while it started may have been empty.
     Ready,
+    /// A server could not start: its program is missing, or its configuration cannot launch it.
+    Unavailable { name: String, status: ServerStatus, message: Option<String> },
 }
 
 impl EventEmitter<IntelEvent> for Intel {}
@@ -996,6 +1011,9 @@ impl Intel {
                 cx.emit(IntelEvent::Diagnostics(path));
             }
             IdeEvent::LanguageServer { server, name, label, status, message } => {
+                if matches!(status, ServerStatus::Missing | ServerStatus::Misconfigured) {
+                    cx.emit(IntelEvent::Unavailable { name: name.clone(), status: *status, message: message.clone() });
+                }
                 let name = label.clone().unwrap_or_else(|| name.clone());
                 let was = self.servers.insert(server.0, Server { name, status: *status, message: message.clone() });
                 cx.emit(IntelEvent::Changed);
