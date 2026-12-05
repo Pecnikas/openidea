@@ -92,9 +92,7 @@ fn a_quick_fix_key_closes_the_hover(cx: &mut TestAppContext) {
     let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
     let state = view.read_with(&rig.cx, |v, _| v.state.clone());
     let hover = lsp_types::Hover {
-        contents: lsp_types::HoverContents::Scalar(
-            lsp_types::MarkedString::String("x".into()),
-        ),
+        contents: lsp_types::HoverContents::Scalar(lsp_types::MarkedString::String("x".into())),
         range: None,
     };
     rig.cx.update(|window, cx| {

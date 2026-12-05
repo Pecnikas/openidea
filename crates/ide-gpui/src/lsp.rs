@@ -1125,8 +1125,8 @@ pub fn server_text(name: &str, status: ServerStatus, message: Option<&str>) -> S
 #[cfg(test)]
 mod tests {
     use super::{
-        PathBuf, Pos, Rope, ServerStatus, Severity, diags_in, offset_of, path_of, pick_item, pos_at, server_text, shift,
-        uri_of,
+        PathBuf, Pos, Rope, ServerStatus, Severity, diags_in, offset_of, path_of, pick_item, pos_at, server_text,
+        shift, uri_of,
     };
 
     #[test]

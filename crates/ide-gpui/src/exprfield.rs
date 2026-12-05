@@ -270,28 +270,24 @@ impl Render for ExprField {
         });
         div()
             .key_context("ExprField")
-            .on_action(cx.listener(
-                |this, _: &ExprDown, window, cx| {
-                    if !this.shown.is_empty() {
-                        this.step(1, cx)
-                    } else if this.console {
-                        this.recall(false, window, cx)
-                    } else {
-                        cx.propagate()
-                    }
-                },
-            ))
-            .on_action(cx.listener(
-                |this, _: &ExprUp, window, cx| {
-                    if !this.shown.is_empty() {
-                        this.step(-1, cx)
-                    } else if this.console {
-                        this.recall(true, window, cx)
-                    } else {
-                        cx.propagate()
-                    }
-                },
-            ))
+            .on_action(cx.listener(|this, _: &ExprDown, window, cx| {
+                if !this.shown.is_empty() {
+                    this.step(1, cx)
+                } else if this.console {
+                    this.recall(false, window, cx)
+                } else {
+                    cx.propagate()
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ExprUp, window, cx| {
+                if !this.shown.is_empty() {
+                    this.step(-1, cx)
+                } else if this.console {
+                    this.recall(true, window, cx)
+                } else {
+                    cx.propagate()
+                }
+            }))
             .on_action(cx.listener(
                 |this, _: &ExprAccept, window, cx| {
                     if this.shown.is_empty() { cx.propagate() } else { this.accept(window, cx) }
