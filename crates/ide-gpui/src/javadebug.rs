@@ -267,13 +267,11 @@ pub async fn java_launch(
     Ok((java_launch_config(&facts, port, project), module))
 }
 
-/// jdtls names a Gradle project per module: the module a qualified task (`:app:run`) belongs to, else `dir`.
-fn gradle_module_dir(dir: &Path, config: &RunConfig) -> PathBuf {
-    let task = (config.kind == "gradle").then(|| config.args.iter().find(|a| a.starts_with(':'))).flatten();
-    match task.and_then(|t| t.strip_prefix(':')?.rsplit_once(':')) {
-        Some((module, _)) => module.split(':').fold(dir.to_path_buf(), |d, part| d.join(part)),
-        None => dir.to_path_buf(),
-    }
+/// The Java project an attach evaluates in. jdtls names a Gradle project per module, so the top of a
+/// multi-module build has none: java-debug then finds the project of the frame's own class.
+fn attach_project_name(dir: &Path, config: &RunConfig) -> Option<String> {
+    let top = config.kind == "gradle" && (dir.join("settings.gradle").exists() || dir.join("settings.gradle.kts").exists());
+    (!top).then(|| java_project_name(dir))
 }
 
 /// The module of a build tool run, relative to the project root: its working directory.
@@ -314,10 +312,10 @@ pub async fn attach_launch(
         return Ok((attach(JAVA_ANALYZER, listening), module));
     }
     let server = ops::java::java_debug_server(host, window, PathBuf::from(&module)).await?;
-    let extra = json!({
-        "debugServer": server, "hostName": "127.0.0.1", "port": port, "timeout": 30_000,
-        "projectName": java_project_name(&gradle_module_dir(&dir, config)),
-    });
+    let mut extra = json!({"debugServer": server, "hostName": "127.0.0.1", "port": port, "timeout": 30_000});
+    if let Some(project) = attach_project_name(&dir, config) {
+        extra["projectName"] = json!(project);
+    }
     Ok((attach(JAVA_ADAPTER, extra), module))
 }
 
@@ -441,10 +439,14 @@ mod tests {
     }
 
     #[test]
-    fn a_gradle_run_names_the_module_jdtls_imported() {
-        let mut c = config("gradle", &[":feature:billing:run"]);
-        assert_eq!(gradle_module_dir(Path::new("/p"), &c), Path::new("/p/feature/billing"));
-        c.args = vec!["run".into()];
-        assert_eq!(gradle_module_dir(Path::new("/p"), &c), Path::new("/p"));
+    fn the_top_of_a_gradle_build_names_no_project_so_java_debug_finds_the_frames_module() {
+        let dir = std::env::temp_dir().join(format!("javadebug-top-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = config("gradle", &["run"]);
+        assert_eq!(attach_project_name(&dir, &c), Some(java_project_name(&dir)));
+        std::fs::write(dir.join("settings.gradle.kts"), "").unwrap();
+        assert_eq!(attach_project_name(&dir, &c), None);
+        assert!(attach_project_name(&dir, &config("maven", &["test"])).is_some());
+        std::fs::remove_dir_all(dir).ok();
     }
 }

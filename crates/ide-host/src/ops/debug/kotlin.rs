@@ -83,15 +83,30 @@ pub(super) async fn choose_kotlin_debugger(host: &Host, window: &str, config: La
     }
 }
 
-/// The port of kotlin-lsp's debug server when it is ready now; `None` otherwise, without a notice
-/// or a wait for the import: the caller stays on its own debugger then.
+/// The port of kotlin-lsp's debug server when it is ready now. Otherwise `None`, without a wait for the
+/// import: the caller stays on java-debug, and the window is told once per reason that Kotlin
+/// breakpoints will not stop in that session.
 pub async fn ready_debug_port(host: &Host, window: &str, path: PathBuf) -> Option<u16> {
-    let lsp = host.project(window).ok()?.lsp.clone();
+    let project = host.project(window).ok()?;
     let cancel = CancellationToken::new();
-    let ask = lsp.kotlin_debug_server(&path, Duration::ZERO, &cancel);
+    let ask = project.lsp.kotlin_debug_server(&path, Duration::ZERO, &cancel);
     let answer = tokio::time::timeout(Duration::from_secs(5), ask).await;
     cancel.cancel();
-    answer.ok()?.ok().map(|server| server.port)
+    let reason = match answer {
+        Ok(Ok(server)) => return Some(server.port),
+        Ok(Err(reason)) => reason,
+        Err(_) => KotlinDebugUnavailable::StillImporting,
+    };
+    let (key, body) = fallback_notice(&reason);
+    tracing::info!("Kotlin breakpoints do not stop with java-debug: {body}");
+    if project.kotlin_debug_notices.lock().insert(key) {
+        project.sink.emit(IdeEvent::Notify {
+            level: NotifyLevel::Warning,
+            title: "Kotlin breakpoints will not stop".into(),
+            body: Some(format!("{body} Java breakpoints in this session still stop.")),
+        });
+    }
+    None
 }
 
 /// kotlin-lsp is only reached through the port its language server opened; without one
