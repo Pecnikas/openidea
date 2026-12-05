@@ -15,6 +15,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use crate::icons;
+use ide_host::ops::vcs::commands as vcs;
 use ide_vcs::{Branch, ChangeKind, LogOrder};
 use std::collections::HashSet;
 use std::path::Path;
@@ -111,6 +113,7 @@ pub enum Col {
     Author,
     Date,
     Hash,
+    Signature,
 }
 
 impl Col {
@@ -119,6 +122,7 @@ impl Col {
             Col::Author => "Author",
             Col::Date => "Date",
             Col::Hash => "Hash",
+            Col::Signature => "Signature",
         }
     }
 
@@ -127,6 +131,7 @@ impl Col {
             Col::Author => "git-resize-author",
             Col::Date => "git-resize-date",
             Col::Hash => "git-resize-hash",
+            Col::Signature => "git-resize-signature",
         }
     }
 
@@ -135,6 +140,7 @@ impl Col {
             Col::Author => 130.,
             Col::Date => 140.,
             Col::Hash => 72.,
+            Col::Signature => 100.,
         }
     }
 }
@@ -183,6 +189,12 @@ pub struct LogPanel {
     date_width: f32,
     hash_width: f32,
     show_hash: bool,
+    signature_width: f32,
+    show_signature: bool,
+    /// Verification code per commit, asked for the rows on screen; dropped with the log it was read for.
+    signatures: std::collections::HashMap<String, String>,
+    signatures_asked: HashSet<String>,
+    signatures_epoch: u64,
     /// The order of the columns right of the subject; hidden ones keep their place.
     order: Vec<Col>,
     resize: Option<(f32, Col, f32, Option<(Col, f32)>)>,
@@ -274,7 +286,12 @@ impl LogPanel {
             date_width: 140.,
             hash_width: 72.,
             show_hash: false,
-            order: vec![Col::Author, Col::Date, Col::Hash],
+            signature_width: 100.,
+            show_signature: false,
+            signatures: Default::default(),
+            signatures_asked: HashSet::new(),
+            signatures_epoch: 0,
+            order: vec![Col::Author, Col::Date, Col::Hash, Col::Signature],
             resize: None,
             debounce: None,
             users_asked: false,
@@ -606,6 +623,7 @@ impl LogPanel {
         let cell = self.graph_cell(git.graph.get(i).cloned(), head, graph_width, cx);
         let chips = self.chips(&c.refs, remotes, cx);
         let (id, id_right) = (c.id.clone(), c.id.clone());
+        let signature = self.signatures.get(&c.id).cloned();
         let (summary, author, when, short) = (c.summary.clone(), c.author.clone(), date(c.time_ms), c.short_id.clone());
         Some(
             div()
@@ -644,12 +662,34 @@ impl LogPanel {
                         ),
                 )
                 .children(self.shown().into_iter().map(|col| {
+                    if col == Col::Signature {
+                    let code = signature.as_deref().filter(|c| *c != "N");
+                    let cell = div().w(px(self.width(col))).flex_none().flex().items_center();
+                    return match code {
+                        Some(code) => cell
+                            .id(("git-signature", i))
+                            .debug_selector(move || format!("git-sig-{i}"))
+                            .child(icons::icon(
+                                match code {
+                                    "G" => "success",
+                                    "B" => "error",
+                                    _ => "warning",
+                                },
+                                metrics::ICON,
+                                cx,
+                            ))
+                            .tooltip(theme::tooltip(signature_label(code).to_owned()))
+                            .into_any_element(),
+                        None => cell.into_any_element(),
+                    };
+                    }
                     let (text, color) = match col {
                         Col::Author => (author.clone(), p.fg),
                         Col::Date => (when.clone(), p.fg_muted),
                         Col::Hash => (short.clone(), p.fg_muted),
+                        Col::Signature => unreachable!(),
                     };
-                    div().w(px(self.width(col))).flex_none().truncate().text_color(color).child(text)
+                    div().w(px(self.width(col))).flex_none().truncate().text_color(color).child(text).into_any_element()
                 }))
                 .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                     let m = e.modifiers();
@@ -666,11 +706,55 @@ impl LogPanel {
         )
     }
 
+    /// Asks for the verification of the commits in `range` that were not asked for yet (one batch, rows on screen only).
+    fn ask_signatures(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        if !self.show_signature {
+            return;
+        }
+        let (epoch, ids) = {
+            let g = self.git.read(cx);
+            (g.graph_epoch, range.filter_map(|i| g.log.get(i)).map(|c| c.id.clone()).collect::<Vec<_>>())
+        };
+        if self.signatures_epoch != epoch {
+            self.signatures.clear();
+            self.signatures_asked.clear();
+            self.signatures_epoch = epoch;
+        }
+        let wanted: Vec<String> = ids.into_iter().filter(|id| self.signatures_asked.insert(id.clone())).collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let ask = wanted.clone();
+        let task = self.git.read(cx).backend.call(cx, move |host, w| async move {
+            vcs::vcs_log_details_batch(&host, &w, None, ask, ide_core::RequestId::next()).await
+        });
+        cx.spawn(async move |this, cx| {
+            let found = task.await;
+            this.update(cx, |this, cx| {
+                if this.signatures_epoch != epoch {
+                    return;
+                }
+                match found {
+                    Ok(details) => {
+                        this.signatures.extend(wanted.into_iter().zip(details.into_iter().map(|d| d.signature)))
+                    }
+                    Err(_) => wanted.iter().for_each(|id| {
+                        this.signatures_asked.remove(id);
+                    }),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn width(&self, col: Col) -> f32 {
         match col {
             Col::Author => self.author_width,
             Col::Date => self.date_width,
             Col::Hash => self.hash_width,
+            Col::Signature => self.signature_width,
         }
     }
 
@@ -679,6 +763,7 @@ impl LogPanel {
             Col::Author => self.author_width = width,
             Col::Date => self.date_width = width,
             Col::Hash => self.hash_width = width,
+            Col::Signature => self.signature_width = width,
         }
     }
 
@@ -687,6 +772,7 @@ impl LogPanel {
             Col::Author => self.show_author,
             Col::Date => self.show_date,
             Col::Hash => self.show_hash,
+            Col::Signature => self.show_signature,
         }
     }
 
@@ -695,7 +781,7 @@ impl LogPanel {
     }
 
     pub fn width_of(&self, title: &str) -> Option<f32> {
-        [Col::Author, Col::Date, Col::Hash].into_iter().find(|c| c.title() == title).map(|c| self.width(c))
+        [Col::Author, Col::Date, Col::Hash, Col::Signature].into_iter().find(|c| c.title() == title).map(|c| self.width(c))
     }
 
     /// The titles of the columns shown, left to right.
@@ -1014,6 +1100,7 @@ impl LogPanel {
             0 => self.show_author = !self.show_author,
             1 => self.show_date = !self.show_date,
             3 => self.show_hash = !self.show_hash,
+            4 => self.show_signature = !self.show_signature,
             _ => self.set_cherry(!self.cherry_on, cx),
         }
         cx.notify();
@@ -1028,6 +1115,7 @@ impl LogPanel {
                 Col::Author => self.show_author = false,
                 Col::Date => self.show_date = false,
                 Col::Hash => self.show_hash = false,
+                Col::Signature => self.show_signature = false,
             },
         }
         cx.notify();
@@ -1133,6 +1221,7 @@ impl LogPanel {
                 }
                 let remotes: HashSet<String> =
                     this.git.read(cx).branches.iter().filter(|b| b.remote).map(|b| b.name.clone()).collect();
+                this.ask_signatures(range.clone(), cx);
                 range.filter_map(|i| this.commit_row(i, graph_width, &remotes, cx)).collect()
             }),
         )
@@ -1515,6 +1604,7 @@ impl LogPanel {
                     Row::item(0, "Author").active(self.show_author),
                     Row::item(1, "Date").active(self.show_date),
                     Row::item(3, "Hash").active(self.show_hash),
+                    Row::item(4, "Signature").active(self.show_signature),
                     Row::Sep,
                     Row::item(2, "Not Cherry-Picked Commits").active(self.cherry_on),
                 ];
@@ -1676,5 +1766,17 @@ mod tests {
         assert_eq!(names, ["HEAD", "Local", "1:feature/", "2:a", "2:b", "1:main", "Remote", "1:origin/", "2:main"]);
         let closed = HashSet::from(["local/feature".to_owned()]);
         assert_eq!(branch_rows(&list, &closed).len(), rows.len() - 2);
+    }
+}
+
+fn signature_label(code: &str) -> &'static str {
+    match code {
+        "G" => "Verified",
+        "U" => "Good signature with unknown trust",
+        "B" => "Bad signature",
+        "X" => "Expired signature",
+        "Y" => "Expired signing key",
+        "R" => "Revoked signing key",
+        _ => "Could not verify",
     }
 }

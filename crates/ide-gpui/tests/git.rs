@@ -1602,6 +1602,45 @@ fn dragging_a_header_border_of_the_log_resizes_the_two_columns_beside_it(cx: &mu
 }
 
 #[gpui_kit::test]
+fn the_signature_column_marks_signed_commits_of_the_rows_on_screen(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("b.txt"), "b\n").unwrap();
+    git_cli(&dir, &["add", "b.txt"]);
+    git_cli(&dir, &["commit", "-qm", "second"]);
+    let raw = git_cli(&dir, &["cat-file", "commit", "HEAD"]);
+    let (head, rest) = raw.split_once("\n\n").unwrap();
+    let signed = format!("{head}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\n{rest}");
+    let mut child = std::process::Command::new("git")
+        .current_dir(&dir)
+        .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), signed.as_bytes()).unwrap();
+    let id = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    git_cli(&dir, &["reset", "-q", "--soft", id.trim()]);
+    refresh(&mut rig, &git);
+    let panel = open_log(&mut rig, &git);
+    wait(&mut rig, &git, "the log", |g| g.log.len() == 2);
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("git-sig-0").is_none(), "the column is off by default");
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_view(4, cx)));
+    for _ in 0..200 {
+        rig.cx.run_until_parked();
+        rig.cx.update(|window, _| window.refresh());
+        if rig.cx.debug_bounds("git-sig-0").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(rig.cx.debug_bounds("git-sig-0").is_some(), "the signed tip has a mark");
+    assert!(rig.cx.debug_bounds("git-sig-1").is_none(), "the unsigned commit has none");
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.columns()), ["Author", "Date", "Signature"]);
+}
+
+#[gpui_kit::test]
 fn checkout_tag_or_revision_detaches_head_and_reports_an_unknown_revision(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     let (git, dir) = repo(&mut rig);

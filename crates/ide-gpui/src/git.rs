@@ -130,7 +130,7 @@ pub struct Git {
     /// Lane layout of `log`, computed off the UI thread; it trails `log` by the page being laid out.
     pub graph: Vec<GraphRow>,
     graph_state: graph::GraphState,
-    graph_epoch: u64,
+    pub(crate) graph_epoch: u64,
     graph_busy: bool,
     pub selected: Option<String>,
     /// The files the selected commit changed.
