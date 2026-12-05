@@ -1,5 +1,6 @@
 //! The Structure tool window: the outline of the active file as a tree that follows the caret.
 
+use crate::ctxpop::{self, Row};
 use crate::deco_ui::symbol_icon;
 use crate::editor::{DocView, EditorArea};
 use crate::icons;
@@ -75,6 +76,7 @@ pub struct StructurePanel {
     filter: Entity<InputState>,
     collapsed: HashSet<usize>,
     options: Options,
+    menu: Option<Point<Pixels>>,
     path: Option<PathBuf>,
     followed: Option<usize>,
     inherited: HashMap<usize, Vec<Inherited>>,
@@ -320,6 +322,7 @@ impl StructurePanel {
             filter,
             collapsed: HashSet::new(),
             options: Options::default(),
+            menu: None,
             path: None,
             followed: None,
             inherited: HashMap::new(),
@@ -539,43 +542,66 @@ impl Render for StructurePanel {
             self.followed = current;
         }
         let o = self.options;
-        let toggles: Vec<_> = [
-            ("structure-sort", "Sort Alphabetically", o.alphabetical, 0),
-            ("structure-vis", "Sort by Visibility", o.by_visibility, 1),
-            ("structure-fields", "Show Fields", o.show_fields, 2),
-            ("structure-public", "Show Non-Public", o.show_non_public, 3),
-            ("structure-inherited", "Show Inherited", o.show_inherited, 4),
-        ]
-        .into_iter()
-        .map(|(id, label, on, which)| {
-            div()
-                .id(id)
-                .debug_selector(move || id.to_string())
-                .px(px(6.))
-                .h(px(22.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .whitespace_nowrap()
-                .text_size(metrics::FS_SMALL)
-                .rounded(metrics::CONTROL_RADIUS)
-                .cursor_pointer()
-                .when(on, |d| d.bg(p.selected))
-                .hover(|d| d.bg(p.hover))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let mut o = this.options;
-                    match which {
-                        0 => o.alphabetical = !o.alphabetical,
-                        1 => o.by_visibility = !o.by_visibility,
-                        2 => o.show_fields = !o.show_fields,
-                        3 => o.show_non_public = !o.show_non_public,
-                        _ => o.show_inherited = !o.show_inherited,
-                    }
-                    this.set_options(o, cx);
-                }))
-        })
-        .collect();
+        let narrowed = o != Options::default();
+        let button = div()
+            .id("structure-filter")
+            .debug_selector(|| "structure-filter".to_owned())
+            .size(px(22.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(metrics::CONTROL_RADIUS)
+            .cursor_pointer()
+            .when(narrowed, |d| d.bg(p.selected))
+            .hover(|d| d.bg(p.hover))
+            .child(icons::icon("filter", metrics::ICON, cx))
+            .tooltip(theme::tooltip("View Options".to_owned()))
+            .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                this.menu = Some(e.position());
+                cx.notify();
+            }));
+        let menu = self.menu.map(|at| {
+            let rows = [
+                Row::item(0, "Sort Alphabetically").active(o.alphabetical),
+                Row::item(1, "Sort by Visibility").active(o.by_visibility),
+                Row::Sep,
+                Row::item(2, "Show Fields").active(o.show_fields),
+                Row::item(3, "Show Non-Public").active(o.show_non_public),
+                Row::item(4, "Show Inherited").active(o.show_inherited),
+            ];
+            let (pick, close) = (cx.entity(), cx.entity());
+            ctxpop::menu(
+                "structure-menu",
+                at,
+                &rows,
+                move |which| {
+                    let panel = pick.clone();
+                    Box::new(move |_, _, cx| {
+                        panel.update(cx, |this, cx| {
+                            let mut o = this.options;
+                            match which {
+                                0 => o.alphabetical = !o.alphabetical,
+                                1 => o.by_visibility = !o.by_visibility,
+                                2 => o.show_fields = !o.show_fields,
+                                3 => o.show_non_public = !o.show_non_public,
+                                _ => o.show_inherited = !o.show_inherited,
+                            }
+                            this.menu = None;
+                            this.set_options(o, cx);
+                        })
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |this, cx| {
+                        this.menu = None;
+                        cx.notify()
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
         let count = rows.len();
         let list = uniform_list(
             "structure-list",
@@ -604,15 +630,15 @@ impl Render for StructurePanel {
                     .flex_none()
                     .flex()
                     .flex_row()
-                    .flex_wrap()
                     .items_center()
                     .gap(px(4.))
                     .debug_selector(|| "structure-toolbar".to_owned())
                     .child(div().flex_1().min_w(px(100.)).child(Input::new(&self.filter)))
-                    .children(toggles),
+                    .child(button),
             )
             .children(header.map(|h| div().px(px(10.)).h(metrics::ROW).flex_none().text_color(p.fg_muted).child(h)))
             .child(list)
+            .children(menu)
             .into_any_element()
     }
 }

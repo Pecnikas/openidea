@@ -87,6 +87,18 @@ fn the_problems_button_carries_the_error_count(cx: &mut TestAppContext) {
     assert_eq!(badge(&rig).as_deref(), Some("1"));
 }
 
+const MENU: [&str; 5] = ["structure-menu-0", "structure-menu-1", "structure-menu-2", "structure-menu-3", "structure-menu-4"];
+
+fn pick(rig: &mut Rig, row: usize) {
+    rig.cx.update(|window, _| window.refresh());
+    let button = rig.cx.debug_bounds("structure-filter").expect("the filter button");
+    rig.cx.simulate_click(button.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    let item = rig.cx.debug_bounds(MENU[row]).expect("the menu row");
+    rig.cx.simulate_click(item.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 fn the_sort_button_orders_the_rows_alphabetically(cx: &mut TestAppContext) {
     let (mut rig, _) = setup(cx);
@@ -94,22 +106,24 @@ fn the_sort_button_orders_the_rows_alphabetically(cx: &mut TestAppContext) {
     let before = panel.read_with(&rig.cx, |p, cx| p.rows(cx));
     assert_eq!(before.first().map(String::as_str), Some("Shop"));
     rig.cx.update(|window, _| window.refresh());
-    let button = rig.cx.debug_bounds("structure-sort").expect("the sort button");
-    rig.cx.simulate_click(button.center(), Modifiers::default());
-    rig.cx.run_until_parked();
+    pick(&mut rig, 0);
     let after = panel.read_with(&rig.cx, |p, cx| p.rows(cx));
     assert_eq!(after, ["impl Shop", "open", "main", "Shop"]);
 }
 
 #[gpui_kit::test]
-fn every_toolbar_button_shows_its_whole_label_inside_the_panel(cx: &mut TestAppContext) {
+fn the_toolbar_has_one_filter_button_whose_menu_lists_the_options_with_checks(cx: &mut TestAppContext) {
     let (mut rig, _) = setup(cx);
-    let bar = rig.cx.debug_bounds("structure-toolbar").expect("the toolbar");
-    for id in ["structure-sort", "structure-vis", "structure-fields", "structure-public"] {
-        let b = rig.cx.debug_bounds(id).expect(id);
-        assert!(b.size.width >= gpui_kit::px(50.), "{id} is squeezed: {b:?}");
-        assert!(b.right() <= bar.right(), "{id} is cut at the right: {b:?} in {bar:?}");
+    rig.cx.update(|window, _| window.refresh());
+    assert!(rig.cx.debug_bounds("structure-sort").is_none(), "no text toggle in the toolbar");
+    let button = rig.cx.debug_bounds("structure-filter").expect("the filter button");
+    rig.cx.simulate_click(button.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    for id in MENU {
+        assert!(rig.cx.debug_bounds(id).is_some(), "{id}");
     }
+    assert!(rig.cx.debug_bounds("structure-menu-2-check").is_some(), "Show Fields is checked");
+    assert!(rig.cx.debug_bounds("structure-menu-0-check").is_none(), "Sort Alphabetically is not");
 }
 
 #[gpui_kit::test]
@@ -129,12 +143,10 @@ fn show_inherited_lists_the_members_of_the_supertype_after_the_own_ones(cx: &mut
     let panel = rig.ws.read_with(&rig.cx, |w, _| w.structure());
     let rows = |rig: &Rig| panel.read_with(&rig.cx, |p, cx| p.rows(cx));
     assert_eq!(rows(&rig), ["Base", "run", "Derived", "other"]);
-    let toggle = rig.cx.debug_bounds("structure-inherited").expect("the Show Inherited toggle");
-    rig.cx.simulate_click(toggle.center(), Modifiers::default());
+    pick(&mut rig, 4);
     wait(&mut rig, "the inherited member", |cx| panel.read_with(cx, |p, cx| p.rows(cx).len() == 5));
     assert_eq!(rows(&rig), ["Base", "run", "Derived", "other", "run"]);
-    rig.cx.simulate_click(toggle.center(), Modifiers::default());
-    rig.cx.run_until_parked();
+    pick(&mut rig, 4);
     assert_eq!(rows(&rig), ["Base", "run", "Derived", "other"]);
 }
 
@@ -153,8 +165,7 @@ fn an_edit_that_changes_the_outline_while_inherited_rows_show_does_not_panic(cx:
     rig.cx.simulate_click(button.center(), Modifiers::default());
     rig.cx.run_until_parked();
     let panel = rig.ws.read_with(&rig.cx, |w, _| w.structure());
-    let toggle = rig.cx.debug_bounds("structure-inherited").expect("the Show Inherited toggle");
-    rig.cx.simulate_click(toggle.center(), Modifiers::default());
+    pick(&mut rig, 4);
     wait(&mut rig, "the inherited member", |cx| panel.read_with(cx, |p, cx| p.rows(cx).len() == 5));
     let state = view.read_with(&rig.cx, |v, _| v.state.clone());
     state.update_in(&mut rig.cx, |s, window, cx| {
