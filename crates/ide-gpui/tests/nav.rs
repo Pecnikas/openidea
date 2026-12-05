@@ -391,3 +391,29 @@ fn activating_a_tab_makes_its_file_the_most_recent(cx: &mut TestAppContext) {
         recent.first().is_some_and(|p| p.to_path_buf().ends_with("a.fk"))
     });
 }
+
+#[gpui_kit::test]
+fn cmd_b_on_a_library_symbol_opens_its_source_read_only_with_the_banner(cx: &mut TestAppContext) {
+    let (mut rig, _) = common::rig_fake_with(cx, &[("a.fk", b"extern\n")], |project| {
+        let script = "import zipfile,sys; zipfile.ZipFile(sys.argv[1], 'w').writestr('Lib.java', 'class Lib {}\\n')";
+        let made = std::process::Command::new("python3").args(["-c", script]).arg(project.join("lib.jar")).status();
+        assert!(made.unwrap().success());
+    });
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    open(&mut rig, "a.fk");
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    rig.cx.update(|window, cx| view.update(cx, |v, cx| v.state.update(cx, |s, cx| s.focus(window, cx))));
+    rig.cx.simulate_keystrokes("cmd-b");
+    let ws = rig.ws.clone();
+    rig.until("the library source", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        ws.read_with(cx, |w, cx| w.active_editor(cx).is_some_and(|v| v.read(cx).path.to_string_lossy().starts_with("jar:")))
+    });
+    let lib = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    lib.read_with(&rig.cx, |v, cx| {
+        assert!(v.read_only);
+        assert_eq!(v.note(), Some("Library source (read-only)."));
+        assert_eq!(v.name(), "Lib.java");
+        assert_eq!(v.state.read(cx).text().to_string(), "class Lib {}\n");
+    });
+}

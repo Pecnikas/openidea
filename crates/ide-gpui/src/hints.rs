@@ -651,6 +651,33 @@ pub fn method_in(s: &ide_lsp::types::HierarchyItem, method: &str) -> Option<(Str
     })
 }
 
+/// The usages the editor lists (alt-F7, cmd-alt-F7): project-wide like the web's, so a Java class used from Kotlin finds them.
+pub async fn references(
+    host: &ide_host::Host,
+    window: &str,
+    id: ide_core::RequestId,
+    doc: ide_core::DocId,
+    pos: Pos,
+    include_declaration: bool,
+) -> ide_core::IdeResult<ide_lsp::types::References> {
+    let sink = ide_host::ops::Channel::new(|_| {});
+    ide_host::ops::lsp::lsp_references(host, window, id, doc, pos, include_declaration, true, false, sink).await
+}
+
+/// The declarations of method `name` in the supertypes of the type declared at `owner` (cmd-U).
+pub async fn super_methods(
+    host: &ide_host::Host,
+    window: &str,
+    doc: ide_core::DocId,
+    owner: Pos,
+    name: &str,
+) -> ide_core::IdeResult<Vec<(String, std::path::PathBuf, Pos)>> {
+    let supers =
+        ide_host::ops::lsp::lsp_type_hierarchy(host, window, doc, owner, ide_lsp::types::HierarchyDirection::Incoming)
+            .await?;
+    Ok(supers.iter().filter(|s| s.uri.is_none()).filter_map(|s| method_in(s, name)).collect())
+}
+
 pub const GOTO_IMPLEMENTATION: GotoKind = GotoKind::Implementation;
 pub const GOTO_TYPE: GotoKind = GotoKind::TypeDefinition;
 

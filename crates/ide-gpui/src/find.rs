@@ -702,6 +702,10 @@ pub fn bar(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                         step(this, !m.shift, cx);
                         true
                     }
+                    "g" if m.platform => {
+                        step(this, !m.shift, cx);
+                        true
+                    }
                     "down" if m.alt && this.find.query.read(cx).focus_handle(cx).is_focused(window) => {
                         recall(this, true, window, cx);
                         true

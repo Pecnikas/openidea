@@ -13,6 +13,7 @@ import sys
 import time
 
 docs = {}
+asked = {}
 log = open(os.environ["FAKE_LS_LOG"], "a", buffering=1) if os.environ.get("FAKE_LS_LOG") else None
 
 
@@ -92,6 +93,8 @@ def occurrences(uri, word):
 
 def handle(req):
     method, params = req.get("method"), req.get("params") or {}
+    if method is None:
+        return
     if log:
         log.write(method + " " + json.dumps(params) + "\n")
     if method == "initialize":
@@ -114,7 +117,7 @@ def handle(req):
             "documentFormattingProvider": True,
             "documentRangeFormattingProvider": True,
             "renameProvider": {"prepareProvider": True},
-            **({"executeCommandProvider": {"commands": ["typescript.tsserverRequest"]}} if os.environ.get("FAKE_LS_TSSERVER") else {}),
+            "executeCommandProvider": {"commands": ["fake.apply"] + (["typescript.tsserverRequest"] if os.environ.get("FAKE_LS_TSSERVER") else [])},
         }})
     elif method == "textDocument/didOpen":
         d = params["textDocument"]
@@ -188,6 +191,11 @@ def handle(req):
             reply(req, {"isIncomplete": False, "items": [
                 {"label": "имя1", "filterText": "m1", "kind": 6, "sortText": "1"},
                 {"label": "имя2", "filterText": "m2", "kind": 6, "sortText": "2"}]})
+        elif before.endswith("k"):
+            asked["at"] = (params["textDocument"]["uri"], pos)
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "kot", "kind": 2, "detail": "()", "sortText": "1", "insertText": "",
+                 "command": {"title": "Apply Completion", "command": "fake.apply", "arguments": [1]}}]})
         elif before.endswith("b"):
             reply(req, {"isIncomplete": False, "items": [
                 {"label": "Button", "kind": 7, "sortText": "1", "data": {"module": "mod_one"}},
@@ -217,7 +225,10 @@ def handle(req):
     elif method in ("textDocument/definition", "textDocument/references"):
         uri = params["textDocument"]["uri"]
         loc = {"uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
-        if method.endswith("definition"):
+        if method.endswith("definition") and "extern" in lines_of(uri)[params["position"]["line"]]:
+            root = os.path.dirname(uri[len("file://"):])
+            reply(req, [{"uri": "jar:file://" + root + "/lib.jar!/Lib.java", "range": loc["range"]}])
+        elif method.endswith("definition"):
             reply(req, [loc])
         elif log and os.path.exists(log.name + ".refs_empty"):
             reply(req, [])
@@ -233,6 +244,12 @@ def handle(req):
         reply(req, [{"name": name, "kind": 5, "uri": uri, "data": uri,
                      "range": {"start": {"line": n, "character": 0}, "end": {"line": n, "character": 1}},
                      "selectionRange": {"start": {"line": n, "character": 6}, "end": {"line": n, "character": 7}}}])
+    elif method == "workspace/executeCommand" and params.get("command") == "fake.apply":
+        uri, pos = asked["at"]
+        at = {"line": pos["line"], "character": pos["character"]}
+        send({"jsonrpc": "2.0", "id": 9001, "method": "workspace/applyEdit", "params": {
+            "edit": {"changes": {uri: [{"range": {"start": at, "end": at}, "newText": "ot()"}]}}}})
+        reply(req, None)
     elif method == "workspace/executeCommand":
         # fileReferences: every other file in the folder that mentions the file's name, at its first line
         target = params["arguments"][1]["file"]

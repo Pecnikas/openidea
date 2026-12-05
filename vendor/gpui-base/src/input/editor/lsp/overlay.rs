@@ -1,5 +1,5 @@
 use super::*;
-use crate::input::EditorMode;
+use crate::input::{EditorMode, InputEvent};
 use std::ops::Range;
 
 use lsp_types::{CompletionItem, Hover};
@@ -249,6 +249,7 @@ impl InputBaseState<EditorMode> {
         let range = self.range_to_utf16(&range);
         self.replace_text_in_range_silent(Some(range), &new_text, window, cx);
         self.completion_inserting = false;
+        cx.emit(InputEvent::CompletionAccepted(item.data.clone()));
         self.focus(window, cx);
     }
 

@@ -256,6 +256,7 @@ pub struct Provider {
     listed: Rc<RefCell<Listed>>,
     shown: Cell<bool>,
     resolving: Slot,
+    applying: Slot,
     /// Insert Live Template (cmd-J): the next list holds the templates only.
     pub templates_only: Cell<bool>,
 }
@@ -301,6 +302,22 @@ impl Provider {
         ms.map(|ms| std::time::Duration::from_millis(ms.into()))
     }
 
+    /// An item whose server inserts it (kotlin-lsp: empty text and a command): runs the command, whose edit
+    /// comes back as `workspace/applyEdit` and reaches the editor through DocSync.
+    pub fn accepted(&self, data: Option<usize>, cx: &mut App) {
+        let item = {
+            let listed = self.listed.borrow();
+            let item = data.and_then(|n| listed.items.get(n)).cloned();
+            item.zip(listed.text.as_ref().map(Rope::len))
+        };
+        let Some((item, len)) = item else { return };
+        let Some(command) = item.command.clone().filter(|_| server_inserts(&item)) else { return };
+        self.ask(&self.applying, len, cx, move |host, w, _, doc| async move {
+            ide_host::ops::lsp::lsp_execute_command(&host, &w, doc, command).await
+        })
+        .detach();
+    }
+
     /// Drops the last completion list (server data, a text snapshot) once its menu has been shown and is gone.
     pub fn menu_is_open(&self, open: bool) {
         if open {
@@ -335,6 +352,7 @@ impl Provider {
             listed: Rc::default(),
             shown: Cell::new(false),
             resolving: Slot::default(),
+            applying: Slot::default(),
             templates_only: Cell::new(false),
         })
     }
@@ -347,9 +365,13 @@ impl Provider {
         lsp.definition_provider = Some(self.clone());
         let me = self.clone();
         lsp.show_document = Some(Rc::new(move |params, _, cx| {
-            let target = path_of(&params.uri);
-            let at = params.selection.map(|r| Pos::new(r.start.line, r.start.character));
             let several: Vec<Location> = me.definitions.borrow().clone();
+            let at = params.selection.map(|r| Pos::new(r.start.line, r.start.character));
+            // A library target is no file: its URI travels as the path and opens as a virtual document.
+            let (target, at) = match several.as_slice() {
+                [one] if one.uri.is_some() => (one.path.to_path_buf(), Some(one.range.start)),
+                _ => (path_of(&params.uri), at),
+            };
             let items: Vec<(String, PathBuf, Pos)> = several
                 .iter()
                 .map(|l| {
@@ -593,11 +615,19 @@ fn call_parens(item: &CompletionItem, text: &Rope, range: &Range<usize>) -> Opti
     Some(!empty)
 }
 
+/// kotlin-lsp sends no text: the item's command makes the server insert it, after the typed prefix.
+fn server_inserts(item: &CompletionItem) -> bool {
+    item.insert_text.is_empty() && item.command.as_ref().is_some_and(|c| !c.command.starts_with("editor."))
+}
+
 /// What accepting `item` replaces and inserts, with the tab stops of the inserted text.
 fn insertion(item: &CompletionItem, text: &Rope, offset: usize, parens: bool) -> (Range<usize>, Snippet) {
-    let range = item
-        .replace_range
-        .map_or(word_start(text, offset)..offset, |r| offset_of(text, r.start)..offset_of(text, r.end));
+    let range = if server_inserts(item) {
+        offset..offset
+    } else {
+        item.replace_range
+            .map_or(word_start(text, offset)..offset, |r| offset_of(text, r.start)..offset_of(text, r.end))
+    };
     let snippet = if item.is_snippet {
         let mut s = snippet::parse(&item.insert_text);
         let bare_call = item.kind.is_some_and(|k| CALLABLE.contains(&k))
@@ -915,7 +945,6 @@ impl DefinitionProvider for Provider {
                     return Err(e);
                 }
             };
-            let found: Vec<Location> = found.into_iter().filter(|l| l.uri.is_none()).collect();
             let word = text
                 .word_range(offset)
                 .map(|r| lsp_types::Range::new(text.offset_to_position(r.start), text.offset_to_position(r.end)));
@@ -983,6 +1012,11 @@ fn tally_of(list: &[ide_core::Diagnostic]) -> (usize, usize) {
     })
 }
 
+/// A Gradle Kotlin script: kotlin-lsp has no script classpath for it and reports every `plugins`/`java` as unresolved.
+pub fn is_gradle_script(path: &Path) -> bool {
+    path.to_string_lossy().ends_with(".gradle.kts")
+}
+
 impl Intel {
     /// The store of one window, fed by that window's events.
     pub fn new(backend: &Backend, cx: &mut Context<Self>) -> Self {
@@ -994,6 +1028,9 @@ impl Intel {
         let BackendEvent::Ide(event) = event else { return };
         match event {
             IdeEvent::Diagnostics { path, source, items } => {
+                if is_gradle_script(path) {
+                    return;
+                }
                 let path = path.to_path_buf();
                 let by_source = self.diagnostics.entry(path.clone()).or_default();
                 if items.is_empty() {

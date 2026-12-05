@@ -129,3 +129,14 @@ fn the_options_menu_of_the_window_sorts_and_shows_the_preview(cx: &mut TestAppCo
         assert!(on(panel.read_with(&rig.cx, |p, _| p.options())), "{item}");
     }
 }
+
+#[gpui_kit::test]
+fn gradle_kotlin_scripts_have_no_project_errors(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"x\n"), ("java-conventions.gradle.kts", b"plugins {}\n")]);
+    let (a, script) = (rig.project().join("a.txt"), rig.project().join("java-conventions.gradle.kts"));
+    send(&mut rig, &a, Severity::Error, 0);
+    send(&mut rig, &script, Severity::Error, 0);
+    let intel = rig.ws.read_with(&rig.cx, |w, _| w.intel().clone());
+    let files = intel.read_with(&rig.cx, |i, _| i.files().into_iter().map(|(f, _)| f).collect::<Vec<_>>());
+    assert_eq!(files, vec![a]);
+}

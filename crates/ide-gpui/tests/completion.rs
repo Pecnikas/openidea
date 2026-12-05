@@ -88,3 +88,29 @@ fn the_list_shows_whole_rows_without_a_strip_below(cx: &mut TestAppContext) {
     let (menu, last) = (rig.cx.debug_bounds("completion-menu").unwrap(), row(&mut rig, 11));
     assert!(last.bottom() <= menu.bottom() - padding / 2., "the last row is cut");
 }
+
+#[gpui_kit::test]
+fn an_item_its_server_inserts_runs_its_command_and_the_edit_arrives(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let file = rig.project().join("a.fk");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", move |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| s.focus(window, cx));
+
+    rig.cx.simulate_keystrokes("k");
+    let s = state.clone();
+    rig.until("the menu", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        s.read_with(cx, |s, _| s.completion_menu_state().items.len() == 1)
+    });
+    rig.cx.simulate_keystrokes("enter");
+    let s = state.clone();
+    rig.until("the server's edit", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        s.read_with(cx, |s, _| s.text().to_string() == "kot()")
+    });
+    assert_eq!(rig.asked("workspace/executeCommand"), 1);
+}

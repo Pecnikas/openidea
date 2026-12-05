@@ -397,3 +397,19 @@ fn the_first_result_scrolls_into_view_with_folded_blocks(cx: &mut TestAppContext
     });
     assert!(rows.contains(&display_row), "the match shows: visible {rows:?}, match row {display_row}");
 }
+
+#[gpui_kit::test]
+fn cmd_g_steps_from_inside_the_find_field(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"ab x ab x ab\n")]);
+    open(&mut rig, "a.txt");
+    press(&mut rig, "cmd-f");
+    rig.cx.simulate_input("ab");
+    rig.cx.run_until_parked();
+    press(&mut rig, "cmd-g");
+    assert_eq!(selected(&rig), 0..2);
+    press(&mut rig, "cmd-g");
+    assert_eq!(selected(&rig), 5..7);
+    press(&mut rig, "cmd-shift-g");
+    assert_eq!(selected(&rig), 0..2);
+    assert!(view(&rig).read_with(&rig.cx, |v, _| v.find.open));
+}

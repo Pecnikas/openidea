@@ -387,3 +387,52 @@ async fn gutter_run_of_the_kotlin_main_before_any_build() {
     assert_eq!(code, Some(0), "{output}");
     assert!(output.contains("o-1001"), "{output}");
 }
+
+/// B36: the calls behind alt-F7 and cmd-U on a Java class that Kotlin uses and implements, as the editor makes them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn java_usages_and_super_method_as_the_editor_asks() {
+    let Env { _tmp, root, host, events } = setup().await;
+    let java = "data/impl/src/main/java/shop/data/impl/LedgerPaymentGateway.java";
+    let kotlin = "core/model/src/test/kotlin/shop/core/model/MoneyTest.kt";
+    let deadline = Instant::now() + Duration::from_secs(420);
+    while Instant::now() < deadline {
+        if goto(&host, &root, kotlin, "Money(", "Money").await.iter().any(|p| p.ends_with("Money.kt")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    let configs = ops::run::run_configs(&host, WINDOW).await.unwrap();
+    let build =
+        configs.iter().find(|c| c.kind == "gradle" && c.args.first().is_some_and(|a| a == "build")).unwrap().clone();
+    let (code, output) = run_to_end(&host, build, &events).await;
+    assert_eq!(code, Some(0), "{output}");
+
+    let info = ops::doc::doc_open(&host, WINDOW, root.join(java)).await.unwrap();
+    let text = ops::doc::doc_snapshot(&host, WINDOW, info.id).await.unwrap().text;
+    let at = |needle: &str, word: &str| {
+        let (line, content) = text.lines().enumerate().find(|(_, l)| l.contains(needle)).unwrap();
+        Pos::new(line as u32, content[..content.find(word).unwrap()].encode_utf16().count() as u32)
+    };
+    let doc = DocId(info.id.0);
+    let (class_at, mut usages, mut supers) = (at("class LedgerPaymentGateway", "LedgerPaymentGateway"), vec![], vec![]);
+    while Instant::now() < deadline {
+        usages = ide_gpui::hints::references(&host, WINDOW, ide_core::RequestId::next(), doc, class_at, false)
+            .await
+            .map(|r| r.locations.iter().map(|l| format!("{}:{}", l.path.display(), l.range.start.line + 1)).collect())
+            .unwrap_or_default();
+        supers = ide_gpui::hints::super_methods(&host, WINDOW, doc, class_at, "charge")
+            .await
+            .map(|v| v.iter().map(|(label, ..)| label.clone()).collect())
+            .unwrap_or_default();
+        println!("usages {usages:?}\nsupers {supers:?}");
+        if usages.iter().any(|u: &String| u.ends_with("Bootstrap.kt:6"))
+            && supers.iter().any(|s: &String| s.contains("PaymentGateway.kt"))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    assert!(usages.iter().any(|u| u.ends_with("Bootstrap.kt:6")), "{usages:?}");
+    assert!(supers.iter().any(|s| s.contains("PaymentGateway.kt")), "{supers:?}");
+}
