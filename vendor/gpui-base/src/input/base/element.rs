@@ -3953,7 +3953,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
 
         let mut bounds = bounds;
         let wrap_width = if multi_line && state.soft_wrap {
-            Some(text_width - RIGHT_MARGIN)
+            Some(text_width - RIGHT_MARGIN - state.corner_inset.min(text_width / 2.))
         } else {
             None
         };

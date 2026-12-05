@@ -475,6 +475,8 @@ impl DocView {
         // The host analysed the text it held; with edits still on their way the columns can be a few off until it reports again.
         self.diags = lsp::diags_in(self.state.read(cx).text(), &items);
         self.inspections = deco_ui::inspection_counts(&self.diags);
+        let inset = deco_ui::corner_inset(self.inspections);
+        self.state.update(cx, |s, _| s.set_corner_inset(inset));
         self.push_diags(cx);
         decor::stripe(self, cx);
     }
@@ -569,7 +571,7 @@ impl DocView {
         self.ask(
             |host, w, id, doc, pos| async move {
                 let sink = ide_host::ops::Channel::new(|_| {});
-                ide_host::ops::lsp::lsp_references(&host, &w, id, doc, pos, true, false, false, sink).await
+                ide_host::ops::lsp::lsp_references(&host, &w, id, doc, pos, false, false, false, sink).await
             },
             move |this, found, _, cx| {
                 if found.locations.is_empty() {

@@ -214,7 +214,11 @@ def handle(req):
     elif method in ("textDocument/definition", "textDocument/references"):
         uri = params["textDocument"]["uri"]
         loc = {"uri": uri, "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}}}
-        reply(req, [loc] if method.endswith("definition") else [loc, loc])
+        if method.endswith("definition"):
+            reply(req, [loc])
+        else:
+            decl = {"uri": uri, "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 1}}}
+            reply(req, [loc, loc] + ([decl] if params.get("context", {}).get("includeDeclaration") else []))
     elif method == "textDocument/signatureHelp":
         reply(req, {"signatures": [{"label": "run(a, b)", "parameters": [{"label": "a"}, {"label": "b"}]}], "activeSignature": 0, "activeParameter": 0})
     elif method == "textDocument/prepareTypeHierarchy":
