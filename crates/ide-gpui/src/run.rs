@@ -946,7 +946,7 @@ fn tab_icon(exit: Option<Option<i32>>, stopping: bool, is_test: bool) -> &'stati
         None => "run",
         Some(_) if failed => "error",
         Some(_) if is_test => "check",
-        Some(_) => "config",
+        Some(_) => "success",
     }
 }
 
@@ -2884,5 +2884,14 @@ mod tab_icon_tests {
         assert_eq!(tab_icon(Some(Some(127)), false, true), "error");
         assert_eq!(tab_icon(Some(None), true, true), "check");
         assert_eq!(tab_icon(Some(Some(0)), false, true), "check");
+    }
+
+    #[test]
+    fn every_tab_state_has_an_icon_that_can_be_drawn() {
+        for exit in [None, Some(None), Some(Some(0)), Some(Some(1))] {
+            for is_test in [false, true] {
+                assert!(crate::icons::known(tab_icon(exit, false, is_test)), "{exit:?} {is_test}");
+            }
+        }
     }
 }
