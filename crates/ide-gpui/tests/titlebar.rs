@@ -89,3 +89,18 @@ fn the_gear_menu_switches_the_theme_and_stores_it(cx: &mut TestAppContext) {
         cx.update(|_, cx| ide_gpui::backend::Backend::appearance(cx).is_some_and(|a| a.theme == want))
     });
 }
+
+#[gpui_kit::test]
+fn the_theme_submenu_stays_inside_the_window(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.run_until_parked();
+    let gear = rig.cx.debug_bounds("title-gear").expect("the gear button");
+    rig.cx.simulate_click(gear.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    let sub = rig.cx.debug_bounds("gear-menu-sub-0").expect("the Theme row");
+    rig.cx.simulate_mouse_move(sub.center(), None, Modifiers::default());
+    rig.cx.run_until_parked();
+    let item = rig.cx.debug_bounds("gear-menu-0-0").expect("the theme row");
+    let width = rig.cx.update(|window, _| window.viewport_size().width);
+    assert!(item.right() <= width, "{item:?} in {width:?}");
+}

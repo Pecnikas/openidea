@@ -266,10 +266,15 @@ fn rows(
                     .child(icons_chevron(cx))
                     .when(open, |d| {
                         d.child(
-                            div().absolute().left_full().top(px(-4.)).child(frame(
-                                rows(root, &format!("{prefix}-{n}"), &path, &deeper, inner, pick, cx),
-                                cx,
-                            )),
+                            div().absolute().left_full().top(px(-4.)).child(
+                                deferred(
+                                    anchored().snap_to_window_with_margin(px(8.)).child(frame(
+                                        rows(root, &format!("{prefix}-{n}"), &path, &deeper, inner, pick, cx),
+                                        cx,
+                                    )),
+                                )
+                                .with_priority(3),
+                            ),
                         )
                     })
                     .into_any_element()
