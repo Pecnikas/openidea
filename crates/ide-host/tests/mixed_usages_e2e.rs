@@ -1,0 +1,201 @@
+//! Java navigation into Kotlin on the gshop fixture with real jdtls and kotlin-lsp (see `gradle_toolchain_e2e`
+//! for the data folder and project variables): usages of a Java class used from Kotlin, and the super method of a
+//! Java override of a Kotlin interface method.
+//!
+//! `cargo test -p ide-host --test mixed_usages_e2e -- --ignored --nocapture`
+
+mod common;
+
+use ide_core::{DocId, IdeEvent, Pos};
+use ide_host::{Host, HostConfig, ops};
+use ide_lsp::types::GotoKind;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const WINDOW: &str = "main";
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type().unwrap();
+        if kind.is_symlink() {
+            std::os::unix::fs::symlink(std::fs::read_link(entry.path()).unwrap(), target).unwrap();
+        } else if kind.is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn jdk(data: &Path, major: u32) -> PathBuf {
+    std::fs::read_dir(data.join("tools/jdks"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with(&format!("temurin-{major}.")))
+        .unwrap_or_else(|| panic!("no temurin-{major} in {}", data.display()))
+}
+
+async fn goto(host: &Host, root: &Path, file: &str, line_has: &str, word: &str) -> Vec<String> {
+    let info = ops::doc::doc_open(host, WINDOW, root.join(file)).await.unwrap();
+    let text = ops::doc::doc_snapshot(host, WINDOW, info.id).await.unwrap().text;
+    let (line, content) = text.lines().enumerate().find(|(_, l)| l.contains(line_has)).unwrap();
+    let col = content.find(word).unwrap();
+    let pos = Pos::new(line as u32, content[..col].encode_utf16().count() as u32);
+    let found = ops::lsp::lsp_goto(host, WINDOW, DocId(info.id.0), pos, GotoKind::Definition).await;
+    found.map(|l| l.iter().map(|l| l.path.display().to_string()).collect()).unwrap_or_default()
+}
+
+struct Fixture {
+    source: PathBuf,
+    jdks: PathBuf,
+    root: PathBuf,
+    host: Arc<Host>,
+    events: Arc<Mutex<Vec<IdeEvent>>>,
+    _tmp: Option<tempfile::TempDir>,
+}
+
+/// A fresh app dir and project copy with JDK 21 only, the project open.
+async fn start() -> Fixture {
+    let source = PathBuf::from(std::env::var("GPUI_CHECK_DATA").unwrap_or("/private/tmp/gpui-check/data".into()));
+    let project = PathBuf::from(
+        std::env::var("GPUI_CHECK_PROJECT").unwrap_or("/private/tmp/gpui-check/projects.orig/gshop".into()),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let base = dunce::canonicalize(tmp.path()).unwrap();
+    println!("temp dir {}", base.display());
+    let keep = std::env::var_os("GPUI_KEEP_TEMP").is_some();
+    let app = base.join("app");
+    let data = app.join("data");
+    std::fs::create_dir_all(data.join("tools/jdks")).unwrap();
+    for tool in ["jdtls", "java-debug", "lombok"] {
+        copy_dir(&source.join("tools").join(tool), &data.join("tools").join(tool));
+    }
+    for jar in
+        std::fs::read_dir(&source).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "jar"))
+    {
+        std::fs::copy(jar.path(), data.join(jar.file_name())).unwrap();
+    }
+    std::os::unix::fs::symlink(source.join("tools/kotlin-lsp"), data.join("tools/kotlin-lsp")).unwrap();
+    std::os::unix::fs::symlink(source.join("language-server-runtimes"), data.join("language-server-runtimes")).unwrap();
+    let jdks = data.join("tools/jdks");
+    std::os::unix::fs::symlink(jdk(&source, 21), jdks.join("temurin-21")).unwrap();
+    std::os::unix::fs::symlink(jdk(&source, 17), jdks.join("temurin-17")).unwrap();
+    let root = base.join("gshop");
+    copy_dir(&project, &root);
+
+    // Nothing of the machine reaches the servers: their caches and the JDK list are this test's.
+    let home = base.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let gradle_home =
+        std::env::var("GRADLE_USER_HOME").unwrap_or_else(|_| format!("{}/.gradle", std::env::var("HOME").unwrap()));
+    unsafe {
+        std::env::remove_var("JAVA_HOME");
+        std::env::set_var("PATH", ide_tools::path_with_tools(&data, "/usr/bin:/bin:/usr/sbin:/sbin".as_ref()));
+        std::env::set_var("GRADLE_USER_HOME", &gradle_home);
+        let options = if std::env::var_os("GPUI_REAL_HOME").is_some() {
+            format!("-Didea.system.path={0}/sys -Didea.config.path={0}/cfg -Didea.log.path={0}/log", home.display())
+        } else {
+            format!("-Duser.home={}", home.display())
+        };
+        std::env::set_var("JAVA_TOOL_OPTIONS", options);
+    }
+    ide_sdk::java::add_jdk_root(&jdks);
+    let seen: Vec<u32> = ide_sdk::java::rescan_jdks().iter().map(|j| j.major).collect();
+    println!("JDKs visible at the start: {seen:?}");
+
+    let events: Arc<Mutex<Vec<IdeEvent>>> = Arc::default();
+    let host = Arc::new(Host::new(HostConfig {
+        sink_for: Box::new({
+            let events = events.clone();
+            move |_| {
+                let events = events.clone();
+                Arc::new(move |e: IdeEvent| events.lock().unwrap().push(e))
+            }
+        }),
+        ..common::host_config(&app)
+    }));
+    host.trust.decide(&root, true, false).unwrap();
+    host.open_project(WINDOW, &root).unwrap();
+    let tmp = if keep {
+        std::mem::forget(tmp);
+        None
+    } else {
+        Some(tmp)
+    };
+    Fixture { source, jdks, root, host, events, _tmp: tmp }
+}
+
+async fn offset(host: &Host, root: &Path, file: &str, line_has: &str, word: &str) -> (DocId, Pos) {
+    let info = ops::doc::doc_open(host, WINDOW, root.join(file)).await.unwrap();
+    let text = ops::doc::doc_snapshot(host, WINDOW, info.id).await.unwrap().text;
+    let (line, content) = text.lines().enumerate().find(|(_, l)| l.contains(line_has)).unwrap();
+    let col = content.find(word).unwrap();
+    (DocId(info.id.0), Pos::new(line as u32, content[..col].encode_utf16().count() as u32))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn java_usages_and_super_method_reach_kotlin() {
+    let Fixture { root, host, events, _tmp, .. } = start().await;
+    let java = "data/impl/src/main/java/shop/data/impl/LedgerPaymentGateway.java";
+    let kotlin = "core/model/src/test/kotlin/shop/core/model/MoneyTest.kt";
+    let bootstrap = "app/src/main/kotlin/shop/app/Bootstrap.kt";
+    let _ =
+        std::fs::write(root.join("feature/billing/src/main/kotlin/shop/billing/Broken.kt"), "package shop.billing\n");
+    let deadline = Instant::now() + Duration::from_secs(420);
+    while Instant::now() < deadline {
+        if goto(&host, &root, kotlin, "Money(", "Money").await.iter().any(|p| p.ends_with("Money.kt")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    let _ = ops::doc::doc_open(&host, WINDOW, root.join(bootstrap)).await.unwrap();
+    let configs = ops::run::run_configs(&host, WINDOW).await.unwrap();
+    let build =
+        configs.iter().find(|c| c.kind == "gradle" && c.args.first().is_some_and(|a| a == "build")).unwrap().clone();
+    ops::run::run_start(&host, WINDOW, build, ops::Channel::new(|_: ide_run::OutputChunk| {}), None).await.unwrap();
+    while Instant::now() < deadline && !events.lock().unwrap().iter().any(|e| matches!(e, IdeEvent::RunExited { .. })) {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+
+    let mut usages = Vec::new();
+    let mut supers = Vec::new();
+    while Instant::now() < deadline {
+        let (doc, at) = offset(&host, &root, java, "class LedgerPaymentGateway", "LedgerPaymentGateway").await;
+        usages = ops::lsp::lsp_references(
+            &host,
+            WINDOW,
+            ide_core::RequestId::next(),
+            doc,
+            at,
+            false,
+            true,
+            false,
+            ops::Channel::new(|_: ide_lsp::types::References| {}),
+        )
+        .await
+        .map(|r| r.locations.iter().map(|l| format!("{}:{}", l.path.display(), l.range.start.line + 1)).collect())
+        .unwrap_or_default();
+        supers = ops::lsp::lsp_type_hierarchy(&host, WINDOW, doc, at, ide_lsp::types::HierarchyDirection::Incoming)
+            .await
+            .map(|v| v.iter().map(|i| format!("{} uri={:?}", i.path.display(), i.uri)).collect())
+            .unwrap_or_default();
+        println!("usages {usages:?}\nsupers {supers:?}");
+        if usages.iter().any(|u: &String| u.ends_with("Bootstrap.kt:6"))
+            && supers.iter().any(|s: &String| s.contains("PaymentGateway.kt"))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    assert!(
+        usages.iter().any(|u| u.ends_with("Bootstrap.kt:6")) && usages.iter().any(|u| u.ends_with("Bootstrap.kt:13")),
+        "{usages:?}"
+    );
+    assert!(supers.iter().any(|s| s.contains("PaymentGateway.kt") && s.ends_with("uri=None")), "{supers:?}");
+}

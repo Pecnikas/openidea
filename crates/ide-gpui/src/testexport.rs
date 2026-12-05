@@ -53,12 +53,39 @@ fn attrs(list: &[(&str, Option<String>)]) -> String {
     list.iter().filter_map(|(k, v)| v.as_ref().map(|v| format!(" {k}=\"{}\"", attr(v)))).collect()
 }
 
+/// A source path the log gave relative to the package (`shop/core/model/MoneyTest.kt`) found below `dir`, the module
+/// folder included. Build output and dependency folders are not searched.
+fn find_below(dir: &std::path::Path, rel: &str) -> Option<String> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if entry.file_type().ok()?.is_dir() {
+            if matches!(&*name, "build" | "target" | "node_modules" | "out") || name.starts_with('.') {
+                continue;
+            }
+            if let Some(found) = find_below(&path, rel) {
+                return Some(found);
+            }
+        } else if rel.rsplit('/').next() == Some(&*name) && path.to_string_lossy().replace('\\', "/").ends_with(rel) {
+            return Some(path.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
 fn location_url(r: &Results, i: usize, cwd: &str) -> Option<String> {
     let t = r.get(i)?.location.as_ref()?;
     let abs = if t.path.starts_with('/') || t.path.starts_with('\\') || t.path.as_bytes().get(1) == Some(&b':') {
         t.path.clone()
     } else {
-        format!("{}/{}", cwd.trim_end_matches(['/', '\\']), t.path)
+        let joined = format!("{}/{}", cwd.trim_end_matches(['/', '\\']), t.path);
+        let rel = t.path.replace('\\', "/");
+        if std::path::Path::new(&joined).exists() || cwd.is_empty() {
+            joined
+        } else {
+            find_below(std::path::Path::new(cwd), &rel).unwrap_or(joined)
+        }
     };
     Some(format!("file://{}{}", abs.replace('\\', "/"), t.line.map(|l| format!(":{l}")).unwrap_or_default()))
 }
@@ -251,6 +278,25 @@ mod tests {
         assert!(x.contains("<suite name=\"math\" status=\"failed\""), "{x}");
         assert!(x.contains("<test name=\"adds\" status=\"passed\" duration=\"12\"/>"), "{x}");
         assert!(x.contains("<output type=\"stdout\">a &lt; b &amp; c</output>"), "{x}");
+    }
+
+    #[test]
+    fn a_package_relative_location_gets_its_module_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("core/model/src/test/kotlin/shop/MoneyTest.kt");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "").unwrap();
+        let mut r = Results::default();
+        let path = vec!["MoneyTest".to_owned(), "adds".to_owned()];
+        let target =
+            crate::links::FileTarget { path: "shop/MoneyTest.kt".into(), line: Some(9), col: None, by_name: true };
+        r.apply(vec![
+            Event::Result { path: path.clone(), status: Status::Failed, ms: None },
+            Event::Location { path, target },
+        ]);
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let x = xml(&r, &Info { name: "n", cwd: &cwd, date: "d".into() });
+        assert!(x.contains(&format!("locationUrl=\"file://{}:9\"", file.display())), "{x}");
     }
 
     #[test]

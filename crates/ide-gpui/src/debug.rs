@@ -1031,15 +1031,37 @@ impl Debugger {
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.active {
-            let task = self.backend.call(cx, move |host, _| async move { ops::debug::debug_stop(&host, id).await });
-            self.report(task, cx);
+        let ids: Vec<DebugSessionId> = self.sessions.iter().map(|s| s.id).collect();
+        for id in ids {
+            // An adapter may never report `terminated` (kotlin-lsp's): a session the host no longer lists is over.
+            let gone = self.backend.call(cx, move |host, w| async move {
+                let stopped = ops::debug::debug_stop(&host, id).await;
+                let listed = ops::debug::debug_sessions(&host, &w)?.iter().any(|s| s.id == id);
+                match stopped {
+                    Err(e) if listed => Err(e),
+                    _ => Ok(!listed),
+                }
+            });
             // An adapter that never answers must not leave the window stuck: after a while the session is dropped here.
             let wait = self.backend.call(cx, |_, _| async {
                 tokio::time::sleep(STOP_GRACE).await;
                 Ok(())
             });
             cx.spawn(async move |this, cx| {
+                match gone.await {
+                    Ok(true) => {
+                        this.update(cx, |this, cx| {
+                            this.end(id, cx);
+                            cx.notify();
+                        })
+                        .ok();
+                        return;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        this.update(cx, |this, cx| this.fail(e.message, cx)).ok();
+                    }
+                }
                 if wait.await.is_ok() {
                     this.update(cx, |this, cx| {
                         if this.sessions.iter().any(|s| s.id == id) {
@@ -1326,7 +1348,15 @@ impl Debugger {
                 && config.debug_adapter.as_deref().is_none_or(crate::javadebug::is_jvm_adapter);
             let mut module = None;
             let mut launch = if jvm {
-                match crate::javadebug::java_launch(&host, &w, Path::new(root.as_ref()), config.clone(), crate::javadebug::has_kotlin_breakpoint(&files)).await {
+                match crate::javadebug::java_launch(
+                    &host,
+                    &w,
+                    Path::new(root.as_ref()),
+                    config.clone(),
+                    crate::javadebug::has_kotlin_breakpoint(&files),
+                )
+                .await
+                {
                     Ok((launch, m)) => {
                         module = Some(m);
                         launch
@@ -1460,16 +1490,17 @@ impl Debugger {
         let kotlin_breakpoint = crate::javadebug::has_kotlin_breakpoint(&files);
         let config_id = config.id.clone();
         let task = self.backend.call_trusted(cx, move |host, w| async move {
-            let (launch, module) = match crate::javadebug::attach_launch(&host, &w, &root, &config, port, kotlin_breakpoint).await {
-                Ok(attach) => attach,
-                Err(e) if e.message.contains("java-debug") => {
-                    return Ok(match missing_tool(&host, &w, "java-debug").await {
-                        Some(info) => Started::Missing(Box::new(info)),
-                        None => return Err(e),
-                    });
-                }
-                Err(e) => return Err(e),
-            };
+            let (launch, module) =
+                match crate::javadebug::attach_launch(&host, &w, &root, &config, port, kotlin_breakpoint).await {
+                    Ok(attach) => attach,
+                    Err(e) if e.message.contains("java-debug") => {
+                        return Ok(match missing_tool(&host, &w, "java-debug").await {
+                            Some(info) => Started::Missing(Box::new(info)),
+                            None => return Err(e),
+                        });
+                    }
+                    Err(e) => return Err(e),
+                };
             ops::debug::debug_replace_breakpoints(&host, &w, files).await?;
             Ok(Started::Session(ops::debug::debug_start(&host, &w, launch).await?, Some(module)))
         });

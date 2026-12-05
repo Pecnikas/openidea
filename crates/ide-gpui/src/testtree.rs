@@ -1308,14 +1308,23 @@ pub fn gradle_test_modules(config: &RunConfig, cwd: &str) -> Vec<String> {
 }
 
 impl Shared {
-    /// The tests of the XML reports, when the log named none.
+    /// The tests of the XML reports that the log did not name (Gradle's log lists only the failed ones).
     pub fn add_reports(&mut self, cases: Vec<ide_run::junit::TestCaseReport>) {
         use ide_run::junit::TestCaseStatus;
-        if self.results.counts() != Counts::default() {
-            return;
-        }
         let mut events = Vec::new();
         for case in cases {
+            let simple = case.class_name.rsplit('.').next().unwrap_or(&case.class_name).to_owned();
+            let named = |class: &str| {
+                let tail = [class.to_owned(), case.name.clone()];
+                let tail_with_parens = [class.to_owned(), format!("{}()", case.name)];
+                self.results
+                    .nodes
+                    .iter()
+                    .any(|n| n.children.is_empty() && (n.path.ends_with(&tail) || n.path.ends_with(&tail_with_parens)))
+            };
+            if named(&case.class_name) || named(&simple) {
+                continue;
+            }
             let path = vec![case.class_name, case.name];
             let status = match case.status {
                 TestCaseStatus::Passed => Status::Passed,
@@ -1954,6 +1963,31 @@ mod tests {
             case("fails", ide_run::junit::TestCaseStatus::Failed),
         ]);
         assert_eq!(shared.results.counts(), Counts { passed: 1, failed: 1, skipped: 0, running: 0 });
+    }
+
+    #[test]
+    fn xml_reports_add_the_tests_a_gradle_log_left_out() {
+        let c = cfg("gradle", "./gradlew", &[":core:model:test"]);
+        let (feed, _wake) = Shared::new(&c);
+        let case = |name: &str, status| ide_run::junit::TestCaseReport {
+            class_name: "shop.core.model.MoneyTest".into(),
+            name: name.into(),
+            status,
+            duration_ms: Some(3.0),
+            message: None,
+            output: None,
+            stdout: None,
+        };
+        let mut shared = feed.lock().unwrap();
+        shared.results.apply(vec![result(vec!["MoneyTest".into(), "addsCents".into()], Status::Failed, None)]);
+        shared.finish(Some(1));
+        shared.add_reports(vec![
+            case("addsCents", ide_run::junit::TestCaseStatus::Failed),
+            case("formats", ide_run::junit::TestCaseStatus::Passed),
+            case("later", ide_run::junit::TestCaseStatus::Skipped),
+        ]);
+        assert_eq!(shared.results.counts(), Counts { passed: 1, failed: 1, skipped: 1, running: 0 });
+        assert_eq!(shared.results.rows(true, true, &Default::default()).len(), 5);
     }
 
     #[test]

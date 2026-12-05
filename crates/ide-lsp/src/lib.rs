@@ -121,6 +121,8 @@ fn did_change_content(
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a request waits for a server that is still initializing.
 const START_WAIT: Duration = Duration::from_secs(10);
+const KOTLIN_PEER_WAIT: Duration = Duration::from_secs(2);
+const KOTLIN_MENTION_LIMIT: usize = 200;
 /// File moves may start a server (jdtls takes a while to import).
 const FILE_OP_START_WAIT: Duration = Duration::from_secs(20);
 /// Files of a moved folder looked at to find the languages involved.
@@ -572,6 +574,59 @@ fn merge_locations(first: Vec<Location>, more: Vec<Location>) -> Vec<Location> {
     let mut seen: HashSet<(PathBuf, Pos)> = first.iter().map(|l| (l.path.to_path_buf(), l.range.start)).collect();
     let mut out = first;
     out.extend(more.into_iter().filter(|l| seen.insert((l.path.to_path_buf(), l.range.start))));
+    out
+}
+
+/// A supertype JDT found as a class in a project's class folder (Kotlin compiled for Java code) is the project's
+/// source file, whole, with the declaration as its selection.
+fn project_source_item(root: &Path, mut item: HierarchyItem) -> HierarchyItem {
+    let Some(uri) = item.uri.as_deref().filter(|u| u.starts_with("jdt://contents/") && u.contains(".class")) else {
+        return item;
+    };
+    let Some(source) = library_source::folder_class(uri)
+        .and_then(|(package, class)| library_source::project_class_source(root, &package, &class))
+    else {
+        return item;
+    };
+    let Ok(text) = std::fs::read_to_string(&source) else { return item };
+    item.selection_range = library_source::declaration_range(&text, &item.name);
+    item.range = Range { start: Pos::new(0, 0), end: Pos::new(text.lines().count() as u32, 0) };
+    item.path = source.into();
+    item.uri = None;
+    item
+}
+
+/// Where `name` stands as a whole word in the Kotlin files below `root` (outside build output): path, 0-based line,
+/// UTF-16 column and length.
+fn kotlin_mentions(root: &Path, name: &str) -> Vec<(PathBuf, u32, u32, u32)> {
+    fn walk(dir: &Path, name: &str, out: &mut Vec<(PathBuf, u32, u32, u32)>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let file = entry.file_name();
+            let file = file.to_string_lossy();
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_dir() {
+                if !(file.starts_with('.') || matches!(&*file, "build" | "target" | "node_modules" | "out")) {
+                    walk(&path, name, out);
+                }
+            } else if file.ends_with(".kt")
+                && let Ok(text) = std::fs::read_to_string(&path)
+            {
+                for (line, content) in text.lines().enumerate() {
+                    for (at, _) in content.match_indices(name) {
+                        let word = |c: Option<char>| c.is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+                        if word(content[..at].chars().next_back()) && word(content[at + name.len()..].chars().next()) {
+                            let col = content[..at].encode_utf16().count() as u32;
+                            out.push((path.clone(), line as u32, col, name.encode_utf16().count() as u32));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, name, &mut out);
     out
 }
 
@@ -1655,6 +1710,72 @@ impl LspManager {
             .collect()
     }
 
+    /// Usages of the Java declaration at `pos` in Kotlin sources, which jdtls sees only as class files: the Kotlin
+    /// files that mention its name are asked (kotlin-lsp, when it already runs) where that name goes to.
+    async fn kotlin_usages(&self, snap: &DocSnap, pos: Pos, cancel: &CancellationToken) -> Vec<Location> {
+        if snap.language.as_str() != "java" {
+            return Vec::new();
+        }
+        let Some(name) = library_source::identifier_at(snap.text.line(pos.line as usize), pos.col).map(str::to_owned)
+        else {
+            return Vec::new();
+        };
+        let Some(server) = self
+            .servers
+            .lock()
+            .iter()
+            .find(|s| s.name == kotlin_lsp::KOTLIN_LSP && snap.path.starts_with(&s.root) && !s.gave_up())
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        let Some(run) = server.wait_ready(KOTLIN_PEER_WAIT).await else { return Vec::new() };
+        if !run.caps.read().has("definitionProvider") {
+            return Vec::new();
+        }
+        let t = Target { server: server.clone(), run, doc_caps: None };
+        let root = server.root.clone();
+        let mentions = tokio::task::spawn_blocking(move || kotlin_mentions(&root, &name)).await.unwrap_or_default();
+        let (mut found, declaration) = (Vec::new(), snap.path.to_path_buf());
+        for (path, line, col, len) in mentions.into_iter().take(KOTLIN_MENTION_LIMIT) {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let params = json!({
+                "textDocument": { "uri": crate::uri::path_to_uri_string(&path) },
+                "position": { "line": line, "character": col },
+            });
+            let answer: IdeResult<Option<Value>> =
+                self.call(&t, "textDocument/definition", params, Some(cancel), DEFAULT_TIMEOUT).await;
+            let Ok(Some(answer)) = answer else { continue };
+            let targets: Vec<lsp::Location> = match answer {
+                Value::Array(items) => items
+                    .into_iter()
+                    .filter_map(|i| {
+                        serde_json::from_value::<lsp::Location>(i.clone()).ok().or_else(|| {
+                            let link: lsp::LocationLink = serde_json::from_value(i).ok()?;
+                            Some(lsp::Location { uri: link.target_uri, range: link.target_range })
+                        })
+                    })
+                    .collect(),
+                other => serde_json::from_value::<lsp::Location>(other).ok().into_iter().collect(),
+            };
+            let hits = targets.iter().any(|d| {
+                crate::uri::uri_to_path(d.uri.as_str()).is_some_and(|p| p == declaration)
+                    && d.range.start.line <= pos.line
+                    && pos.line <= d.range.end.line
+            });
+            if hits {
+                found.push(Location {
+                    path: path.into(),
+                    range: Range { start: Pos::new(line, col), end: Pos::new(line, col + len) },
+                    uri: None,
+                });
+            }
+        }
+        found
+    }
+
     async fn doc_targets(
         &self,
         doc: DocId,
@@ -2294,6 +2415,19 @@ impl LspManager {
         };
         let configuration = configuration?;
         let mut result = result?;
+        if project_wide {
+            let kotlin = self.kotlin_usages(&snap, pos, &cancel).await;
+            result.classified.extend(kotlin.iter().map(|location| ClassifiedReference {
+                location: location.clone(),
+                kind: ReferenceKind::Unknown,
+                access: None,
+                text: None,
+            }));
+            result.locations.extend(kotlin);
+            convert::dedup_locations(&mut result.locations);
+            let mut seen = std::collections::HashSet::new();
+            result.classified.retain(|r| seen.insert(r.location.clone()));
+        }
         if let Some(configuration) = configuration {
             result.locations.extend(configuration.locations);
             result.incomplete = result.incomplete.or(configuration.incomplete);
@@ -3988,6 +4122,14 @@ impl LspManager {
             );
         }
         self.note_virtual(&t.server, out.iter().map(|i| i.uri.as_deref()));
+        if direction == HierarchyDirection::Incoming {
+            let root = self.project_root.clone();
+            out = tokio::task::spawn_blocking(move || {
+                out.into_iter().map(|item| project_source_item(&root, item)).collect::<Vec<_>>()
+            })
+            .await
+            .map_err(|e| IdeError::internal(e.to_string()))?;
+        }
         Ok(out)
     }
 

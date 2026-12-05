@@ -800,6 +800,20 @@ fn the_stopped_line_keeps_its_band_under_the_caret(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn stopping_ends_a_session_the_host_no_longer_lists(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stand_at(file.clone(), 0, cx)));
+    assert!(dbg.read_with(&rig.cx, |d, _| d.is_live()));
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+    let started = std::time::Instant::now();
+    rig.until("the session is over", |cx| dbg.read_with(cx, |d, _| !d.is_live()));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "ended only by the grace timer");
+}
+
+#[gpui_kit::test]
 fn the_evaluate_field_shows_its_result_in_the_variables_tree(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     rig.trust();

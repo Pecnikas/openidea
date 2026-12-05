@@ -38,6 +38,7 @@ pub static NAMES: &[(&str, &str)] = &[
     ("evaluate-expression", "expui/run/evaluateExpression"),
     ("exception", "expui/nodes/exception"),
     ("expand-all", "expui/general/expandAll"),
+    ("export", "openidea/general/export"),
     ("eye", "expui/general/show"),
     ("file-archive", "expui/fileTypes/archive"),
     ("file-asciidoc", "openidea/fileTypes/asciidoc"),
