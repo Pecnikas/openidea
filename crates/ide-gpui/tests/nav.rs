@@ -415,5 +415,20 @@ fn cmd_b_on_a_library_symbol_opens_its_source_read_only_with_the_banner(cx: &mut
         assert_eq!(v.note(), Some("Library source (read-only)."));
         assert_eq!(v.name(), "Lib.java");
         assert_eq!(v.state.read(cx).text().to_string(), "class Lib {}\n");
+        let description = v.library.as_ref().and_then(|l| l.description.clone()).unwrap_or_default();
+        assert!(description.contains("lib.jar"), "the banner names the jar: {description:?}");
     });
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("library-detail").is_some(), "the jar path is drawn in the banner");
+}
+
+#[test]
+fn the_library_banner_offers_download_and_choose_as_the_web_does() {
+    use ide_gpui::editor::Library;
+    let both = Library { download: true, choose: true, ..Default::default() };
+    assert_eq!(both.links(), ["Download Sources", "Choose Sources\u{2026}"]);
+    let busy = Library { busy: Some(ide_core::RequestId::next()), ..both.clone() };
+    assert_eq!(busy.links(), ["Cancel"]);
+    assert!(Library::default().links().is_empty());
 }

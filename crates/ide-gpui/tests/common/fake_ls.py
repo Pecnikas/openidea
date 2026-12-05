@@ -170,8 +170,15 @@ def handle(req):
             reply(req, [{"title": "Organize imports", "kind": "source.organizeImports",
                          "edit": {"changes": {uri: [{"range": at, "newText": "// organized\n"}]}}}])
             return
+        only = params.get("context", {}).get("only", [])
+        if only == ["refactor"]:
+            reply(req, [{"title": "Extract function", "kind": "refactor.extract.function",
+                         "edit": {"changes": {uri: [{"range": at, "newText": "fn()\n"}]}}}])
+            return
         reply(req, [{"title": "Prefix with underscore", "kind": "quickfix", "isPreferred": True,
-                     "edit": {"changes": {uri: [{"range": at, "newText": "_"}]}}}])
+                     "edit": {"changes": {uri: [{"range": at, "newText": "_"}]}}},
+                    {"title": "Generate getters", "kind": "source.generate.accessors",
+                     "edit": {"changes": {uri: [{"range": at, "newText": "get()\n"}]}}}])
     elif method == "textDocument/codeLens":
         reply(req, lenses(params["textDocument"]["uri"]))
     elif method == "codeLens/resolve":
@@ -195,7 +202,7 @@ def handle(req):
         elif before.endswith("k"):
             asked["at"] = (params["textDocument"]["uri"], pos)
             reply(req, {"isIncomplete": False, "items": [
-                {"label": "kot", "kind": 2, "detail": "()", "sortText": "1", "insertText": "",
+                {"label": "kot", "kind": 2, "detail": "(x: Int)", "sortText": "1", "insertText": "",
                  "command": {"title": "Apply Completion", "command": "fake.apply", "arguments": [1]}}]})
         elif before.endswith("b"):
             reply(req, {"isIncomplete": False, "items": [
@@ -231,6 +238,9 @@ def handle(req):
             reply(req, [{"uri": "jar:file://" + root + "/lib.jar!/Lib.java", "range": loc["range"]}])
         elif method.endswith("definition"):
             reply(req, [loc])
+        elif log and os.path.exists(log.name + ".refs_fail"):
+            os.remove(log.name + ".refs_fail")
+            send({"jsonrpc": "2.0", "id": req["id"], "error": {"code": -32803, "message": "still indexing"}})
         elif log and os.path.exists(log.name + ".refs_empty"):
             reply(req, [])
         else:

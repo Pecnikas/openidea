@@ -20,6 +20,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 pub const AFTER: Duration = Duration::from_millis(900);
+/// A count the server could not give yet (still indexing) is asked again this often, up to `RETRIES` times.
+const RETRY: Duration = Duration::from_secs(3);
+const RETRIES: u8 = 3;
 /// Rows above and below the view whose declarations are counted too, so that scrolling feels instant.
 const MARGIN: usize = 10;
 const MAX_PER_PASS: usize = 40;
@@ -55,6 +58,7 @@ pub struct Lens {
     pub hits: Rc<RefCell<Vec<Hit>>>,
     counts: HashMap<(u32, u32, String), usize>,
     counts_rev: u64,
+    retries: u8,
     blame: Option<(u64, Option<Rc<Vec<BlameLine>>>)>,
     seen: Option<(Range<usize>, u64)>,
     task: Option<Task<()>>,
@@ -158,7 +162,7 @@ pub fn author_label(blame: &[BlameLine], from: usize, to: usize) -> Option<Strin
 }
 
 /// `YYYY-MM-DD` of a time in milliseconds since the epoch (UTC).
-fn day(ms: i64) -> String {
+pub(crate) fn day(ms: i64) -> String {
     let z = ms.div_euclid(86_400_000) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -214,6 +218,7 @@ fn targets(view: &DocView, rows: Range<usize>) -> Vec<Target> {
 /// The counts may have been asked of a server that did not know the project yet: they are asked again.
 pub fn recount(view: &mut DocView, cx: &mut Context<DocView>) {
     view.lens.counts.clear();
+    view.lens.retries = 0;
     later(view, AFTER, cx);
 }
 
@@ -286,6 +291,15 @@ pub fn later(view: &mut DocView, delay: Duration, cx: &mut Context<DocView>) {
                 if lens.counts_rev != answer.rev {
                     lens.counts.clear();
                     lens.counts_rev = answer.rev;
+                    lens.retries = 0;
+                }
+                if answer.counts.iter().any(Option::is_none) && lens.retries < RETRIES {
+                    lens.retries += 1;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(RETRY).await;
+                        this.update(cx, |v, cx| later(v, Duration::ZERO, cx)).ok();
+                    })
+                    .detach();
                 }
                 for (t, n) in answer.targets.iter().zip(&answer.counts) {
                     if let Some(n) = n {

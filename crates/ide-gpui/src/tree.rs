@@ -90,7 +90,9 @@ mod cmd {
     pub const SAFE_DELETE: usize = 35;
     pub const ASSOCIATED_APP: usize = 36;
     pub const GIT_HISTORY: usize = 37;
-    pub const BOOKMARK: usize = 38;
+    pub const BOOKMARK: usize = 40;
+    pub const LOCAL_HISTORY: usize = 38;
+    pub const PUT_LABEL: usize = 39;
     pub const NEW_PACKAGE: usize = 100;
     pub const NEW_PY_PACKAGE: usize = 101;
     /// `NEW_TEMPLATE + template * KINDS + kind`: an entry of `newfile::TEMPLATES`.
@@ -222,6 +224,8 @@ pub enum GitCommand {
     Unstage,
     Rollback,
     History,
+    LocalHistory,
+    PutLabel,
 }
 
 impl EventEmitter<TreeEvent> for Tree {}
@@ -1337,6 +1341,14 @@ impl Tree {
                 ],
             }
             .when(inside),
+            MenuRow::Sub {
+                label: "Local History".into(),
+                rows: vec![
+                    MenuRow::item(LOCAL_HISTORY, "Show History"),
+                    MenuRow::item(PUT_LABEL, "Put Label\u{2026}"),
+                ],
+            }
+            .when(single),
         ];
         if let Some(target) = self.runnable.as_ref().filter(|_| file) {
             let title = crate::targets::title(target);
@@ -1474,6 +1486,10 @@ impl Tree {
                 if let Some(path) = paths.into_iter().next() {
                     self.editors.update(cx, |a, cx| a.open_beside(path, window, cx));
                 }
+            }
+            LOCAL_HISTORY | PUT_LABEL => {
+                let kind = if command == PUT_LABEL { GitCommand::PutLabel } else { GitCommand::LocalHistory };
+                cx.emit(TreeEvent::Git(kind, paths));
             }
             GIT_ADD | GIT_UNSTAGE | GIT_ROLLBACK | GIT_HISTORY => {
                 let kind = match command {

@@ -268,6 +268,8 @@ pub struct Workspace {
     more: Option<Point<Pixels>>,
     stripe_menu: Option<(ToolId, Point<Pixels>)>,
     gear: Option<Point<Pixels>>,
+    /// View > Recent Changes: where the list stands and its entries (newest first).
+    recent: Option<(Point<Pixels>, Vec<ide_workspace::HistoryEntry>)>,
     recent_marked: Option<PathBuf>,
     maximized: Option<ToolId>,
     options_menu: Option<(ToolId, Point<Pixels>)>,
@@ -390,6 +392,12 @@ impl Workspace {
                         this.show_file_history(path.clone(), cx);
                     }
                 }
+                TreeEvent::Git(crate::tree::GitCommand::LocalHistory, paths) => {
+                    if let Some(path) = paths.first() {
+                        this.open_local_history(path.clone(), cx);
+                    }
+                }
+                TreeEvent::Git(crate::tree::GitCommand::PutLabel, _) => this.put_label(window, cx),
                 TreeEvent::Git(command, paths) => {
                     let (git, paths) = (this.git(cx), paths.clone());
                     let command = *command;
@@ -398,7 +406,9 @@ impl Workspace {
                             crate::tree::GitCommand::Add => g.stage(paths, cx),
                             crate::tree::GitCommand::Unstage => g.unstage(paths, cx),
                             crate::tree::GitCommand::Rollback => g.confirm_rollback(paths, window, cx),
-                            crate::tree::GitCommand::History => {}
+                            crate::tree::GitCommand::History
+                            | crate::tree::GitCommand::LocalHistory
+                            | crate::tree::GitCommand::PutLabel => {}
                         })
                     })
                 }
@@ -569,6 +579,7 @@ impl Workspace {
             more: None,
             stripe_menu: None,
             gear: None,
+            recent: None,
             recent_marked: None,
             maximized: None,
             options_menu: None,
@@ -778,6 +789,105 @@ impl Workspace {
     pub fn show_file_history(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.git(cx).update(cx, |g, cx| g.show_history(&path, cx));
         self.show_tool(ToolId::Git, cx);
+    }
+
+    /// Opens the Local History of `path`: its revisions and the diff of the chosen one against the text on disk.
+    pub fn open_local_history(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let (git, weak) = (self.git(cx), cx.weak_entity());
+        let tab = cx.new(|cx| crate::difftab::DiffTab::local_history(git, weak, path, cx));
+        self.editors.update(cx, |a, cx| a.open_diff(tab, cx));
+    }
+
+    /// Revert asks first, then writes the snapshot back and reads the history again.
+    pub fn confirm_revert(
+        &mut self,
+        tab: WeakEntity<crate::difftab::DiffTab>,
+        files: Vec<(PathBuf, String)>,
+        question: String,
+        restore: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (ws, label) = (cx.weak_entity(), if restore { "Restore" } else { "Revert" });
+        let prompt = Prompt {
+            title: label.into(),
+            body: question,
+            input: None,
+            choices: vec![
+                Choice::new(label, move |_, _, cx| {
+                    ws.update(cx, |w, cx| {
+                        let done = w.git(cx).read(cx).restore_history(files.clone(), cx);
+                        cx.spawn(async move |w, cx| {
+                            let result = done.await;
+                            w.update(cx, |w, cx| match result {
+                                Ok(()) => {
+                                    let what = match files.as_slice() {
+                                        [(path, _)] => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                                        many => format!("{} files", many.len()),
+                                    };
+                                    w.notify(Level::Info, format!("{what} reverted"), cx);
+                                    tab.update(cx, |t, cx| t.load(cx)).ok();
+                                }
+                                Err(e) => w.notify(Level::Error, e.message, cx),
+                            })
+                            .ok();
+                        })
+                        .detach();
+                    })
+                    .ok();
+                })
+                .primary(),
+                Choice::cancel(),
+            ],
+        };
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
+    }
+
+    /// View > Recent Changes: the project's latest Local History events; choosing one opens its history.
+    pub fn show_recent_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.project.as_ref().map(|p| p.root.clone()) else { return };
+        let list = self.git(cx).read(cx).read_history(root.clone(), cx);
+        let at = point(window.viewport_size().width / 2. - px(200.), px(120.));
+        cx.spawn(async move |this, cx| {
+            let Ok(found) = list.await else { return };
+            this.update(cx, |this, cx| {
+                this.recent = Some((at, crate::difftab::recent_changes(found.entries)));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Local History > Put Label...: names the state of every file of the project.
+    pub fn put_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = cx.weak_entity();
+        let prompt = Prompt {
+            title: "Put Label".into(),
+            body: "Label name:".into(),
+            input: Some(String::new()),
+            choices: vec![
+                Choice::new("OK", move |name, _, cx| {
+                    let Some(name) = name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()) else { return };
+                    ws.update(cx, |w, cx| {
+                        let done = w.git(cx).read(cx).put_label(name.clone(), cx);
+                        cx.spawn(async move |w, cx| {
+                            let result = done.await;
+                            w.update(cx, |w, cx| match result {
+                                Ok(()) => w.notify(Level::Info, format!("Label '{name}' added to Local History"), cx),
+                                Err(e) => w.notify(Level::Error, e.message, cx),
+                            })
+                            .ok();
+                        })
+                        .detach();
+                    })
+                    .ok();
+                })
+                .primary(),
+                Choice::cancel(),
+            ],
+        };
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
     /// Opens the diff viewer of what commit `id` changed in `path` as a tab of the focused editor group.
@@ -2004,6 +2114,51 @@ impl Render for Workspace {
             )
             .into_any_element()
         });
+        let recent_menu = self.recent.as_ref().map(|(at, entries)| {
+            let root = self.project.as_ref().map(|p| p.root.clone()).unwrap_or_default();
+            let rows: Vec<_> = if entries.is_empty() {
+                vec![crate::ctxpop::Row::item(0, "No recent changes").when(false)]
+            } else {
+                entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| {
+                        crate::ctxpop::Row::item(i, crate::difftab::recent_label(e, &root))
+                            .hint(&crate::difftab::stamp(e.timestamp_ms))
+                    })
+                    .collect()
+            };
+            let targets: Vec<PathBuf> = entries
+                .iter()
+                .map(|e| if e.kind == ide_workspace::HistoryKind::Label { root.clone() } else { e.path.0.clone() })
+                .collect();
+            let (pick, close) = (me.clone(), me.clone());
+            crate::ctxpop::menu(
+                "recent-changes",
+                *at,
+                &rows,
+                move |id| {
+                    let (ws, target) = (pick.clone(), targets.get(id).cloned());
+                    Box::new(move |_, _, cx| {
+                        ws.update(cx, |w, cx| {
+                            w.recent = None;
+                            if let Some(path) = target.clone() {
+                                w.open_local_history(path, cx);
+                            }
+                            cx.notify();
+                        })
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |w, cx| {
+                        w.recent = None;
+                        cx.notify();
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
         let gear_menu = self.gear.map(|at| {
             let current = cx.global::<theme::Setting>().clone();
             let shown = if current.is_dark(false) { "dark" } else { "light" };
@@ -2205,6 +2360,7 @@ impl Render for Workspace {
             .children(more_menu)
             .children(gear_menu)
             .children(bookmarks_menu)
+            .children(recent_menu)
             .children(options_menu)
             .children(stripe_menu)
             .child(self.quick.clone())

@@ -189,6 +189,68 @@ impl DocumentRangeSemanticTokensProvider for Semantic {
     }
 }
 
+/// What the Generate and Refactor items of the text menu keep of the server's actions (`generate.ts`, `catalog.ts`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Only {
+    Generate,
+    Refactor,
+    Move,
+    Variable,
+    Constant,
+    Method,
+    Inline,
+    Signature,
+    Interface,
+    TypeAlias,
+}
+
+static GENERATE_TITLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(
+        r"(?i)^(generate|implement|override|declare missing methods\b|declare implicit (copy|move)\b|add (test for\b|methods to .+ implement\b|missing|derive|impl|getter|setter|constructor)|create (constructor|getter|setter))",
+    )
+    .expect("a valid pattern")
+});
+
+impl Only {
+    /// The kinds to ask for: the servers answer `refactor` itself with all refactorings; generate actions are found by title.
+    fn kinds(self) -> Vec<String> {
+        if self == Only::Generate { Vec::new() } else { vec!["refactor".into()] }
+    }
+
+    fn keeps(self, a: &ide_lsp::types::CodeAction) -> bool {
+        let kind = a.kind.as_deref().unwrap_or("");
+        let under = |k: &str| kind == k || kind.strip_prefix(k).is_some_and(|r| r.starts_with('.'));
+        let generic = kind == "refactor" || under("refactor.rewrite");
+        let title = a.title.to_lowercase();
+        let named = |re: &str| regex::Regex::new(re).is_ok_and(|re| re.is_match(&title));
+        match self {
+            Only::Generate => {
+                kind == "source.addTest" || under("source.generate") || GENERATE_TITLE.is_match(&a.title)
+            }
+            Only::Refactor => under("refactor"),
+            Only::Move => under("refactor.move") || (generic && title.starts_with("move")),
+            Only::Signature => {
+                under("refactor") && (kind.contains("signature") || named(r"\bchange signature\b|\breorder (parameters|arguments)\b"))
+            }
+            Only::Interface => under("refactor") && named(r"^extract to interface$"),
+            Only::TypeAlias => under("refactor") && named(r"^extract to (type alias|typedef)$"),
+            Only::Inline => under("refactor.inline") || (generic && title.starts_with("inline")),
+            Only::Variable | Only::Constant | Only::Method => {
+                let extract = under("refactor.extract") || (generic && named(r"^(extract|introduce)\b"));
+                let what = format!("{} {title}", kind.strip_prefix("refactor.extract").unwrap_or(""));
+                let method = what.contains("function") || what.contains("method");
+                let constant = !method && (what.contains("constant") || what.contains("static"));
+                extract
+                    && match self {
+                        Only::Method => method,
+                        Only::Constant => constant,
+                        _ => !method && !constant && (what.contains("variable") || what.contains("local") || what.contains("let")),
+                    }
+            }
+        }
+    }
+}
+
 /// Quick fixes and refactorings for the caret, shown by the kit's action menu (alt-enter).
 pub struct Fixes {
     provider: Rc<Provider>,
@@ -227,12 +289,17 @@ impl CodeActionProvider for Fixes {
     ) -> Task<Result<Vec<lsp_types::CodeAction>>> {
         let text = state.read(cx).text().clone();
         let range = ide_core::Range::new(pos_at(&text, range.start), pos_at(&text, range.end));
+        let only = self.provider.only.take();
+        let kinds = only.map(Only::kinds).unwrap_or_default();
         let ask = self.provider.ask(&self.slot, text.len(), cx, move |host, w, _, doc| async move {
-            ide_host::ops::lsp::lsp_code_actions(&host, &w, doc, range, Vec::new()).await
+            ide_host::ops::lsp::lsp_code_actions(&host, &w, doc, range, kinds).await
         });
         let cache = self.cache.clone();
         cx.spawn(async move |_| {
-            let actions = Self::order(ask.await?);
+            let mut actions = Self::order(ask.await?);
+            if let Some(only) = only {
+                actions.retain(|a| only.keeps(a));
+            }
             *cache.borrow_mut() = actions.clone();
             Ok(actions
                 .iter()
@@ -683,6 +750,25 @@ pub const GOTO_TYPE: GotoKind = GotoKind::TypeDefinition;
 
 #[cfg(test)]
 mod tests {
+    fn action(title: &str, kind: &str) -> ide_lsp::types::CodeAction {
+        serde_json::from_value(serde_json::json!({
+            "title": title, "kind": kind, "isPreferred": false, "disabledReason": null, "edit": null, "command": null, "data": null, "server": 0
+        }))
+        .expect("a code action")
+    }
+
+    #[test]
+    fn the_refactor_entries_keep_the_server_actions_of_their_kind() {
+        use super::Only::*;
+        let sig = action("Change signature", "refactor.rewrite");
+        assert!(Signature.keeps(&sig) && Refactor.keeps(&sig) && !Move.keeps(&sig));
+        assert!(Signature.keeps(&action("Reorder parameters", "refactor")));
+        assert!(Interface.keeps(&action("Extract to interface", "refactor.extract.interface")));
+        assert!(!Interface.keeps(&action("Extract to type alias", "refactor.extract.type")));
+        assert!(TypeAlias.keeps(&action("Extract to typedef", "refactor.extract.type")));
+        assert!(!Signature.keeps(&action("Extract to function", "quickfix")));
+    }
+
     use super::*;
     use core::prelude::v1::test;
 

@@ -42,6 +42,9 @@ actions!(
         GitShowHistory,
         GitCommitAndPush,
         GitBranches,
+        LocalHistoryShow,
+        LocalHistoryPutLabel,
+        RecentChanges,
     ]
 );
 
@@ -174,6 +177,13 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
             this.show_file_history(path, cx);
         }
     });
+    on!(true, LocalHistoryShow, |this, _, cx| {
+        if let Some(path) = this.active_editor(cx).map(|v| v.read(cx).path.clone()) {
+            this.open_local_history(path, cx);
+        }
+    });
+    on!(true, RecentChanges, |this, window, cx| this.show_recent_changes(window, cx));
+    on!(true, LocalHistoryPutLabel, |this, window, cx| this.put_label(window, cx));
     on!(in_repo, GitBranches, |this, _, cx| this.git_bar().update(cx, |b, cx| b.toggle(cx)));
     crate::debug::attach(root, ws, cx)
 }
@@ -312,6 +322,9 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Commit\u{2026}", GitCommit),
                 MenuItem::action("Commit and Push", GitCommitAndPush),
                 MenuItem::action("Show History", GitShowHistory),
+                MenuItem::action("Show Local History", LocalHistoryShow),
+                MenuItem::action("Recent Changes", RecentChanges),
+                MenuItem::action("Local History: Put Label\u{2026}", LocalHistoryPutLabel),
                 MenuItem::action("Branches\u{2026}", GitBranches),
                 MenuItem::separator(),
                 MenuItem::action("Fetch", GitFetch),

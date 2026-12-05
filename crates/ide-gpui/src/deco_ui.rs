@@ -191,10 +191,11 @@ fn sticky(view: &mut DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                 .child(
                     div().w(columns.code).flex_none().relative().border_r_1().border_color(p.border_gutter).child(
                         div()
+                            .debug_selector(move || format!("sticky-number-{i}"))
                             .absolute()
-                            .left(columns.numbers.0)
-                            .w(columns.numbers.1)
-                            .text_right()
+                            .top_0()
+                            .right(columns.code - columns.numbers.0 - columns.numbers.1)
+                            .whitespace_nowrap()
                             .text_size(metrics::FS_CODE - px(1.))
                             .text_color(p.line_number)
                             .child((row + 1).to_string()),

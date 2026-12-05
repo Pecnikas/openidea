@@ -84,3 +84,72 @@ fn the_menu_shows_the_shortcut_of_each_item_that_has_one(cx: &mut TestAppContext
         rig.cx.update(|window, _| ide_gpui::ctxmenu::shortcut(window, &gpui_kit::component::input::Paste, None));
     assert_eq!(outside, None, "the lookup without the editor's focus finds nothing, which hid the hints");
 }
+
+fn right_click_text(rig: &mut Rig, view: &gpui_kit::Entity<DocView>) {
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let (row, code) = state.read_with(&rig.cx, |s, _| {
+        let (x, width) = s.gutter_column_span(gpui_kit::component::input::GutterColumn::FoldIcons).unwrap();
+        (s.row_bounds(0).expect("laid out"), x + width)
+    });
+    let at = gpui_kit::point(code + gpui_kit::px(40.), row.center().y);
+    rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    rig.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+}
+
+fn open_fk(rig: &mut Rig) -> gpui_kit::Entity<DocView> {
+    let file = rig.project().join("a.fk");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap()
+}
+
+#[gpui_kit::test]
+fn generate_and_refactor_items_list_only_their_own_server_actions(cx: &mut TestAppContext) {
+    let (mut rig, _) = common::rig_fake(cx, &[("a.fk", b"let value = 1;\n")]);
+    let view = open_fk(&mut rig);
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let titles = |rig: &Rig| {
+        state.read_with(&rig.cx, |s, _| {
+            s.code_action_menu_state().items.iter().map(|i| i.action.title.clone()).collect::<Vec<_>>()
+        })
+    };
+    right_click_text(&mut rig, &view);
+    rig.cx.simulate_keystrokes("g g enter");
+    rig.until("the list", |cx| state.read_with(cx, |s, _| s.code_action_menu_state().open));
+    assert_eq!(titles(&rig), ["Generate getters"]);
+    rig.cx.simulate_keystrokes("escape");
+    rig.cx.run_until_parked();
+
+    right_click_text(&mut rig, &view);
+    rig.cx.simulate_keystrokes("r r enter enter");
+    rig.until("the list", |cx| state.read_with(cx, |s, _| s.code_action_menu_state().open));
+    assert_eq!(titles(&rig), ["Extract function"]);
+}
+
+#[gpui_kit::test]
+fn safe_delete_removes_an_unused_declaration_and_asks_before_deleting_a_used_one(cx: &mut TestAppContext) {
+    let (mut rig, _) = common::rig_fake(cx, &[("a.fk", b"fn alpha() {}\n\nfn beta() {}\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let view = open_fk(&mut rig);
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let v = view.clone();
+    rig.until("the outline", move |cx| v.read_with(cx, |v, _| !v.decor.outline.is_empty()));
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    let text = |rig: &Rig| view.read_with(&rig.cx, |v, cx| v.text(cx));
+
+    state.update_in(&mut rig.cx, |s, window, cx| {
+        s.focus(window, cx);
+        s.set_cursor_position(gpui_kit::component::input::Position::new(2, 4), window, cx);
+    });
+    rig.cx.simulate_keystrokes("cmd-delete");
+    rig.cx.run_until_parked();
+    overlay.read_with(&rig.cx, |o, _| assert!(o.title().is_some_and(|t| t.contains("Safe Delete"))));
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("OK", window, cx)));
+    rig.until("the usages question", |cx| overlay.read_with(cx, |o, _| o.labels().contains(&"Delete Anyway")));
+    assert!(text(&rig).contains("fn beta"), "a used declaration stays until the user insists");
+    rig.cx.update(|window, cx| overlay.update(cx, |o, cx| o.choose("Delete Anyway", window, cx)));
+    rig.until("the deletion", |cx| !view.read_with(cx, |v, cx| v.text(cx)).contains("beta"));
+    assert_eq!(text(&rig), "fn alpha() {}\n");
+}

@@ -167,7 +167,7 @@ fn the_project_tree_bookmarks_a_file_and_the_window_lists_it(cx: &mut TestAppCon
     rig.cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
     rig.cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::none());
     rig.cx.run_until_parked();
-    let add = rig.cx.debug_bounds("tree-menu-38").expect("Add Bookmark in the tree menu").center();
+    let add = rig.cx.debug_bounds("tree-menu-40").expect("Add Bookmark in the tree menu").center();
     rig.cx.simulate_click(add, Modifiers::default());
     rig.cx.run_until_parked();
     let store = rig.ws.read_with(&rig.cx, |w, _| w.bookmarks());

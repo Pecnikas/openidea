@@ -209,7 +209,7 @@ async fn kotlin_completion_carries_its_edit_and_import() {
     let path = root.join(file);
     let text = std::fs::read_to_string(&path).unwrap().replace(
         "    fun summaries(): List<OrderSummary> = repo.all().map(::summarize)",
-        "    fun summaries(): List<OrderSummary> = repo.all().map(::summarize)\n    fun a() = repo.al\n    fun b(x: BigDecim) = 1\n    fun c(x: LocalDa) = 1",
+        "    fun summaries(): List<OrderSummary> = repo.all().map(::summarize)\n    fun a() = repo.al\n    fun b(x: BigDecim) = 1\n    fun c(x: LocalDa) = 1\n    fun d(o: Order) = repo.sav",
     );
     std::fs::write(&path, &text).unwrap();
     let deadline = Instant::now() + Duration::from_secs(420);
@@ -221,7 +221,12 @@ async fn kotlin_completion_carries_its_edit_and_import() {
     }
     let mut all = Vec::new();
     for (line_has, word, label) in
-        [("fun a()", "repo.al", "all"), ("fun b(", "BigDecim", "BigDecimal"), ("fun c(", "LocalDa", "LocalDate")]
+        [
+            ("fun a()", "repo.al", "all"),
+            ("fun b(", "BigDecim", "BigDecimal"),
+            ("fun c(", "LocalDa", "LocalDate"),
+            ("fun d(", "repo.sav", "save"),
+        ]
     {
         let (doc, at) = offset(&host, &root, file, line_has, word).await;
         let at = Pos::new(at.line, at.col + word.encode_utf16().count() as u32);
@@ -235,6 +240,7 @@ async fn kotlin_completion_carries_its_edit_and_import() {
             }
         }
         let item = found.unwrap_or_else(|| panic!("no {label}"));
+        println!("ITEM {label}: detail={:?} label_detail={:?} description={:?}", item.detail, item.label_detail, item.label_description);
         let command = item.command.clone().expect("the item's command");
         assert!(item.insert_text.is_empty(), "{item:?}");
         ops::lsp::lsp_execute_command(&host, WINDOW, doc, command).await.unwrap();
@@ -251,6 +257,7 @@ async fn kotlin_completion_carries_its_edit_and_import() {
         all.push(now);
     }
     let last = all.last().unwrap();
+    assert!(last.contains("repo.save("), "{last}");
     assert!(last.contains("repo.all()"), "{last}");
     assert!(last.contains("x: BigDecimal)") && last.contains("import java.math.BigDecimal"), "{last}");
     assert!(last.contains("x: LocalDate)") && last.contains("import java.time.LocalDate"), "{last}");
@@ -288,4 +295,99 @@ async fn library_targets_open_as_virtual_documents() {
         println!("LIB {word}: {uri} read_only={} decompiled={} title={} len={}", opened.read_only, shown.decompiled, shown.title, shown.text.len());
         assert!(opened.read_only && opened.text.contains(expect), "{word}: {}", &opened.text[..opened.text.len().min(300)]);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn pull_up_moves_a_method_to_the_superclass() {
+    let Fixture { root, host, _tmp, .. } = start().await;
+    let dir = "data/impl/src/main/java/shop/data/impl";
+    std::fs::write(root.join(dir).join("Base.java"), "package shop.data.impl;\n\npublic abstract class Base {\n}\n").unwrap();
+    let child = "package shop.data.impl;\n\npublic class Child extends Base {\n    int count() {\n        return 1;\n    }\n}\n";
+    std::fs::write(root.join(dir).join("Child.java"), child).unwrap();
+    ops::doc::doc_open(&host, WINDOW, root.join(dir).join("Base.java")).await.unwrap();
+    let file = format!("{dir}/Child.java");
+    let deadline = Instant::now() + Duration::from_secs(420);
+    let mut found = None;
+    while Instant::now() < deadline && found.is_none() {
+        let (doc, at) = offset(&host, &root, &file, "class Child", "Child").await;
+        let result = ops::lsp::lsp_hierarchy_members(
+            &host,
+            WINDOW,
+            ide_core::RequestId::next(),
+            doc,
+            at,
+            ide_lsp::types::HierarchyRefactoring::PullUp,
+        )
+        .await;
+        match result {
+            Ok(info) if info.members.iter().any(|m| m.label.contains("count")) && !info.targets.is_empty() => {
+                found = Some((doc, at, info))
+            }
+            other => {
+                println!("not yet: {other:?}");
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+    }
+    let (doc, at, info) = found.expect("members and targets of Child");
+    println!("MEMBERS {:?} TARGETS {:?}", info.members, info.targets);
+    let member = info.members.iter().find(|m| m.label.contains("count")).unwrap();
+    let target = info.targets.iter().find(|t| t.name == "Base").expect("Base is a destination");
+    let refactored = ops::lsp::lsp_hierarchy_refactor(
+        &host,
+        WINDOW,
+        ide_core::RequestId::next(),
+        doc,
+        at,
+        ide_lsp::types::HierarchyRefactoring::PullUp,
+        Some(target.id.clone()),
+        vec![ide_lsp::types::HierarchyChoice { id: member.id.clone(), make_abstract: false }],
+    )
+    .await
+    .unwrap();
+    println!("PROBLEMS {:?}", refactored.problems);
+    let edit = refactored.edit.expect("an edit");
+    ops::lsp::apply_workspace_edit(&host, WINDOW, edit).await.unwrap();
+    let base = std::fs::read_to_string(root.join(dir).join("Base.java")).unwrap();
+    let moved = ops::doc::doc_open(&host, WINDOW, root.join(dir).join("Child.java")).await.unwrap();
+    let child_now = ops::doc::doc_snapshot(&host, WINDOW, moved.id).await.unwrap().text;
+    let base_doc = ops::doc::doc_open(&host, WINDOW, root.join(dir).join("Base.java")).await.unwrap();
+    let base_now = ops::doc::doc_snapshot(&host, WINDOW, base_doc.id).await.unwrap().text;
+    println!("BASE {base}\nBASE DOC {base_now}\nCHILD {child_now}");
+    assert!(base_now.contains("count()"), "{base_now}");
+    assert!(!child_now.contains("count()"), "{child_now}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn change_signature_renames_a_method_and_its_call() {
+    let Fixture { root, host, _tmp, .. } = start().await;
+    let dir = "data/impl/src/main/java/shop/data/impl";
+    let text = "package shop.data.impl;\n\npublic class Counter {\n    int count(int step) {\n        return step;\n    }\n\n    int twice() {\n        return count(1) * 2;\n    }\n}\n";
+    std::fs::write(root.join(dir).join("Counter.java"), text).unwrap();
+    let file = format!("{dir}/Counter.java");
+    let deadline = Instant::now() + Duration::from_secs(420);
+    let mut found = None;
+    while Instant::now() < deadline && found.is_none() {
+        let (doc, at) = offset(&host, &root, &file, "int count(", "count").await;
+        match ops::lsp::lsp_signature_info(&host, WINDOW, ide_core::RequestId::next(), doc, at).await {
+            Ok(info) => found = Some((doc, at, info)),
+            Err(e) => {
+                println!("not yet: {e:?}");
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+    }
+    let (doc, at, mut info) = found.expect("the signature of count");
+    info.method_name = "total".into();
+    let refactored = ops::lsp::lsp_change_signature(&host, WINDOW, ide_core::RequestId::next(), doc, at, info, false, None)
+        .await
+        .unwrap();
+    println!("PROBLEMS {:?}", refactored.problems);
+    ops::lsp::apply_workspace_edit(&host, WINDOW, refactored.edit.expect("an edit")).await.unwrap();
+    let opened = ops::doc::doc_open(&host, WINDOW, root.join(&file)).await.unwrap();
+    let now = ops::doc::doc_snapshot(&host, WINDOW, opened.id).await.unwrap().text;
+    println!("AFTER {now}");
+    assert!(now.contains("int total(int step)") && now.contains("total(1) * 2"), "{now}");
 }

@@ -40,7 +40,20 @@ actions!(
         GotoSuperMethod,
         NextProblem,
         PrevProblem,
-        ApplyQuickFix
+        ApplyQuickFix,
+        GenerateCode,
+        RefactorThis,
+        RefactorMove,
+        RefactorVariable,
+        RefactorConstant,
+        RefactorMethod,
+        RefactorInline,
+        RefactorSignature,
+        RefactorInterface,
+        RefactorTypeAlias,
+        RefactorSafeDelete,
+        RefactorPullUp,
+        RefactorPushDown
     ]
 );
 
@@ -259,6 +272,8 @@ pub struct Provider {
     applying: Slot,
     /// Insert Live Template (cmd-J): the next list holds the templates only.
     pub templates_only: Cell<bool>,
+    /// Generate / Refactor menu items: the next code action list holds those actions only.
+    pub only: Cell<Option<crate::hints::Only>>,
 }
 
 /// The last completion answer: what a resolve needs to turn an item back into the host's.
@@ -303,19 +318,20 @@ impl Provider {
     }
 
     /// An item whose server inserts it (kotlin-lsp: empty text and a command): runs the command, whose edit
-    /// comes back as `workspace/applyEdit` and reaches the editor through DocSync.
-    pub fn accepted(&self, data: Option<usize>, cx: &mut App) {
+    /// comes back as `workspace/applyEdit` and reaches the editor through DocSync. True when it is a call with arguments.
+    pub fn accepted(&self, data: Option<usize>, cx: &mut App) -> bool {
         let item = {
             let listed = self.listed.borrow();
             let item = data.and_then(|n| listed.items.get(n)).cloned();
             item.zip(listed.text.as_ref().map(Rope::len))
         };
-        let Some((item, len)) = item else { return };
-        let Some(command) = item.command.clone().filter(|_| server_inserts(&item)) else { return };
+        let Some((item, len)) = item else { return false };
+        let Some(command) = item.command.clone().filter(|_| server_inserts(&item)) else { return false };
         self.ask(&self.applying, len, cx, move |host, w, _, doc| async move {
             ide_host::ops::lsp::lsp_execute_command(&host, &w, doc, command).await
         })
         .detach();
+        takes_arguments(&item)
     }
 
     /// Drops the last completion list (server data, a text snapshot) once its menu has been shown and is gone.
@@ -354,6 +370,7 @@ impl Provider {
             resolving: Slot::default(),
             applying: Slot::default(),
             templates_only: Cell::new(false),
+            only: Cell::new(None),
         })
     }
 
@@ -613,6 +630,12 @@ fn call_parens(item: &CompletionItem, text: &Rope, range: &Range<usize>) -> Opti
     let sig = sig.strip_prefix("fn").map_or(sig, str::trim_start);
     let empty = sig.strip_prefix('(').is_some_and(|rest| rest.trim_start().starts_with(')'));
     Some(!empty)
+}
+
+/// A call whose signature lists parameters: the caret goes inside the `()` the server inserts.
+fn takes_arguments(item: &CompletionItem) -> bool {
+    let sig = item.label_detail.as_deref().or(item.detail.as_deref()).unwrap_or("").trim_start();
+    sig.strip_prefix('(').is_some_and(|rest| rest.trim_start().chars().next().is_some_and(|c| c != ')'))
 }
 
 /// kotlin-lsp sends no text: the item's command makes the server insert it, after the typed prefix.

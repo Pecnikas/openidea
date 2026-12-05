@@ -778,6 +778,46 @@ impl Git {
         cx.notify();
     }
 
+    /// Local History of `path`: its snapshots and labels, newest first.
+    pub fn read_history(&self, path: PathBuf, cx: &App) -> Task<IdeResult<ide_workspace::DirectoryHistory>> {
+        self.backend.call(cx, move |host, w| async move { ops::history::history_list_dir(&host, &w, path).await })
+    }
+
+    /// A snapshot of `path` against the text on disk (nothing when the file is gone), or against the snapshot `newer`.
+    pub fn read_history_sides(
+        &self,
+        path: PathBuf,
+        id: String,
+        newer: Option<String>,
+        gone: bool,
+        cx: &App,
+    ) -> Task<IdeResult<(String, String)>> {
+        self.backend.call(cx, move |host, w| async move {
+            let old = ops::doc::history_content(&host, &w, id).await?;
+            let new = match newer {
+                Some(id) => ops::doc::history_content(&host, &w, id).await?,
+                None if gone => String::new(),
+                None => std::fs::read_to_string(&path).unwrap_or_default(),
+            };
+            Ok((old, new))
+        })
+    }
+
+    /// Writes snapshots back (Revert, Restore), one after the other.
+    pub fn restore_history(&self, files: Vec<(PathBuf, String)>, cx: &App) -> Task<IdeResult<()>> {
+        self.backend.call(cx, move |host, w| async move {
+            for (path, id) in files {
+                ops::history::history_restore(&host, &w, path, id).await?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Local History > Put Label: a named point in the history of every file.
+    pub fn put_label(&self, label: String, cx: &App) -> Task<IdeResult<()>> {
+        self.backend.call(cx, move |host, w| async move { ops::history::history_put_label(&host, &w, label) })
+    }
+
     /// The text of `path` before and after commit `id` (`old` is the earlier path of a rename).
     pub fn read_commit_sides(
         &self,

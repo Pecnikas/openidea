@@ -29,12 +29,21 @@ pub enum Sec {
     Classes,
     Files,
     Symbols,
+    Endpoints,
     Actions,
     Text,
 }
 
-const SECTIONS: [Sec; 7] =
-    [Sec::Recent, Sec::RecentActions, Sec::Classes, Sec::Files, Sec::Symbols, Sec::Actions, Sec::Text];
+const SECTIONS: [Sec; 8] = [
+    Sec::Recent,
+    Sec::RecentActions,
+    Sec::Classes,
+    Sec::Files,
+    Sec::Symbols,
+    Sec::Endpoints,
+    Sec::Actions,
+    Sec::Text,
+];
 
 impl Sec {
     fn title(self) -> &'static str {
@@ -44,6 +53,7 @@ impl Sec {
             Sec::Classes => "Classes",
             Sec::Files => "Files",
             Sec::Symbols => "Symbols",
+            Sec::Endpoints => "Endpoints",
             Sec::Actions => "Actions",
             Sec::Text => "Text",
         }
@@ -59,15 +69,17 @@ pub enum Tab {
     Classes,
     Files,
     Symbols,
+    Endpoints,
     Actions,
     Text,
 }
 
-pub const TABS: [(Tab, &str); 6] = [
+pub const TABS: [(Tab, &str); 7] = [
     (Tab::All, "All"),
     (Tab::Classes, "Classes"),
     (Tab::Files, "Files"),
     (Tab::Symbols, "Symbols"),
+    (Tab::Endpoints, "Endpoints"),
     (Tab::Actions, "Actions"),
     (Tab::Text, "Text"),
 ];
@@ -79,10 +91,11 @@ pub fn sections_for(tab: Tab, empty: bool) -> Vec<Sec> {
         (Tab::Files, true) => vec![Sec::Recent],
         (Tab::Actions, true) => vec![Sec::RecentActions],
         (_, true) => vec![],
-        (Tab::All, false) => vec![Sec::Classes, Sec::Files, Sec::Symbols, Sec::Actions, Sec::Text],
+        (Tab::All, false) => vec![Sec::Classes, Sec::Files, Sec::Symbols, Sec::Endpoints, Sec::Actions, Sec::Text],
         (Tab::Classes, false) => vec![Sec::Classes],
         (Tab::Files, false) => vec![Sec::Files],
         (Tab::Symbols, false) => vec![Sec::Symbols],
+        (Tab::Endpoints, false) => vec![Sec::Endpoints],
         (Tab::Actions, false) => vec![Sec::Actions],
         (Tab::Text, false) => vec![Sec::Text],
     }
@@ -339,11 +352,11 @@ pub struct Everywhere {
     input: Entity<InputState>,
     tab: Tab,
     open: bool,
-    sections: [Section; 7],
+    sections: [Section; 8],
     rows: Vec<Row>,
     selected: usize,
     recent_actions: Vec<&'static str>,
-    tasks: [Option<Task<()>>; 7],
+    tasks: [Option<Task<()>>; 8],
     scroll: UniformListScrollHandle,
     restore: Option<FocusHandle>,
     focus_pending: bool,
@@ -650,6 +663,34 @@ impl Everywhere {
                     .collect();
                 hits.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
                 publish(self, hits.into_iter().map(|(_, e)| e).collect(), cx);
+            }
+            Sec::Endpoints => {
+                let want = limit + 1;
+                let call = backend.call(cx, move |host, w| async move {
+                    let root = host.project(&w)?.root.clone();
+                    let found = ops::routes::routes_search(&host, &w, query, want).await?;
+                    Ok(found
+                        .into_iter()
+                        .map(|e| {
+                            let path = e.path.to_path_buf();
+                            let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().into_owned();
+                            let label = format!("{} {}", e.method, e.url);
+                            Entry {
+                                marks: Vec::new(),
+                                icon: crate::icons::file_icon_name(&rel),
+                                detail: format!("{}.{} {rel}", e.controller, e.method_name),
+                                label,
+                                path,
+                                pos: Some(Pos::new(e.line, e.col)),
+                                action: None,
+                            }
+                        })
+                        .collect::<Vec<_>>())
+                });
+                self.tasks[i] = Some(cx.spawn_in(window, async move |this, cx| {
+                    let entries = call.await.unwrap_or_default();
+                    this.update(cx, |this, cx| publish(this, entries, cx)).ok();
+                }));
             }
             Sec::Text => {
                 let id = RequestId::next();
