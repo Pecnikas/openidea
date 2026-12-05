@@ -43,3 +43,4 @@ marked with `OpenIDEA:` in the code and listed here, one line per purpose (file,
 | `src/input/base/{element,state}.rs` | a row with a decoration background gets no active-line fill (text and gutter); `active_fill_row()` | the line a debugger stands at keeps its band under the caret |
 | `src/input/editor/highlighting.rs`, `base/element.rs` | `InputEditorStyle::editor_gutter_border`: 1 px line at the gutter's right edge | gutter border (B8) |
 | `src/input/base/state.rs` | `syntax_styles(range)`: the highlighter's styles of a byte range | sticky lines are drawn with the syntax colours (B12) |
+| `src/highlighter/input_adapter.rs`, `src/input/base/element.rs` | the closer row of a brace fold goes with the fold, the placeholder repeats it after the chip | fold keeps `}` on the folded line as the web (screen-4 #3) |

@@ -335,8 +335,8 @@ fn extract_fold_ranges_in_rows(
 }
 
 /// The fold of a multi-row node. The node's last row goes with the fold (hidden), unless it
-/// closes a bracket that the first row opens (`FROM (` … `) t;`: the closer stays visible, as
-/// VS Code and Zed do) or more code follows the node on that row (`) t; SELECT 1`).
+/// closes a bracket other than a brace that the first row opens (`FROM (` … `) t;`: the closer stays visible, as
+/// VS Code and Zed do; the closer of a brace goes with the fold and the placeholder repeats it, as the web does) or more code follows the node on that row (`) t; SELECT 1`).
 fn fold_range_for_node(node: tree_sitter::Node, text: &Rope) -> Option<FoldRange> {
     let start = node.start_position().row;
     let end = node.end_position().row;
@@ -344,7 +344,8 @@ fn fold_range_for_node(node: tree_sitter::Node, text: &Rope) -> Option<FoldRange
     let end_line = text.get_line(end, LineType::LF)?.to_string();
     let line_start = text.line_to_byte_idx(end, LineType::LF);
     let rest = end_line.get(node.end_byte().checked_sub(line_start)?..)?;
-    if closes_opened_bracket(&start_line, &end_line) || has_code_after(rest) {
+    let braces = start_line.trim_end().ends_with('{');
+    if !braces && closes_opened_bracket(&start_line, &end_line) || has_code_after(rest) {
         (end - start >= 2).then(|| FoldRange::new(start, end))
     } else {
         Some(FoldRange::new(start, end + 1))
@@ -408,14 +409,14 @@ mod tests {
     }
 
     #[test]
-    fn closing_bracket_line_stays_visible() {
+    fn closing_bracket_line_stays_visible_except_for_a_brace() {
         assert_eq!(
             fold_spans("json", "{\n  \"a\": 1,\n  \"b\": 2\n}"),
-            [(0, 3)]
+            [(0, 4)]
         );
         assert_eq!(
             fold_spans("rust", "fn main() {\n    let x = 1;\n}\n"),
-            [(0, 2)]
+            [(0, 3)]
         );
     }
 

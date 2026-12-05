@@ -152,6 +152,17 @@ fn the_import_block_opens_folded(cx: &mut TestAppContext) {
     assert!(folded);
 }
 
+#[gpui_kit::test]
+fn a_folded_brace_block_takes_its_closing_line_along(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &files(&[("a.rs", "fn main() {\n    let x = 1;\n}\n")]));
+    open(&mut rig, "a.rs");
+    rig.cx.run_until_parked();
+    let ends = view(&rig).read_with(&rig.cx, |v, cx| {
+        v.state.read(cx).fold_candidates().iter().map(|f| (f.start_line, f.end_line)).collect::<Vec<_>>()
+    });
+    assert_eq!(ends, [(0, 3)]);
+}
+
 fn carets(rig: &Rig) -> Vec<std::ops::Range<usize>> {
     view(rig).read_with(&rig.cx, |v, cx| v.state.read(cx).selections().into_iter().map(|(r, _)| r).collect())
 }

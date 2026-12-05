@@ -875,6 +875,14 @@ pub(super) fn gutter_column(
     )
 }
 
+/// The `}` that went with a folded brace block: the placeholder repeats it after the chip.
+fn folded_closer(text: &Rope, folded: &[FoldRange], line: usize) -> Option<SharedString> {
+    let fold = folded.iter().find(|f| f.start_line == line)?;
+    let first = text.get_line(line, ropey::LineType::LF)?.to_string();
+    let last = text.get_line(fold.end_line.checked_sub(1)?, ropey::LineType::LF)?.to_string();
+    (first.trim_end().ends_with('{') && last.trim_start().starts_with('}')).then(|| last.trim().to_owned().into())
+}
+
 fn fold_column_width(folding: bool) -> Pixels {
     if folding {
         FOLD_ICON_HITBOX_WIDTH
@@ -2413,7 +2421,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     && let Some(last) = line.wrapped_lines.last()
                 {
                     let end = line.row_x(rows - 1, last_layout.content_width) + last.width;
-                    folded.push((buffer_line, offset_y, rows, end));
+                    folded.push((buffer_line, offset_y, rows, end, folded_closer(&state.text(), state.display_map.folded_ranges(), buffer_line)));
                 }
                 offset_y += rows * line_height;
                 if let Some((row, height)) = ghost_rows
@@ -2431,7 +2439,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         };
 
         let origin = bounds.origin + point(last_layout.text_origin_x, px(0.));
-        for (buffer_line, top, rows, end) in folded {
+        for (buffer_line, top, rows, end, closer) in folded {
             if let Some(color) = background {
                 let bounds = Bounds::new(
                     point(original_x, bounds.origin.y + top),
@@ -2463,6 +2471,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 .flex()
                 .items_center()
                 .child(unfold)
+                .children(closer)
                 .into_any_element();
             placeholder.prepaint_as_root(
                 origin + point(end, top + (rows - 1) * line_height),
