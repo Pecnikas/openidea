@@ -1090,10 +1090,16 @@ impl Intel {
     }
 }
 
+/// A row of a fixed list: the text of the target line, then file and line; the label is kept when the file is unreadable.
 pub fn pick_item(label: &str, path: &Path, pos: Pos) -> crate::quick::Item {
+    let line = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| t.lines().nth(pos.line as usize).map(|l| l.trim().to_owned()))
+        .filter(|l| !l.is_empty());
+    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     crate::quick::Item {
-        label: label.to_owned(),
-        detail: String::new(),
+        label: line.clone().unwrap_or_else(|| label.to_owned()),
+        detail: if line.is_some() { format!("{name}:{}", pos.line + 1) } else { String::new() },
         path: path.to_path_buf(),
         pos: Some(pos),
         find: None,
@@ -1119,8 +1125,19 @@ pub fn server_text(name: &str, status: ServerStatus, message: Option<&str>) -> S
 #[cfg(test)]
 mod tests {
     use super::{
-        PathBuf, Pos, Rope, ServerStatus, Severity, diags_in, offset_of, path_of, pos_at, server_text, shift, uri_of,
+        PathBuf, Pos, Rope, ServerStatus, Severity, diags_in, offset_of, path_of, pick_item, pos_at, server_text, shift,
+        uri_of,
     };
+
+    #[test]
+    fn a_picked_row_shows_the_line_and_the_file_not_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("shapes.rs");
+        std::fs::write(&file, "mod a;\n    impl Shape for Circle {\n").unwrap();
+        let item = pick_item("/full/path:2", &file, Pos::new(1, 4));
+        assert_eq!((item.label.as_str(), item.detail.as_str()), ("impl Shape for Circle {", "shapes.rs:2"));
+        assert_eq!(pick_item("kept", &dir.path().join("none.rs"), Pos::new(0, 0)).label, "kept");
+    }
 
     #[test]
     fn positions_count_utf16_units() {
