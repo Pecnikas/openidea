@@ -75,3 +75,15 @@ fn the_funnel_of_the_files_tab_leaves_out_a_file_type(cx: &mut TestAppContext) {
         assert!(e.filter_active(cx));
     });
 }
+
+#[gpui_kit::test]
+fn an_action_row_shows_its_shortcut(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"a\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    show(&mut rig);
+    rig.cx.simulate_input("/actions go to class");
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("entry-keys").is_some(), "Go to Class shows its shortcut");
+}

@@ -840,7 +840,7 @@ impl Render for Everywhere {
         let list = uniform_list(
             "everywhere-rows",
             self.rows.len(),
-            cx.processor(move |this, range: Range<usize>, _, cx| {
+            cx.processor(move |this, range: Range<usize>, window, cx| {
                 let p = *theme::palette(cx);
                 range
                     .filter_map(|i| this.rows.get(i).copied().map(|row| (i, row)))
@@ -877,6 +877,9 @@ impl Render for Everywhere {
                                     HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() },
                                 )
                             });
+                            let keys = e.action.and_then(|name| cx.build_action(name, None).ok()).and_then(|a| {
+                                crate::ctxmenu::shortcut(window, a.as_ref(), None)
+                            });
                             div()
                                 .id(("entry", i))
                                 .w_full()
@@ -899,6 +902,14 @@ impl Render for Everywhere {
                                         .text_color(p.fg_secondary)
                                         .child(e.detail.clone()),
                                 )
+                                .children(keys.map(|keys| {
+                                    div()
+                                        .ml_auto()
+                                        .debug_selector(|| "entry-keys".to_owned())
+                                        .text_size(metrics::FS_SMALL)
+                                        .text_color(p.fg_secondary)
+                                        .child(keys)
+                                }))
                                 .on_click(cx.listener(move |this, _, window, cx| this.choose(i, window, cx)))
                                 .into_any_element()
                         }
