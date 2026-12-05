@@ -80,3 +80,31 @@ fn the_parameter_info_delay_setting_sets_when_the_popup_is_asked(cx: &mut TestAp
 fn parameter_info_off_asks_nothing_after_a_paren(cx: &mut TestAppContext) {
     assert_eq!(type_paren_after_setting(cx, "editor.completion.parameterInfo", "false", 1500), 0);
 }
+
+#[gpui_kit::test]
+fn a_quick_fix_key_closes_the_hover(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"let value = 1;\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = rig.project().join("a.fk");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", move |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let hover = lsp_types::Hover {
+        contents: lsp_types::HoverContents::Scalar(
+            lsp_types::MarkedString::String("x".into()),
+        ),
+        range: None,
+    };
+    rig.cx.update(|window, cx| {
+        state.update(cx, |s, cx| {
+            s.present_hover(4..9, hover, cx);
+            s.focus(window, cx);
+        })
+    });
+    assert!(state.read_with(&rig.cx, |s, _| s.hover_popover().is_some()));
+    rig.cx.simulate_keystrokes("alt-shift-enter");
+    rig.cx.run_until_parked();
+    assert!(state.read_with(&rig.cx, |s, _| s.hover_popover().is_none()));
+}

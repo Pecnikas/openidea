@@ -394,6 +394,7 @@ pub fn click(view: &mut DocView, position: Point<Pixels>, window: &mut Window, c
     let hit = view.lens.hits.borrow().iter().find(|h| h.bounds.contains(&position)).map(|h| (h.row, h.part));
     let Some((row, part)) = hit else { return false };
     let at = view.lens.rows.borrow().get(row).map(|r| r.at);
+    view.state.update(cx, |s, cx| s.clear_hover_state(cx));
     if let (Part::Usages, Some(at)) = (part, at) {
         view.show_usages(at, window, cx);
     }

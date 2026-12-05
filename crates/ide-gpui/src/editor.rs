@@ -1201,6 +1201,7 @@ impl DocView {
     /// alt-shift-enter: the first fix of the list alt-enter shows (quick fixes first, preferred first), without the list.
     fn apply_quick_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.clone();
+        state.update(cx, |s, cx| s.clear_hover_state(cx));
         let range = state.read(cx).selected_range();
         let Some(provider) = state.read(cx).lsp().code_action_providers.first().cloned() else { return };
         let task = provider.code_actions(state.clone(), range, window, cx);
