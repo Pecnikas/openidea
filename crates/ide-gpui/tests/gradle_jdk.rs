@@ -154,6 +154,33 @@ fn a_toolchain_the_build_asks_for_is_offered_and_gradle_sees_the_app_jdks(cx: &m
 }
 
 #[gpui_kit::test]
+fn the_start_balloon_of_a_failed_gradle_sync_offers_the_toolchain_jdk(cx: &mut TestAppContext) {
+    let mut rig = rig_fake_with(cx, &[], |project| {
+        gradle_project(project);
+        let plugins = project.join("build-logic/src/main/kotlin");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("kotlin-conventions.gradle.kts"), "kotlin { jvmToolchain(17) }").unwrap();
+    })
+    .0;
+    let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
+    backend.emit(IdeEvent::Notify {
+        level: NotifyLevel::Error,
+        title: "Gradle project sync failed".into(),
+        body: Some(
+            "Gradle could not sync gshop.\nCause: No locally installed toolchains match and toolchain download repositories have not been configured."
+                .into(),
+        ),
+    });
+    let ws = rig.ws.clone();
+    rig.until("the balloon", |cx| {
+        let overlay = ws.read_with(cx, |w, _| w.overlay().clone());
+        overlay.read_with(cx, |o, _| o.balloons().iter().any(|e| e.actions.iter().any(|a| a.0 == "Download JDK")))
+    });
+    let shown = balloons(&rig);
+    assert!(shown[0].0.contains("This build needs JDK 17"), "{shown:?}");
+}
+
+#[gpui_kit::test]
 fn a_gutter_run_in_a_module_uses_the_wrapper_of_the_build(cx: &mut TestAppContext) {
     let mut rig = rig_fake_with(cx, &[("feature/billing/src/test/kotlin/MoneyTest.kt", b"")], gradle_project).0;
     let data = rig.cx.update(|_, cx| Backend::data_dir(cx));
