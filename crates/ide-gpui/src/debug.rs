@@ -1482,7 +1482,7 @@ pub fn open_evaluate(debugger: Entity<Debugger>, window: &mut Window, cx: &mut A
                     .on_click(move |_, _, cx| debugger.update(cx, |d, cx| d.toggle_eval(path.clone(), cx)))
             },
         );
-        dialog.title("Evaluate").w(px(560.)).child(
+        dialog.title("Evaluate").w(px(560.)).on_ok(|_, _, _| false).child(
             div()
                 .flex()
                 .flex_col()

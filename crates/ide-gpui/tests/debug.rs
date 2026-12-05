@@ -858,3 +858,22 @@ fn up_and_down_in_the_console_field_walk_the_typed_expressions(cx: &mut TestAppC
     rig.cx.run_until_parked();
     assert_eq!(newest(&rig).as_deref(), Some("two"));
 }
+
+#[gpui_kit::test]
+fn enter_in_the_evaluate_dialog_keeps_it_open_for_the_result(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    open(&mut rig, &file);
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stand_at(file.clone(), 0, cx)));
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.simulate_keystrokes("alt-f8");
+    rig.cx.run_until_parked();
+    assert!(rig.cx.update(|window, cx| window.has_active_dialog(cx)), "alt-F8 opens the Evaluate dialog");
+    rig.cx.simulate_input("total");
+    rig.cx.simulate_keystrokes("enter");
+    rig.cx.run_until_parked();
+    assert!(rig.cx.update(|window, cx| window.has_active_dialog(cx)), "Enter runs the expression, the dialog stays");
+}
