@@ -56,7 +56,8 @@ actions!(
         Unsplit,
         UnsplitAll,
         ChangeSplitterOrientation,
-        MaximizeEditor
+        MaximizeEditor,
+        CloseNotifications
     ]
 );
 
@@ -1621,6 +1622,13 @@ impl Render for Workspace {
             .bg(p.frame)
             .text_color(p.fg)
             .text_size(metrics::FS_UI)
+            .on_action(cx.listener(|this, _: &CloseNotifications, _, cx| {
+                if this.overlay.read(cx).log_open() {
+                    this.overlay.update(cx, |o, cx| o.close_log(cx));
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &crate::lsp::RecentLocations, _, cx| {
                 this.editors.update(cx, |a, cx| a.recent_locations(cx))
             }))

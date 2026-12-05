@@ -757,7 +757,10 @@ impl Render for StatusBar {
                         .child(unread.to_string()),
                 )
             })
-            .on_click(cx.listener(|this, _, _, cx| this.overlay.update(cx, |o, cx| o.toggle_log(cx))));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.overlay.update(cx, |o, cx| o.toggle_log(cx))),
+            );
         let labelled: Vec<(Item, String)> =
             Item::ALL.into_iter().filter_map(|i| Some((i, self.label(i, cx)?))).collect();
         let widths: Vec<(Item, f32)> = labelled.iter().map(|(i, l)| (*i, self.width(*i, l, window, cx))).collect();

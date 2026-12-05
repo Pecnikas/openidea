@@ -207,3 +207,27 @@ fn the_log_clears_per_entry_and_all_shows_the_time_and_the_balloon_clock_waits_f
     assert!(overlay.read_with(&rig.cx, |o, _| o.log().is_empty()));
     let _ = ran;
 }
+
+#[gpui_kit::test]
+fn the_notification_log_closes_on_escape_and_on_a_click_elsewhere(cx: &mut TestAppContext) {
+    let (mut rig, _) = open(cx);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    rig.cx.update(|_, cx| overlay.update(cx, |o, cx| o.notify(ide_gpui::prompt::Level::Info, "saved", cx)));
+    rig.cx.run_until_parked();
+    let is_open = |rig: &Rig| overlay.read_with(&rig.cx, |o, _| o.log_open());
+    click(&mut rig, "notifications-bell");
+    assert!(is_open(&rig));
+    rig.cx.simulate_keystrokes("escape");
+    rig.cx.run_until_parked();
+    assert!(!is_open(&rig), "Escape closes the log");
+    click(&mut rig, "notifications-bell");
+    assert!(is_open(&rig));
+    click(&mut rig, "notifications-bell");
+    assert!(!is_open(&rig), "the bell closes it again");
+    click(&mut rig, "notifications-bell");
+    let editor = rig.cx.debug_bounds("status-indent").unwrap().center();
+    rig.cx.simulate_click(editor, Modifiers::default());
+    rig.cx.run_until_parked();
+    assert!(!is_open(&rig), "a click elsewhere closes the log");
+}
