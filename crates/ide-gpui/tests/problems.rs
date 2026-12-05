@@ -109,3 +109,23 @@ fn the_counts_with_thousands_of_problems_are_read_not_recomputed(cx: &mut TestAp
     assert_eq!(seen, (2500, 2500));
     assert!(start.elapsed() < std::time::Duration::from_millis(250), "2000 reads took {:?}", start.elapsed());
 }
+
+#[gpui_kit::test]
+fn the_options_menu_of_the_window_sorts_and_shows_the_preview(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"l0\n")]);
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Problems, cx)));
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.problems());
+    type Check = fn(ide_gpui::problems::Options) -> bool;
+    let checks: [(&str, Check); 2] = [("problems-menu-1", |o| o.by_severity), ("problems-menu-3", |o| o.preview)];
+    for (item, on) in checks {
+        rig.cx.run_until_parked();
+        rig.cx.update(|window, _| window.refresh());
+        let gear = rig.cx.debug_bounds("problems-options").expect("the options button").center();
+        rig.cx.simulate_click(gear, gpui_kit::Modifiers::none());
+        rig.cx.run_until_parked();
+        let row = rig.cx.debug_bounds(item).unwrap_or_else(|| panic!("no {item}")).center();
+        rig.cx.simulate_click(row, gpui_kit::Modifiers::none());
+        rig.cx.run_until_parked();
+        assert!(on(panel.read_with(&rig.cx, |p, _| p.options())), "{item}");
+    }
+}

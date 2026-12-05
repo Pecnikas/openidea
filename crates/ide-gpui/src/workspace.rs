@@ -1660,6 +1660,10 @@ impl Workspace {
             .tooltip(theme::tooltip(tip))
     }
 
+    pub fn problems(&self) -> Entity<ProblemsPanel> {
+        self.panel(ToolId::Problems).downcast().expect("the problems panel")
+    }
+
     fn panel(&self, tool: ToolId) -> AnyView {
         self.panels.iter().find(|(id, _)| *id == tool).map(|(_, v)| v.clone()).expect("every tool has a panel")
     }

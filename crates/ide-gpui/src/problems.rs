@@ -1,6 +1,7 @@
 //! The problems tool window: diagnostics of every file, grouped by file.
 
 use crate::backend::Backend;
+use crate::ctxpop;
 use crate::editor::EditorArea;
 use crate::lsp::{Intel, IntelEvent};
 use crate::theme::{self, metrics};
@@ -37,6 +38,12 @@ pub fn in_file_count(all: &[(PathBuf, Vec<Diagnostic>)], file: &Path) -> usize {
         .filter(|d| matches!(d.severity, Severity::Error | Severity::Warning))
         .count()
 }
+
+const OPTION_SORT: usize = 0;
+const OPTION_SEVERITY: usize = 1;
+const OPTION_NAME: usize = 2;
+const OPTION_PREVIEW: usize = 3;
+const OPTION_AUTOSCROLL: usize = 4;
 
 /// Rows drawn; the rest is counted in the header.
 const MAX_ROWS: usize = 500;
@@ -141,6 +148,7 @@ pub struct ProblemsPanel {
     options: Options,
     collapsed: HashSet<PathBuf>,
     selected: Option<(PathBuf, Pos)>,
+    menu: Option<Point<Pixels>>,
     preview: Option<Preview>,
     task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -164,10 +172,15 @@ impl ProblemsPanel {
             options: Options::default(),
             collapsed: HashSet::new(),
             selected: None,
+            menu: None,
             preview: None,
             task: None,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn options(&self) -> Options {
+        self.options
     }
 
     pub fn tab(&self) -> Tab {
@@ -356,19 +369,53 @@ impl Render for ProblemsPanel {
             .child(toggle("show-errors", "error", Opt::Errors, o.errors, cx))
             .child(toggle("show-warnings", "warning", Opt::Warnings, o.warnings, cx))
             .child(toggle("show-infos", "info", Opt::Infos, o.infos, cx))
-            .child(toggle("by-severity", "arrow-up", Opt::BySeverity, o.by_severity, cx))
-            .child(toggle("by-name", "arrow-down", Opt::ByName, o.by_name, cx))
-            .child(toggle("preview", "locate", Opt::Preview, o.preview, cx))
-            .child(
-                div()
-                    .id("autoscroll")
-                    .px_1()
-                    .text_size(metrics::FS_SMALL)
-                    .cursor_pointer()
-                    .when(o.autoscroll, |d| d.bg(p.selected))
-                    .child("Autoscroll")
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle(Opt::Autoscroll, cx))),
-            );
+            .child(self.button("problems-options", "more", self.menu.is_some(), &p, cx)
+                .debug_selector(|| "problems-options".to_owned())
+                .on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.menu = Some(window.mouse_position());
+                    cx.notify()
+                },
+            )));
+        let menu = self.menu.map(|at| {
+            let rows = vec![
+                ctxpop::Row::item(OPTION_SORT, "Sort By").when(false),
+                ctxpop::Row::item(OPTION_SEVERITY, "Severity").active(o.by_severity),
+                ctxpop::Row::item(OPTION_NAME, "Name").active(o.by_name),
+                ctxpop::Row::Sep,
+                ctxpop::Row::item(OPTION_PREVIEW, "Show Preview").active(o.preview),
+                ctxpop::Row::item(OPTION_AUTOSCROLL, "Autoscroll to Source").active(o.autoscroll),
+            ];
+            let (pick, close) = (cx.entity(), cx.entity());
+            ctxpop::menu(
+                "problems-menu",
+                at,
+                &rows,
+                move |id| {
+                    let panel = pick.clone();
+                    Box::new(move |_, _, cx| {
+                        panel.update(cx, |this, cx| {
+                            this.menu = None;
+                            let opt = match id {
+                                OPTION_SEVERITY => Opt::BySeverity,
+                                OPTION_NAME => Opt::ByName,
+                                OPTION_PREVIEW => Opt::Preview,
+                                _ => Opt::Autoscroll,
+                            };
+                            this.toggle(opt, cx)
+                        })
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |this, cx| {
+                        this.menu = None;
+                        cx.notify()
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
         let mut rows = Vec::new();
         let mut drawn = 0;
         for (n, (path, items)) in files.into_iter().enumerate() {
@@ -487,6 +534,7 @@ impl Render for ProblemsPanel {
                     .children(rows),
             )
             .children(preview)
+            .children(menu)
     }
 }
 
