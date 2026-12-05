@@ -1092,6 +1092,7 @@ pub struct TermPanel {
     rename: Option<(usize, Entity<input::InputState>, Subscription)>,
     shells: Vec<String>,
     shell_menu: Option<Point<Pixels>>,
+    tab_menu: Option<(usize, Point<Pixels>)>,
     _events: Subscription,
 }
 
@@ -1114,6 +1115,7 @@ impl TermPanel {
             rename: None,
             shells: Vec::new(),
             shell_menu: None,
+            tab_menu: None,
             _events: events,
         }
     }
@@ -1155,7 +1157,10 @@ impl TermPanel {
             input::InputEvent::Blur => this.end_rename(false, window, cx),
             _ => {}
         });
-        state.update(cx, |s, cx| s.focus(window, cx));
+        state.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx)
+        });
         self.rename = Some((tab, state, sub));
         cx.notify();
     }
@@ -1184,6 +1189,22 @@ impl TermPanel {
     }
 
     /// Opens the menu of installed shells at `at`; the list is read once.
+    pub fn open_tab_menu(&mut self, tab: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.tab_menu = Some((tab, at));
+        cx.notify();
+    }
+
+    fn run_tab_menu(&mut self, tab: usize, command: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_menu = None;
+        match command {
+            0 => self.begin_rename(tab, window, cx),
+            1 => self.close_tab(tab, cx),
+            2 => (0..self.tabs.len()).rev().for_each(|i| self.close_tab(i, cx)),
+            _ => (0..self.tabs.len()).rev().filter(|i| *i != tab).for_each(|i| self.close_tab(i, cx)),
+        }
+        cx.notify();
+    }
+
     pub fn open_shell_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         self.shell_menu = Some(at);
         if self.shells.is_empty() {
@@ -1406,6 +1427,10 @@ impl Render for TermPanel {
                             this.close_tab(i, cx)
                         })),
                 )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| this.open_tab_menu(i, e.position, cx)),
+                )
                 .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     if e.click_count() >= 2 {
                         this.begin_rename(i, window, cx);
@@ -1454,6 +1479,37 @@ impl Render for TermPanel {
                     close
                         .update(cx, |this, cx| {
                             this.shell_menu = None;
+                            cx.notify();
+                        })
+                        .ok();
+                },
+                cx,
+            )
+            .into_any_element()
+        });
+        let tab_menu = self.tab_menu.map(|(tab, at)| {
+            let rows = vec![
+                ctxpop::Row::item(0, "Rename Session\u{2026}"),
+                ctxpop::Row::Sep,
+                ctxpop::Row::item(1, "Close Tab"),
+                ctxpop::Row::item(2, "Close All Tabs"),
+                ctxpop::Row::item(3, "Close Other Tabs").when(self.tabs.len() > 1),
+            ];
+            let (pick, close) = (cx.entity().downgrade(), cx.entity().downgrade());
+            ctxpop::menu(
+                "term-tab-menu",
+                at,
+                &rows,
+                move |id| {
+                    let this = pick.clone();
+                    Box::new(move |_, window, cx| {
+                        this.update(cx, |this, cx| this.run_tab_menu(tab, id, window, cx)).ok();
+                    })
+                },
+                move |_, cx| {
+                    close
+                        .update(cx, |this, cx| {
+                            this.tab_menu = None;
                             cx.notify();
                         })
                         .ok();
@@ -1513,6 +1569,7 @@ impl Render for TermPanel {
             )
             .children(rename)
             .children(shell_menu)
+            .children(tab_menu)
             .child(div().flex_1().min_h_0().p_1().when_some(self.active_view().cloned(), |d, view| d.child(view)))
     }
 }

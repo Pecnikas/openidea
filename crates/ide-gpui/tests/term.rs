@@ -404,3 +404,26 @@ fn tabs_rename_reorder_and_offer_shells(cx: &mut TestAppContext) {
     let p = panel.clone();
     rig.until("the shell list", |cx| p.read_with(cx, |p, _| !p.shells().is_empty()));
 }
+
+#[gpui_kit::test]
+fn right_click_on_a_tab_offers_rename_session(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Terminal, cx)));
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.terminal().clone());
+    let p = panel.clone();
+    rig.until("a tab", |cx| p.read_with(cx, |p, _| p.tab_title(0).is_some()));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    let at = rig.cx.debug_bounds("term-tab-0").expect("the tab").center();
+    rig.cx.simulate_mouse_down(at, gpui_kit::MouseButton::Right, gpui_kit::Modifiers::none());
+    rig.cx.simulate_mouse_up(at, gpui_kit::MouseButton::Right, gpui_kit::Modifiers::none());
+    rig.cx.run_until_parked();
+    let row = rig.cx.debug_bounds("term-tab-menu-0").expect("Rename Session").center();
+    rig.cx.simulate_click(row, gpui_kit::Modifiers::none());
+    rig.cx.run_until_parked();
+    rig.cx.simulate_input("build");
+    rig.cx.simulate_keystrokes("enter");
+    rig.cx.run_until_parked();
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.tab_title(0).map(str::to_owned)).as_deref(), Some("build"));
+}
