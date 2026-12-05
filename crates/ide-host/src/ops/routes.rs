@@ -3,7 +3,9 @@
 //! the parsers and the index they feed, so this side stays a cheap scan.
 
 use crate::Host;
+use ide_command::command;
 use ide_core::IdeResult;
+use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
@@ -139,9 +141,153 @@ async fn route_sources(
     .await
 }
 
+/// One HTTP endpoint found in a route source, as Search Everywhere lists it (`EndpointEntry` of the web).
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Endpoint {
+    /// `GET`, `POST`, ..., or `ANY` for a mapping without a method.
+    pub method: String,
+    pub framework: String,
+    /// Class-level and method-level mapping joined; `{var}` kept.
+    pub url: String,
+    pub controller: String,
+    pub method_name: String,
+    pub path: ide_core::IpcPath,
+    pub line: u32,
+    pub col: u32,
+}
+
+fn join_url(prefix: &str, path: &str) -> String {
+    let joined = format!("/{}/{}", prefix.trim_matches('/'), path.trim_matches('/'));
+    let joined = joined.split('/').filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/");
+    format!("/{joined}")
+}
+
+/// Spring's mappings and Flask's / FastAPI's decorators of one file, one line per annotation: a class mapping prefixes the
+/// mappings of the methods after it. Annotations that span lines and router prefixes are not followed.
+pub(crate) fn endpoints_in(path: &Path, text: &str) -> Vec<Endpoint> {
+    let spring = Regex::new(r#"@(Get|Post|Put|Delete|Patch|Request)Mapping\b(?:\(([^)]*)\))?"#).expect("a pattern");
+    let quoted = Regex::new(r#""([^"]*)""#).expect("a pattern");
+    let verb = Regex::new(r"RequestMethod\.([A-Z]+)").expect("a pattern");
+    let class = Regex::new(r"\b(?:class|interface|object)\s+([A-Za-z_][A-Za-z0-9_]*)").expect("a pattern");
+    let function = Regex::new(r"(?:\bfun\s+|\bdef\s+|\s)([A-Za-z_][A-Za-z0-9_]*)\s*\(").expect("a pattern");
+    let decorator = Regex::new(r#"^@\w+\.(get|post|put|delete|patch|route)\(\s*["']([^"']*)["'](.*)"#).expect("a pattern");
+    let methods = Regex::new(r#"["']([A-Za-z]+)["']"#).expect("a pattern");
+    let python = path.extension().is_some_and(|e| e == "py");
+    let (mut prefix, mut controller) = (String::new(), String::new());
+    let mut pending: Vec<(String, String, u32)> = Vec::new();
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        let line_no = n as u32;
+        if python {
+            if let Some(c) = decorator.captures(trimmed) {
+                let given = c[3].to_owned();
+                let verbs: Vec<String> = if &c[1] == "route" {
+                    match given.find("methods") {
+                        Some(at) => methods.captures_iter(&given[at..]).map(|m| m[1].to_uppercase()).collect(),
+                        None => vec!["GET".into()],
+                    }
+                } else {
+                    vec![c[1].to_uppercase()]
+                };
+                pending.extend(verbs.into_iter().map(|v| (v, c[2].to_owned(), line_no)));
+            } else if let Some(c) = trimmed.strip_prefix("def ").and_then(|_| function.captures(trimmed)) {
+                for (method, url, at) in pending.drain(..) {
+                    out.push(Endpoint {
+                        method,
+                        framework: "python".into(),
+                        url: join_url("", &url),
+                        controller: path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
+                        method_name: c[1].to_owned(),
+                        path: path.to_path_buf().into(),
+                        line: at,
+                        col: 0,
+                    });
+                }
+            }
+            continue;
+        }
+        let mappings: Vec<_> = spring.captures_iter(trimmed).collect();
+        if !mappings.is_empty() && !trimmed.contains("fun ") && !class.is_match(trimmed) {
+            for m in mappings {
+                let args = m.get(2).map_or("", |a| a.as_str());
+                let url = quoted.captures(args).map_or(String::new(), |q| q[1].to_owned());
+                let method = match &m[1] {
+                    "Request" => verb.captures(args).map_or("ANY".to_owned(), |v| v[1].to_owned()),
+                    other => other.to_uppercase(),
+                };
+                pending.push((method, url, line_no));
+            }
+            continue;
+        }
+        if let Some(c) = class.captures(trimmed).filter(|_| !trimmed.starts_with("//")) {
+            prefix = pending.iter().find(|p| p.0 == "ANY").map_or(String::new(), |p| p.1.clone());
+            controller = c[1].to_owned();
+            pending.clear();
+            continue;
+        }
+        if !pending.is_empty() {
+            if let Some(c) = function.captures(trimmed) {
+                for (method, url, at) in pending.drain(..) {
+                    out.push(Endpoint {
+                        method,
+                        framework: "spring".into(),
+                        url: join_url(&prefix, &url),
+                        controller: controller.clone(),
+                        method_name: c[1].to_owned(),
+                        path: path.to_path_buf().into(),
+                        line: at,
+                        col: 0,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A query matches a route when each word is in `METHOD url controller.method`; shorter URLs come first.
+fn route_matches(e: &Endpoint, query: &str) -> bool {
+    let hay = format!("{} {} {}.{}", e.method, e.url, e.controller, e.method_name).to_lowercase();
+    query.split_whitespace().all(|w| hay.contains(&w.to_lowercase()))
+}
+
+/// Search Everywhere's Endpoints tab: the HTTP endpoints of the project's route sources that match `query`.
+#[command(trust = always)]
+pub async fn routes_search(host: &Host, window: &str, query: String, limit: u32) -> IdeResult<Vec<Endpoint>> {
+    let mut sources = spring_route_sources(host, window).await?;
+    sources.extend(python_route_sources(host, window).await?);
+    host.blocking(move || {
+        let mut found: Vec<Endpoint> = sources
+            .iter()
+            .flat_map(|s| endpoints_in(&s.path.0, &s.text))
+            .filter(|e| route_matches(e, &query))
+            .collect();
+        found.sort_by(|a, b| (a.url.len(), &a.url, &a.method).cmp(&(b.url.len(), &b.url, &b.method)));
+        found.truncate(limit as usize);
+        Ok(found)
+    })
+    .await
+}
+
+ide_command::domain!(routes: routes_search);
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spring_and_flask_routes_are_read_from_their_annotations() {
+        let java = "@RestController\n@RequestMapping(\"/api\")\nclass Menu {\n    @GetMapping(\"/menu/{id}\")\n    String one() {}\n    @PostMapping(\"items\")\n    void add() {}\n}\n";
+        let found = endpoints_in(Path::new("Menu.java"), java);
+        let got: Vec<_> = found.iter().map(|e| (e.method.as_str(), e.url.as_str(), e.method_name.as_str())).collect();
+        assert_eq!(got, [("GET", "/api/menu/{id}", "one"), ("POST", "/api/items", "add")]);
+        let py = "@app.route(\"/home\", methods=[\"GET\", \"POST\"])\ndef home():\n    pass\n@router.delete(\"/x\")\ndef gone():\n    pass\n";
+        let found = endpoints_in(Path::new("app.py"), py);
+        let got: Vec<_> = found.iter().map(|e| (e.method.as_str(), e.url.as_str())).collect();
+        assert_eq!(got, [("GET", "/home"), ("POST", "/home"), ("DELETE", "/x")]);
+    }
 
     #[test]
     fn the_project_folder_is_scanned_even_without_other_content_roots() {

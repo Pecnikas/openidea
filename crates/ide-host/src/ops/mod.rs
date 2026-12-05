@@ -126,6 +126,7 @@ ide_command::domains!(
     project: crate::ops::project,
     refactor: crate::ops::refactor,
     rst: crate::ops::rst,
+    routes: crate::ops::routes,
     run: crate::ops::run,
     run_commands: crate::ops::run::commands,
     scaffold: crate::ops::scaffold,

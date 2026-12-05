@@ -117,3 +117,21 @@ fn the_preview_button_shows_the_lines_of_the_selected_file(cx: &mut TestAppConte
     rig.until("the preview", |cx| probe.read_with(cx, |e, _| !e.preview_lines().is_empty()));
     assert_eq!(e.read_with(&rig.cx, |e, _| e.preview_lines()), vec!["say needle here", "second"]);
 }
+
+#[gpui_kit::test]
+fn the_endpoints_tab_lists_the_routes_of_the_project_and_enter_opens_the_handler(cx: &mut TestAppContext) {
+    let java = "@RestController\n@RequestMapping(\"/api\")\nclass Menu {\n    @GetMapping(\"/menu/{id}\")\n    String one() { return \"\"; }\n}\n";
+    let mut rig = rig_with(cx, &[("src/Menu.java", java.as_bytes()), ("src/Plain.java", b"class Plain {}\n")]);
+    let e = show(&mut rig);
+    rig.cx.simulate_input("/endpoints menu");
+    let probe = e.clone();
+    rig.until("the endpoint", |cx| probe.read_with(cx, |e, _| !e.entries(Sec::Endpoints).is_empty()));
+    e.read_with(&rig.cx, |e, _| {
+        assert_eq!(e.tab(), Tab::Endpoints);
+        assert_eq!(e.entries(Sec::Endpoints)[0].label, "GET /api/menu/{id}");
+        assert!(e.entries(Sec::Endpoints)[0].detail.starts_with("Menu.one"));
+    });
+    rig.cx.simulate_keystrokes("enter");
+    let ws = rig.ws.clone();
+    rig.until("the handler file", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+}
