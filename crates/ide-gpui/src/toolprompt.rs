@@ -51,6 +51,9 @@ pub fn gradle_jdk_failure(message: &str) -> bool {
         || toolchain_need(message).is_some()
 }
 
+/// jdtls's own text for a Gradle import that failed in the build: the cause may be a toolchain JDK no one installed.
+const PHASED_FAILURE: [&str; 2] = ["The supplied phased action failed", "Could not run phased build action"];
+
 /// The JDK a Gradle toolchain lookup could not find ("... matching: {languageVersion=17, ...}").
 pub fn toolchain_need(message: &str) -> Option<u32> {
     let rest = &message[message.find("Cannot find a Java installation")?..];
@@ -127,10 +130,17 @@ impl ToolPrompts {
     /// the message ("needs JDK N or newer"), else from the Gradle version of the project.
     pub fn notify(&mut self, level: Level, text: String, cx: &mut Context<Self>) {
         let named = jdk_need(&text).filter(|(_, language_server)| !language_server).map(|(v, _)| v).or_else(|| toolchain_need(&text));
-        if named.is_none() && !gradle_jdk_failure(&text) {
+        if named.is_none() && !gradle_jdk_failure(&text) && !PHASED_FAILURE.iter().any(|m| text.contains(m)) {
             return self.overlay.update(cx, |o, cx| o.notify(level, text, cx));
         }
-        let needed = self.backend.call(cx, |host, w| async move { ops::tools::gradle_jdk_needed(&host, &w).await });
+        let toolchain_only = named.is_none() && PHASED_FAILURE.iter().any(|m| text.contains(m));
+        let toolchain = toolchain_only || toolchain_need(&text).is_some();
+        let needed = self.backend.call(cx, move |host, w| async move {
+            match toolchain_only {
+                true => ops::tools::gradle_toolchain_missing(&host, &w).await,
+                false => ops::tools::gradle_jdk_needed(&host, &w).await,
+            }
+        });
         cx.spawn(async move |this, cx| {
             let version = match named {
                 Some(v) => Some(v),
@@ -144,7 +154,7 @@ impl ToolPrompts {
                 let download: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_, cx| {
                     this_entity.update(cx, |this, cx| this.download_jdk(version, false, cx)).ok();
                 });
-                let text = if toolchain_need(&text).is_some() {
+                let text = if toolchain {
                     format!("{text}\nThis build needs JDK {version}.")
                 } else {
                     format!("{text}\nThis project's Gradle runs on JDK {version}.")

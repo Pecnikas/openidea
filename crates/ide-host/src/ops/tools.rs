@@ -193,6 +193,12 @@ pub async fn gradle_jdk_needed(host: &Host, window: &str) -> IdeResult<Option<u3
     .await
 }
 
+/// A toolchain JDK the window's Gradle build asks for and none installed has (`jvmToolchain(17)`).
+pub async fn gradle_toolchain_missing(host: &Host, window: &str) -> IdeResult<Option<u32>> {
+    let root = host.project(window)?.root.clone();
+    blocking(move || Ok(ide_sdk::apply::missing_gradle_toolchain(&root))).await
+}
+
 /// The Java version the window's jdtls needs; `None` while it isn't installed or doesn't tell.
 #[command(trust = always)]
 pub async fn jdtls_required_java(host: &Host, window: &str) -> IdeResult<Option<u32>> {

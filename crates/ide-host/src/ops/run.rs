@@ -649,7 +649,33 @@ async fn start_inner(
         }
         None => on_output,
     };
+    let on_output = if matches!(config.kind.as_str(), "gradle" | "junit") {
+        gradle_toolchain_notice(on_output, sink.clone())
+    } else {
+        on_output
+    };
     host.processes.start(&project.root, &config, &options, sink, Box::new(move |c| on_output(c)))
+}
+
+const NO_TOOLCHAIN: &str = "Cannot find a Java installation on your machine";
+
+/// A build that asks for a JDK none installed has: its output says so in a line, the window gets it once as a
+/// notification (the UI offers the download from it).
+fn gradle_toolchain_notice(on_output: Emit<OutputChunk>, sink: ide_core::SharedSink) -> Emit<OutputChunk> {
+    let said = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    Arc::new(move |chunk| {
+        if let OutputChunk::Stdout { text } | OutputChunk::Stderr { text } = &chunk
+            && let Some(line) = text.lines().find(|l| l.contains(NO_TOOLCHAIN))
+            && !said.swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            sink.emit(ide_core::IdeEvent::Notify {
+                level: ide_core::event::NotifyLevel::Error,
+                title: "Gradle".into(),
+                body: Some(line.trim().to_owned()),
+            });
+        }
+        on_output(chunk)
+    })
 }
 
 /// The `-project` / `-workspace` an Xcode configuration builds, relative to its folder.

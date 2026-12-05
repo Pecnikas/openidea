@@ -83,6 +83,17 @@ pub(super) async fn choose_kotlin_debugger(host: &Host, window: &str, config: La
     }
 }
 
+/// The port of kotlin-lsp's debug server when it is ready now; `None` otherwise, without a notice
+/// or a wait for the import: the caller stays on its own debugger then.
+pub async fn ready_debug_port(host: &Host, window: &str, path: PathBuf) -> Option<u16> {
+    let lsp = host.project(window).ok()?.lsp.clone();
+    let cancel = CancellationToken::new();
+    let ask = lsp.kotlin_debug_server(&path, Duration::ZERO, &cancel);
+    let answer = tokio::time::timeout(Duration::from_secs(5), ask).await;
+    cancel.cancel();
+    answer.ok()?.ok().map(|server| server.port)
+}
+
 /// kotlin-lsp is only reached through the port its language server opened; without one
 /// ide-dap would try to spawn a `kotlin-lsp` adapter that does not exist.
 fn require_debug_server(config: &LaunchConfig) -> IdeResult<()> {

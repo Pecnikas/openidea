@@ -74,28 +74,76 @@ pub fn java_project_name(root: &Path) -> String {
     }
 }
 
-/// Kotlin kept anywhere under `src` (symlinked directories are not followed). A Gradle build's
-/// top directory holds no `src`: its modules do, so the whole tree counts there.
-fn has_kotlin_sources(module: &Path) -> bool {
-    let multi = module.join("settings.gradle").exists() || module.join("settings.gradle.kts").exists();
-    let (mut pending, depth_limit) = (vec![(if multi { module.to_path_buf() } else { module.join("src") }, 0)], 6);
-    while let Some((dir, depth)) = pending.pop() {
+/// A `.{ext}` file kept anywhere under `src` (symlinked directories are not followed). A Gradle
+/// build's top directory holds no `src`: its modules do, so the whole tree counts there, except
+/// hidden and generated folders, `buildSrc` and builds of their own (a nested `settings.gradle*`).
+fn has_sources(module: &Path, ext: &str) -> bool {
+    let has_settings = |d: &Path| d.join("settings.gradle").exists() || d.join("settings.gradle.kts").exists();
+    let multi = has_settings(module);
+    let mut pending = vec![if multi { module.to_path_buf() } else { module.join("src") }];
+    while let Some(dir) = pending.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             let Ok(kind) = entry.file_type() else { continue };
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            let skip = multi && (name.starts_with('.') || matches!(&*name, "build" | "bin" | "node_modules"));
             if kind.is_dir() {
-                if !skip && depth < depth_limit {
-                    pending.push((entry.path(), depth + 1));
+                let skip = multi
+                    && (name.starts_with('.')
+                        || matches!(&*name, "build" | "bin" | "node_modules" | "buildSrc")
+                        || has_settings(&entry.path()));
+                if !skip {
+                    pending.push(entry.path());
                 }
-            } else if entry.path().extension().is_some_and(|e| e == "kt") {
+            } else if entry.path().extension().is_some_and(|e| e == ext) {
                 return true;
             }
         }
     }
     false
+}
+
+fn has_kotlin_sources(module: &Path) -> bool {
+    has_sources(module, "kt")
+}
+
+/// Who debugs the JVM of `dir`: java-debug, which keeps Java breakpoints, Evaluate and Reload Changed Classes.
+/// A module that mixes Java and Kotlin moves to kotlin-lsp's debugger only when it is ready and a `.kt`
+/// breakpoint is set; never to kotlin-debug-adapter, which has none of those. A Kotlin-only module is
+/// kotlin-debug-adapter's (or kotlin-lsp's, as the host chooses).
+enum Debugger {
+    Java,
+    Kotlin,
+    KotlinLsp(u16),
+}
+
+async fn debugger_for(host: &Host, window: &str, dir: &Path, explicit_kotlin: bool, kotlin_breakpoint: bool) -> Debugger {
+    if explicit_kotlin {
+        return Debugger::Kotlin;
+    }
+    if !has_kotlin_sources(dir) {
+        return Debugger::Java;
+    }
+    if !has_sources(dir, "java") {
+        return Debugger::Kotlin;
+    }
+    if kotlin_breakpoint && let Some(port) = ops::debug::kotlin_lsp_debug_port(host, window, dir.to_path_buf()).await {
+        return Debugger::KotlinLsp(port);
+    }
+    Debugger::Java
+}
+
+/// Whether one of the breakpoints is in a `.kt` file.
+pub fn has_kotlin_breakpoint<V>(files: &std::collections::BTreeMap<PathBuf, V>) -> bool {
+    files.keys().any(|p| p.extension().is_some_and(|e| e == "kt"))
+}
+
+fn into_kotlin_lsp(mut launch: LaunchConfig, port: u16) -> LaunchConfig {
+    let mut extra: Value = launch.extra_json.as_deref().and_then(|e| serde_json::from_str(e).ok()).unwrap_or(json!({}));
+    extra["debugServer"] = json!(port);
+    launch.adapter = ide_dap::kotlin_lsp::ADAPTER.into();
+    launch.extra_json = Some(extra.to_string());
+    launch
 }
 
 pub struct Facts<'a> {
@@ -176,6 +224,7 @@ pub async fn java_launch(
     window: &str,
     root: &Path,
     config: RunConfig,
+    kotlin_breakpoint: bool,
 ) -> IdeResult<(LaunchConfig, String)> {
     let parsed = javarun::parse_java_args(&config.args);
     if parsed.main_class.is_none() {
@@ -201,8 +250,11 @@ pub async fn java_launch(
         shorten: info.shorten_command_line.as_deref(),
     };
     let module_dir = root.join(&module);
-    if config.debug_adapter.as_deref() == Some(KOTLIN_ADAPTER) || has_kotlin_sources(&module_dir) {
-        return Ok((kotlin_launch(&facts), module));
+    let explicit = config.debug_adapter.as_deref() == Some(KOTLIN_ADAPTER);
+    match debugger_for(host, window, &module_dir, explicit, kotlin_breakpoint).await {
+        Debugger::Kotlin => return Ok((kotlin_launch(&facts), module)),
+        Debugger::KotlinLsp(port) => return Ok((into_kotlin_lsp(kotlin_launch(&facts), port), module)),
+        Debugger::Java => {}
     }
     if ops::java::java_debug_adapter(host, window, PathBuf::from(&module))? == JAVA_ANALYZER {
         return Err(IdeError::unavailable(
@@ -238,6 +290,7 @@ pub async fn attach_launch(
     root: &Path,
     config: &RunConfig,
     port: u16,
+    kotlin_breakpoint: bool,
 ) -> IdeResult<(LaunchConfig, String)> {
     let module = run_module(root, config);
     let dir = root.join(&module);
@@ -252,8 +305,10 @@ pub async fn attach_launch(
         extra_json: Some(extra.to_string()),
     };
     let listening = json!({"projectRoot": dir, "hostName": "127.0.0.1", "port": port, "timeout": 30_000});
-    if has_kotlin_sources(&dir) {
-        return Ok((attach(KOTLIN_ADAPTER, listening), module));
+    match debugger_for(host, window, &dir, false, kotlin_breakpoint).await {
+        Debugger::Kotlin => return Ok((attach(KOTLIN_ADAPTER, listening), module)),
+        Debugger::KotlinLsp(port) => return Ok((into_kotlin_lsp(attach(KOTLIN_ADAPTER, listening), port), module)),
+        Debugger::Java => {}
     }
     if ops::java::java_debug_adapter(host, window, PathBuf::from(&module))? == JAVA_ANALYZER {
         return Ok((attach(JAVA_ANALYZER, listening), module));
@@ -369,6 +424,19 @@ mod tests {
         assert!(!has_kotlin_sources(&top), "a plain folder without src");
         std::fs::write(top.join("settings.gradle.kts"), "").unwrap();
         assert!(has_kotlin_sources(&top), "the modules of a Gradle build count");
+        let deep = top.join("a/b/c/d/e/f/g/h");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("D.java"), "").unwrap();
+        assert!(has_sources(&top, "java"), "no depth limit below the build top");
+        std::fs::remove_dir_all(top.join("a")).unwrap();
+        std::fs::create_dir_all(top.join("buildSrc/src")).unwrap();
+        std::fs::write(top.join("buildSrc/src/B.java"), "").unwrap();
+        std::fs::create_dir_all(top.join("other")).unwrap();
+        std::fs::write(top.join("other/settings.gradle"), "").unwrap();
+        std::fs::write(top.join("other/O.java"), "").unwrap();
+        assert!(!has_sources(&top, "java"), "buildSrc and builds of their own are not this build's");
+        assert!(has_kotlin_breakpoint(&std::collections::BTreeMap::from([(PathBuf::from("/p/Main.kt"), ())])));
+        assert!(!has_kotlin_breakpoint(&std::collections::BTreeMap::from([(PathBuf::from("/p/A.java"), ())])));
         std::fs::remove_dir_all(dir).ok();
     }
 

@@ -125,7 +125,7 @@ fn a_toolchain_the_build_asks_for_is_offered_and_gradle_sees_the_app_jdks(cx: &m
     backend.emit(IdeEvent::Notify {
         level: NotifyLevel::Error,
         title: "Gradle".into(),
-        body: Some("Cannot find a Java installation on your machine matching: {languageVersion=17, vendor=any}".into()),
+        body: Some("The supplied phased action failed with an exception.".into()),
     });
     let ws = rig.ws.clone();
     rig.until("the balloon", |cx| {
@@ -133,6 +133,8 @@ fn a_toolchain_the_build_asks_for_is_offered_and_gradle_sees_the_app_jdks(cx: &m
         overlay.read_with(cx, |o, _| o.balloons().iter().any(|e| e.actions.iter().any(|a| a.0 == "Download JDK")))
     });
 
+    let shown = balloons(&rig);
+    assert!(shown[0].0.contains("needs JDK 17"), "{shown:?}");
     let needed = Arc::new(Mutex::new(None));
     let slot = needed.clone();
     let task = rig.cx.update(|_, cx| {
@@ -147,24 +149,22 @@ fn a_toolchain_the_build_asks_for_is_offered_and_gradle_sees_the_app_jdks(cx: &m
     let mut config = ide_gpui::targets::config(&target, &project.join("src/MoneyTest.kt"), "src/MoneyTest.kt").unwrap();
     ide_sdk::apply::apply_to_run_configs_in(std::slice::from_mut(&mut config), &project, None, &Default::default());
     let jdk = data.canonicalize().unwrap().join("tools/jdks/jdk-8");
-    assert!(
-        config.args.iter().any(|a| a.starts_with("-Dorg.gradle.java.installations.paths=") && a.contains(&*jdk.to_string_lossy())),
-        "{:?}",
-        config.args
-    );
+    assert!(config.args.iter().any(|a| a.starts_with("-Porg.gradle.java.installations.fromEnv=")), "{:?}", config.args);
+    assert_eq!(config.env.get("OPENIDEA_JDK_8").map(String::as_str), jdk.to_str(), "{:?}", config.env);
 }
 
 #[gpui_kit::test]
 fn a_gutter_run_in_a_module_uses_the_wrapper_of_the_build(cx: &mut TestAppContext) {
-    let mut rig = rig_fake_with(cx, &[("feature/billing/src/main/kotlin/Main.kt", b"")], gradle_project).0;
+    let mut rig = rig_fake_with(cx, &[("feature/billing/src/test/kotlin/MoneyTest.kt", b"")], gradle_project).0;
     let data = rig.cx.update(|_, cx| Backend::data_dir(cx));
     fake_jdk(&ide_tools::jdk::jdks_dir(&data), 11);
     ide_sdk::java::rescan_jdks();
     let project = rig.project();
     std::fs::write(project.join("feature/billing/build.gradle.kts"), "").unwrap();
-    let rel = "feature/billing/src/main/kotlin/Main.kt";
-    let main = ide_gpui::targets::find(rel, "fun main() {\n}\n");
-    let config = ide_gpui::targets::config(&main[0], &project.join(rel), rel).expect("a Run menu for a Kotlin main");
+    let rel = "feature/billing/src/test/kotlin/MoneyTest.kt";
+    let found = ide_gpui::targets::find(rel, "class MoneyTest {\n  @Test fun adds() {}\n}\n");
+    let test = found.iter().find(|t| t.kind == Kind::Test).unwrap();
+    let config = ide_gpui::targets::config(test, &project.join(rel), rel).unwrap();
 
     let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
     let out = Arc::new(Mutex::new(String::new()));

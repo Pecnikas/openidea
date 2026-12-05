@@ -6,6 +6,7 @@ mod native_tests;
 mod output;
 
 use crate::Host;
+pub use kotlin::ready_debug_port as kotlin_lsp_debug_port;
 use ide_command::command;
 use ide_core::{DebugSessionId, IdeResult};
 use ide_dap::*;
