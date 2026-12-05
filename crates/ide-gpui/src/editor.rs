@@ -31,7 +31,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{
-    Editor, EditorState, GutterColumn, IndentInline, InlayHint, InputEditsEvent, InputHitArea, OutdentInline, Position,
+    Editor, EditorState, GutterColumn, IndentInline, InlayHint, InputEditsEvent, InputEvent, InputHitArea, OutdentInline, Position,
     RopeExt as _, TabSize, ToggleCodeActions,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -262,6 +262,11 @@ impl DocView {
             }),
             cx.subscribe_in(&state, window, |this, _, event: &InputEditsEvent, window, cx| {
                 this.on_edits(event, window, cx)
+            }),
+            cx.subscribe_in(&state, window, |this, _, event: &InputEvent, _, cx| {
+                if let (InputEvent::CompletionAccepted(data), Some(p)) = (event, &this.provider) {
+                    p.accepted(data.as_ref().and_then(|d| d.as_u64()).map(|n| n as usize), cx);
+                }
             }),
             cx.subscribe_in(&events, window, |this, _, event: &BackendEvent, window, cx| {
                 this.on_backend(event, window, cx)

@@ -146,6 +146,8 @@ pub enum InputEvent {
     PressEnter { secondary: bool, shift: bool },
     Focus,
     Blur,
+    /// OpenIDEA: a completion item was accepted; the payload is its `data`.
+    CompletionAccepted(Option<serde_json::Value>),
 }
 
 /// OpenIDEA: a label drawn in the row before the character at `offset`. It owns no text: the

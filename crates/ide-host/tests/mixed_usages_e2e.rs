@@ -199,3 +199,59 @@ async fn java_usages_and_super_method_reach_kotlin() {
     );
     assert!(supers.iter().any(|s| s.contains("PaymentGateway.kt") && s.ends_with("uri=None")), "{supers:?}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn kotlin_completion_carries_its_edit_and_import() {
+    let Fixture { root, host, _tmp, .. } = start().await;
+    let kotlin = "core/model/src/test/kotlin/shop/core/model/MoneyTest.kt";
+    let file = "feature/orders/src/main/kotlin/shop/orders/OrderService.kt";
+    let path = root.join(file);
+    let text = std::fs::read_to_string(&path).unwrap().replace(
+        "    fun summaries(): List<OrderSummary> = repo.all().map(::summarize)",
+        "    fun summaries(): List<OrderSummary> = repo.all().map(::summarize)\n    fun a() = repo.al\n    fun b(x: BigDecim) = 1\n    fun c(x: LocalDa) = 1",
+    );
+    std::fs::write(&path, &text).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(420);
+    while Instant::now() < deadline {
+        if goto(&host, &root, kotlin, "Money(", "Money").await.iter().any(|p| p.ends_with("Money.kt")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    let mut all = Vec::new();
+    for (line_has, word, label) in
+        [("fun a()", "repo.al", "all"), ("fun b(", "BigDecim", "BigDecimal"), ("fun c(", "LocalDa", "LocalDate")]
+    {
+        let (doc, at) = offset(&host, &root, file, line_has, word).await;
+        let at = Pos::new(at.line, at.col + word.encode_utf16().count() as u32);
+        let mut found = None;
+        while Instant::now() < deadline && found.is_none() {
+            let list =
+                ops::lsp::lsp_completion(&host, WINDOW, ide_core::RequestId::next(), doc, at, None).await.unwrap();
+            found = list.items.into_iter().find(|i| i.label == label || i.label.starts_with(&format!("{label} ")));
+            if found.is_none() {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        }
+        let item = found.unwrap_or_else(|| panic!("no {label}"));
+        let command = item.command.clone().expect("the item's command");
+        assert!(item.insert_text.is_empty(), "{item:?}");
+        ops::lsp::lsp_execute_command(&host, WINDOW, doc, command).await.unwrap();
+        let before = ops::doc::doc_snapshot(&host, WINDOW, DocId(doc.0)).await.unwrap().text;
+        let mut now = before.clone();
+        for _ in 0..50 {
+            now = ops::doc::doc_snapshot(&host, WINDOW, DocId(doc.0)).await.unwrap().text;
+            if now != before {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        println!("AFTER {label}: {now}");
+        all.push(now);
+    }
+    let last = all.last().unwrap();
+    assert!(last.contains("repo.all()"), "{last}");
+    assert!(last.contains("x: BigDecimal)") && last.contains("import java.math.BigDecimal"), "{last}");
+    assert!(last.contains("x: LocalDate)") && last.contains("import java.time.LocalDate"), "{last}");
+}
