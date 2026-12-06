@@ -70,6 +70,14 @@ impl SelectionGeometry {
         Some(hit)
     }
 
+    pub fn painted_lines(&self, side: DiffSide) -> Vec<String> {
+        self.runs
+            .iter()
+            .filter(|run| run.side == side && run.visible.size.width > px(1.) && run.visible.size.height > px(1.))
+            .map(|run| run.document.lines(side)[run.line_ix].text().to_string())
+            .collect()
+    }
+
     /// Where each painted run of `side`'s line `line_ix` sits.
     #[cfg(test)]
     pub fn run_bounds(&self, side: DiffSide, line_ix: usize) -> Vec<Bounds<Pixels>> {

@@ -617,6 +617,10 @@ impl DiffState {
     pub(crate) fn selection(&self) -> &TextSelectionHandle {
         &self.selection
     }
+    /// The text of the lines of `side` that the last paint showed inside the viewport, in paint order.
+    pub fn painted_lines(&self, side: DiffSide) -> Vec<String> {
+        self.geometry.borrow().painted_lines(side)
+    }
     pub(crate) fn geometry(&self) -> &Rc<RefCell<SelectionGeometry>> {
         &self.geometry
     }

@@ -716,3 +716,35 @@ fn the_unified_viewer_hands_the_editor_back_to_the_tab(cx: &mut TestAppContext) 
     rig.cx.run_until_parked();
     assert_eq!(active(&rig), a);
 }
+
+#[gpui_kit::test]
+fn the_commit_diff_of_an_added_file_paints_its_text_on_the_right_in_both_modes(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::DiffSide;
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("money.go"), "package money\n\nfunc Add(a, b int) int { return a + b }\n").unwrap();
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-qm", "money"]);
+    show_log(&mut rig, &git, true);
+    let at = rig.cx.debug_bounds("git-details-file-0").expect("the file").center();
+    double_click(&mut rig, at);
+    let tab = diff_tab(&rig);
+    loaded(&mut rig, &tab, "the added file");
+    let (sides, files) = tab.read_with(&rig.cx, |t, cx| {
+        let f = &t.state().read(cx).files()[0];
+        let lines: Vec<(DiffSide, String)> = f.source_lines().map(|(p, s)| (p.side(), s.to_string())).collect();
+        (t.sides().cloned(), (f.status(), f.additions(), f.deletions(), lines))
+    });
+    assert_eq!(sides.as_ref().map(|s| s.0.as_str()), Some(""));
+    assert_eq!((files.0, files.1, files.2), (gpui_kit::component::diff::DiffFileStatus::Added, 3, 0));
+    assert_eq!(files.3[0], (DiffSide::Modified, "package money".to_owned()));
+    for mode in [gpui_kit::component::diff::DiffMode::Unified, gpui_kit::component::diff::DiffMode::Split] {
+        rig.cx.update(|_, cx| tab.update(cx, |t, cx| t.set_mode(mode, cx)));
+        for _ in 0..3 {
+            rig.cx.run_until_parked();
+            rig.cx.update(|window, _| window.refresh());
+        }
+        let painted = tab.read_with(&rig.cx, |t, cx| t.state().read(cx).painted_lines(DiffSide::Modified));
+        assert_eq!(painted, ["package money", "func Add(a, b int) int { return a + b }"], "{mode:?}");
+    }
+}
