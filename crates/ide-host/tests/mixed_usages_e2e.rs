@@ -53,6 +53,7 @@ async fn goto(host: &Host, root: &Path, file: &str, line_has: &str, word: &str) 
 struct Fixture {
     source: PathBuf,
     jdks: PathBuf,
+    app: PathBuf,
     root: PathBuf,
     host: Arc<Host>,
     events: Arc<Mutex<Vec<IdeEvent>>>,
@@ -108,6 +109,17 @@ async fn start() -> Fixture {
     let seen: Vec<u32> = ide_sdk::java::rescan_jdks().iter().map(|j| j.major).collect();
     println!("JDKs visible at the start: {seen:?}");
 
+    let (host, events) = open_host(&app, &root);
+    let tmp = if keep {
+        std::mem::forget(tmp);
+        None
+    } else {
+        Some(tmp)
+    };
+    Fixture { source, jdks, app, root, host, events, _tmp: tmp }
+}
+
+fn open_host(app: &Path, root: &Path) -> (Arc<Host>, Arc<Mutex<Vec<IdeEvent>>>) {
     let events: Arc<Mutex<Vec<IdeEvent>>> = Arc::default();
     let host = Arc::new(Host::new(HostConfig {
         sink_for: Box::new({
@@ -117,17 +129,11 @@ async fn start() -> Fixture {
                 Arc::new(move |e: IdeEvent| events.lock().unwrap().push(e))
             }
         }),
-        ..common::host_config(&app)
+        ..common::host_config(app)
     }));
-    host.trust.decide(&root, true, false).unwrap();
-    host.open_project(WINDOW, &root).unwrap();
-    let tmp = if keep {
-        std::mem::forget(tmp);
-        None
-    } else {
-        Some(tmp)
-    };
-    Fixture { source, jdks, root, host, events, _tmp: tmp }
+    host.trust.decide(root, true, false).unwrap();
+    host.open_project(WINDOW, root).unwrap();
+    (host, events)
 }
 
 async fn offset(host: &Host, root: &Path, file: &str, line_has: &str, word: &str) -> (DocId, Pos) {
@@ -390,4 +396,174 @@ async fn change_signature_renames_a_method_and_its_call() {
     let now = ops::doc::doc_snapshot(&host, WINDOW, opened.id).await.unwrap().text;
     println!("AFTER {now}");
     assert!(now.contains("int total(int step)") && now.contains("total(1) * 2"), "{now}");
+}
+
+fn jdtls_unresolved(events: &Mutex<Vec<IdeEvent>>, path: &Path) -> Option<Vec<String>> {
+    events.lock().unwrap().iter().rev().find_map(|e| match e {
+        IdeEvent::Diagnostics { path: p, source, items } if **p == *path && source == "jdtls" => Some(
+            items
+                .iter()
+                .map(|d| d.message.clone())
+                .filter(|m| m.contains("cannot be resolved"))
+                .collect(),
+        ),
+        _ => None,
+    })
+}
+
+async fn build_and_wait(host: &Arc<Host>, events: &Mutex<Vec<IdeEvent>>, deadline: Instant) {
+    let configs = ops::run::run_configs(host, WINDOW).await.unwrap();
+    let build =
+        configs.iter().find(|c| c.kind == "gradle" && c.args.first().is_some_and(|a| a == "build")).unwrap().clone();
+    ops::run::run_start(host, WINDOW, build, ops::Channel::new(|_: ide_run::OutputChunk| {}), None).await.unwrap();
+    while Instant::now() < deadline && !events.lock().unwrap().iter().any(|e| matches!(e, IdeEvent::RunExited { .. })) {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+const JAVA_FILES: [&str; 3] = [
+    "core/util/src/main/java/shop/core/util/Formats.java",
+    "data/impl/src/main/java/shop/data/impl/LedgerPaymentGateway.java",
+    "data/impl/src/main/java/shop/data/impl/TaxCalculator.java",
+];
+
+async fn wait_for_kotlin(host: &Host, root: &Path, deadline: Instant) {
+    let kotlin = "core/model/src/test/kotlin/shop/core/model/MoneyTest.kt";
+    while Instant::now() < deadline {
+        if goto(host, root, kotlin, "Money(", "Money").await.iter().any(|p| p.ends_with("Money.kt")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+}
+
+/// Unresolved Java names of `JAVA_FILES` and the supertypes of LedgerPaymentGateway, until both are right.
+async fn java_sees_kotlin(host: &Host, root: &Path, events: &Mutex<Vec<IdeEvent>>, deadline: Instant) -> (Vec<String>, Vec<String>) {
+    let (mut unresolved, mut supers) = (Vec::new(), Vec::new());
+    while Instant::now() < deadline {
+        unresolved = JAVA_FILES
+            .iter()
+            .filter(|f| jdtls_unresolved(events, &root.join(f)).is_none_or(|u| !u.is_empty()))
+            .map(|f| f.to_string())
+            .collect();
+        let (doc, at) = offset(host, root, JAVA_FILES[1], "class LedgerPaymentGateway", "LedgerPaymentGateway").await;
+        supers = ops::lsp::lsp_type_hierarchy(host, WINDOW, doc, at, ide_lsp::types::HierarchyDirection::Incoming)
+            .await
+            .map(|v| v.iter().map(|i| format!("{} uri={:?}", i.path.display(), i.uri)).collect())
+            .unwrap_or_default();
+        println!("unresolved {unresolved:?}\nsupers {supers:?}");
+        if unresolved.is_empty() && supers.iter().any(|s| s.contains("PaymentGateway.kt") && s.ends_with("uri=None")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    (unresolved, supers)
+}
+
+/// The user's order: the project is imported while its Kotlin classes do not exist, the app is closed, Gradle
+/// builds elsewhere, the app opens the project again (jdtls keeps its workspace) and a Java file is looked at.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn java_modules_see_the_kotlin_classes_built_after_their_import() {
+    let Fixture { source, app, root, host, _tmp, .. } = start().await;
+    let deadline = Instant::now() + Duration::from_secs(900);
+    for file in JAVA_FILES {
+        ops::doc::doc_open(&host, WINDOW, root.join(file)).await.unwrap();
+    }
+    wait_for_kotlin(&host, &root, deadline).await;
+    host.shutdown().await;
+    drop(host);
+    let _ =
+        std::fs::write(root.join("feature/billing/src/main/kotlin/shop/billing/Broken.kt"), "package shop.billing\n");
+    let built = std::process::Command::new(root.join("gradlew"))
+        .args(["--offline", "build", "-x", "test"])
+        .arg(format!("-Porg.gradle.java.installations.paths={}/Contents/Home", jdk(&source, 17).display()))
+        .env("JAVA_HOME", jdk(&source, 21).join("Contents/Home"))
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stdout));
+
+    let (host, events) = open_host(&app, &root);
+    for file in JAVA_FILES {
+        ops::doc::doc_open(&host, WINDOW, root.join(file)).await.unwrap();
+    }
+    let (unresolved, supers) = java_sees_kotlin(&host, &root, &events, deadline).await;
+    assert!(unresolved.is_empty(), "{unresolved:?}");
+    assert!(supers.iter().any(|s| s.contains("PaymentGateway.kt") && s.ends_with("uri=None")), "{supers:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn java_modules_see_kotlin_classes_of_a_build_that_failed_in_another_module() {
+    let Fixture { root, host, events, _tmp, .. } = start().await;
+    for file in JAVA_FILES {
+        ops::doc::doc_open(&host, WINDOW, root.join(file)).await.unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(600);
+    wait_for_kotlin(&host, &root, deadline).await;
+    build_and_wait(&host, &events, deadline).await;
+    let (unresolved, supers) = java_sees_kotlin(&host, &root, &events, deadline).await;
+    assert!(unresolved.is_empty(), "{unresolved:?}");
+    assert!(supers.iter().any(|s| s.contains("PaymentGateway.kt") && s.ends_with("uri=None")), "{supers:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn java_method_callers_and_rename_reach_kotlin_call_sites() {
+    let Fixture { root, host, _tmp, .. } = start().await;
+    let java = "data/impl/src/main/java/shop/data/impl/TaxCalculator.java";
+    let kotlin = "data/impl/src/main/kotlin/shop/data/impl/TaxedTotals.kt";
+    let deadline = Instant::now() + Duration::from_secs(600);
+    ops::doc::doc_open(&host, WINDOW, root.join(kotlin)).await.unwrap();
+    wait_for_kotlin(&host, &root, deadline).await;
+
+    let mut callers: Vec<String> = Vec::new();
+    while Instant::now() < deadline {
+        let (doc, at) = offset(&host, &root, java, "public Money taxFor", "taxFor").await;
+        callers = ops::lsp::lsp_call_hierarchy(
+            &host,
+            WINDOW,
+            ide_core::RequestId::next(),
+            doc,
+            at,
+            ide_lsp::types::HierarchyDirection::Incoming,
+        )
+        .await
+        .map(|h| h.items.iter().map(|i| format!("{} {}:{:?}", i.name, i.path.display(), i.from_ranges)).collect())
+        .unwrap_or_default();
+        println!("callers {callers:?}");
+        if callers.iter().any(|c| c.contains("TaxedTotals.kt")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    assert!(callers.iter().any(|c| c.contains("totalWithTax") && c.contains("TaxedTotals.kt")), "{callers:?}");
+
+    let mut found = None;
+    while Instant::now() < deadline && found.is_none() {
+        let (doc, at) = offset(&host, &root, java, "public Money taxFor", "taxFor").await;
+        match ops::lsp::lsp_signature_info(&host, WINDOW, ide_core::RequestId::next(), doc, at).await {
+            Ok(info) => found = Some((doc, at, info)),
+            Err(e) => {
+                println!("not yet: {e:?}");
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+    }
+    let (doc, at, mut info) = found.expect("the signature of taxFor");
+    info.method_name = "taxOf".into();
+    let refactored =
+        ops::lsp::lsp_change_signature(&host, WINDOW, ide_core::RequestId::next(), doc, at, info, false, None)
+            .await
+            .unwrap();
+    println!("PROBLEMS {:?}", refactored.problems);
+    ops::lsp::apply_workspace_edit(&host, WINDOW, refactored.edit.expect("an edit")).await.unwrap();
+    let java_now = ops::doc::doc_open(&host, WINDOW, root.join(java)).await.unwrap();
+    let java_text = ops::doc::doc_snapshot(&host, WINDOW, java_now.id).await.unwrap().text;
+    let kotlin_now = ops::doc::doc_open(&host, WINDOW, root.join(kotlin)).await.unwrap();
+    let kotlin_text = ops::doc::doc_snapshot(&host, WINDOW, kotlin_now.id).await.unwrap().text;
+    println!("JAVA {java_text}\nKOTLIN {kotlin_text}");
+    assert!(java_text.contains("Money taxOf("), "{java_text}");
+    assert!(kotlin_text.contains("TaxCalculator().taxOf(") && !kotlin_text.contains("taxFor"), "{kotlin_text}");
 }

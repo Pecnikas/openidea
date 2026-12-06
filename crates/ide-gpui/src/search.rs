@@ -1201,8 +1201,10 @@ impl SearchPanel {
         });
         Some(
             div()
+                .debug_selector(|| "search-preview".to_owned())
                 .h(px(160.))
-                .flex_none()
+                .min_h(px(40.))
+                .flex_shrink(1.)
                 .font_family(theme.mono_font_family.clone())
                 .overflow_hidden()
                 .border_t_1()
@@ -1266,6 +1268,7 @@ impl Render for SearchPanel {
                             let off = (0..this.groups[g].hits.len()).all(|h| this.excluded.contains(&(g, h)));
                             div()
                                 .id(("head", i))
+                                .debug_selector(|| "search-head".to_owned())
                                 .w_full()
                                 .h(px(22.))
                                 .px_2()
@@ -1344,7 +1347,8 @@ impl Render for SearchPanel {
             }),
         )
         .track_scroll(&self.scroll)
-        .flex_1();
+        .flex_1()
+        .min_h(px(66.));
         let recent = self.menu.map(|(kind, _)| {
             let list = cx.default_global::<Recent>();
             if kind == Menu::Masks { list.masks.clone() } else { list.finds.clone() }

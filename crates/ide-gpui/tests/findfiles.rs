@@ -215,3 +215,30 @@ fn the_first_hit_is_previewed_without_a_click(cx: &mut TestAppContext) {
     rig.until("the preview", move |cx| p.read_with(cx, |p, _| !p.preview_lines().is_empty()));
     assert_eq!(panel.read_with(&rig.cx, |p, _| p.preview_lines()), vec!["one needle", "two"]);
 }
+
+#[gpui_kit::test]
+fn the_find_window_keeps_its_list_above_the_preview(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one needle\ntwo needle\n"), ("sub/b.txt", b"needle\n")]);
+    rig.trust();
+    let popup = popup_panel(&mut rig, false);
+    rig.cx.simulate_input("needle");
+    rig.cx.executor().advance_clock(DEBOUNCE);
+    let main = rig.ws.read_with(&rig.cx, |w, _| w.search_panel().clone());
+    rig.cx.update(|window, cx| main.update(cx, |p, cx| p.adopt(&popup, window, cx)));
+    let p = main.clone();
+    rig.until("the window search", move |cx| p.read_with(cx, |p, _| p.groups().len() == 2 && !p.is_running()));
+    rig.cx.update(|window, cx| {
+        rig.ws.update(cx, |w, cx| {
+            w.find_popup().update(cx, |p, cx| p.close(window, cx));
+            w.open_tool(ide_gpui::workspace::ToolId::Search, window, cx)
+        })
+    });
+    rig.cx.update(|_, cx| main.update(cx, |p, cx| p.select(1, cx)));
+    let p = main.clone();
+    rig.until("the preview", move |cx| p.read_with(cx, |p, _| !p.preview_lines().is_empty()));
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let head = rig.cx.debug_bounds("search-head").expect("the first file row is drawn");
+    let preview = rig.cx.debug_bounds("search-preview").expect("the preview is drawn");
+    assert!(head.size.height > gpui_kit::px(0.) && head.bottom() <= preview.top(), "{head:?} {preview:?}");
+}

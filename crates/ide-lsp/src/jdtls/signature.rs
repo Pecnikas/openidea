@@ -130,7 +130,36 @@ impl LspManager {
         }
         let answer = answer.unwrap_or_default();
         let conv = self.conv(t.enc());
-        Ok(changed(answer, |e| convert::workspace_edit(&conv, e)))
+        let mut result = changed(answer, |e| convert::workspace_edit(&conv, e));
+        if !delegate && let Some(edit) = &mut result.edit {
+            edit.files.extend(self.kotlin_call_site_renames(&snap, pos, &method_name, &cancel).await);
+        }
+        Ok(result)
+    }
+
+    /// jdtls changes Java only: the Kotlin calls of a renamed Java method are edited here.
+    async fn kotlin_call_site_renames(
+        &self,
+        snap: &DocSnap,
+        pos: Pos,
+        new_name: &str,
+        cancel: &CancellationToken,
+    ) -> Vec<ide_core::FileEdit> {
+        let old = crate::library_source::identifier_at(snap.text.line(pos.line as usize), pos.col);
+        if old.is_none_or(|old| old == new_name) {
+            return Vec::new();
+        }
+        let mut by_file = std::collections::BTreeMap::<std::path::PathBuf, Vec<ide_core::TextEdit>>::new();
+        for usage in self.kotlin_usages(snap, pos, cancel).await {
+            by_file
+                .entry(usage.path.to_path_buf())
+                .or_default()
+                .push(ide_core::TextEdit { range: usage.range, new_text: new_name.to_owned() });
+        }
+        by_file
+            .into_iter()
+            .map(|(path, edits)| ide_core::FileEdit::Edit { path: path.into(), edits, version: None })
+            .collect()
     }
 }
 

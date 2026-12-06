@@ -148,6 +148,7 @@ impl KotlinBridge {
         let mut diagnostics = BTreeSet::new();
         let mut last_failure = String::new();
         let mut initialized = false;
+        let mut gradle_published = false;
         // Also retain directories from unacknowledged replacements: JDT may have applied them.
         let mut published = Vec::new();
         loop {
@@ -179,6 +180,15 @@ impl KotlinBridge {
                 continue;
             }
             if !enabled {
+                let gradle = gradle_libraries(&self.root, &model);
+                if !gradle.is_empty() || gradle_published {
+                    match self.replace(&gradle, &cancel).await {
+                        Ok(()) => gradle_published = !gradle.is_empty(),
+                        Err(error) if !cancel.is_cancelled() => tracing::warn!("Gradle Kotlin libraries: {error}"),
+                        Err(_) => {}
+                    }
+                    continue;
+                }
                 if self.cache.join("kotlin-bridge").exists()
                     && let Err(error) = self.replace(&[], &cancel).await
                 {
@@ -403,6 +413,63 @@ fn relevant_change(root: &Path, path: &Path, settings: &ide_core::settings::Sett
         ancestor.file_name().is_some_and(|name| name == "src")
             && ancestor.parent().is_some_and(|module| module.join("pom.xml").is_file())
     })
+}
+
+/// The Kotlin class folders (`build/classes/kotlin/{main,test}`, once built) that each Gradle module with Java
+/// sources sees: its own and those of the modules it depends on. Buildship gives jdtls only the Java output of a
+/// project dependency, so without them Java cannot resolve a Kotlin type.
+fn gradle_libraries(root: &Path, model: &ide_build::BuildModel) -> Vec<ProjectLibraries> {
+    let mut found = Vec::new();
+    for build in &model.gradle {
+        for project in &build.projects {
+            let dir = root.join(&project.dir);
+            if !dir.join("src/main/java").is_dir() && !dir.join("src/test/java").is_dir() {
+                continue;
+            }
+            let mut libraries = Vec::new();
+            for module in dependency_closure(root, &build.projects, project) {
+                let main = root.join(&module.dir).join("build/classes/kotlin/main");
+                if main.is_dir() {
+                    libraries.push(kotlin_bridge::Library { path: main, test: false });
+                }
+            }
+            let test = dir.join("build/classes/kotlin/test");
+            if test.is_dir() {
+                libraries.push(kotlin_bridge::Library { path: test, test: true });
+            }
+            if !libraries.is_empty() {
+                found.push(ProjectLibraries { project_uri: ide_lsp::path_to_uri_string(&dir), libraries });
+            }
+        }
+    }
+    found
+}
+
+/// `project` and every project named by `project(":path")` in the build scripts, transitively.
+// shortcut: type-safe accessors (`projects.core`) and `project(path = ...)` are not read, upgrade with the tooling model.
+fn dependency_closure<'a>(
+    root: &Path,
+    all: &'a [ide_build::gradle::GradleProject],
+    project: &'a ide_build::gradle::GradleProject,
+) -> Vec<&'a ide_build::gradle::GradleProject> {
+    let mut seen = vec![project];
+    let mut next = 0;
+    while let Some(current) = seen.get(next).copied() {
+        next += 1;
+        let Some(script) = current.build_file.as_ref().and_then(|f| std::fs::read_to_string(root.join(f)).ok()) else {
+            continue;
+        };
+        for part in script.split("project(").skip(1) {
+            let path = part.trim_start().trim_start_matches(|c| c == '"' || c == '\'');
+            let path = path.split(['"', '\'']).next().unwrap_or_default();
+            if let Some(dep) = all.iter().find(|p| p.path == path)
+                && !seen.iter().any(|p| p.path == dep.path)
+            {
+                seen.push(dep);
+            }
+        }
+    }
+    seen
 }
 
 async fn debounce(cancel: &CancellationToken, lifetime: &CancellationToken) -> bool {

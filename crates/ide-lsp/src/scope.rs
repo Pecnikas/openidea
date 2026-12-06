@@ -344,7 +344,7 @@ impl LspManager {
     }
 
     /// The declarations of `path` containing `calls`, innermost first, each with its call sites.
-    async fn go_callers_in(
+    pub(crate) async fn go_callers_in(
         &self,
         t: &Target,
         path: &Path,

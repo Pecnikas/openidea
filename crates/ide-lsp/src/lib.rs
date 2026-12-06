@@ -1712,28 +1712,32 @@ impl LspManager {
 
     /// Usages of the Java declaration at `pos` in Kotlin sources, which jdtls sees only as class files: the Kotlin
     /// files that mention its name are asked (kotlin-lsp, when it already runs) where that name goes to.
-    async fn kotlin_usages(&self, snap: &DocSnap, pos: Pos, cancel: &CancellationToken) -> Vec<Location> {
+    async fn kotlin_target(&self, snap: &DocSnap) -> Option<Target> {
         if snap.language.as_str() != "java" {
-            return Vec::new();
+            return None;
         }
-        let Some(name) = library_source::identifier_at(snap.text.line(pos.line as usize), pos.col).map(str::to_owned)
-        else {
-            return Vec::new();
-        };
-        let Some(server) = self
+        let server = self
             .servers
             .lock()
             .iter()
             .find(|s| s.name == kotlin_lsp::KOTLIN_LSP && snap.path.starts_with(&s.root) && !s.gave_up())
-            .cloned()
+            .cloned()?;
+        let run = server.wait_ready(KOTLIN_PEER_WAIT).await?;
+        if !run.caps.read().has("definitionProvider") {
+            return None;
+        }
+        Some(Target { server, run, doc_caps: None })
+    }
+
+    /// Usages of the Java declaration at `pos` in Kotlin sources, which jdtls sees only as class files: the Kotlin
+    /// files that mention its name are asked (kotlin-lsp, when it already runs) where that name goes to.
+    pub(crate) async fn kotlin_usages(&self, snap: &DocSnap, pos: Pos, cancel: &CancellationToken) -> Vec<Location> {
+        let Some(name) = library_source::identifier_at(snap.text.line(pos.line as usize), pos.col).map(str::to_owned)
         else {
             return Vec::new();
         };
-        let Some(run) = server.wait_ready(KOTLIN_PEER_WAIT).await else { return Vec::new() };
-        if !run.caps.read().has("definitionProvider") {
-            return Vec::new();
-        }
-        let t = Target { server: server.clone(), run, doc_caps: None };
+        let Some(t) = self.kotlin_target(snap).await else { return Vec::new() };
+        let server = t.server.clone();
         let root = server.root.clone();
         let mentions = tokio::task::spawn_blocking(move || kotlin_mentions(&root, &name)).await.unwrap_or_default();
         let (mut found, declaration) = (Vec::new(), snap.path.to_path_buf());
@@ -1774,6 +1778,27 @@ impl LspManager {
             }
         }
         found
+    }
+
+    /// The Kotlin declarations that call the Java one at `pos`, each with its call sites.
+    pub(crate) async fn kotlin_callers(
+        &self,
+        snap: &DocSnap,
+        pos: Pos,
+        cancel: &CancellationToken,
+    ) -> Vec<HierarchyItem> {
+        let usages = self.kotlin_usages(snap, pos, cancel).await;
+        let Some(t) = self.kotlin_target(snap).await else { return Vec::new() };
+        let mut by_file = std::collections::BTreeMap::<PathBuf, Vec<ide_core::Range>>::new();
+        for usage in usages {
+            by_file.entry(usage.path.to_path_buf()).or_default().push(usage.range);
+        }
+        let mut callers = Vec::new();
+        for (path, calls) in by_file {
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            callers.extend(self.go_callers_in(&t, &path, &DocText::new(&text), &calls, cancel).await);
+        }
+        callers
     }
 
     async fn doc_targets(
@@ -4062,7 +4087,9 @@ impl LspManager {
         };
         let mut out = out;
         if direction == HierarchyDirection::Incoming {
-            for caller in self.go_mentions_beyond_search(&snap, t, pos, cancel, true).await.callers {
+            let kotlin = self.kotlin_callers(&snap, pos, cancel).await;
+            for caller in kotlin.into_iter().chain(self.go_mentions_beyond_search(&snap, t, pos, cancel, true).await.callers)
+            {
                 match out.iter_mut().find(|i| i.path == caller.path && i.range == caller.range) {
                     Some(item) => item.from_ranges.extend(caller.from_ranges),
                     None => out.push(caller),

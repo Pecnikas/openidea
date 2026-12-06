@@ -232,15 +232,14 @@ pub fn recent_label(e: &HistoryEntry, root: &Path) -> String {
     if e.label.is_empty() { rel } else { format!("{rel} \u{2014} {}", e.label) }
 }
 
-/// `YYYY-MM-DD HH:MM` (UTC) of a time in milliseconds.
+/// `YYYY-MM-DD HH:MM` in the local zone of a time in milliseconds.
 pub fn stamp(ms: f64) -> String {
-    let ms = ms as i64;
-    format!(
-        "{} {:02}:{:02}",
-        crate::lens::day(ms),
-        ms.rem_euclid(86_400_000) / 3_600_000,
-        ms.rem_euclid(3_600_000) / 60_000
-    )
+    stamp_in(ms, &jiff::tz::TimeZone::system())
+}
+
+fn stamp_in(ms: f64, zone: &jiff::tz::TimeZone) -> String {
+    let Ok(at) = jiff::Timestamp::from_millisecond(ms as i64) else { return String::new() };
+    at.to_zoned(zone.clone()).strftime("%Y-%m-%d %H:%M").to_string()
 }
 
 pub struct DiffTab {
@@ -1122,6 +1121,13 @@ impl Render for DiffTab {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn history_times_show_the_local_zone() {
+        let ms = 1_796_532_480_000.0; // 2026-12-06 04:48 UTC
+        assert_eq!(stamp_in(ms, &jiff::tz::TimeZone::UTC), "2026-12-06 04:48");
+        assert_eq!(stamp_in(ms, &jiff::tz::TimeZone::fixed(jiff::tz::offset(5))), "2026-12-06 09:48");
+    }
 
     #[test]
     fn a_patch_holds_the_whole_file_and_marks_the_changed_lines() {
