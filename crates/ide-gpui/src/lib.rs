@@ -69,6 +69,7 @@ pub mod testexport;
 pub mod testtree;
 pub mod theme;
 pub mod titlebar;
+pub mod toolbar;
 pub mod toolprompt;
 pub mod tplui;
 pub mod tree;

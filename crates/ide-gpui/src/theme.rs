@@ -57,11 +57,17 @@ pub mod metrics {
     /// Change lane beside the diff viewer (`cm.ts` overview, 12 px).
     pub const OVERVIEW_LANE: Pixels = px(12.);
     /// Dropdown widgets in the title bar.
-    pub const TOOLBAR_WIDGET: Pixels = px(30.);
+    pub fn toolbar_widget() -> Pixels {
+        dense(30., 26.)
+    }
     /// Icon buttons of the title bar.
-    pub const TITLEBAR_BUTTON: Pixels = px(30.);
+    pub fn titlebar_button() -> Pixels {
+        dense(30., 26.)
+    }
     /// Tool window stripe button.
-    pub const STRIPE_BUTTON: Pixels = px(30.);
+    pub fn stripe_button() -> Pixels {
+        dense(30., 24.)
+    }
     /// Padding around the stripe buttons.
     pub const STRIPE_PAD: Pixels = px(4.);
     /// Tool window and editor tab strip header.
@@ -81,21 +87,31 @@ pub mod metrics {
         dense(30., 24.)
     }
     /// Text fields and buttons.
-    pub const CONTROL: Pixels = px(28.);
+    pub fn control() -> Pixels {
+        dense(28., 24.)
+    }
     /// Gap between the islands.
     pub fn island_gap() -> Pixels {
         dense(6., 4.)
     }
     /// Corner radius of the islands.
-    pub const ISLAND_RADIUS: Pixels = px(10.);
+    pub fn island_radius() -> Pixels {
+        dense(10., 8.)
+    }
     /// Corner radius of popups and menus.
     pub const POPUP_RADIUS: Pixels = px(8.);
     /// Corner radius of dialogs.
     pub const DIALOG_RADIUS: Pixels = px(10.);
-    /// Corner radius of tabs and toolbar buttons.
+    /// Corner radius of tabs; compact mode keeps it.
     pub const TAB_RADIUS: Pixels = px(6.);
+    /// Corner radius of toolbar and title bar buttons.
+    pub fn toolbar_button_radius() -> Pixels {
+        dense(6., 4.)
+    }
     /// Corner radius of controls.
-    pub const CONTROL_RADIUS: Pixels = px(4.);
+    pub fn control_radius() -> Pixels {
+        dense(4., 3.)
+    }
     /// Corner radius of tooltips.
     pub const TOOLTIP_RADIUS: Pixels = px(6.);
     /// Indent per tree level.
@@ -334,6 +350,10 @@ pub struct Setting {
     /// Theme used while the OS is dark.
     pub preferred_dark: String,
     pub compact_mode: bool,
+    /// `appearance.showMainToolbar`.
+    pub show_main_toolbar: bool,
+    /// `appearance.mainToolbar`; unset is the default toolbar.
+    pub main_toolbar: Option<ide_core::settings::MainToolbarSettings>,
 }
 
 impl Default for Setting {
@@ -350,6 +370,8 @@ impl From<&AppearanceSettings> for Setting {
             preferred_light: a.preferred_light_theme.clone(),
             preferred_dark: a.preferred_dark_theme.clone(),
             compact_mode: a.compact_mode,
+            show_main_toolbar: a.show_main_toolbar,
+            main_toolbar: a.main_toolbar.clone(),
         }
     }
 }
@@ -689,9 +711,14 @@ mod tests {
         use gpui_kit::px;
         assert_eq!((metrics::header(), metrics::row(), metrics::tab()), (px(40.), px(24.), px(28.)));
         assert_eq!((metrics::titlebar(), metrics::statusbar()), (px(40.), px(30.)));
+        assert_eq!(metrics::titlebar_button(), px(30.));
         COMPACT.set(true);
         assert_eq!((metrics::header(), metrics::row(), metrics::tab()), (px(32.), px(22.), px(24.)));
         assert_eq!((metrics::titlebar(), metrics::statusbar()), (px(32.), px(24.)));
+        assert_eq!((metrics::island_radius(), metrics::TAB_RADIUS, metrics::control_radius()), (px(8.), px(6.), px(3.)));
+        assert_eq!(metrics::toolbar_button_radius(), px(4.));
+        assert_eq!((metrics::toolbar_widget(), metrics::control(), metrics::stripe_button()), (px(26.), px(24.), px(24.)));
+        assert_eq!(metrics::titlebar_button(), px(26.));
         COMPACT.set(false);
         assert!(!Setting::default().compact_mode);
     }

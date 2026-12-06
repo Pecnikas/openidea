@@ -1531,7 +1531,7 @@ impl Render for TestPanel {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(metrics::CONTROL_RADIUS)
+                .rounded(metrics::control_radius())
                 .when(pressed, |d| d.bg(p.tab_selected))
                 .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(p.toolbar_hover)))
                 .when(!enabled, |d| d.opacity(0.4))

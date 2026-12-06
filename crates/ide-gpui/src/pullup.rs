@@ -282,7 +282,7 @@ impl DocView {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .rounded(metrics::CONTROL_RADIUS)
+                .rounded(metrics::control_radius())
                 .border_1()
                 .border_color(p.border)
                 .bg(p.island)

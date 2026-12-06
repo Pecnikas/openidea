@@ -474,7 +474,7 @@ impl StatusBar {
             .items_center()
             .flex_none()
             .gap(px(6.))
-            .rounded(metrics::CONTROL_RADIUS)
+            .rounded(metrics::control_radius())
             .cursor_pointer()
             .when(self.open == Some(item), |d| d.bg(p.hover))
             .hover(|d| d.bg(p.hover))
@@ -722,7 +722,7 @@ impl Render for StatusBar {
                     .items_center()
                     .gap(px(4.))
                     .px(px(4.))
-                    .rounded(metrics::CONTROL_RADIUS)
+                    .rounded(metrics::control_radius())
                     .when(at.is_some(), |d| d.cursor_pointer().hover(|d| d.bg(p.hover)))
                     .when_some(at, |d, at| {
                         d.on_click(cx.listener(move |this, _, window, cx| {
@@ -795,7 +795,7 @@ impl Render for StatusBar {
                         .px(px(8.))
                         .flex()
                         .items_center()
-                        .rounded(metrics::CONTROL_RADIUS)
+                        .rounded(metrics::control_radius())
                         .cursor_pointer()
                         .hover(|d| d.bg(p.hover))
                         .child("\u{2026}")
