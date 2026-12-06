@@ -59,9 +59,9 @@ pub fn next_ide_zoom(current: u32, direction: i32) -> u32 {
     }
 }
 
-/// Code font size with the editor zoom and the IDE zoom applied; UI thread only.
+/// Code font size with the editor zoom applied; UI thread only. The IDE zoom scales the whole window.
 pub fn code_size() -> Pixels {
-    ((metrics::FS_CODE + px(ZOOM.get() as f32)) * (crate::theme::zoom() as f32 / 100.)).round()
+    (metrics::FS_CODE + px(ZOOM.get() as f32)).round()
 }
 
 /// Rows grow with the font, rounded to whole pixels.
@@ -166,6 +166,7 @@ impl Workspace {
                 ide_host::ops::project::settings_set(&host, &w, Global, "appearance.zoom".into(), zoom).map(drop)
             })
             .detach();
+        crate::theme::apply_zoom(window);
         cx.refresh_windows();
     }
 
