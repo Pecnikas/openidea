@@ -169,6 +169,8 @@ pub struct TermView {
     viewport_cols: u16,
     /// The latched Scroll to End: new output keeps the view at the bottom until the user scrolls up.
     follow: bool,
+    /// The query of the find bar: every match of it on screen is tinted, the selected one stronger.
+    found: String,
 }
 
 #[derive(Clone, Copy)]
@@ -212,6 +214,7 @@ impl TermView {
             hscroll: 0,
             viewport_cols: 80,
             follow: true,
+            found: String::new(),
         }
     }
 
@@ -430,12 +433,16 @@ impl TermView {
 
     /// Every match of `query` (case-insensitive) in the scrollback, as (line, column) in reading order.
     fn matches(&self, query: &str) -> Vec<(i32, usize)> {
+        self.matches_in(query, self.term.topmost_line().0..=self.term.bottommost_line().0)
+    }
+
+    fn matches_in(&self, query: &str, lines: std::ops::RangeInclusive<i32>) -> Vec<(i32, usize)> {
         let q: Vec<char> = query.to_lowercase().chars().collect();
         if q.is_empty() {
             return Vec::new();
         }
         let mut out = Vec::new();
-        for line in self.term.topmost_line().0..=self.term.bottommost_line().0 {
+        for line in lines {
             let lower: Vec<char> =
                 self.line_text(Line(line)).chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
             out.extend((0..lower.len()).filter(|&c| lower.get(c..c + q.len()) == Some(&q[..])).map(|c| (line, c)));
@@ -456,6 +463,8 @@ impl TermView {
     /// Like [`find`](Self::find), from one pass over the scrollback: the number (1-based, 0 when none) of the
     /// match now selected and the number of matches.
     pub fn find_counted(&mut self, query: &str, forward: bool, cx: &mut Context<Self>) -> (usize, usize) {
+        self.found = query.to_owned();
+        cx.notify();
         let hits = self.matches(query);
         if hits.is_empty() {
             return (0, 0);
@@ -479,6 +488,25 @@ impl TermView {
         }
         cx.notify();
         (index + 1, hits.len())
+    }
+
+    /// Which cells of the screen (row by row) lie in a match of the find bar's query; only the visible rows are scanned.
+    pub fn found_cells(&self) -> Vec<bool> {
+        let (columns, screen) = (self.term.columns(), self.term.screen_lines() as i32);
+        let offset = self.display_offset() as i32;
+        let mut hit = vec![false; columns * screen as usize];
+        for (line, col) in self.matches_in(&self.found, -offset..=screen - 1 - offset) {
+            let row = (line + offset) as usize;
+            let end = (col + self.found.chars().count()).min(columns);
+            hit[row * columns + col..row * columns + end].fill(true);
+        }
+        hit
+    }
+
+    /// Stops tinting the matches of the find bar.
+    pub fn end_find(&mut self, cx: &mut Context<Self>) {
+        self.found = String::new();
+        cx.notify();
     }
 
     /// The number (1-based, 0 when none is selected) of the selected match of `query` and the number of matches.
@@ -705,6 +733,7 @@ impl TermView {
         let (cw, ch) = (self.cell.w, self.cell.h);
         let origin = |row: i32, col: usize| bounds.origin + point(cw * col as f32, ch * row as f32);
 
+        let (columns, hit) = (self.term.columns(), self.found_cells());
         let mut backgrounds: Vec<(i32, usize, usize, Hsla)> = Vec::new();
         let mut run = Run::default();
         for indexed in content.display_iter {
@@ -731,13 +760,16 @@ impl TermView {
             }
             let selected = content.selection.is_some_and(|s| s.contains(indexed.point));
             let at_cursor = cursor == Some(indexed.point);
+            let found = hit[row as usize * columns + indexed.point.column.0];
             if selected {
                 bg = selection_bg;
+            } else if found {
+                bg = selection_bg.opacity(0.4);
             }
             if at_cursor && focused && content.cursor.shape == CursorShape::Block {
                 (fg, bg) = (background, foreground);
             }
-            if bg != background || selected || at_cursor {
+            if bg != background || selected || found || at_cursor {
                 let width = if wide { 2 } else { 1 };
                 match backgrounds.last_mut() {
                     Some((r, c, w, color)) if *r == row && *c + *w == col && *color == bg => *w += width,

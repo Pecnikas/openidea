@@ -639,6 +639,18 @@ fn find_selects_the_match_and_counts_them(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn find_tints_every_visible_match_and_stops_when_the_bar_closes(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    s.feed("alpha\r\nbeta\r\nAlpha two\r\n");
+    let tinted = |s: &Standalone| s.view.read_with(&s.cx, |v, _| v.found_cells().iter().filter(|c| **c).count());
+    assert_eq!(tinted(&s), 0);
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.find("alpha", true, cx)));
+    assert_eq!(tinted(&s), 10, "both matches, not only the selected one");
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.end_find(cx)));
+    assert_eq!(tinted(&s), 0);
+}
+
+#[gpui_kit::test]
 fn scroll_to_end_is_latched_until_the_user_scrolls_up(cx: &mut TestAppContext) {
     let mut s = standalone(cx);
     let lines = |from: usize| (from..from + 100).map(|i| format!("line {i}\r\n")).collect::<String>();
