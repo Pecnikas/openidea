@@ -169,6 +169,24 @@ fn typing_in_the_tab_list_jumps_to_a_tab_and_enter_opens_it(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn the_tab_list_marks_the_open_tab_once_and_keeps_the_typed_match_in_view(cx: &mut TestAppContext) {
+    let mut all = names(40);
+    all.push("zebra.txt".into());
+    let mut rig = rig(cx, &all);
+    for n in &all {
+        rig.open(n);
+    }
+    rig.open(&all[1]);
+    rig.click("tabs-more-0");
+    assert!(rig.cx.debug_bounds("tabs-menu-101-check").is_some(), "the open tab is checked");
+    assert!(rig.cx.debug_bounds("tabs-menu-102-check").is_none(), "only the open tab is checked");
+    rig.cx.simulate_keystrokes("z");
+    let row = rig.bounds("tabs-menu-140");
+    let window = rig.cx.update(|window, _| window.bounds());
+    assert!(row.bottom() <= window.size.height, "the match at {row:?} is scrolled into the window {window:?}");
+}
+
+#[gpui_kit::test]
 fn the_empty_editor_lists_six_hints_and_the_strip_has_split_and_menu_buttons(cx: &mut TestAppContext) {
     let all = names(1);
     let mut rig = rig(cx, &all);

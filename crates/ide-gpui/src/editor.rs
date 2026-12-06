@@ -3922,7 +3922,7 @@ impl EditorArea {
         let me = cx.entity();
         let (at, gid, view, rows, prefix) = match self.menu.as_ref()? {
             Pop::Tab { at, gid, view } => (*at, *gid, Some(view.clone()), self.tab_rows(*gid, view, cx), "tab-menu"),
-            Pop::Overflow { at, gid, active } => {
+            Pop::Overflow { at, gid, .. } => {
                 let g = &self.groups[self.at(*gid)?];
                 let rows = g
                     .tabs
@@ -3930,8 +3930,7 @@ impl EditorArea {
                     .enumerate()
                     .map(|(i, t)| {
                         Row::item(cmd::TAB + i, t.read(cx).name())
-                            .hint(if i == g.active { "\u{2713}" } else { "" })
-                            .active(i == *active)
+                            .active(i == g.active)
                     })
                     .collect();
                 (*at, *gid, None, rows, "tabs-menu")

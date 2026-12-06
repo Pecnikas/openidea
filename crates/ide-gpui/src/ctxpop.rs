@@ -342,7 +342,11 @@ pub fn menu(
     };
     let on_press = close.clone();
     let (root, rows_now, key_close) = (prefix.to_owned(), list.to_vec(), close.clone());
+    let scroll = SCROLLS.with(|s| s.borrow_mut().entry(prefix.to_owned()).or_default().clone());
     let body = frame(rows(prefix, prefix, "", &[], list, &pick, cx), cx)
+        .id(SharedString::from(format!("{prefix}-scroll")))
+        .track_scroll(&scroll)
+        .when(list.len() > LONG_MENU, |d| d.max_h(px(LONG_MENU as f32 * 28. + 8.)).overflow_y_scroll())
         .on_mouse_down_out(move |event, window, cx| {
             if event.button != MouseButton::Left {
                 on_press(window, cx)
@@ -404,6 +408,13 @@ pub fn menu(
 }
 
 struct Guard;
+
+/// A menu with more rows than this scrolls, as the web's does, and the row the keyboard reaches is kept in view.
+const LONG_MENU: usize = 16;
+
+thread_local! {
+    static SCROLLS: std::cell::RefCell<std::collections::HashMap<String, ScrollHandle>> = Default::default();
+}
 
 struct Hold;
 
@@ -474,6 +485,9 @@ fn on_key(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
         sub = format!("{sub}-{n}");
     }
     cx.set_global(OpenSub(level));
+    if let ([row], Some(handle)) = (&trail[..], SCROLLS.with(|s| s.borrow().get(&root).cloned())) {
+        handle.scroll_to_item(*row);
+    }
     let keys = cx.global_mut::<Keys>();
     keys.root = root;
     keys.trail = trail;

@@ -106,6 +106,21 @@ fn home_goes_to_the_first_non_blank_then_to_column_zero(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn home_from_the_end_of_an_indented_line_goes_to_the_first_non_blank_first(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"fn a() {\n    let x = 1;\n}\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let view = open(&mut rig, "a.rs", 1);
+    caret_at(&mut rig, &view, 15);
+    press(&mut rig, "end");
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        press(&mut rig, "home");
+        seen.push(view.read_with(&rig.cx, |v, cx| v.state.read(cx).cursor()));
+    }
+    assert_eq!(seen, [13, 9, 13]);
+}
+
+#[gpui_kit::test]
 fn a_closing_brace_typed_on_a_blank_line_dedents(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("a.rs", b"fn a() {\n    if x {\n        y();\n        ")]);
     rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));

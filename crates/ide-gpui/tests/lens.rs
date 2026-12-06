@@ -144,6 +144,36 @@ fn a_lens_scrolled_under_the_top_edge_is_cut_there(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_pinned_lines_follow_the_scroll_of_the_frame_with_lens_rows_above_the_scopes(cx: &mut TestAppContext) {
+    let text: String = (0..12)
+        .map(|c| format!("class C{c}\n{}", (0..6).map(|f| format!("    fn f{c}_{f}() {{}}\n")).collect::<String>()))
+        .collect();
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", text.as_bytes())]);
+    let view = open(&mut rig);
+    let v = view.clone();
+    wait(&mut rig, "the lens rows", 100, |cx| !rows(cx, &v).is_empty());
+    let area = view.read_with(&rig.cx, |v, cx| v.state.read(cx).input_bounds());
+    let rows_of = |rig: &mut Rig| -> Vec<u32> {
+        view.update(&mut rig.cx, |v, cx| ide_gpui::deco_ui::pinned(v, cx).iter().map(|p| p.row).collect())
+    };
+    let mut checked = 0;
+    for _ in 0..40 {
+        rig.cx.simulate_event(gpui_kit::ScrollWheelEvent {
+            position: area.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-23.))),
+            ..Default::default()
+        });
+        let early = rows_of(&mut rig);
+        rig.cx.update(|window, _| window.refresh());
+        rig.cx.run_until_parked();
+        assert_eq!(early, rows_of(&mut rig), "pinned lines of the frame after the scroll");
+        checked += usize::from(!early.is_empty());
+    }
+    assert!(checked > 10, "scopes were pinned in {checked} frames");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+}
+
+#[gpui_kit::test]
 fn a_server_becoming_ready_recounts_the_usages(cx: &mut TestAppContext) {
     let (mut rig, log) = rig_fake(cx, &[("a.fk", b"fn alpha() {}\n")]);
     let empty = log.with_extension("log.refs_empty");

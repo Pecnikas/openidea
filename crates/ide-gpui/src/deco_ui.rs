@@ -135,10 +135,19 @@ pub fn sticky_columns(view: &DocView, cx: &App) -> Option<StickyColumns> {
     Some(StickyColumns { numbers: (numbers.0 - left, numbers.1), code: text_x.max(gutter_right) - left })
 }
 
+/// The buffer line at the top edge for the scroll offset of this frame (the laid-out range lags a frame behind
+/// while scrolling), with the spacer rows above declarations counted in.
+fn top_line(s: &gpui_kit::component::input::EditorState) -> Option<usize> {
+    let lh = f64::from(f32::from(s.line_height()?));
+    let map = s.display_map();
+    let row = ((-s.scroll_y_f64()).max(0.) / lh).floor() as usize;
+    Some(map.display_row_to_buffer_line(row.min(map.display_row_count().saturating_sub(1))))
+}
+
 pub fn pinned(view: &mut DocView, cx: &App) -> Vec<Pinned> {
     let s = view.state.read(cx);
-    let Some(rows) = s.visible_row_range() else { return Vec::new() };
-    let nodes = view.decor.outline.sticky(rows.start as u32, STICKY_MAX);
+    let Some(first) = top_line(s) else { return Vec::new() };
+    let nodes = view.decor.outline.sticky(first as u32, STICKY_MAX);
     view.decor.sticky_rows = nodes.len();
     let text = s.text();
     nodes
