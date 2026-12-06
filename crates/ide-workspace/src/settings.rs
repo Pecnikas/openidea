@@ -1604,6 +1604,17 @@ mod tests {
     }
 
     #[test]
+    fn compact_mode_round_trips_through_the_toml_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(tmp.path(), None);
+        assert!(!store.effective().appearance.compact_mode);
+        assert!(store.set(SettingsScope::Global, "appearance.compactMode", json!(true)).unwrap().appearance.compact_mode);
+        let text = std::fs::read_to_string(tmp.path().join("settings.toml")).unwrap();
+        assert!(text.contains("compactMode = true"), "{text}");
+        assert!(SettingsStore::load(tmp.path(), None).effective().appearance.compact_mode);
+    }
+
+    #[test]
     fn toolbar_and_status_bar_are_shown_until_hidden() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("settings.toml"), "[appearance]\ncompactMode = true\n").unwrap();

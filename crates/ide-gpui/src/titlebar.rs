@@ -38,7 +38,7 @@ pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
 pub fn bar(window: &Window, cx: &App) -> gpui_kit::component::TitleBar {
     let lights = if cfg!(target_os = "macos") && !window.is_fullscreen() { LIGHTS } else { px(0.) };
     gpui_kit::component::TitleBar::new()
-        .h(metrics::TITLEBAR)
+        .h(metrics::titlebar())
         .pl(lights)
         .pr(px(0.))
         .border_b_0()

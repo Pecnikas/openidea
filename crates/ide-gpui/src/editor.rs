@@ -3956,7 +3956,7 @@ impl EditorArea {
             .flex_row()
             .items_center()
             .gap(px(6.))
-            .h(metrics::TAB)
+            .h(metrics::tab())
             .max_w(px(260.))
             .px(px(8.))
             .rounded(metrics::TAB_RADIUS)
@@ -4233,7 +4233,7 @@ impl EditorArea {
                     .flex_row()
                     .items_center()
                     .flex_none()
-                    .h(metrics::HEADER)
+                    .h(metrics::header())
                     .px(px(8.))
                     .child(
                         div()

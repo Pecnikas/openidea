@@ -339,7 +339,7 @@ impl HierarchyPanel {
             .id(("hierarchy-row", i))
             .debug_selector(move || format!("hierarchy-row-{name}"))
             .w_full()
-            .h(metrics::ROW)
+            .h(metrics::row())
             .flex_none()
             .flex()
             .flex_row()

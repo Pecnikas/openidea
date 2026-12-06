@@ -45,6 +45,7 @@ actions!(
         LocalHistoryShow,
         LocalHistoryPutLabel,
         RecentChanges,
+        ToggleCompactMode,
     ]
 );
 
@@ -183,6 +184,7 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
         }
     });
     on!(true, RecentChanges, |this, window, cx| this.show_recent_changes(window, cx));
+    on!(true, ToggleCompactMode, |this, window, cx| this.toggle_compact_mode(window, cx));
     on!(true, LocalHistoryPutLabel, |this, window, cx| this.put_label(window, cx));
     on!(in_repo, GitBranches, |this, _, cx| this.git_bar().update(cx, |b, cx| b.toggle(cx)));
     crate::debug::attach(root, ws, cx)
@@ -199,6 +201,8 @@ fn tools() -> Vec<MenuItem> {
         MenuItem::action("Terminal", ViewTerminal),
         MenuItem::action("Run", ViewRun),
         MenuItem::action("Debug", ViewDebug),
+        MenuItem::separator(),
+        MenuItem::action("Compact Mode", ToggleCompactMode).checked(crate::theme::compact()),
     ]
 }
 

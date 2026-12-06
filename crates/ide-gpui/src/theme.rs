@@ -33,12 +33,27 @@ pub fn gutter_style(p: &Palette) -> GutterStyle {
         .with_line_number_font_size(metrics::FS_CODE - gpui_kit::px(1.))
 }
 
-/// Sizes of the default (non compact) density.
+thread_local! {
+    static COMPACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether compact mode (`appearance.compactMode`) is on; read by the UI thread only.
+pub fn compact() -> bool {
+    COMPACT.get()
+}
+
+/// Sizes of the default density; the heights that differ follow compact mode (`tokens.css` `:root[data-compact]`).
 pub mod metrics {
     use gpui_kit::{Pixels, px};
 
+    fn dense(normal: f32, compact: f32) -> Pixels {
+        px(if super::compact() { compact } else { normal })
+    }
+
     /// Title bar height.
-    pub const TITLEBAR: Pixels = px(40.);
+    pub fn titlebar() -> Pixels {
+        dense(40., 32.)
+    }
     /// Change lane beside the diff viewer (`cm.ts` overview, 12 px).
     pub const OVERVIEW_LANE: Pixels = px(12.);
     /// Dropdown widgets in the title bar.
@@ -50,13 +65,21 @@ pub mod metrics {
     /// Padding around the stripe buttons.
     pub const STRIPE_PAD: Pixels = px(4.);
     /// Tool window and editor tab strip header.
-    pub const HEADER: Pixels = px(40.);
+    pub fn header() -> Pixels {
+        dense(40., 32.)
+    }
     /// One editor tab.
-    pub const TAB: Pixels = px(28.);
+    pub fn tab() -> Pixels {
+        dense(28., 24.)
+    }
     /// Tree and list rows.
-    pub const ROW: Pixels = px(24.);
+    pub fn row() -> Pixels {
+        dense(24., 22.)
+    }
     /// Status bar.
-    pub const STATUSBAR: Pixels = px(30.);
+    pub fn statusbar() -> Pixels {
+        dense(30., 24.)
+    }
     /// Text fields and buttons.
     pub const CONTROL: Pixels = px(28.);
     /// Gap between the islands.
@@ -308,6 +331,7 @@ pub struct Setting {
     pub preferred_light: String,
     /// Theme used while the OS is dark.
     pub preferred_dark: String,
+    pub compact_mode: bool,
 }
 
 impl Default for Setting {
@@ -323,6 +347,7 @@ impl From<&AppearanceSettings> for Setting {
             sync_with_os: a.sync_with_os,
             preferred_light: a.preferred_light_theme.clone(),
             preferred_dark: a.preferred_dark_theme.clone(),
+            compact_mode: a.compact_mode,
         }
     }
 }
@@ -560,6 +585,7 @@ pub fn init(cx: &mut App) {
     crate::icons::register_fonts(cx);
     let setting = saved(cx);
     let dark = setting.is_dark(cx.window_appearance() == gpui_kit::WindowAppearance::Dark);
+    COMPACT.set(setting.compact_mode);
     cx.set_global(setting);
     install(dark, cx);
     Theme::update(cx, |theme| theme.cursor_blink = crate::gfx::caret_policy(crate::gfx::config()));
@@ -573,6 +599,7 @@ fn saved(cx: &App) -> Setting {
 /// Switches to another setting at run time; every window repaints.
 pub fn set_setting(setting: Setting, system_dark: bool, cx: &mut App) {
     let dark = setting.is_dark(system_dark);
+    COMPACT.set(setting.compact_mode);
     cx.set_global(setting);
     install(dark, cx);
 }
@@ -653,6 +680,18 @@ mod tests {
         let (dark, light) = (popup_shadow(true), popup_shadow(false));
         assert_eq!((dark[0].offset.y, dark[0].blur_radius), (gpui_kit::px(6.), gpui_kit::px(20.)));
         assert!(dark[0].color.a > light[0].color.a);
+    }
+
+    #[test]
+    fn compact_mode_shrinks_the_chrome_heights() {
+        use gpui_kit::px;
+        assert_eq!((metrics::header(), metrics::row(), metrics::tab()), (px(40.), px(24.), px(28.)));
+        assert_eq!((metrics::titlebar(), metrics::statusbar()), (px(40.), px(30.)));
+        COMPACT.set(true);
+        assert_eq!((metrics::header(), metrics::row(), metrics::tab()), (px(32.), px(22.), px(24.)));
+        assert_eq!((metrics::titlebar(), metrics::statusbar()), (px(32.), px(24.)));
+        COMPACT.set(false);
+        assert!(!Setting::default().compact_mode);
     }
 
     #[test]

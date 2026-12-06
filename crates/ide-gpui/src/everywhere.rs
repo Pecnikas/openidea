@@ -1053,7 +1053,7 @@ impl Render for Everywhere {
                 }))
         });
         let popup = self.filter_open.then(|| self.filter_popup(cx));
-        let height = (self.rows.len() as f32 * f32::from(metrics::ROW)).min(480.);
+        let height = (self.rows.len() as f32 * f32::from(metrics::row())).min(480.);
         let list = uniform_list(
             "everywhere-rows",
             self.rows.len(),
@@ -1065,7 +1065,7 @@ impl Render for Everywhere {
                         Row::Head(sec) => div()
                             .id(("head", i))
                             .w_full()
-                            .h(metrics::ROW)
+                            .h(metrics::row())
                             .px_2()
                             .flex()
                             .items_center()
@@ -1076,7 +1076,7 @@ impl Render for Everywhere {
                         Row::More(_) => div()
                             .id(("more", i))
                             .w_full()
-                            .h(metrics::ROW)
+                            .h(metrics::row())
                             .px_2()
                             .flex()
                             .items_center()
@@ -1102,7 +1102,7 @@ impl Render for Everywhere {
                                 .id(("entry", i))
                                 .w_full()
                                 .px_2()
-                                .h(metrics::ROW)
+                                .h(metrics::row())
                                 .rounded(metrics::CONTROL_RADIUS)
                                 .flex()
                                 .flex_row()

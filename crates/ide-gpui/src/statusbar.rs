@@ -818,7 +818,7 @@ impl Render for StatusBar {
             .flex_row()
             .items_center()
             .flex_none()
-            .h(metrics::STATUSBAR)
+            .h(metrics::statusbar())
             .px(px(10.))
             .gap(px(4.))
             .text_size(metrics::FS_UI)

@@ -206,7 +206,7 @@ impl ToolId {
 
 /// The tallest bottom panel: the title bar, the status bar and a few lines of editor always stay.
 pub fn bottom_max(window_height: Pixels) -> Pixels {
-    (window_height - metrics::TITLEBAR - px(28.) - px(160.)).clamp(px(80.), px(900.))
+    (window_height - metrics::titlebar() - px(28.) - px(160.)).clamp(px(80.), px(900.))
 }
 
 pub struct ProjectState {
@@ -1123,6 +1123,23 @@ impl Workspace {
         cx.notify();
     }
 
+    /// View › Compact Mode: flips `appearance.compactMode` in every window, stores it and refreshes the menu check mark.
+    pub fn toggle_compact_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut setting = cx.global::<theme::Setting>().clone();
+        setting.compact_mode = !setting.compact_mode;
+        let on = setting.compact_mode.to_string();
+        theme::set_setting(setting, window.appearance() == WindowAppearance::Dark, cx);
+        cx.set_menus(crate::menus::menus());
+        self.backend
+            .call(cx, move |host, w| async move {
+                use ide_host::ops::project::settings_set;
+                use ide_workspace::SettingsScope::Global;
+                settings_set(&host, &w, Global, "appearance.compactMode".into(), on).map(drop)
+            })
+            .detach();
+        cx.refresh_windows();
+    }
+
     /// A tool key: shows the window and gives it the focus; a window without a focus target takes it from the one before.
     pub fn open_tool(&mut self, tool: ToolId, window: &mut Window, cx: &mut Context<Self>) {
         self.show_tool(tool, cx);
@@ -1787,7 +1804,7 @@ impl Workspace {
             )
             .when(project, |d| d.opacity(0.).group_hover("island", |s| s.opacity(1.)));
         div()
-            .h(metrics::HEADER)
+            .h(metrics::header())
             .flex_none()
             .flex()
             .flex_row()
@@ -1796,7 +1813,6 @@ impl Workspace {
             .pl(px(12.))
             .pr(px(8.))
             .text_size(metrics::FS_UI)
-            .font_weight(FontWeight::MEDIUM)
             .text_color(p.fg_strong)
             .on_mouse_down(
                 MouseButton::Left,
@@ -2411,7 +2427,7 @@ mod bottom_tests {
     #[test]
     fn the_bottom_panel_leaves_room_for_the_title_status_bar_and_editor() {
         assert_eq!(bottom_max(px(1200.)), px(900.));
-        assert_eq!(bottom_max(px(500.)), px(500.) - metrics::TITLEBAR - px(188.));
+        assert_eq!(bottom_max(px(500.)), px(500.) - metrics::titlebar() - px(188.));
         assert_eq!(bottom_max(px(100.)), px(80.));
     }
 }

@@ -396,7 +396,7 @@ impl Render for BuildPanel {
                             .id(("build-row", i))
                             .w_full()
                             .debug_selector(move || format!("build-row-{i}"))
-                            .h(metrics::ROW)
+                            .h(metrics::row())
                             .px_2()
                             .flex()
                             .flex_row()
