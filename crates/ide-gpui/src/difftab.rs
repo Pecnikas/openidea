@@ -249,6 +249,8 @@ pub struct DiffTab {
     pub path: PathBuf,
     /// The revisions whose difference is shown instead of the working tree: from, to.
     revs: Option<(String, String)>,
+    /// The texts of a shelved file, which no revision holds.
+    fixed: Option<(String, String)>,
     chain: Vec<ChainFile>,
     at: usize,
     staging: Staging,
@@ -276,7 +278,7 @@ pub struct DiffTab {
 
 impl DiffTab {
     pub fn new(git: Entity<Git>, workspace: WeakEntity<Workspace>, path: PathBuf, cx: &mut Context<Self>) -> Self {
-        Self::build(git, workspace, vec![ChainFile { path, old: None }], 0, None, false, cx)
+        Self::build(git, workspace, vec![ChainFile { path, old: None }], 0, None, false, None, cx)
     }
 
     /// The change of `chain[at]` between revisions `from` and `to`, with the other files of the chain a step away.
@@ -289,7 +291,19 @@ impl DiffTab {
         to: String,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(git, workspace, chain, at, Some((from, to)), false, cx)
+        Self::build(git, workspace, chain, at, Some((from, to)), false, None, cx)
+    }
+
+    /// A shelved change of `path`: the text before and after it, read-only like a commit's change.
+    pub fn shelved(
+        git: Entity<Git>,
+        workspace: WeakEntity<Workspace>,
+        path: PathBuf,
+        sides: (String, String),
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let revs = Some(("Shelf".to_owned(), "Shelved".to_owned()));
+        Self::build(git, workspace, vec![ChainFile { path, old: None }], 0, revs, false, Some(sides), cx)
     }
 
     /// Local History of a file: its revisions on the left, the chosen one against the text on disk.
@@ -299,7 +313,7 @@ impl DiffTab {
         path: PathBuf,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(git, workspace, vec![ChainFile { path, old: None }], 0, None, true, cx)
+        Self::build(git, workspace, vec![ChainFile { path, old: None }], 0, None, true, None, cx)
     }
 
     fn build(
@@ -309,6 +323,7 @@ impl DiffTab {
         at: usize,
         revs: Option<(String, String)>,
         history: bool,
+        fixed: Option<(String, String)>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mode = git.read(cx).mode;
@@ -329,6 +344,7 @@ impl DiffTab {
             workspace,
             path: chain[at].path.clone(),
             revs,
+            fixed,
             chain,
             at,
             staging: Staging::All,
@@ -506,6 +522,7 @@ impl DiffTab {
         let revision = self.git.read(cx).revision;
         let git = self.git.read(cx);
         let read = match &self.revs {
+            Some(_) if self.fixed.is_some() => Task::ready(Ok(self.fixed.clone().unwrap_or_default())),
             Some((from, to)) => git.read_rev_sides(self.path.clone(), self.old.clone(), from.clone(), to.clone(), cx),
             None => git.read_sides(self.path.clone(), self.old.clone(), self.staging, cx),
         };

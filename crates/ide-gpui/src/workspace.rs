@@ -918,6 +918,13 @@ impl Workspace {
         self.open_revs_diff(chain, 0, from, id, cx);
     }
 
+    /// Opens the diff viewer of a shelved change of `path` as a tab of the focused editor group.
+    pub fn open_shelf_diff(&mut self, path: PathBuf, before: String, after: String, cx: &mut Context<Self>) {
+        let (git, weak) = (self.git(cx), cx.weak_entity());
+        let tab = cx.new(|cx| crate::difftab::DiffTab::shelved(git, weak, path, (before, after), cx));
+        self.editors.update(cx, |a, cx| a.open_diff(tab, cx));
+    }
+
     /// Opens the diff viewer of `chain[at]` between revisions `from` and `to`; the tab steps through the chain.
     pub fn open_revs_diff(
         &mut self,

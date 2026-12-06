@@ -161,12 +161,14 @@ struct Menu {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommitTab {
     Commit,
+    Shelf,
     Stash,
 }
 
 pub struct CommitPanel {
     git: Entity<Git>,
     tab: CommitTab,
+    shelf: Entity<super::ShelfPanel>,
     stash: Entity<super::StashPanel>,
     workspace: WeakEntity<Workspace>,
     message: Entity<TextareaState>,
@@ -220,6 +222,7 @@ impl CommitPanel {
         ];
         Self {
             tab: CommitTab::Commit,
+            shelf: cx.new(|cx| super::ShelfPanel::new(git.clone(), workspace.clone(), cx)),
             stash: cx.new(|cx| super::StashPanel::new(git.clone(), workspace.clone(), cx)),
             git,
             workspace,
@@ -251,6 +254,10 @@ impl CommitPanel {
         self.tab
     }
 
+    pub fn shelf(&self) -> &Entity<super::ShelfPanel> {
+        &self.shelf
+    }
+
     pub fn stash(&self) -> &Entity<super::StashPanel> {
         &self.stash
     }
@@ -262,7 +269,7 @@ impl CommitPanel {
 
     fn tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
-        let stashes = self.git.read(cx).stashes.len();
+        let (shelves, stashes) = (self.git.read(cx).shelves.len(), self.git.read(cx).stashes.len());
         let tab = |id: &'static str, label: String, which: CommitTab, cx: &mut Context<Self>| {
             div()
                 .id(id)
@@ -287,6 +294,12 @@ impl CommitPanel {
             .gap_1()
             .px_2()
             .child(tab("commit-tab-commit", "Commit".into(), CommitTab::Commit, cx))
+            .child(tab(
+                "commit-tab-shelf",
+                if shelves > 0 { format!("Shelf {shelves}") } else { "Shelf".into() },
+                CommitTab::Shelf,
+                cx,
+            ))
             .child(tab(
                 "commit-tab-stash",
                 if stashes > 0 { format!("Stash {stashes}") } else { "Stash".into() },
@@ -1084,11 +1097,12 @@ impl Render for CommitPanel {
                 )
                 .into_any_element();
         }
-        if self.tab == CommitTab::Stash {
-            return root
-                .child(self.tabs(cx))
-                .child(div().flex_1().min_h_0().child(self.stash.clone()))
-                .into_any_element();
+        if self.tab != CommitTab::Commit {
+            let panel = match self.tab {
+                CommitTab::Shelf => self.shelf.clone().into_any_element(),
+                _ => self.stash.clone().into_any_element(),
+            };
+            return root.child(self.tabs(cx)).child(div().flex_1().min_h_0().child(panel)).into_any_element();
         }
         self.sync_checks(cx);
         let p = *theme::palette(cx);
@@ -1131,6 +1145,12 @@ impl Render for CommitPanel {
                         |this, _, window, cx| {
                             let files = this.rollback_files(cx);
                             this.git.update(cx, |g, cx| g.confirm_rollback(files, window, cx));
+                        },
+                    )))
+                    .child(tool("commit-shelve", "shelve", "Shelve Changes\u{2026}", false, cx).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            let files = this.checked();
+                            this.git.update(cx, |g, cx| g.ask_shelve(files, window, cx));
                         },
                     )))
                     .child(tool("commit-new-list", "changelist", "New Changelist", false, cx).on_click(cx.listener(
