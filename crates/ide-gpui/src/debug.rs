@@ -2356,7 +2356,7 @@ impl Render for DebugPanel {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(theme::metrics::CONTROL_RADIUS)
+                            .rounded(theme::metrics::control_radius())
                             .hover(|d| d.bg(p.toolbar_hover))
                             .child(icons::icon("close", px(12.), cx))
                             .on_click(move |_, _, cx| {

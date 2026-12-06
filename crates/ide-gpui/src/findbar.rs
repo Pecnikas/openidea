@@ -125,7 +125,7 @@ impl FindBar {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(metrics::CONTROL_RADIUS)
+            .rounded(metrics::control_radius())
             .cursor_pointer()
             .hover(|d| d.bg(p.toolbar_hover))
             .child(icons::icon(icon, metrics::ICON, cx))
