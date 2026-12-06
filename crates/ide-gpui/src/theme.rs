@@ -189,6 +189,8 @@ palette! {
     on_accent: h(0xffffff), h(0xffffff);
     /// Links (`--link`).
     link: h(0x71a1fe), h(0x2f5eb9);
+    /// Matched letters of the completion list (`--fg-completion-match`).
+    completion_match: h(0x538af9), h(0x2f5eb9);
     /// Errors (`--danger`).
     danger: h(0xf57e84), h(0xc54e58);
     /// Warnings (`--warning`).
@@ -665,6 +667,12 @@ mod tests {
         s.sync_with_os = false;
         s.theme = "system".into();
         assert!(s.is_dark(true));
+    }
+
+    #[test]
+    fn completion_match_has_the_web_colours() {
+        assert_eq!(hex(Palette::of(true).completion_match), "#538af9ff");
+        assert_eq!(hex(Palette::of(false).completion_match), "#2f5eb9ff");
     }
 
     #[test]

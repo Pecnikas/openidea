@@ -2,7 +2,7 @@ use std::{ops::Range, rc::Rc};
 
 use gpui::{
     Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
-    HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
+    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
     RenderOnce, SharedString, Styled, StyledText, Subscription, Task, WeakEntity, Window, deferred, div,
     prelude::FluentBuilder, px,
 };
@@ -69,6 +69,7 @@ struct ContextMenuDelegate {
     highlight: Rc<CompletionHighlighter>,
     row_height: Pixels,
     kind_icon: Option<fn(CompletionItemKind, &App) -> AnyElement>,
+    match_color: Option<fn(&App) -> Hsla>,
 }
 
 impl ContextMenuDelegate {
@@ -92,6 +93,7 @@ struct CompletionMenuItem {
     query: SharedString,
     highlight: Rc<CompletionHighlighter>,
     kind_icon: Option<fn(CompletionItemKind, &App) -> AnyElement>,
+    match_color: Option<fn(&App) -> Hsla>,
 }
 
 impl CompletionMenuItem {
@@ -102,6 +104,7 @@ impl CompletionMenuItem {
         highlight: Rc<CompletionHighlighter>,
         row_height: Pixels,
         kind_icon: Option<fn(CompletionItemKind, &App) -> AnyElement>,
+        match_color: Option<fn(&App) -> Hsla>,
     ) -> Self {
         Self {
             ix,
@@ -112,6 +115,7 @@ impl CompletionMenuItem {
             query,
             highlight,
             kind_icon,
+            match_color,
         }
     }
 }
@@ -136,6 +140,7 @@ impl RenderOnce for CompletionMenuItem {
         let item = self.item;
 
         let deprecated = item.deprecated.unwrap_or(false);
+        let match_color = self.match_color.map(|color| color(cx));
         let highlights = retained_highlight_ranges(
             &item.label,
             (self.highlight)(self.query.as_ref(), item.as_ref()),
@@ -146,6 +151,7 @@ impl RenderOnce for CompletionMenuItem {
                 range,
                 HighlightStyle {
                     font_weight: Some(gpui::FontWeight::BOLD),
+                    color: match_color,
                     ..Default::default()
                 },
             )
@@ -222,6 +228,7 @@ impl ListDelegate for ContextMenuDelegate {
             self.highlight.clone(),
             self.row_height,
             self.kind_icon,
+            self.match_color,
         ))
     }
 
@@ -286,6 +293,7 @@ impl CompletionMenu {
                 highlight: Rc::new(gpui_base::input::highlight_prefix),
                 row_height: px(26.),
                 kind_icon: None,
+                match_color: None,
             };
 
             let list = cx.new(|cx| ListState::new(menu, window, cx));
@@ -514,6 +522,7 @@ impl Render for CompletionMenu {
             let d = list.delegate_mut();
             d.row_height = row_height;
             d.kind_icon = options.kind_icon;
+            d.match_color = options.match_color;
         });
         // The popover pads itself; the list shows whole rows of the measured slot, so no row peeks in at the edge.
         let pitch = self.list.read(cx).row_pitch().unwrap_or(row_height + ROW_GAP);

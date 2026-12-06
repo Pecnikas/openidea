@@ -122,6 +122,7 @@ fn chars_eq_ignore_case(left: char, right: char) -> bool {
 ///     max_width: gpui::px(480.),
 ///     row_height: gpui::px(24.),
 ///     kind_icon: None,
+///     match_color: None,
 /// };
 /// let _copied = options;
 /// let _again = options;
@@ -138,6 +139,8 @@ pub struct CompletionMenuOptions {
     pub row_height: Pixels,
     /// OpenIDEA: the 16 px icon before a label; none draws an empty column.
     pub kind_icon: Option<fn(lsp_types::CompletionItemKind, &App) -> gpui::AnyElement>,
+    /// OpenIDEA: colour of the matched letters (web `--fg-completion-match`); none keeps the text colour.
+    pub match_color: Option<fn(&App) -> gpui::Hsla>,
 }
 
 /// OpenIDEA: look of the quick-fix popup (web `ListPopup`): UI font, row height, an icon before each title.
@@ -161,6 +164,7 @@ impl Default for CompletionMenuOptions {
             max_width: px(320.),
             row_height: px(26.),
             kind_icon: None,
+            match_color: None,
         }
     }
 }

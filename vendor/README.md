@@ -7,7 +7,7 @@ marked with `OpenIDEA:` in the code and listed here, one line per purpose (file,
 
 | file | what | why |
 |---|---|---|
-| `src/input/popovers/completion_menu.rs` | 16 px kind icon (6 px gap) before each label, matched characters bold instead of blue, keyword rows bold | completion popup parity (B28): kind icons, bold match, keywords bold |
+| `src/input/popovers/completion_menu.rs` | 16 px kind icon (6 px gap) before each label, matched characters bold in `CompletionMenuOptions::match_color` (web `--fg-completion-match`), keyword rows bold | completion popup parity (B28): kind icons, bold match, keywords bold |
 
 | `src/input/popovers/completion_menu.rs` | row height from `CompletionMenuOptions::row_height`, 11 rows visible; the selected row is reported to the editor and resolved through `CompletionProvider::resolve_item` | completion popup: web row height, 11 rows, resolve of the selected item (B28) |
 | `src/native_menu/{mod,macos}.rs` | an item shows the key bound to its action (key equivalent and modifiers of the first binding in the focus path; single character keys) | editor context menu shows shortcuts (B39) |
