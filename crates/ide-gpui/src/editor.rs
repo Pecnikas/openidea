@@ -2551,10 +2551,16 @@ impl Render for DraggedDocTab {
     }
 }
 
-/// The tab being dragged, so that its own slot shows empty.
-struct DragFrom(EntityId);
+/// The tab being dragged, so that its own slot shows empty; the ghost dies with the drag.
+struct DragFrom(EntityId, WeakEntity<DraggedDocTab>);
 
 impl Global for DragFrom {}
+
+/// The view of the tab being dragged now: none for a drag of something else (a tree row, a Finder file).
+fn dragged_tab(cx: &App) -> Option<EntityId> {
+    let from = cx.try_global::<DragFrom>()?;
+    (cx.has_active_drag() && from.1.upgrade().is_some()).then_some(from.0)
+}
 
 /// One tab strip with its tabs. A document open in two groups is the same [`DocView`] in both.
 struct Group {
@@ -3142,9 +3148,7 @@ impl EditorArea {
 
     /// Opens `path` as the preview tab, in place of the one the last preview open made; a file that is open stays as it is.
     pub fn open_preview(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.tabs.iter().any(|t| t.read(cx).path == path) {
-            self.want_preview = Some(path.clone());
-        }
+        self.want_preview = (!self.tabs.iter().any(|t| t.read(cx).path == path)).then(|| path.clone());
         let group = self.focus;
         self.open_in(path, None, group, true, false, window, cx);
     }
@@ -3167,6 +3171,7 @@ impl EditorArea {
         if self.preview_path(cx).as_ref() == Some(&path) {
             self.preview = None;
         }
+        self.want_preview.take_if(|p| *p == path);
         let group = self.focus;
         self.open_in(path, pos, group, true, false, window, cx);
     }
@@ -3262,6 +3267,7 @@ impl EditorArea {
                 }
                 Err(e) => {
                     this.update(cx, |this, cx| {
+                        this.want_preview.take_if(|p| *p == path);
                         if restore {
                             this.restored_one(&path, None, cx);
                         }
@@ -3578,14 +3584,17 @@ impl EditorArea {
         let g = &mut self.groups[ti];
         let active = g.tabs.get(g.active).cloned().filter(|a| *a != view).unwrap_or_else(|| view.clone());
         let mut at = at.min(g.tabs.len());
+        let mut removed = false;
         if from == to {
             at -= usize::from(index < at);
             g.tabs.remove(index);
+            removed = true;
         } else if let Some(i) = g.tabs.iter().position(|t| *t == view) {
             g.tabs.remove(i);
             at -= usize::from(i < at);
+            removed = true;
         }
-        let pins = pins - usize::from(pinned && from == to);
+        let pins = pins - usize::from(pinned && removed);
         let at = if pinned { at.min(pins) } else { at.max(pins) }.min(g.tabs.len());
         g.tabs.insert(at, view.clone());
         g.active = g.tabs.iter().position(|t| *t == active).unwrap_or(0);
@@ -4107,7 +4116,7 @@ impl EditorArea {
         let group = SharedString::from(format!("tab-{gid}-{i}"));
         let preview = self.preview == Some(view.entity_id());
         let ghost = DraggedDocTab { view: view.clone(), from: gid, name: name.clone() };
-        let lifted = cx.has_active_drag() && cx.try_global::<DragFrom>().is_some_and(|f| f.0 == view.entity_id());
+        let lifted = dragged_tab(cx) == Some(view.entity_id());
         let line = group.clone();
         let promote = view.clone();
         div()
@@ -4115,8 +4124,9 @@ impl EditorArea {
             .relative()
             .when(lifted, |d| d.invisible())
             .on_drag(ghost, |d, _, _, cx| {
-                cx.set_global(DragFrom(d.view.entity_id()));
-                cx.new(|_| d.clone())
+                let ghost = cx.new(|_| d.clone());
+                cx.set_global(DragFrom(d.view.entity_id(), ghost.downgrade()));
+                ghost
             })
             .on_drop(cx.listener(move |this, d: &DraggedDocTab, _, cx| this.drop_tab(d, gid, i, cx)))
             .debug_selector(move || tab_key.clone())
@@ -4337,10 +4347,8 @@ impl EditorArea {
                 )))
         });
         let lone = self.groups[gi].tabs.len() < 2;
-        let dragging = cx.has_active_drag()
-            && cx
-                .try_global::<DragFrom>()
-                .is_some_and(|f| !lone || self.groups[gi].tabs.iter().all(|t| t.entity_id() != f.0));
+        let dragging = dragged_tab(cx)
+            .is_some_and(|f| !lone || self.groups[gi].tabs.iter().all(|t| t.entity_id() != f));
         let edges: Vec<_> = dragging
             .then(|| {
                 [
