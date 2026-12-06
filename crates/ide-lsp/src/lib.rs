@@ -122,7 +122,18 @@ const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a request waits for a server that is still initializing.
 const START_WAIT: Duration = Duration::from_secs(10);
 const KOTLIN_PEER_WAIT: Duration = Duration::from_secs(2);
+/// A refactoring waits for kotlin-lsp to start: renaming Java alone would leave Kotlin calls behind.
+const KOTLIN_REFACTOR_WAIT: Duration = Duration::from_secs(60);
 const KOTLIN_MENTION_LIMIT: usize = 200;
+
+/// Kotlin uses of a Java declaration, the versions of the open Kotlin buffers they were found in, and why the list
+/// may be short.
+#[derive(Default)]
+pub(crate) struct KotlinScan {
+    pub locations: Vec<Location>,
+    pub versions: std::collections::HashMap<PathBuf, i32>,
+    pub incomplete: Option<ReferencesIncomplete>,
+}
 /// File moves may start a server (jdtls takes a while to import).
 const FILE_OP_START_WAIT: Duration = Duration::from_secs(20);
 /// Files of a moved folder looked at to find the languages involved.
@@ -598,8 +609,17 @@ fn project_source_item(root: &Path, mut item: HierarchyItem) -> HierarchyItem {
 
 /// Where `name` stands as a whole word in the Kotlin files below `root` (outside build output): path, 0-based line,
 /// UTF-16 column and length.
-fn kotlin_mentions(root: &Path, name: &str) -> Vec<(PathBuf, u32, u32, u32)> {
-    fn walk(dir: &Path, name: &str, out: &mut Vec<(PathBuf, u32, u32, u32)>) {
+fn kotlin_mentions(
+    root: &Path,
+    name: &str,
+    open: &std::collections::HashMap<PathBuf, Arc<DocText>>,
+) -> Vec<(PathBuf, u32, u32, u32)> {
+    fn walk(
+        dir: &Path,
+        name: &str,
+        open: &std::collections::HashMap<PathBuf, Arc<DocText>>,
+        out: &mut Vec<(PathBuf, u32, u32, u32)>,
+    ) {
         let Ok(entries) = std::fs::read_dir(dir) else { return };
         for entry in entries.flatten() {
             let path = entry.path();
@@ -608,10 +628,13 @@ fn kotlin_mentions(root: &Path, name: &str) -> Vec<(PathBuf, u32, u32, u32)> {
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_dir() {
                 if !(file.starts_with('.') || matches!(&*file, "build" | "target" | "node_modules" | "out")) {
-                    walk(&path, name, out);
+                    walk(&path, name, open, out);
                 }
             } else if file.ends_with(".kt")
-                && let Ok(text) = std::fs::read_to_string(&path)
+                && let Some(text) = open
+                    .get(&path)
+                    .map(|t| t.as_str().to_owned())
+                    .or_else(|| std::fs::read_to_string(&path).ok())
             {
                 for (line, content) in text.lines().enumerate() {
                     for (at, _) in content.match_indices(name) {
@@ -626,7 +649,7 @@ fn kotlin_mentions(root: &Path, name: &str) -> Vec<(PathBuf, u32, u32, u32)> {
         }
     }
     let mut out = Vec::new();
-    walk(root, name, &mut out);
+    walk(root, name, open, &mut out);
     out
 }
 
@@ -1712,46 +1735,99 @@ impl LspManager {
 
     /// Usages of the Java declaration at `pos` in Kotlin sources, which jdtls sees only as class files: the Kotlin
     /// files that mention its name are asked (kotlin-lsp, when it already runs) where that name goes to.
-    async fn kotlin_target(&self, snap: &DocSnap) -> Option<Target> {
-        if snap.language.as_str() != "java" {
-            return None;
-        }
+    async fn kotlin_target(&self, java: &Path, wait: Duration) -> Option<Target> {
         let server = self
             .servers
             .lock()
             .iter()
-            .find(|s| s.name == kotlin_lsp::KOTLIN_LSP && snap.path.starts_with(&s.root) && !s.gave_up())
+            .find(|s| s.name == kotlin_lsp::KOTLIN_LSP && java.starts_with(&s.root) && !s.gave_up())
             .cloned()?;
-        let run = server.wait_ready(KOTLIN_PEER_WAIT).await?;
+        if wait > KOTLIN_PEER_WAIT {
+            self.ensure_started(&server);
+        }
+        let run = server.wait_ready(wait).await?;
         if !run.caps.read().has("definitionProvider") {
             return None;
         }
         Some(Target { server, run, doc_caps: None })
     }
 
-    /// Usages of the Java declaration at `pos` in Kotlin sources, which jdtls sees only as class files: the Kotlin
-    /// files that mention its name are asked (kotlin-lsp, when it already runs) where that name goes to.
-    pub(crate) async fn kotlin_usages(&self, snap: &DocSnap, pos: Pos, cancel: &CancellationToken) -> Vec<Location> {
+    /// Open Kotlin buffers: what the editor shows, which the scan and its edits must be made against.
+    fn open_kotlin(&self) -> std::collections::HashMap<PathBuf, (Arc<DocText>, i32)> {
+        self.docs
+            .lock()
+            .values()
+            .filter(|d| d.path.extension().is_some_and(|e| e == "kt"))
+            .map(|d| (d.path.clone(), (d.text.clone(), d.version)))
+            .collect()
+    }
+
+    /// Usages of the Java declaration at `pos` in Kotlin sources.
+    pub(crate) async fn kotlin_usages(&self, snap: &DocSnap, pos: Pos, cancel: &CancellationToken) -> KotlinScan {
         let Some(name) = library_source::identifier_at(snap.text.line(pos.line as usize), pos.col).map(str::to_owned)
         else {
-            return Vec::new();
+            return KotlinScan::default();
         };
-        let Some(t) = self.kotlin_target(snap).await else { return Vec::new() };
-        let server = t.server.clone();
-        let root = server.root.clone();
-        let mentions = tokio::task::spawn_blocking(move || kotlin_mentions(&root, &name)).await.unwrap_or_default();
-        let (mut found, declaration) = (Vec::new(), snap.path.to_path_buf());
-        for (path, line, col, len) in mentions.into_iter().take(KOTLIN_MENTION_LIMIT) {
+        self.kotlin_usages_of(&snap.path, pos.line, &name, KOTLIN_PEER_WAIT, cancel).await
+    }
+
+    /// Usages of the Java declaration of `name` on `line` of `java` in Kotlin sources, which jdtls sees only as
+    /// class files: the Kotlin files that mention the name are asked (kotlin-lsp) where it goes to. What could not be
+    /// asked (kotlin-lsp not ready, too many mentions, an answer missing) is reported in `incomplete`.
+    pub(crate) async fn kotlin_usages_of(
+        &self,
+        java: &Path,
+        line: u32,
+        name: &str,
+        wait: Duration,
+        cancel: &CancellationToken,
+    ) -> KotlinScan {
+        if java.extension().is_none_or(|e| e != "java") {
+            return KotlinScan::default();
+        }
+        let Some(root) = self
+            .servers
+            .lock()
+            .iter()
+            .filter(|s| java.starts_with(&s.root))
+            .map(|s| s.root.clone())
+            .min_by_key(|r| r.components().count())
+        else {
+            return KotlinScan::default();
+        };
+        let open = self.open_kotlin();
+        let word = name.to_owned();
+        let texts = open.iter().map(|(p, (t, _))| (p.clone(), t.clone())).collect();
+        let mentions =
+            tokio::task::spawn_blocking(move || kotlin_mentions(&root, &word, &texts)).await.unwrap_or_default();
+        let mut scan = KotlinScan {
+            versions: open.iter().map(|(p, (_, v))| (p.clone(), *v)).collect(),
+            ..KotlinScan::default()
+        };
+        if mentions.is_empty() {
+            return scan;
+        }
+        let Some(t) = self.kotlin_target(java, wait).await else {
+            scan.incomplete = Some(ReferencesIncomplete::Indexing);
+            return scan;
+        };
+        if mentions.len() > KOTLIN_MENTION_LIMIT {
+            scan.incomplete = Some(ReferencesIncomplete::TooManyFiles);
+        }
+        for (path, at_line, col, len) in mentions.into_iter().take(KOTLIN_MENTION_LIMIT) {
             if cancel.is_cancelled() {
                 break;
             }
             let params = json!({
                 "textDocument": { "uri": crate::uri::path_to_uri_string(&path) },
-                "position": { "line": line, "character": col },
+                "position": { "line": at_line, "character": col },
             });
             let answer: IdeResult<Option<Value>> =
                 self.call(&t, "textDocument/definition", params, Some(cancel), DEFAULT_TIMEOUT).await;
-            let Ok(Some(answer)) = answer else { continue };
+            let Ok(Some(answer)) = answer else {
+                scan.incomplete = scan.incomplete.or(Some(ReferencesIncomplete::ServerFailed));
+                continue;
+            };
             let targets: Vec<lsp::Location> = match answer {
                 Value::Array(items) => items
                     .into_iter()
@@ -1765,40 +1841,98 @@ impl LspManager {
                 other => serde_json::from_value::<lsp::Location>(other).ok().into_iter().collect(),
             };
             let hits = targets.iter().any(|d| {
-                crate::uri::uri_to_path(d.uri.as_str()).is_some_and(|p| p == declaration)
-                    && d.range.start.line <= pos.line
-                    && pos.line <= d.range.end.line
+                crate::uri::uri_to_path(d.uri.as_str()).is_some_and(|p| p == java)
+                    && d.range.start.line <= line
+                    && line <= d.range.end.line
             });
             if hits {
-                found.push(Location {
+                scan.locations.push(Location {
                     path: path.into(),
-                    range: Range { start: Pos::new(line, col), end: Pos::new(line, col + len) },
+                    range: Range { start: Pos::new(at_line, col), end: Pos::new(at_line, col + len) },
                     uri: None,
                 });
             }
         }
-        found
+        scan
     }
 
-    /// The Kotlin declarations that call the Java one at `pos`, each with its call sites.
+    /// The Kotlin declarations that call the Java method `name` declared on `line` of `java`, with their call sites.
     pub(crate) async fn kotlin_callers(
         &self,
-        snap: &DocSnap,
-        pos: Pos,
+        java: &Path,
+        line: u32,
+        name: &str,
         cancel: &CancellationToken,
-    ) -> Vec<HierarchyItem> {
-        let usages = self.kotlin_usages(snap, pos, cancel).await;
-        let Some(t) = self.kotlin_target(snap).await else { return Vec::new() };
+    ) -> (Vec<HierarchyItem>, Option<ReferencesIncomplete>) {
+        let scan = self.kotlin_usages_of(java, line, name, KOTLIN_PEER_WAIT, cancel).await;
+        let Some(t) = self.kotlin_target(java, KOTLIN_PEER_WAIT).await else { return (Vec::new(), scan.incomplete) };
+        let open = self.open_kotlin();
         let mut by_file = std::collections::BTreeMap::<PathBuf, Vec<ide_core::Range>>::new();
-        for usage in usages {
+        for usage in scan.locations {
             by_file.entry(usage.path.to_path_buf()).or_default().push(usage.range);
         }
         let mut callers = Vec::new();
         for (path, calls) in by_file {
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            callers.extend(self.go_callers_in(&t, &path, &DocText::new(&text), &calls, cancel).await);
+            let text = match open.get(&path) {
+                Some((text, _)) => text.clone(),
+                None => match tokio::fs::read_to_string(&path).await {
+                    Ok(text) => Arc::new(DocText::new(&text)),
+                    Err(_) => continue,
+                },
+            };
+            callers.extend(self.go_callers_in(&t, &path, &text, &calls, cancel).await);
         }
-        callers
+        (callers, scan.incomplete)
+    }
+
+    /// The Java declaration the name at `pos` stands for: file, line and name.
+    pub(crate) async fn java_declaration(
+        &self,
+        snap: &DocSnap,
+        t: &Target,
+        pos: Pos,
+        cancel: &CancellationToken,
+    ) -> Option<(PathBuf, u32, String)> {
+        let name = library_source::identifier_at(snap.text.line(pos.line as usize), pos.col)?.to_owned();
+        let found = self
+            .goto_in(snap, std::slice::from_ref(t), "textDocument/definition", pos, Some(cancel), None)
+            .await
+            .ok()?;
+        let at = found.into_iter().find(|l| l.uri.is_none())?;
+        Some((at.path.to_path_buf(), at.range.start.line, name))
+    }
+
+    /// Edits renaming the Kotlin uses of a Java declaration, and what could not be checked.
+    pub(crate) async fn kotlin_rename_edits(
+        &self,
+        snap: &DocSnap,
+        t: &Target,
+        pos: Pos,
+        new_name: &str,
+        cancel: &CancellationToken,
+    ) -> (Vec<ide_core::FileEdit>, Option<ReferencesIncomplete>) {
+        let Some((java, line, old)) = self.java_declaration(snap, t, pos, cancel).await else {
+            return (Vec::new(), None);
+        };
+        if old == new_name {
+            return (Vec::new(), None);
+        }
+        let scan = self.kotlin_usages_of(&java, line, &old, KOTLIN_REFACTOR_WAIT, cancel).await;
+        let mut by_file = std::collections::BTreeMap::<PathBuf, Vec<ide_core::TextEdit>>::new();
+        for usage in &scan.locations {
+            by_file
+                .entry(usage.path.to_path_buf())
+                .or_default()
+                .push(ide_core::TextEdit { range: usage.range, new_text: new_name.to_owned() });
+        }
+        let edits = by_file
+            .into_iter()
+            .map(|(path, edits)| {
+                let version = scan.versions.get(&path).copied();
+                ide_core::FileEdit::Edit { path: path.into(), edits, version }
+            })
+            .collect();
+        (edits, scan.incomplete)
     }
 
     async fn doc_targets(
@@ -2441,7 +2575,9 @@ impl LspManager {
         let configuration = configuration?;
         let mut result = result?;
         if project_wide {
-            let kotlin = self.kotlin_usages(&snap, pos, &cancel).await;
+            let scan = self.kotlin_usages(&snap, pos, &cancel).await;
+            result.incomplete = result.incomplete.or(scan.incomplete);
+            let kotlin = scan.locations;
             result.classified.extend(kotlin.iter().map(|location| ClassifiedReference {
                 location: location.clone(),
                 kind: ReferenceKind::Unknown,
@@ -3325,6 +3461,7 @@ impl LspManager {
     ) -> IdeResult<Renamed> {
         let (snap, targets) = self.doc_targets(doc, "rename", |c| c.has("renameProvider")).await?;
         let renaming = self.rename_targets(&snap, &targets, pos).await;
+        let java = renaming.iter().copied().find(|t| t.server.name == jdtls::SERVER);
         let edits = join_all(renaming.into_iter().map(|t| self.rename_on(&snap, t, pos, &new_name, &cancel))).await;
         let mut out = Outcome::new();
         let mut incomplete = None;
@@ -3343,7 +3480,13 @@ impl LspManager {
         if cancel.is_cancelled() {
             return Err(IdeError::cancelled());
         }
-        Ok(Renamed { preview: false, edit: out.finish(WorkspaceEdit::default())?, incomplete })
+        let mut edit = out.finish(WorkspaceEdit::default())?;
+        if let Some(t) = java {
+            let (files, missing) = self.kotlin_rename_edits(&snap, t, pos, &new_name, &cancel).await;
+            edit.files.extend(files);
+            incomplete = incomplete.or(missing);
+        }
+        Ok(Renamed { preview: false, edit, incomplete })
     }
 
     /// The servers that can rename at `pos`, the first one when none can (a
@@ -4074,7 +4217,7 @@ impl LspManager {
             }
             Ok(out)
         };
-        let (out, incomplete) = match direction {
+        let (out, mut incomplete) = match direction {
             // Callers are references: they may sit in files outside the server's scope.
             HierarchyDirection::Incoming => {
                 let files = |v: &Vec<HierarchyItem>| {
@@ -4087,7 +4230,16 @@ impl LspManager {
         };
         let mut out = out;
         if direction == HierarchyDirection::Incoming {
-            let kotlin = self.kotlin_callers(&snap, pos, cancel).await;
+            let kotlin = match root.as_ref().filter(|r| r.uri.is_none()) {
+                Some(r) => {
+                    let name = r.name.split('(').next().unwrap_or_default().to_owned();
+                    let (callers, missing) =
+                        self.kotlin_callers(&r.path, r.selection_range.start.line, &name, cancel).await;
+                    incomplete = incomplete.or(missing);
+                    callers
+                }
+                None => Vec::new(),
+            };
             for caller in kotlin.into_iter().chain(self.go_mentions_beyond_search(&snap, t, pos, cancel, true).await.callers)
             {
                 match out.iter_mut().find(|i| i.path == caller.path && i.range == caller.range) {
@@ -5260,5 +5412,20 @@ mod external_go_routing_tests {
         assert_ne!(restored.id, consumer.id);
         assert_eq!(route(&manager, &dependency).id, restored.id);
         assert_eq!(manager.servers.lock().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod kotlin_mention_tests {
+    use super::*;
+
+    #[test]
+    fn an_open_buffer_is_scanned_instead_of_the_file_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("A.kt");
+        std::fs::write(&file, "fun a() = taxFor()\n").unwrap();
+        let open = std::collections::HashMap::from([(file.clone(), Arc::new(DocText::new("// x\nfun a() = taxFor()\n")))]);
+        let found = kotlin_mentions(dir.path(), "taxFor", &open);
+        assert_eq!(found, vec![(file, 1, 10, 6)]);
     }
 }

@@ -131,36 +131,69 @@ impl LspManager {
         let answer = answer.unwrap_or_default();
         let conv = self.conv(t.enc());
         let mut result = changed(answer, |e| convert::workspace_edit(&conv, e));
-        if !delegate && let Some(edit) = &mut result.edit {
-            edit.files.extend(self.kotlin_call_site_renames(&snap, pos, &method_name, &cancel).await);
+        if let Some(edit) = &mut result.edit
+            && !delegate
+        {
+            let original = self.change_signature_info(doc, pos, cancel.clone()).await.ok();
+            let kept = original.is_some_and(|o| same_parameters(&o.parameters, &parameters));
+            self.kotlin_signature_edits(&snap, &t, pos, &method_name, kept, edit, &mut result.problems, &cancel).await;
         }
         Ok(result)
     }
 
-    /// jdtls changes Java only: the Kotlin calls of a renamed Java method are edited here.
-    async fn kotlin_call_site_renames(
+    /// jdtls changes Java only. A renamed Java method gets its Kotlin calls renamed here; when the parameters
+    /// changed too, Kotlin calls would be left wrong, so the change is refused while any exists.
+    #[allow(clippy::too_many_arguments)]
+    async fn kotlin_signature_edits(
         &self,
         snap: &DocSnap,
+        t: &Target,
         pos: Pos,
         new_name: &str,
+        parameters_kept: bool,
+        edit: &mut ide_core::WorkspaceEdit,
+        problems: &mut Vec<RefactoringProblem>,
         cancel: &CancellationToken,
-    ) -> Vec<ide_core::FileEdit> {
-        let old = crate::library_source::identifier_at(snap.text.line(pos.line as usize), pos.col);
-        if old.is_none_or(|old| old == new_name) {
-            return Vec::new();
+    ) {
+        let Some((java, line, old)) = self.java_declaration(snap, t, pos, cancel).await else { return };
+        if parameters_kept && old == new_name {
+            return;
+        }
+        let scan = self.kotlin_usages_of(&java, line, &old, crate::KOTLIN_REFACTOR_WAIT, cancel).await;
+        let fatal = |message: &str| RefactoringProblem { severity: ProblemSeverity::Fatal, message: message.to_owned() };
+        if !parameters_kept && (!scan.locations.is_empty() || scan.incomplete.is_some()) {
+            edit.files.clear();
+            problems.push(fatal(&format!(
+                "Kotlin code calls {old}: changing its parameters is not supported there. Rename only, or change the Kotlin calls first."
+            )));
+            return;
+        }
+        if scan.incomplete.is_some() {
+            edit.files.clear();
+            problems.push(fatal(&format!(
+                "Kotlin files mention {old} but the Kotlin language server could not check them all (still starting or too many). Try again in a moment."
+            )));
+            return;
         }
         let mut by_file = std::collections::BTreeMap::<std::path::PathBuf, Vec<ide_core::TextEdit>>::new();
-        for usage in self.kotlin_usages(snap, pos, cancel).await {
+        for usage in &scan.locations {
             by_file
                 .entry(usage.path.to_path_buf())
                 .or_default()
                 .push(ide_core::TextEdit { range: usage.range, new_text: new_name.to_owned() });
         }
-        by_file
-            .into_iter()
-            .map(|(path, edits)| ide_core::FileEdit::Edit { path: path.into(), edits, version: None })
-            .collect()
+        edit.files.extend(by_file.into_iter().map(|(path, edits)| {
+            let version = scan.versions.get(&path).copied();
+            ide_core::FileEdit::Edit { path: path.into(), edits, version }
+        }));
     }
+}
+
+fn same_parameters(before: &[crate::types::SignatureParameter], after: &[crate::types::SignatureParameter]) -> bool {
+    before.len() == after.len()
+        && before.iter().zip(after).enumerate().all(|(i, (a, b))| {
+            a.type_name == b.type_name && a.name == b.name && b.original_index == i as i32
+        })
 }
 
 #[cfg(test)]

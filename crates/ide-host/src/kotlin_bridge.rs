@@ -148,7 +148,8 @@ impl KotlinBridge {
         let mut diagnostics = BTreeSet::new();
         let mut last_failure = String::new();
         let mut initialized = false;
-        let mut gradle_published = false;
+        // An earlier session may have left libraries in jdtls' workspace: the first Gradle pass publishes even an empty list.
+        let mut gradle_published = true;
         // Also retain directories from unacknowledged replacements: JDT may have applied them.
         let mut published = Vec::new();
         loop {
@@ -181,7 +182,7 @@ impl KotlinBridge {
             }
             if !enabled {
                 let gradle = gradle_libraries(&self.root, &model);
-                if !gradle.is_empty() || gradle_published {
+                if !gradle.is_empty() || (gradle_published && !model.gradle.is_empty()) {
                     match self.replace(&gradle, &cancel).await {
                         Ok(()) => gradle_published = !gradle.is_empty(),
                         Err(error) if !cancel.is_cancelled() => tracing::warn!("Gradle Kotlin libraries: {error}"),
@@ -385,7 +386,11 @@ fn failed_build(outcome: &Outcome) -> (String, bool) {
 
 fn relevant_change(root: &Path, path: &Path, settings: &ide_core::settings::Settings) -> bool {
     let input = path.extension().is_some_and(|e| e == "kt")
-        || path.file_name().is_some_and(|n| n == "pom.xml" || n == "mvnw" || n == "mvnw.cmd")
+        || path.file_name().is_some_and(|n| {
+            ["pom.xml", "mvnw", "mvnw.cmd", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"]
+                .iter()
+                .any(|f| n == *f)
+        })
         || path.components().any(|c| c.as_os_str() == ".mvn");
     let Ok(relative) = path.strip_prefix(root) else {
         // Content roots outside the project only contribute Kotlin sources.

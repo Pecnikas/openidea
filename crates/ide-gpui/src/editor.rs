@@ -996,14 +996,15 @@ impl DocView {
             at,
             move |host, w, id, doc, pos| async move {
                 let renamed = ide_host::ops::lsp::lsp_rename(&host, &w, id, doc, pos, name).await?;
-                let files = renamed.edit.files.len();
+                let (files, incomplete) = (renamed.edit.files.len(), renamed.incomplete);
                 ide_host::ops::lsp::apply_workspace_edit(&host, &w, renamed.edit).await?;
-                Ok(files)
+                Ok((files, incomplete))
             },
-            |this, files, _, cx| {
+            |this, (files, incomplete), _, cx| {
+                let note = incomplete.map_or("", |_| "; some usages could not be checked (a language server was not ready or too many files), review the rest");
                 this.say(
                     Level::Info,
-                    format!("Renamed in {files} file(s); open files without unsaved changes were saved"),
+                    format!("Renamed in {files} file(s); open files without unsaved changes were saved{note}"),
                     cx,
                 )
             },

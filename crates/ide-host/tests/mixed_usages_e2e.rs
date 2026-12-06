@@ -369,6 +369,7 @@ async fn pull_up_moves_a_method_to_the_superclass() {
 #[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
 async fn change_signature_renames_a_method_and_its_call() {
     let Fixture { root, host, _tmp, .. } = start().await;
+    wait_for_kotlin(&host, &root, Instant::now() + Duration::from_secs(420)).await;
     let dir = "data/impl/src/main/java/shop/data/impl";
     let text = "package shop.data.impl;\n\npublic class Counter {\n    int count(int step) {\n        return step;\n    }\n\n    int twice() {\n        return count(1) * 2;\n    }\n}\n";
     std::fs::write(root.join(dir).join("Counter.java"), text).unwrap();
@@ -566,4 +567,101 @@ async fn java_method_callers_and_rename_reach_kotlin_call_sites() {
     println!("JAVA {java_text}\nKOTLIN {kotlin_text}");
     assert!(java_text.contains("Money taxOf("), "{java_text}");
     assert!(kotlin_text.contains("TaxCalculator().taxOf(") && !kotlin_text.contains("taxFor"), "{kotlin_text}");
+}
+
+async fn ready_taxfor(host: &Host, root: &Path, deadline: Instant) -> (DocId, Pos) {
+    let java = "data/impl/src/main/java/shop/data/impl/TaxCalculator.java";
+    let kotlin = "data/impl/src/main/kotlin/shop/data/impl/TaxedTotals.kt";
+    ops::doc::doc_open(host, WINDOW, root.join(kotlin)).await.unwrap();
+    wait_for_kotlin(host, root, deadline).await;
+    offset(host, root, java, "public Money taxFor", "taxFor").await
+}
+
+async fn text_of(host: &Host, root: &Path, file: &str) -> String {
+    let opened = ops::doc::doc_open(host, WINDOW, root.join(file)).await.unwrap();
+    ops::doc::doc_snapshot(host, WINDOW, opened.id).await.unwrap().text
+}
+
+const TAXED: &str = "data/impl/src/main/kotlin/shop/data/impl/TaxedTotals.kt";
+
+/// Rename (Shift+F6) on the Java method, as the editor sends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn plain_rename_of_a_java_method_renames_its_kotlin_calls() {
+    let Fixture { root, host, _tmp, .. } = start().await;
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let (doc, at) = ready_taxfor(&host, &root, deadline).await;
+    let mut renamed = None;
+    while Instant::now() < deadline && renamed.is_none() {
+        match ops::lsp::lsp_rename(&host, WINDOW, ide_core::RequestId::next(), doc, at, "taxOf".into()).await {
+            Ok(r) if r.edit.files.iter().any(|f| matches!(f, ide_core::FileEdit::Edit { path, .. } if path.ends_with("TaxedTotals.kt"))) => {
+                renamed = Some(r)
+            }
+            other => {
+                println!("not yet: {:?}", other.map(|r| r.edit.files.len()));
+                tokio::time::sleep(Duration::from_secs(10)).await;
+            }
+        }
+    }
+    let renamed = renamed.expect("a rename edit that reaches TaxedTotals.kt");
+    assert!(renamed.incomplete.is_none(), "{:?}", renamed.incomplete);
+    ops::lsp::apply_workspace_edit(&host, WINDOW, renamed.edit).await.unwrap();
+    let kotlin_text = text_of(&host, &root, TAXED).await;
+    assert!(kotlin_text.contains("TaxCalculator().taxOf(") && !kotlin_text.contains("taxFor"), "{kotlin_text}");
+}
+
+/// The Kotlin file is open with an edit that is not saved: the call is renamed at its place in the buffer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn kotlin_buffer_with_unsaved_edits_is_renamed_where_the_text_is() {
+    let Fixture { root, host, _tmp, .. } = start().await;
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let (doc, at) = ready_taxfor(&host, &root, deadline).await;
+    let opened = ops::doc::doc_open(&host, WINDOW, root.join(TAXED)).await.unwrap();
+    let changes = ide_core::ChangeSet { changes: vec![ide_core::TextChange { from: 0, to: 0, insert: "// one\n// two\n// three\n".into() }] };
+    ops::doc::doc_edit(&host, WINDOW, opened.id, opened.version, changes).await.unwrap();
+    let mut renamed = None;
+    while Instant::now() < deadline && renamed.is_none() {
+        match ops::lsp::lsp_rename(&host, WINDOW, ide_core::RequestId::next(), doc, at, "taxOf".into()).await {
+            Ok(r) if r.edit.files.iter().any(|f| matches!(f, ide_core::FileEdit::Edit { path, .. } if path.ends_with("TaxedTotals.kt"))) => {
+                renamed = Some(r)
+            }
+            _ => tokio::time::sleep(Duration::from_secs(10)).await,
+        }
+    }
+    ops::lsp::apply_workspace_edit(&host, WINDOW, renamed.expect("a Kotlin edit").edit).await.unwrap();
+    let kotlin_text = text_of(&host, &root, TAXED).await;
+    assert!(kotlin_text.starts_with("// one\n// two\n// three\n"), "{kotlin_text}");
+    assert!(kotlin_text.contains("TaxCalculator().taxOf(") && !kotlin_text.contains("taxFor"), "{kotlin_text}");
+    assert_eq!(kotlin_text.matches("taxOf").count(), 1, "{kotlin_text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn change_signature_with_other_parameters_is_refused_while_kotlin_calls_the_method() {
+    let Fixture { root, host, _tmp, .. } = start().await;
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let (doc, at) = ready_taxfor(&host, &root, deadline).await;
+    let mut result = None;
+    while Instant::now() < deadline && result.is_none() {
+        let Ok(mut info) = ops::lsp::lsp_signature_info(&host, WINDOW, ide_core::RequestId::next(), doc, at).await else {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            continue;
+        };
+        info.parameters.reverse();
+        let r = ops::lsp::lsp_change_signature(&host, WINDOW, ide_core::RequestId::next(), doc, at, info, false, None)
+            .await
+            .unwrap();
+        if r.problems.iter().any(|p| p.severity == ide_lsp::types::ProblemSeverity::Fatal) {
+            result = Some(r);
+        } else {
+            println!("not yet: {:?}", r.problems);
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        }
+    }
+    let r = result.expect("a refusal");
+    println!("PROBLEMS {:?}", r.problems);
+    assert!(r.problems.iter().any(|p| p.message.contains("Kotlin")), "{:?}", r.problems);
+    assert!(r.edit.is_none_or(|e| e.files.is_empty()));
+    assert!(!text_of(&host, &root, TAXED).await.contains("taxOf"));
 }
