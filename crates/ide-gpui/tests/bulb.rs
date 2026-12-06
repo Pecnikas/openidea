@@ -68,4 +68,12 @@ fn cmd_click_in_the_text_puts_the_caret_there_and_goes_to_the_definition(cx: &mu
     rig.cx.run_until_parked();
     assert_eq!(asked.borrow().len(), 1, "cmd-click asks for the definition once");
     assert!((5..=7).contains(&asked.borrow()[0]), "at the clicked symbol: {:?}", asked.borrow());
+
+    let bounds = state.read_with(&rig.cx, |s, _| s.range_to_bounds(&(14..14)).unwrap());
+    let blank = gpui_kit::point(bounds.origin.x + gpui_kit::px(200.), bounds.center().y);
+    rig.cx.simulate_mouse_down(blank, MouseButton::Left, Modifiers::command());
+    rig.cx.simulate_mouse_up(blank, MouseButton::Left, Modifiers::command());
+    rig.cx.run_until_parked();
+    assert_eq!(asked.borrow().len(), 1, "blank space right of the line asks nothing");
+    assert_eq!(state.read_with(&rig.cx, |s, _| s.selected_range()), 14..14, "but the caret goes to the line end");
 }

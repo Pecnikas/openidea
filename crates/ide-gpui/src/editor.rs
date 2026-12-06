@@ -1093,16 +1093,27 @@ impl DocView {
             return;
         }
         if let (MouseButton::Left, InputHitArea::Text { offset, .. }) = (event.button, hit.area)
-            && event.modifiers.platform
+            && event.modifiers.secondary(cx)
             && !event.modifiers.alt
+            && !event.modifiers.shift
         {
             cx.stop_propagation();
+            let on_word = {
+                let state = self.state.read(cx);
+                state
+                    .text()
+                    .word_range(offset)
+                    .and_then(|word| state.range_to_bounds(&word))
+                    .is_some_and(|b| b.contains(&event.position))
+            };
             let focus = self.state.update(cx, |state, cx| {
                 state.set_selected_range(offset..offset, cx);
                 state.focus_handle(cx)
             });
             window.focus(&focus, cx);
-            window.dispatch_action(GoToDefinition.boxed_clone(), cx);
+            if on_word {
+                window.dispatch_action(GoToDefinition.boxed_clone(), cx);
+            }
             return;
         }
         let (InputHitArea::Gutter { column, .. }, Some(row)) = (hit.area, hit.row) else { return };
