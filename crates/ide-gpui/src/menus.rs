@@ -40,6 +40,7 @@ actions!(
         GitInit,
         GitCommit,
         GitShowHistory,
+        GitShowHistoryForSelection,
         GitCommitAndPush,
         GitBranches,
         LocalHistoryShow,
@@ -176,6 +177,11 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     on!(in_repo, GitShowHistory, |this, _, cx| {
         if let Some(path) = this.active_editor(cx).map(|v| v.read(cx).path.clone()) {
             this.show_file_history(path, cx);
+        }
+    });
+    on!(in_repo, GitShowHistoryForSelection, |this, _, cx| {
+        if let Some((path, lines)) = this.active_editor(cx).map(|v| v.read(cx).selected_lines(cx)) {
+            this.show_selection_history(path, lines, cx);
         }
     });
     on!(true, LocalHistoryShow, |this, _, cx| {
@@ -326,6 +332,7 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Commit\u{2026}", GitCommit),
                 MenuItem::action("Commit and Push", GitCommitAndPush),
                 MenuItem::action("Show History", GitShowHistory),
+                MenuItem::action("Show History for Selection", GitShowHistoryForSelection),
                 MenuItem::action("Show Local History", LocalHistoryShow),
                 MenuItem::action("Recent Changes", RecentChanges),
                 MenuItem::action("Local History: Put Label\u{2026}", LocalHistoryPutLabel),

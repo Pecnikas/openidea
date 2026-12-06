@@ -2,6 +2,7 @@
 //! unified, with word emphasis, collapsed unchanged parts and a jump from change to change. Reading
 //! the two sides, diffing and parsing run off the UI thread; an answer that is late is dropped.
 
+use crate::editor::{DocView, EditorArea};
 use crate::git::{Git, Staging, renamed_from};
 use crate::theme::{self, metrics};
 use crate::workspace::Workspace;
@@ -271,6 +272,10 @@ pub struct DiffTab {
     error: Option<String>,
     focus: FocusHandle,
     task: Option<Task<()>>,
+    /// The working-tree side is typed into: the editor of the file's own document sits next to the diff.
+    editing: bool,
+    doc: Option<Entity<DocView>>,
+    edit_subs: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -350,6 +355,9 @@ impl DiffTab {
             error: None,
             focus: cx.focus_handle(),
             task: None,
+            editing: false,
+            doc: None,
+            edit_subs: Vec::new(),
             _subscriptions: subscriptions,
         };
         tab.load(cx);
@@ -402,6 +410,7 @@ impl DiffTab {
     pub fn show_file(&mut self, at: usize, cx: &mut Context<Self>) {
         let Some(file) = self.chain.get(at) else { return };
         (self.at, self.path, self.staging) = (at, file.path.clone(), Staging::All);
+        self.stop_editing(cx);
         self.load(cx);
     }
 
@@ -421,7 +430,72 @@ impl DiffTab {
 
     pub fn set_staging(&mut self, staging: Staging, cx: &mut Context<Self>) {
         self.staging = staging;
+        self.stop_editing(cx);
         self.load(cx);
+    }
+
+    /// Whether the right side is the file on disk, so it can be typed into.
+    pub fn editable(&self) -> bool {
+        self.revs.is_none() && self.history.is_none() && self.staging != Staging::Staged && self.path.is_file()
+    }
+
+    pub fn is_editing(&self) -> bool {
+        self.editing
+    }
+
+    /// The document the right side edits, once it is open.
+    pub fn doc(&self) -> Option<&Entity<DocView>> {
+        self.doc.as_ref()
+    }
+
+    fn stop_editing(&mut self, cx: &mut Context<Self>) {
+        if self.editing {
+            self.editing = false;
+            self.doc = None;
+            self.edit_subs.clear();
+            self.state.update(cx, |s, cx| s.set_mode(self.mode, cx));
+            self.load(cx);
+        }
+    }
+
+    /// Opens the file's document in the editor area (behind the diff) and shows its editor in place of the right
+    /// side. Whatever is typed there is the text of the open tab; the diff follows it.
+    pub fn set_editing(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !on {
+            return self.stop_editing(cx);
+        }
+        if !self.editable() || self.editing {
+            return;
+        }
+        self.editing = true;
+        let path = self.path.clone();
+        let editors = self.workspace.update(cx, |w, cx| w.open_doc_behind(path, window, cx)).ok();
+        if let Some(editors) = editors {
+            self.edit_subs.push(cx.observe(&editors, |this, editors, cx| this.attach(editors, cx)));
+            self.attach(editors, cx);
+        }
+        self.state.update(cx, |s, cx| s.set_mode(DiffMode::Unified, cx));
+        cx.notify();
+    }
+
+    fn attach(&mut self, editors: Entity<EditorArea>, cx: &mut Context<Self>) {
+        if !self.editing || self.doc.is_some() {
+            return;
+        }
+        let path = self.path.clone();
+        let Some(doc) = editors.read(cx).tabs().iter().find(|t| t.read(cx).path == path).cloned() else { return };
+        self.edit_subs.push(cx.observe(&doc, |this, _, cx| this.edited(cx)));
+        self.doc = Some(doc);
+        self.edited(cx);
+    }
+
+    /// The right side of the diff is the text of the document, typed or not.
+    fn edited(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = self.doc.as_ref().map(|d| d.read(cx).text(cx)) else { return };
+        if let Some((_, new)) = self.sides.as_mut().filter(|(_, new)| *new != text) {
+            *new = text;
+            self.rebuild(cx);
+        }
     }
 
     /// Whether the file of the working tree has a staged and an unstaged part.
@@ -517,8 +591,11 @@ impl DiffTab {
                 }
                 this.loaded = revision;
                 match result {
-                    Ok(sides) => {
+                    Ok(mut sides) => {
                         this.error = None;
+                        if let Some(doc) = &this.doc {
+                            sides.1 = doc.read(cx).text(cx);
+                        }
                         this.sides = Some(sides);
                         this.rebuild(cx);
                     }
@@ -750,7 +827,9 @@ impl DiffTab {
 
     pub fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
         self.mode = mode;
-        self.state.update(cx, |s, cx| s.set_mode(mode, cx));
+        if !self.editing {
+            self.state.update(cx, |s, cx| s.set_mode(mode, cx));
+        }
         cx.notify();
     }
 
@@ -935,6 +1014,8 @@ impl Render for DiffTab {
                 .then(|| "No differences".to_owned())
         });
         let history = self.history.is_some();
+        let editing = self.editing;
+        let doc = self.doc.clone();
         let note = self.history.as_ref().and_then(|h| h.note.clone());
         let revert_label = if self.reverts_a_deleted_file() { "Restore" } else { "Revert" };
         div()
@@ -942,6 +1023,10 @@ impl Render for DiffTab {
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &NextChange, _, cx| this.next_change(cx)))
             .on_action(cx.listener(|this, _: &PreviousChange, _, cx| this.previous_change(cx)))
+            .on_action(cx.listener(|this, _: &crate::workspace::Save, _, cx| match &this.doc {
+                Some(doc) => doc.update(cx, |d, cx| d.save(cx)),
+                None => cx.propagate(),
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -991,6 +1076,13 @@ impl Render for DiffTab {
                         Self::set_ignore_whitespace,
                     ))
                     .child(self.toggle("diff-words", "Highlight words", self.words, cx, Self::set_words))
+                    .when(self.editable(), |d| {
+                        d.child(div().debug_selector(|| "diff-edit".to_owned()).child(
+                            Button::new("diff-edit").ghost().small().selected(editing).label("Edit").on_click(
+                                cx.listener(move |this, _, window, cx| this.set_editing(!editing, window, cx)),
+                            ),
+                        ))
+                    })
                     .when(partly_staged, |d| {
                         d.children(
                             [("All", Staging::All), ("Staged", Staging::Staged), ("Unstaged", Staging::Unstaged)].map(
@@ -1110,6 +1202,19 @@ impl Render for DiffTab {
                                         )
                                     }),
                             )
+                            .children(editing.then(|| {
+                                div()
+                                    .debug_selector(|| "diff-editor".to_owned())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .border_l_1()
+                                    .border_color(p.border)
+                                    .child(match doc {
+                                        Some(doc) => div().size_full().child(doc).into_any_element(),
+                                        None => div().p_2().text_color(p.fg_muted).child("Opening").into_any_element(),
+                                    })
+                            }))
                             .child(self.lane(cx)),
                     )
                     .into_any_element(),

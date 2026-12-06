@@ -1220,6 +1220,15 @@ impl DocView {
         self.state.read(cx).text().to_string()
     }
 
+    /// The file and the lines (0-based, inclusive) the selection covers; a caret alone covers its line.
+    pub fn selected_lines(&self, cx: &App) -> (PathBuf, (u32, u32)) {
+        let state = self.state.read(cx);
+        let range = state.selected_range();
+        let line = |offset| state.text().offset_to_position(offset).line;
+        let end = if range.is_empty() { range.end } else { range.end.saturating_sub(1).max(range.start) };
+        (self.path.clone(), (line(range.start), line(end)))
+    }
+
     pub fn ligatures(&self) -> bool {
         self.features.0.iter().any(|(_, on)| *on == 1)
     }
@@ -3112,6 +3121,12 @@ impl EditorArea {
         {
             group.active = k;
         }
+    }
+
+    /// Opens `path` as a tab of the focused group that stays in the background.
+    pub fn open_behind(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let group = self.focus;
+        self.open_in(path, None, group, false, false, window, cx);
     }
 
     pub fn open(&mut self, path: PathBuf, pos: Option<Pos>, window: &mut Window, cx: &mut Context<Self>) {

@@ -1127,19 +1127,6 @@ impl LogPanel {
                     .label("Cc")
                     .on_click(cx.listener(|this, _, _, cx| this.apply_toggle(false, cx))),
             )
-            .when_some(f.path.as_deref().filter(|_| f.follow), |d, path| {
-                let name = path.rsplit('/').next().unwrap_or(path);
-                d.child(
-                    div().debug_selector(|| "git-history-tab".to_owned()).child(
-                        Button::new("git-history-tab")
-                            .ghost()
-                            .small()
-                            .selected(true)
-                            .label(format!("History: {name} \u{d7}"))
-                            .on_click(cx.listener(|this, _, _, cx| this.set_filter(|f| *f = LogFilter::default(), cx))),
-                    ),
-                )
-            })
             .child(self.filter_button("git-filter-branch", "Branch", f.branch.clone(), FilterKind::Branch, cx))
             .child(self.filter_button("git-filter-user", "User", f.author.clone(), FilterKind::User, cx))
             .child(self.filter_button("git-filter-date", "Date", since, FilterKind::Date, cx))
@@ -1780,6 +1767,116 @@ impl LogPanel {
     }
 }
 
+impl LogPanel {
+    /// The tabs of the Git window once a History was opened: the Log and one tab per History, each closable.
+    fn history_tabs(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let git = self.git.read(cx);
+        if git.histories.is_empty() {
+            return None;
+        }
+        let (p, shown) = (*theme::palette(cx), git.history_shown);
+        let tab = |id: String, label: String, on: bool| {
+            Button::new(SharedString::from(id.clone())).ghost().small().selected(on).label(label)
+        };
+        let mut strip = div()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .h(px(28.))
+            .border_b_1()
+            .border_color(p.border)
+            .child(
+                div().debug_selector(|| "git-tab-log".to_owned()).child(
+                    tab("git-tab-log".into(), "Log".into(), shown.is_none())
+                        .on_click(cx.listener(|this, _, _, cx| this.git.update(cx, |g, cx| g.show_log_tab(cx)))),
+                ),
+            );
+        for (i, h) in git.histories.iter().enumerate() {
+            let id = format!("git-tab-history-{i}");
+            strip = strip.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        div()
+                            .debug_selector({
+                                let id = id.clone();
+                                move || id.clone()
+                            })
+                            .child(tab(id, h.label(), shown == Some(i)).on_click(cx.listener(
+                                move |this, _, _, cx| this.git.update(cx, |g, cx| g.show_history_tab(i, cx)),
+                            ))),
+                    )
+                    .child(
+                        div().debug_selector(move || format!("git-tab-close-{i}")).child(
+                            Button::new(SharedString::from(format!("git-tab-close-{i}")))
+                                .ghost()
+                                .small()
+                                .label("\u{d7}")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.git.update(cx, |g, cx| g.close_history(i, cx))
+                                })),
+                        ),
+                    ),
+            );
+        }
+        Some(strip)
+    }
+
+    /// The commits of a History tab: date, author and message; a click opens the diff of the commit.
+    fn history_list(&self, i: usize, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        let Some(tab) = self.git.read(cx).histories.get(i) else { return div().into_any_element() };
+        let note = match (&tab.error, tab.loading, tab.rows.is_empty()) {
+            (Some(e), ..) => Some(e.clone()),
+            (None, true, _) => Some("Loading\u{2026}".to_owned()),
+            (None, false, true) => Some("No commits".to_owned()),
+            _ => None,
+        };
+        let rows: Vec<_> = tab
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(k, r)| {
+                div()
+                    .id(("git-history-row", k))
+                    .debug_selector(move || format!("git-history-row-{k}"))
+                    .flex_none()
+                    .h(px(24.))
+                    .px_2()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .cursor_pointer()
+                    .text_size(metrics::FS_SMALL)
+                    .when(tab.selected == Some(k), |d| d.bg(p.selection))
+                    .hover(|d| d.bg(p.toolbar_hover))
+                    .child(div().flex_none().w(px(120.)).text_color(p.fg_muted).child(crate::difftab::stamp(r.time_ms)))
+                    .child(div().flex_none().w(px(140.)).truncate().text_color(p.fg_muted).child(r.author.clone()))
+                    .child(div().flex_1().min_w_0().truncate().child(r.summary.clone()))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.git.update(cx, |g, cx| g.select_history_row(i, k, cx))),
+                    )
+            })
+            .collect();
+        div()
+            .id("git-history-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .children(note.map(|n| div().p_2().text_color(p.fg_muted).child(n)))
+            .children(rows)
+            .into_any_element()
+    }
+}
+
 impl Render for LogPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.git.update(cx, |g, cx| {
@@ -1840,16 +1937,19 @@ impl Render for LogPanel {
                 .border_color(cx.theme().border)
                 .child(button)
         }))
-        .child(
-            div()
+        .children(self.history_tabs(cx))
+        .child(match self.git.read(cx).history_shown {
+            Some(i) => self.history_list(i, cx).into_any_element(),
+            None => div()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_row()
                 .child(self.branches(cx))
                 .child(div().flex_1().min_w(relative(0.25)).h_full().child(self.commit_list(cx)))
-                .child(self.details(cx)),
-        )
+                .child(self.details(cx))
+                .into_any_element(),
+        })
         .children(menu)
         .into_any_element()
     }

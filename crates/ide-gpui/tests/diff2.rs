@@ -327,3 +327,72 @@ fn abort_merge_restores_the_branch(cx: &mut TestAppContext) {
     assert_eq!(git_cli(&dir, &["rev-parse", "HEAD"]), head);
     assert!(!dir.join(".git/MERGE_HEAD").exists());
 }
+
+#[gpui_kit::test]
+fn the_working_tree_side_is_typed_into_saved_and_the_hunks_follow(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let edited = lines(40).replacen("line 2\n", "TWO\n", 1);
+    std::fs::write(dir.join("a.txt"), &edited).unwrap();
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "a change", |g| g.unstaged().len() == 1);
+    let a = git.read_with(&rig.cx, |g, _| g.changes[0].path.0.clone());
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.open_diff(a.clone(), cx)));
+    let tab = diff_tab(&rig);
+    loaded(&mut rig, &tab, "the diff");
+    assert!(tab.read_with(&rig.cx, |t, _| t.editable() && !t.is_editing()));
+    assert_eq!(tab.read_with(&rig.cx, |t, _| t.marks().len()), 1);
+
+    click(&mut rig, "diff-edit");
+    rig.until("the document", |cx| tab.read_with(cx, |t, _| t.doc().is_some()));
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("diff-editor").is_some(), "the editor sits beside the diff");
+    let doc = tab.read_with(&rig.cx, |t, _| t.doc().cloned().unwrap());
+    let state = doc.read_with(&rig.cx, |d, _| d.state.clone());
+    let end = edited.len();
+    rig.cx.update(|window, cx| {
+        doc.update(cx, |d, cx| {
+            d.state.update(cx, |s, cx| s.set_selected_range(end..end, cx));
+            d.request_focus(cx);
+        });
+        window.refresh();
+    });
+    rig.cx.run_until_parked();
+    rig.cx.simulate_input("ADDED\n");
+    rig.cx.run_until_parked();
+    let typed = format!("{edited}ADDED\n");
+    assert_eq!(state.read_with(&rig.cx, |s, _| s.text().to_string()), typed);
+    assert!(doc.read_with(&rig.cx, |d, _| d.is_dirty()), "the open tab is dirty");
+    let open = rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).tabs().iter().any(|t| t.read(cx).path == a));
+    assert!(open, "the same document is an editor tab");
+    rig.until("the hunks follow the typing", |cx| {
+        tab.read_with(cx, |t, _| !t.is_loading() && t.marks().len() == 2 && t.sides().is_some_and(|s| s.1 == typed))
+    });
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), edited, "nothing is written before saving");
+
+    rig.cx.dispatch_action(ide_gpui::workspace::Save);
+    rig.until("the file on disk", |_| std::fs::read_to_string(&a).is_ok_and(|t| t == typed));
+    wait(&mut rig, &git, "the saved change", |g| g.unstaged().len() == 1);
+    rig.until("the hunks after saving", |cx| {
+        tab.read_with(cx, |t, _| !t.is_loading() && t.marks().len() == 2 && t.sides().is_some_and(|s| s.1 == typed))
+    });
+    assert_eq!(git_cli(&dir, &["diff", "--numstat"]), "2\t1\ta.txt\n");
+}
+
+#[gpui_kit::test]
+fn a_diff_of_a_commit_has_no_editable_side(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("a.txt"), lines(41)).unwrap();
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-qm", "second"]);
+    show_log(&mut rig, &git, true);
+    let at = rig.cx.debug_bounds("git-details-file-0").expect("the first file").center();
+    double_click(&mut rig, at);
+    let tab = diff_tab(&rig);
+    loaded(&mut rig, &tab, "the commit diff");
+    assert!(!tab.read_with(&rig.cx, |t, _| t.editable()));
+    assert!(rig.cx.debug_bounds("diff-edit").is_none());
+    rig.cx.update(|window, cx| tab.update(cx, |t, cx| t.set_editing(true, window, cx)));
+    assert!(!tab.read_with(&rig.cx, |t, _| t.is_editing()));
+}

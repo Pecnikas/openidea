@@ -780,18 +780,67 @@ fn show_history_lists_the_commits_of_the_file_and_selecting_one_opens_its_diff(c
     rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
     rig.cx.run_until_parked();
     rig.cx.dispatch_action(ide_gpui::menus::GitShowHistory);
-    wait(&mut rig, &git, "the history", |g| g.filter.follow && g.log.len() == 2);
-    let subjects: Vec<_> = git.read_with(&rig.cx, |g, _| g.log.iter().map(|c| c.summary.clone()).collect());
-    assert_eq!(subjects, ["touch a", "first"]);
-    assert!(bounds(&mut rig, "git-history-tab").size.width > gpui_kit::px(0.));
+    wait(&mut rig, &git, "the history", |g| g.histories.first().is_some_and(|t| t.rows.len() == 2));
+    let (label, subjects): (String, Vec<_>) = git.read_with(&rig.cx, |g, _| {
+        (g.histories[0].label(), g.histories[0].rows.iter().map(|r| r.summary.clone()).collect())
+    });
+    assert_eq!((label.as_str(), subjects), ("History: a.txt", vec!["touch a".to_owned(), "first".to_owned()]));
+    assert_eq!(git.read_with(&rig.cx, |g, _| g.history_shown), Some(0));
+    assert!(git.read_with(&rig.cx, |g, _| g.filter.is_empty()), "the Log keeps its filter");
+    assert!(bounds(&mut rig, "git-tab-history-0").size.width > gpui_kit::px(0.));
 
-    let at = bounds(&mut rig, "git-row-summary-0").center();
+    let at = bounds(&mut rig, "git-history-row-0").center();
     rig.cx.simulate_click(at, Modifiers::default());
     rig.until("the diff of the file", |cx| cx.read(|cx| rig_has_diff(&ws, cx)));
 
-    let at = bounds(&mut rig, "git-history-tab").center();
+    rig.cx.dispatch_action(ide_gpui::menus::GitShowHistory);
+    assert_eq!(git.read_with(&rig.cx, |g, _| g.histories.len()), 1, "the tab is focused, not opened twice");
+
+    let at = bounds(&mut rig, "git-tab-close-0").center();
     rig.cx.simulate_click(at, Modifiers::default());
-    wait(&mut rig, &git, "the whole log", |g| !g.filter.follow && g.log.len() == 3);
+    wait(&mut rig, &git, "the tab closed", |g| g.histories.is_empty() && g.history_shown.is_none());
+}
+
+#[gpui_kit::test]
+fn history_for_selection_lists_the_commits_that_touched_the_lines(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("s.txt"), "one\ntwo\nthree\nfour\n").unwrap();
+    git_cli(&dir, &["add", "s.txt"]);
+    git_cli(&dir, &["commit", "-qm", "add s"]);
+    std::fs::write(dir.join("s.txt"), "ONE\ntwo\nthree\nfour\n").unwrap();
+    git_cli(&dir, &["commit", "-qam", "change the first line"]);
+    std::fs::write(dir.join("s.txt"), "ONE\ntwo\nthree\nFOUR\n").unwrap();
+    git_cli(&dir, &["commit", "-qam", "change the last line"]);
+    rig.cx.update(|window, cx| {
+        let file = dir.join("s.txt");
+        rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx))
+    });
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).expect("an open tab");
+    let end = "one\ntwo\nthree\nFOUR".len();
+    rig.cx.update(|_, cx| view.update(cx, |v, cx| v.state.update(cx, |s, cx| s.set_selected_range(14..end, cx))));
+    assert_eq!(view.read_with(&rig.cx, |v, cx| v.selected_lines(cx).1), (3, 3));
+    rig.cx.update(|_, cx| view.update(cx, |v, cx| v.state.update(cx, |s, cx| s.set_selected_range(9..end, cx))));
+    assert_eq!(view.read_with(&rig.cx, |v, cx| v.selected_lines(cx).1), (2, 3));
+
+    rig.cx.update(|_, cx| view.update(cx, |v, cx| v.state.update(cx, |s, cx| s.set_selected_range(0..0, cx))));
+    rig.cx.dispatch_action(ide_gpui::menus::GitShowHistoryForSelection);
+    wait(&mut rig, &git, "the history of line 1", |g| g.histories.first().is_some_and(|t| !t.loading));
+    let (label, subjects): (String, Vec<_>) = git.read_with(&rig.cx, |g, _| {
+        (g.histories[0].label(), g.histories[0].rows.iter().map(|r| r.summary.clone()).collect())
+    });
+    assert_eq!(label, "History: s.txt:1");
+    assert_eq!(subjects, ["change the first line", "add s"]);
+
+    rig.cx.update(|_, cx| view.update(cx, |v, cx| v.state.update(cx, |s, cx| s.set_selected_range(0..13, cx))));
+    rig.cx.dispatch_action(ide_gpui::menus::GitShowHistoryForSelection);
+    wait(&mut rig, &git, "the history of lines 1-3", |g| g.histories.len() == 2 && !g.histories[1].loading);
+    let (label, n) = git.read_with(&rig.cx, |g, _| (g.histories[1].label(), g.histories[1].rows.len()));
+    assert_eq!((label.as_str(), n), ("History: s.txt:1-3", 2));
+    assert!(bounds(&mut rig, "git-tab-history-1").size.width > gpui_kit::px(0.));
 }
 
 fn rig_has_diff(ws: &Entity<ide_gpui::workspace::Workspace>, cx: &gpui_kit::App) -> bool {
