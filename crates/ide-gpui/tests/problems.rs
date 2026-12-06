@@ -290,10 +290,14 @@ fn a_problem_row_of_an_older_text_does_not_list_fixes_at_its_old_place(cx: &mut 
 /// Edits `a.fk` (row 0 holds the problem, row 1 is another line) with `edit`, then asks for the fixes of the row at row 0.
 /// The server stays silent about the edit unless it types `Unresolved`.
 fn fixes_after(cx: &mut TestAppContext, edit: impl FnOnce(&mut ide_gpui::editor::DocView, &mut gpui_kit::Window, &mut gpui_kit::Context<ide_gpui::editor::DocView>), row: u32) -> bool {
+    fixes_after_reported(cx, edit, row, 0)
+}
+
+fn fixes_after_reported(cx: &mut TestAppContext, edit: impl FnOnce(&mut ide_gpui::editor::DocView, &mut gpui_kit::Window, &mut gpui_kit::Context<ide_gpui::editor::DocView>), row: u32, reported: u32) -> bool {
     let (mut rig, _) = common::rig_fake(cx, &[("a.fk", b"let value = 1;\nlet other = 2;\n"), ("b.fk", b"let b = 1;\n")]);
     rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
     let (file, other) = (rig.project().join("a.fk"), rig.project().join("b.fk"));
-    send(&mut rig, &file, Severity::Warning, 0);
+    send(&mut rig, &file, Severity::Warning, reported);
     send(&mut rig, &other, Severity::Warning, 0);
     let (backend, intel, editors) =
         rig.ws.read_with(&rig.cx, |w, _| (w.backend().clone(), w.intel().clone(), w.editors().clone()));
@@ -348,4 +352,14 @@ fn show_quick_fixes_lists_fixes_of_a_problem_the_server_reported_after_the_keyst
 #[gpui_kit::test]
 fn show_quick_fixes_lists_fixes_of_another_file_while_this_one_is_edited(cx: &mut TestAppContext) {
     assert!(fixes_after(cx, type_at(0, "// edited\n"), 9));
+}
+
+#[gpui_kit::test]
+fn show_quick_fixes_still_lists_fixes_after_typing_within_a_line_above_with_the_same_line_count(cx: &mut TestAppContext) {
+    assert!(fixes_after_reported(cx, type_at(0, "x"), 1, 1));
+}
+
+#[gpui_kit::test]
+fn show_quick_fixes_refuses_a_problem_below_a_newline_inserted_above(cx: &mut TestAppContext) {
+    assert!(!fixes_after_reported(cx, type_at(0, "\n"), 1, 1));
 }
