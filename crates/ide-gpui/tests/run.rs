@@ -1244,3 +1244,26 @@ fn a_run_that_only_passes_says_that_passed_tests_are_hidden_until_show_passed(cx
     assert!(rig.cx.debug_bounds("tests-empty").is_none());
     assert!(rig.cx.debug_bounds("test-row-adds").is_some());
 }
+
+#[gpui_kit::test]
+fn cmd_f_on_a_reused_find_bar_focuses_it_instead_of_typing_into_the_program(cx: &mut TestAppContext) {
+    let mut rig = common::rig(cx);
+    rig.trust();
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let run = run(&rig);
+    start(&mut rig, sh("cat", "cat"));
+    show_run(&mut rig);
+    click(&mut rig, "run-find");
+    rig.cx.simulate_keystrokes("escape");
+    rig.cx.run_until_parked();
+    assert!(!run.read_with(&rig.cx, |r, _| r.find_open()));
+    let view = run.read_with(&rig.cx, |r, _| r.view(0).unwrap().clone());
+    rig.cx.update(|window, cx| window.focus(&gpui_kit::Focusable::focus_handle(&view, cx), cx));
+    rig.cx.simulate_keystrokes("cmd-f");
+    rig.cx.run_until_parked();
+    rig.cx.simulate_input("zzq");
+    rig.cx.run_until_parked();
+    assert_eq!(run.read_with(&rig.cx, |r, cx| r.find_query(cx)).as_deref(), Some("zzq"));
+    assert!(!text(&rig, &run, 0).contains("zzq"), "nothing reached the program");
+    rig.cx.update(|_, cx| run.update(cx, |r, cx| r.stop(0, cx)));
+}

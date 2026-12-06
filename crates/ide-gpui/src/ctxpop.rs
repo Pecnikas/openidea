@@ -229,7 +229,7 @@ fn rows(
                     .flex_row()
                     .items_center()
                     .gap(px(16.))
-                    .rounded(metrics::CONTROL_RADIUS)
+                    .rounded(metrics::control_radius())
                     .child(div().flex_1().truncate().child(label.clone()))
                     .when(*active, |d| d.child(div().debug_selector(move || check.clone()).child("\u{2713}")))
                     .children(hint.clone().map(|h| div().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(h)));
@@ -269,7 +269,7 @@ fn rows(
                     .flex()
                     .flex_row()
                     .items_center()
-                    .rounded(metrics::CONTROL_RADIUS)
+                    .rounded(metrics::control_radius())
                     .when(open || lit, |d| d.bg(p.hover))
                     .hover(|d| d.bg(p.hover))
                     .child(div().flex_1().child(label.clone()))

@@ -194,7 +194,7 @@ impl Render for TreeDrag {
             .h(metrics::row())
             .flex()
             .items_center()
-            .rounded(metrics::CONTROL_RADIUS)
+            .rounded(metrics::control_radius())
             .bg(p.popup)
             .border_1()
             .border_color(p.border_popup)
@@ -283,6 +283,45 @@ pub(crate) fn status_colour(kind: ChangeKind, p: &theme::Palette) -> Hsla {
     }
 }
 
+/// The build tool of the module at `dir`, from the build file a root was detected from.
+fn build_tool(dir: &str, roots: &[SourceFolder]) -> Option<&'static str> {
+    let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+    roots.iter().find_map(|r| {
+        let name = r.detected_from.as_deref()?.strip_prefix(&prefix)?;
+        if name == "pom.xml" {
+            Some("maven")
+        } else if name.starts_with("build.gradle") || name.starts_with("settings.gradle") {
+            Some("gradle")
+        } else {
+            None
+        }
+    })
+}
+
+/// Generated sources inside a module's output folder (`target` for Maven, `build` for Gradle; web `outputFolderKind`).
+fn generated_kind(rel: &str, roots: &[SourceFolder]) -> Option<icons::FolderKind> {
+    let parts: Vec<&str> = rel.split('/').collect();
+    for (i, out) in parts.iter().enumerate().take(parts.len().saturating_sub(1)) {
+        let want = match *out {
+            "target" => "maven",
+            "build" => "gradle",
+            _ => continue,
+        };
+        if build_tool(&parts[..i].join("/"), roots) != Some(want) {
+            continue;
+        }
+        let path = parts[i + 1..].join("/");
+        let under = |d: &str| path == d || path.starts_with(&format!("{d}/"));
+        if under("generated-test-sources") || (under("generated") && path.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == "test")) {
+            return Some(icons::FolderKind::GeneratedTest);
+        }
+        if under("generated-sources") || under("generated") {
+            return Some(icons::FolderKind::Generated);
+        }
+    }
+    None
+}
+
 /// The icon kind of a project folder from the effective roots: a marked root, a folder inside an
 /// excluded one, a folder holding a build file (module, Maven root), else plain.
 pub fn folder_kind(rel: &str, roots: &[SourceFolder], excluded: bool) -> icons::FolderKind {
@@ -293,24 +332,18 @@ pub fn folder_kind(rel: &str, roots: &[SourceFolder], excluded: bool) -> icons::
         return match exact.kind {
             RootKind::Source => icons::FolderKind::Source,
             RootKind::Test => icons::FolderKind::Test,
-            RootKind::Resources | RootKind::TestResources => icons::FolderKind::Resources,
+            RootKind::Resources => icons::FolderKind::Resources,
+            RootKind::TestResources => icons::FolderKind::TestResources,
             RootKind::Excluded => icons::FolderKind::Excluded,
         };
     }
     if excluded || roots.iter().any(|r| r.kind == RootKind::Excluded && !r.path.is_empty() && inside(&r.path)) {
         return icons::FolderKind::Excluded;
     }
-    let builds = |d: &str| {
-        let prefix = if d.is_empty() { String::new() } else { format!("{d}/") };
-        roots.iter().any(|r| {
-            r.detected_from.as_deref().is_some_and(|b| {
-                b.strip_prefix(&prefix).is_some_and(|name| {
-                    name == "pom.xml" || name.starts_with("build.gradle") || name.starts_with("settings.gradle")
-                })
-            })
-        })
-    };
-    if !rel.is_empty() && builds(rel) { icons::FolderKind::Module } else { icons::FolderKind::Plain }
+    if let Some(kind) = generated_kind(rel, roots) {
+        return kind;
+    }
+    if !rel.is_empty() && build_tool(rel, roots).is_some() { icons::FolderKind::Module } else { icons::FolderKind::Plain }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2101,8 +2134,8 @@ impl Render for Tree {
                 .flex_none()
                 .cursor_pointer()
                 .text_color(p.fg_strong)
-                .when(selected, |d| d.bg(p.selected).rounded(metrics::CONTROL_RADIUS))
-                .when(!selected, |d| d.hover(|d| d.bg(p.hover).rounded(metrics::CONTROL_RADIUS)))
+                .when(selected, |d| d.bg(p.selected).rounded(metrics::control_radius()))
+                .when(!selected, |d| d.hover(|d| d.bg(p.hover).rounded(metrics::control_radius())))
                 .child(icons::icon(if open { "chevron-down" } else { "chevron-right" }, metrics::ICON, cx))
                 .child(icons::folder_icon(icons::FolderKind::Plain, metrics::ICON, cx))
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
@@ -2199,8 +2232,8 @@ impl Render for Tree {
                             .items_center()
                             .gap(px(4.))
                             .cursor_pointer()
-                            .when(selected, |d| d.bg(p.selected).rounded(metrics::CONTROL_RADIUS))
-                            .when(!selected, |d| d.hover(|d| d.bg(p.hover).rounded(metrics::CONTROL_RADIUS)))
+                            .when(selected, |d| d.bg(p.selected).rounded(metrics::control_radius()))
+                            .when(!selected, |d| d.hover(|d| d.bg(p.hover).rounded(metrics::control_radius())))
                             .text_color(if row.dimmed { p.fg_subtle } else { colour.unwrap_or(p.fg) })
                             .child(div().size(metrics::ICON).flex_none().when(row.dir, |d| {
                                 d.child(icons::icon(
@@ -2350,12 +2383,21 @@ mod folder_tests {
             root("app/src/test/java", RootKind::Test, Some("app/pom.xml")),
             root("app/src/main/resources", RootKind::Resources, Some("app/pom.xml")),
             root("app/target", RootKind::Excluded, None),
+            root("app/src/test/resources", RootKind::TestResources, Some("app/pom.xml")),
+            root("lib/build/generated/src", RootKind::Source, None),
+            root("lib/src/main/java", RootKind::Source, Some("lib/build.gradle")),
         ];
         let kind = |rel: &str, excluded| folder_kind(rel, &roots, excluded);
         assert_eq!(kind("app/src/main/java", false), FolderKind::Source);
         assert_eq!(kind("app/src/test/java", false), FolderKind::Test);
         assert_eq!(kind("app/src/main/resources", false), FolderKind::Resources);
+        assert_eq!(kind("app/src/test/resources", false), FolderKind::TestResources);
         assert_eq!(kind("app/target/classes", false), FolderKind::Excluded);
+        assert_eq!(kind("lib/build/generated/sources", false), FolderKind::Generated);
+        assert_eq!(kind("lib/build/generated/sources/test", false), FolderKind::GeneratedTest);
+        assert_eq!(kind("lib/build/generated/sources/testFixtures", false), FolderKind::Generated);
+        assert_eq!(kind("lib/build/generated/test/java", false), FolderKind::GeneratedTest);
+        assert_eq!(kind("lib/build/classes", false), FolderKind::Plain);
         assert_eq!(kind("docs", true), FolderKind::Excluded);
         assert_eq!(kind("app", false), FolderKind::Module);
         assert_eq!(kind("docs", false), FolderKind::Plain);

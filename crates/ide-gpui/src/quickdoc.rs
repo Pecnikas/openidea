@@ -198,7 +198,7 @@ impl QuickDoc {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(theme::metrics::CONTROL_RADIUS)
+                .rounded(theme::metrics::control_radius())
                 .when(on, |d| d.bg(p.tab_selected))
                 .hover(|d| d.bg(p.toolbar_hover))
                 .child(crate::icons::icon(icon, px(12.), cx))

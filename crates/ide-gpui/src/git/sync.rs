@@ -231,7 +231,7 @@ impl Render for SyncDialog {
                             .overflow_y_scroll()
                             .border_1()
                             .border_color(p.border_popup)
-                            .rounded(metrics::CONTROL_RADIUS)
+                            .rounded(metrics::control_radius())
                             .p_1()
                             .children(commits),
                     )

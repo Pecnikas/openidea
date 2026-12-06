@@ -177,7 +177,7 @@ impl Render for EnvEditor {
                 .debug_selector(move || id.to_owned())
                 .px(px(8.))
                 .py(px(2.))
-                .rounded(metrics::CONTROL_RADIUS)
+                .rounded(metrics::control_radius())
                 .cursor_pointer()
                 .hover(|d| d.bg(p.toolbar_hover))
                 .child(label)

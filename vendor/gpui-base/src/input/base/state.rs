@@ -2201,7 +2201,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// Get indent string of the next line, relative to the given `offset`.
-    pub(super) fn indent_of_next_line_at(&mut self, offset: usize) -> String {
+    pub fn indent_of_next_line_at(&mut self, offset: usize) -> String {
         if self.is_single_line() {
             return "".into();
         }
