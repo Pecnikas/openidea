@@ -782,6 +782,16 @@ pub fn plan_paste(
     force: bool,
 ) -> Option<Out> {
     let line = (linewise && sels.iter().all(|s| s.empty())).then(|| line_paste(t, sels, text, line_mode)).flatten();
+    let line = line.map(|out| {
+        let re = match (reformat, out.edits.as_slice(), out.sels.as_slice()) {
+            (true, [(r, ins)], [caret]) => reindent_paste(t, &Sel::caret(r.start), ins, indent).map(|re| {
+                let grown = re.edits[0].1.len() as isize - ins.len() as isize;
+                Out { sels: vec![Sel::caret((caret.head as isize + grown) as usize)], ..re }
+            }),
+            _ => None,
+        };
+        re.unwrap_or(out)
+    });
     let one = || match (reformat, sels) {
         (true, [one]) => reindent_paste(t, one, text, indent),
         _ => None,
@@ -1800,6 +1810,17 @@ mod tests {
         assert_eq!(run(t, &o), "fn f() {\n    a;\n    if x {\n        y\n    }\n}");
         let o = reindent_paste("a\n\nb", &caret(2), "p\n  q", &indent).unwrap();
         assert_eq!(run("a\n\nb", &o), "a\np\nq\nb");
+    }
+
+    #[test]
+    fn a_line_paste_takes_the_indent_of_the_caret_line() {
+        let indent = crate::indent::Indent { tab_size: 4, insert_spaces: true, indent_size: None };
+        let t = "fn f() {\n    a;\n}";
+        let o = plan_paste(t, &[caret(13)], "if x {\n    y\n}\n", true, "above", true, &indent, false).unwrap();
+        assert_eq!(run(t, &o), "fn f() {\n    if x {\n        y\n    }\n    a;\n}");
+        assert_eq!(o.sels[0].head, 13 + "    if x {\n        y\n    }\n".len());
+        let o = plan_paste(t, &[caret(13)], "if x {\n    y\n}\n", true, "above", false, &indent, false).unwrap();
+        assert_eq!(run(t, &o), "fn f() {\nif x {\n    y\n}\n    a;\n}");
     }
 
     #[test]

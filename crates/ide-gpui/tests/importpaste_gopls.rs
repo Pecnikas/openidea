@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 const SRC: &str = "package main\n\nfunc main() {\n\t\n\tprintln(1)\n}\n";
 
-fn paste_into_go(cx: &mut TestAppContext, at: (u32, u32)) -> (String, Duration) {
+fn paste_into_go(cx: &mut TestAppContext, at: (u32, u32), linewise: bool) -> (String, Duration) {
     let mut rig = rig_prepared(cx, &[("go.mod", b"module m\n\ngo 1.21\n"), ("main.go", SRC.as_bytes())], false, |_| {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let tools = std::path::PathBuf::from("/private/tmp/gpui-check/data/tools/gopls/bin");
@@ -40,7 +40,11 @@ fn paste_into_go(cx: &mut TestAppContext, at: (u32, u32)) -> (String, Duration) 
             s.set_cursor_position(Position::new(at.0, at.1), window, cx);
             s.focus(window, cx);
         });
-        cx.write_to_clipboard(ClipboardItem::new_string("s := strings.ToUpper(\"x\")\n_ = s\n".into()));
+        let text = "s := strings.ToUpper(\"x\")\n_ = s\n";
+        if linewise {
+            cx.default_global::<ide_gpui::actions::ClipHistory>().record(text.into(), true);
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
     });
     rig.cx.run_until_parked();
     rig.cx.dispatch_action(Paste);
@@ -59,7 +63,7 @@ fn paste_into_go(cx: &mut TestAppContext, at: (u32, u32)) -> (String, Duration) 
 #[gpui_kit::test]
 #[ignore = "needs gopls"]
 fn gopls_adds_the_import_for_a_paste_at_column_zero_before_indented_text(cx: &mut TestAppContext) {
-    let (text, took) = paste_into_go(cx, (4, 0));
+    let (text, took) = paste_into_go(cx, (4, 0), false);
     eprintln!("after {took:?}:\n{text}");
     assert!(text.contains("import \"strings\""), "{text}");
 }
@@ -67,7 +71,16 @@ fn gopls_adds_the_import_for_a_paste_at_column_zero_before_indented_text(cx: &mu
 #[gpui_kit::test]
 #[ignore = "needs gopls"]
 fn gopls_adds_the_import_for_a_paste_on_a_blank_indented_line(cx: &mut TestAppContext) {
-    let (text, took) = paste_into_go(cx, (3, 1));
+    let (text, took) = paste_into_go(cx, (3, 1), false);
     eprintln!("after {took:?}:\n{text}");
     assert!(text.contains("import \"strings\""), "{text}");
+}
+
+#[gpui_kit::test]
+#[ignore = "needs gopls"]
+fn gopls_adds_the_import_for_a_copied_line_pasted_at_column_zero_before_indented_text(cx: &mut TestAppContext) {
+    let (text, took) = paste_into_go(cx, (4, 0), true);
+    eprintln!("after {took:?}:\n{text}");
+    assert!(text.contains("import \"strings\""), "{text}");
+    assert!(text.contains("\n\ts := strings.ToUpper"), "{text}");
 }
