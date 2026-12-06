@@ -143,8 +143,22 @@ fn pinned_toolchain(root: &Path) -> Option<String> {
     })
 }
 
+/// The std sources of a `rustc` found on `path` that is not a rustup proxy (a standalone install). Nothing is executed.
+fn standalone_rust_std(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    let found = ide_core::process::find_executable("rustc", path)?;
+    let real = found.canonicalize().ok()?;
+    let proxy = real.file_stem().is_some_and(|n| n == "rustup") || found.parent().is_some_and(|d| d.join("rustup").is_file());
+    if proxy {
+        return None;
+    }
+    std_library_in(real.parent()?.parent()?)
+}
+
 /// The std sources of the toolchain the project pins, else the rustup default, else every installed one. Nothing is executed.
-fn rust_std_for_project(root: &Path, rustup_home: Option<&Path>) -> Vec<PathBuf> {
+fn rust_std_for_project(root: &Path, rustup_home: Option<&Path>, path: Option<&std::ffi::OsStr>) -> Vec<PathBuf> {
+    if let Some(std) = path.and_then(standalone_rust_std) {
+        return vec![std];
+    }
     let (Some(pinned), Some(home)) = (pinned_toolchain(root), rustup_home) else { return rustup_home.map(rust_std_sources).unwrap_or_default() };
     let Ok(toolchains) = std::fs::read_dir(home.join("toolchains")) else { return Vec::new() };
     let mut dirs: Vec<PathBuf> = toolchains
@@ -208,6 +222,8 @@ pub struct Caches {
     pub rustup_home: Option<PathBuf>,
     pub go_mod_cache: Option<PathBuf>,
     pub gradle_home: Option<PathBuf>,
+    /// The `PATH` the project's tools see; the host's when unset.
+    pub path: Option<std::ffi::OsString>,
 }
 
 impl Caches {
@@ -220,6 +236,7 @@ impl Caches {
                 .or_else(|| std::env::var_os("GOPATH").map(|p| PathBuf::from(p).join("pkg/mod")))
                 .or_else(|| dirs::home_dir().map(|h| h.join("go/pkg/mod"))),
             gradle_home: env_dir("GRADLE_USER_HOME", ".gradle"),
+            path: None,
         }
     }
 }
@@ -231,7 +248,8 @@ pub fn library_roots(root: &Path, build: Option<&ide_build::BuildModel>, caches:
         libs.extend(registry_sources(home, &cargo_lock_packages(&lock)));
     }
     if root.join("Cargo.toml").is_file() || root.join("Cargo.lock").is_file() {
-        libs.extend(rust_std_for_project(root, caches.rustup_home.as_deref()));
+        let path = caches.path.clone().or_else(|| ide_core::process::host_var_os_in(root, "PATH"));
+        libs.extend(rust_std_for_project(root, caches.rustup_home.as_deref(), path.as_deref()));
     }
     if let Ok(sum) = std::fs::read_to_string(root.join("go.sum")) {
         libs.extend(caches.go_mod_cache.iter().flat_map(|c| go_module_dirs(c, &sum)));
@@ -325,15 +343,39 @@ mod tests {
         std::fs::write(base.join("rustup/settings.toml"), "default_toolchain = \"stable-aarch64-apple-darwin\"\n").unwrap();
         let (proj, rustup) = (base.join("proj"), base.join("rustup"));
         std::fs::create_dir_all(proj.join("tc/lib/rustlib/src/rust/library")).unwrap();
-        assert_eq!(rust_std_for_project(&proj, Some(&rustup)), [lib("stable-aarch64-apple-darwin")]);
+        assert_eq!(rust_std_for_project(&proj, Some(&rustup), None), [lib("stable-aarch64-apple-darwin")]);
         std::fs::write(proj.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"nightly\" # pin\n").unwrap();
-        assert_eq!(rust_std_for_project(&proj, Some(&rustup)), [lib("nightly-aarch64-apple-darwin")]);
+        assert_eq!(rust_std_for_project(&proj, Some(&rustup), None), [lib("nightly-aarch64-apple-darwin")]);
         std::fs::write(proj.join("rust-toolchain.toml"), "[toolchain]\npath = \"./tc\"\n").unwrap();
-        assert_eq!(rust_std_for_project(&proj, Some(&rustup)), [lib("stable-aarch64-apple-darwin")]);
+        assert_eq!(rust_std_for_project(&proj, Some(&rustup), None), [lib("stable-aarch64-apple-darwin")]);
         std::fs::remove_file(proj.join("rust-toolchain.toml")).unwrap();
         std::fs::write(proj.join("rust-toolchain"), "1.75.0\n").unwrap();
-        assert_eq!(rust_std_for_project(&proj, Some(&rustup)), [lib("1.75.0-aarch64-apple-darwin")]);
+        assert_eq!(rust_std_for_project(&proj, Some(&rustup), None), [lib("1.75.0-aarch64-apple-darwin")]);
         std::fs::write(proj.join("rust-toolchain"), "1.99.0\n").unwrap();
-        assert!(rust_std_for_project(&proj, Some(&rustup)).is_empty());
+        assert!(rust_std_for_project(&proj, Some(&rustup), None).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_standalone_rustc_on_path_gives_its_sysroot_sources_and_a_rustup_proxy_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let sources = |sys: &str| base.join(sys).join("lib/rustlib/src/rust/library");
+        std::fs::create_dir_all(sources("rust")).unwrap();
+        std::fs::create_dir_all(base.join("rust/bin")).unwrap();
+        std::fs::write(base.join("rust/bin/rustc"), "").unwrap();
+        let proj = base.join("proj");
+        std::fs::create_dir_all(&proj).unwrap();
+        let path = std::ffi::OsString::from(format!("{}:/nonexistent", base.join("rust/bin").display()));
+        assert_eq!(rust_std_for_project(&proj, None, Some(&path)), [sources("rust")]);
+
+        let rustup = base.join("rustup");
+        std::fs::create_dir_all(rustup.join("toolchains/stable/lib/rustlib/src/rust/library")).unwrap();
+        std::fs::create_dir_all(base.join("cargo/bin")).unwrap();
+        std::fs::write(base.join("cargo/bin/rustup"), "").unwrap();
+        std::os::unix::fs::symlink(base.join("cargo/bin/rustup"), base.join("cargo/bin/rustc")).unwrap();
+        std::fs::create_dir_all(sources("cargo")).unwrap();
+        let proxy = std::ffi::OsString::from(base.join("cargo/bin"));
+        assert_eq!(rust_std_for_project(&proj, Some(&rustup), Some(&proxy)), [rustup.join("toolchains/stable/lib/rustlib/src/rust/library")]);
     }
 }
