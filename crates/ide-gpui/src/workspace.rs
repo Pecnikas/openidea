@@ -458,8 +458,8 @@ impl Workspace {
                 WelcomeEvent::Browse => this.browse(window, cx),
                 WelcomeEvent::Open(path) => this.open_project(path.clone(), None, window, cx),
             }),
-            cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, _, cx| {
-                this.on_backend(event, cx)
+            cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, window, cx| {
+                this.on_backend(event, window, cx)
             }),
             cx.observe_in(&editors, window, |this, editors, window, cx| {
                 let path = editors.read(cx).active().map(|v| v.read(cx).path.clone());
@@ -1334,13 +1334,23 @@ impl Workspace {
         self.tool_prompts.update(cx, |t, cx| t.notify(level, text, cx));
     }
 
-    fn on_backend(&mut self, event: &BackendEvent, cx: &mut Context<Self>) {
+    fn on_backend(&mut self, event: &BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            BackendEvent::Ide(IdeEvent::SettingsChanged { .. }) => {
+            // Only the hand-edit reload: the app's own `settings_set` calls apply their value themselves.
+            BackendEvent::Ide(IdeEvent::SettingsChanged { key }) if key == "settings.toml" => {
                 if let Some(a) = Backend::appearance(cx) {
                     let setting = theme::Setting::from(&a);
                     if setting != *cx.global::<theme::Setting>() {
+                        let compact = setting.compact_mode != theme::compact();
                         theme::set_setting(setting, cx.window_appearance() == WindowAppearance::Dark, cx);
+                        theme::apply_zoom(window);
+                        if compact {
+                            cx.set_menus(crate::menus::menus());
+                            for view in self.editors.read(cx).tabs().to_vec() {
+                                let state = view.read(cx).state.clone();
+                                state.update(cx, |s, _| crate::hints::Hints::set_density(s));
+                            }
+                        }
                         cx.refresh_windows();
                     }
                 }

@@ -96,6 +96,7 @@ pub struct ListState<D: ListDelegate> {
     reset_on_cancel: bool,
     /// Items height recorded on the first paint while `hold_items_height` is on.
     held_items_height: Rc<Cell<Option<Pixels>>>,
+    painted_width: Rc<Cell<Pixels>>,
     searchable: bool,
     selectable: bool,
     _search_task: Task<()>,
@@ -130,6 +131,7 @@ where
             scroll_handle: VirtualListScrollHandle::new(),
             reset_on_cancel: true,
             held_items_height: Rc::default(),
+            painted_width: Rc::default(),
             _search_task: Task::ready(()),
             _load_more_task: Task::ready(()),
             _query_input_subscription,
@@ -266,9 +268,14 @@ where
         self.rows_cache.entries_sizes.iter().map(|s| s.height).max().filter(|h| *h > px(0.))
     }
 
-    /// OpenIDEA: the measured width of a row, once the list has been laid out.
-    pub fn row_width(&self) -> Option<Pixels> {
-        self.rows_cache.entries_sizes.iter().map(|s| s.width).max().filter(|w| *w > px(0.))
+    /// OpenIDEA: the width the list was painted at in the last frame.
+    pub fn painted_width(&self) -> Option<Pixels> {
+        Some(self.painted_width.get()).filter(|w| *w > px(0.))
+    }
+
+    /// OpenIDEA: the height of all rows, measured.
+    pub fn rows_height(&self) -> Pixels {
+        self.rows_cache.entries_sizes.iter().map(|s| s.height).fold(px(0.), |a, h| a + h)
     }
 
     pub fn scroll_to_item(
@@ -639,6 +646,7 @@ where
         let scroll_handle = self.scroll_handle.clone();
         let record_items_height = self.options.record_items_height;
         let held_items_height = self.held_items_height.clone();
+        let painted_width = self.painted_width.clone();
         let items_min_height = self
             .options
             .hold_items_height
@@ -655,12 +663,11 @@ where
             .size_full()
             .when_some(self.options.max_height, |this, h| this.max_h(h))
             .when_some(items_min_height, |this, h| this.min_h(h))
-            .when(record_items_height, |this| {
-                this.on_prepaint(move |bounds, _, _| {
-                    if held_items_height.get().is_none() && bounds.size.height > px(0.) {
-                        held_items_height.set(Some(bounds.size.height));
-                    }
-                })
+            .on_prepaint(move |bounds, _, _| {
+                painted_width.set(bounds.size.width);
+                if record_items_height && held_items_height.get().is_none() && bounds.size.height > px(0.) {
+                    held_items_height.set(Some(bounds.size.height));
+                }
             })
             .overflow_hidden()
             .when(items_count == 0, |this| {

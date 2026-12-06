@@ -169,7 +169,11 @@ async fn watch_settings(core: Arc<Core>, label: Arc<str>, tx: UnboundedSender<Ta
             stamp(project.and_then(|p| p.settings.file(ide_workspace::SettingsScope::Project))),
         )
     };
+    let effective = |project: Option<&Arc<ide_host::Project>>| {
+        project.map_or_else(|| core.host.global_settings.effective(), |p| p.settings.effective())
+    };
     let mut seen = stamps(core.host.project(&label).ok().as_ref());
+    let mut last = effective(core.host.project(&label).ok().as_ref());
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         if !core.labels.lock().is_ok_and(|l| l.contains(&label)) {
@@ -180,18 +184,16 @@ async fn watch_settings(core: Arc<Core>, label: Arc<str>, tx: UnboundedSender<Ta
         if now == seen {
             continue;
         }
-        let changed = (now.0 != seen.0, now.1 != seen.1);
         seen = now;
         let files = [
-            (changed.0, core.host.global_settings.file(ide_workspace::SettingsScope::Global)),
-            (changed.1, project.as_ref().and_then(|p| p.settings.file(ide_workspace::SettingsScope::Project))),
+            core.host.global_settings.file(ide_workspace::SettingsScope::Global),
+            project.as_ref().and_then(|p| p.settings.file(ide_workspace::SettingsScope::Project)),
         ];
         // A half-saved or mistyped file keeps the settings in force until the next save.
-        if let Some(bad) = files.iter().filter(|(c, _)| *c).filter_map(|(_, f)| *f).find(|f| !parses(f)) {
+        if let Some(bad) = files.iter().flatten().find(|f| !parses(f)) {
             tracing::warn!("{} is empty or invalid, keeping the previous settings", bad.display());
             continue;
         }
-        let before = project.as_ref().map_or_else(|| core.host.global_settings.effective(), |p| p.settings.effective());
         core.host.global_settings.reload();
         let after = match &project {
             Some(p) => {
@@ -201,9 +203,10 @@ async fn watch_settings(core: Arc<Core>, label: Arc<str>, tx: UnboundedSender<Ta
             }
             None => core.host.global_settings.effective(),
         };
-        if after == before {
+        if after == last {
             continue;
         }
+        last = after;
         if let Some(p) = project {
             let documents = p.clone();
             tokio::task::spawn_blocking(move || documents.documents.reload_properties());

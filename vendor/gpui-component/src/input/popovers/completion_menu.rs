@@ -528,6 +528,7 @@ impl Render for CompletionMenu {
         // The popover pads itself; the list shows whole rows of the measured slot, so no row peeks in at the edge.
         let pitch = self.list.read(cx).row_pitch().unwrap_or(row_height + ROW_GAP);
         let max_height = pitch * VISIBLE_ROWS;
+        let fit_height = self.list.read(cx).rows_height().min(max_height) + px(8.);
         let list = self.list.clone();
         let menu = cx.weak_entity();
 
@@ -538,10 +539,11 @@ impl Render for CompletionMenu {
                 let max_width = configured_max.min(window.bounds().size.width - px(8.));
                 // The docs go beside the list when the list as measured and the docs fit; else below it.
                 let docs_width = configured_max.min(DOCS_WIDTH);
-                let list_width = list.read(cx).row_width().map_or(configured_max, |w| w.min(max_width));
+                let list_width = list.read(cx).painted_width().map_or(configured_max, |w| w.min(max_width));
                 let vertical_layout =
                     anchor.x + list_width + POPOVER_GAP + docs_width + POPOVER_GAP > window.bounds().size.width;
 
+                let selected_ix = list.read(cx).delegate().selected_ix;
                 let selected_documentation = list
                     .read(cx)
                     .delegate()
@@ -584,7 +586,7 @@ impl Render for CompletionMenu {
                                     .px_2()
                                     .child(
                                         div()
-                                            .id("completion-docs")
+                                            .id(("completion-docs", selected_ix))
                                             .max_h(max_height)
                                             .overflow_y_scroll()
                                             .child(render_markdown("doc", doc, window, cx)),
@@ -602,7 +604,8 @@ impl Render for CompletionMenu {
                     })
                     .into_any_element()
             },
-        ))
+        )
+        .fit_height(fit_height))
         .with_priority(gpui_base::POPUP_PRIORITY)
         .into_any_element()
     }

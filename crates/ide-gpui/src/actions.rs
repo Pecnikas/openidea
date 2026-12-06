@@ -709,7 +709,8 @@ pub fn reindent_paste(t: &str, sel: &Sel, text: &str, indent: &crate::indent::In
     let mut prefix = String::new();
     if at_indent && target == 0 {
         // No language indent here: a paste in front of a line's text takes that line's indent, on an empty line the one above.
-        let above = if blank_line { indent_above(t, line, tab) } else { columns(&t[line..], tab) };
+        let closer = t[line..line_end(t, line)].trim_start().starts_with(['}', ')', ']']);
+        let above = if blank_line || closer { indent_above(t, line, tab) } else { columns(&t[line..], tab) };
         if above > 0 {
             (target, prefix) = (above, pad(above, tabs, tab));
         }
@@ -1821,6 +1822,14 @@ mod tests {
         assert_eq!(o.sels[0].head, 13 + "    if x {\n        y\n    }\n".len());
         let o = plan_paste(t, &[caret(13)], "if x {\n    y\n}\n", true, "above", false, &indent, false).unwrap();
         assert_eq!(run(t, &o), "fn f() {\nif x {\n    y\n}\n    a;\n}");
+    }
+
+    #[test]
+    fn a_line_paste_before_a_closer_takes_the_indent_above() {
+        let indent = crate::indent::Indent { tab_size: 4, insert_spaces: true, indent_size: None };
+        let t = "fn f() {\n    a;\n}";
+        let o = plan_paste(t, &[caret(16)], "if x {\n    y\n}\n", true, "above", true, &indent, false).unwrap();
+        assert_eq!(run(t, &o), "fn f() {\n    a;\n    if x {\n        y\n    }\n}");
     }
 
     #[test]
