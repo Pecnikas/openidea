@@ -2,7 +2,7 @@ use std::{ops::Range, rc::Rc};
 
 use gpui::{
     Action, AnyElement, App, AppContext, Context, DismissEvent, Empty, Entity, EventEmitter,
-    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render,
+    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, StatefulInteractiveElement as _,
     RenderOnce, SharedString, Styled, StyledText, Subscription, Task, WeakEntity, Window, deferred, div,
     prelude::FluentBuilder, px,
 };
@@ -14,6 +14,7 @@ use lsp_types::{CompletionItem, CompletionItemKind};
 const VISIBLE_ROWS: f32 = 11.;
 const ROW_GAP: Pixels = px(2.);
 const POPOVER_GAP: Pixels = px(4.);
+const DOCS_WIDTH: Pixels = px(480.);
 
 /// Drop ranges a custom highlighter cannot safely paint, then order the rest.
 ///
@@ -527,6 +528,7 @@ impl Render for CompletionMenu {
         // The popover pads itself; the list shows whole rows of the measured slot, so no row peeks in at the edge.
         let pitch = self.list.read(cx).row_pitch().unwrap_or(row_height + ROW_GAP);
         let max_height = pitch * VISIBLE_ROWS;
+        let fit_height = self.list.read(cx).rows_height().min(max_height) + px(8.);
         let list = self.list.clone();
         let menu = cx.weak_entity();
 
@@ -535,10 +537,13 @@ impl Render for CompletionMenu {
             move |anchor, window, cx| {
                 // `anchor` is in window coordinates, from the current frame.
                 let max_width = configured_max.min(window.bounds().size.width - px(8.));
+                // The docs go beside the list when the list as measured and the docs fit; else below it.
+                let docs_width = configured_max.min(DOCS_WIDTH);
+                let list_width = list.read(cx).painted_width().map_or(configured_max, |w| w.min(max_width));
                 let vertical_layout =
-                    anchor.x + configured_max + POPOVER_GAP + configured_max + POPOVER_GAP
-                        > window.bounds().size.width;
+                    anchor.x + list_width + POPOVER_GAP + docs_width + POPOVER_GAP > window.bounds().size.width;
 
+                let selected_ix = list.read(cx).delegate().selected_ix;
                 let selected_documentation = list
                     .read(cx)
                     .delegate()
@@ -568,22 +573,24 @@ impl Render for CompletionMenu {
                             .child(List::new(&list).max_h(max_height)),
                     )
                     .when_some(selected_documentation, |this, documentation| {
-                        let mut doc = match documentation {
+                        let doc = match documentation {
                             lsp_types::Documentation::String(s) => s,
                             lsp_types::Documentation::MarkupContent(mc) => mc.value,
                         };
-                        if vertical_layout {
-                            doc = doc.split("\n").next().unwrap_or_default().to_string();
-                        }
-
                         this.child(
                             div().child(
                                 editor_popover("completion-menu", cx)
                                     .popover_style(cx)
                                     .text_sm()
-                                    .w(configured_max)
+                                    .w(if vertical_layout { list_width.max(docs_width) } else { docs_width })
                                     .px_2()
-                                    .child(render_markdown("doc", doc, window, cx)),
+                                    .child(
+                                        div()
+                                            .id(("completion-docs", selected_ix))
+                                            .max_h(max_height)
+                                            .overflow_y_scroll()
+                                            .child(render_markdown("doc", doc, window, cx)),
+                                    ),
                             ),
                         )
                     })
@@ -597,7 +604,8 @@ impl Render for CompletionMenu {
                     })
                     .into_any_element()
             },
-        ))
+        )
+        .fit_height(fit_height))
         .with_priority(gpui_base::POPUP_PRIORITY)
         .into_any_element()
     }

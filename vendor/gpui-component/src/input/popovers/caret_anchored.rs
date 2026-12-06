@@ -57,6 +57,7 @@ pub(crate) struct CaretAnchoredPopup {
     editor: WeakEntity<EditorState>,
     build: Box<dyn Fn(Point<Pixels>, &mut Window, &mut App) -> AnyElement>,
     content: Option<AnyElement>,
+    fit_height: Option<Pixels>,
 }
 
 impl CaretAnchoredPopup {
@@ -68,7 +69,14 @@ impl CaretAnchoredPopup {
             editor,
             build: Box::new(build),
             content: None,
+            fit_height: None,
         }
+    }
+
+    /// Decides above or below the caret by this height instead of the content's.
+    pub(crate) fn fit_height(mut self, height: Pixels) -> Self {
+        self.fit_height = Some(height);
+        self
     }
 }
 
@@ -122,7 +130,7 @@ impl Element for CaretAnchoredPopup {
             window,
             cx,
         );
-        let mut origin = fit_popup_origin(anchor, size.height, geometry, viewport.height);
+        let mut origin = fit_popup_origin(anchor, self.fit_height.unwrap_or(size.height), geometry, viewport.height);
         origin.x = origin.x.min(viewport.width - size.width - CARET_GAP).max(px(0.));
         content.prepaint_at(origin, window, cx);
         self.content = Some(content);

@@ -93,6 +93,11 @@ fn clean(text: &str) -> String {
     text.to_owned()
 }
 
+pub fn count_label(total: usize, limit_hit: bool) -> String {
+    let limit = if limit_hit { " (limit reached)" } else { "" };
+    format!("{total} TODO item{}{limit}", if total == 1 { "" } else { "s" })
+}
+
 /// The TODO items of the lines the search found: (line, text, UTF-16 ranges, column offset of the text).
 fn items_of(lines: &[(u32, String, Vec<(u32, u32)>, u32)]) -> Vec<Item> {
     let mut out: Vec<Item> = Vec::new();
@@ -640,7 +645,7 @@ impl Render for TodoPanel {
         } else if total == 0 {
             "No TODO items found".to_owned()
         } else {
-            format!("{total} TODO items{}", if self.limit_hit { " (limit reached)" } else { "" })
+            count_label(total, self.limit_hit)
         };
         div()
             .id("todo")
@@ -679,5 +684,11 @@ mod tests {
     #[test]
     fn a_column_counts_from_the_real_line_start() {
         assert_eq!(one("// TODO", 3, 7, 40)[0].col, 43);
+    }
+
+    #[test]
+    fn the_count_is_singular_for_one() {
+        assert_eq!(count_label(1, false), "1 TODO item");
+        assert_eq!(count_label(2, true), "2 TODO items (limit reached)");
     }
 }

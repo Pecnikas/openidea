@@ -7,7 +7,11 @@ use gpui_kit::component::input::{Paste, Position};
 use gpui_kit::{ClipboardItem, TestAppContext};
 
 fn pasted(cx: &mut TestAppContext, mode: &str) -> (String, bool) {
-    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"fn main() {\n    \n}\n")]);
+    pasted_at(cx, mode, b"fn main() {\n    \n}\n", (1, 4), "UnresolvedThing(1)")
+}
+
+fn pasted_at(cx: &mut TestAppContext, mode: &str, doc: &[u8], at: (u32, u32), clip: &str) -> (String, bool) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", doc)]);
     let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
     ide_host::ops::project::settings_set(
         &backend.host,
@@ -25,10 +29,10 @@ fn pasted(cx: &mut TestAppContext, mode: &str) -> (String, bool) {
     let state = view.read_with(&rig.cx, |v, _| v.state.clone());
     rig.cx.update(|window, cx| {
         state.update(cx, |s, cx| {
-            s.set_cursor_position(Position::new(1, 4), window, cx);
+            s.set_cursor_position(Position::new(at.0, at.1), window, cx);
             s.focus(window, cx);
         });
-        cx.write_to_clipboard(ClipboardItem::new_string("UnresolvedThing(1)".into()));
+        cx.write_to_clipboard(ClipboardItem::new_string(clip.into()));
     });
     rig.cx.run_until_parked();
     rig.cx.dispatch_action(Paste);
@@ -60,4 +64,11 @@ fn never_leaves_the_text_alone(cx: &mut TestAppContext) {
     let (text, menu) = pasted(cx, "never");
     assert_eq!(text, "fn main() {\n    UnresolvedThing(1)\n}\n");
     assert!(!menu);
+}
+
+#[gpui_kit::test]
+fn a_paste_at_column_zero_before_indented_text_keeps_its_import(cx: &mut TestAppContext) {
+    let (text, menu) = pasted_at(cx, "ask", b"fn main() {\n    x()\n}\n", (1, 0), "UnresolvedThing(1)\n");
+    assert_eq!(text, "fn main() {\n    UnresolvedThing(1)\n    x()\n}\n");
+    assert!(menu);
 }

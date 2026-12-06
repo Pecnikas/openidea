@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Rig, rig_with};
-use gpui_kit::{Entity, TestAppContext};
+use gpui_kit::{Entity, TestAppContext, point, px};
 use ide_gpui::editor::DocView;
 
 fn open(rig: &mut Rig, name: &str, tabs: usize) -> Entity<DocView> {
@@ -57,4 +57,43 @@ fn a_settings_change_moves_soft_wrap_of_open_editors(cx: &mut TestAppContext) {
         cx.update(|window, _| window.refresh());
         s.read_with(cx, |s, _| s.display_map().wrap_row_count() <= 2)
     });
+}
+
+#[gpui_kit::test]
+fn the_ide_zoom_zooms_the_window_and_hand_edited_values_are_clamped(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"fn main() {}\n")]);
+    let zoom = |rig: &mut Rig| rig.cx.update(|window, _| (window.ui_zoom(), window.viewport_size().width));
+    let (one, width) = zoom(&mut rig);
+    assert_eq!(one, 1.);
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.zoom_ide(1, window, cx)));
+    let (up, narrower) = zoom(&mut rig);
+    assert_eq!(up, 1.1);
+    assert!(narrower < width, "{narrower:?} {width:?}");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.zoom_ide(0, window, cx)));
+    assert_eq!(zoom(&mut rig), (1., width));
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.zoom_ide(1, window, cx)));
+    rig.cx.simulate_mouse_move(point(px(110.), px(66.)), None, Default::default());
+    assert_eq!(rig.cx.update(|window, _| window.mouse_position()), point(px(100.), px(60.)));
+    rig.cx.simulate_event(gpui_kit::ScrollWheelEvent {
+        position: point(px(220.), px(132.)),
+        delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-11.))),
+        ..Default::default()
+    });
+    assert_eq!(rig.cx.update(|window, _| window.mouse_position()), point(px(200.), px(120.)));
+    // An event GPUI makes itself is already in the zoomed space.
+    rig.cx.update(|window, cx| {
+        let moved = gpui_kit::MouseMoveEvent { position: point(px(30.), px(40.)), ..Default::default() };
+        window.dispatch_event(gpui_kit::PlatformInput::MouseMove(moved), cx);
+        assert_eq!(window.mouse_position(), point(px(30.), px(40.)));
+    });
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.zoom_ide(0, window, cx)));
+
+    let hand_edited = ide_core::settings::AppearanceSettings { zoom: 1000, ..Default::default() };
+    assert_eq!(ide_gpui::theme::Setting::from(&hand_edited).zoom, 300);
+    let hand_edited = ide_core::settings::AppearanceSettings { zoom: 5, ..Default::default() };
+    let setting = ide_gpui::theme::Setting::from(&hand_edited);
+    assert_eq!(setting.zoom, 50);
+    rig.cx.cx.update(|cx| ide_gpui::theme::set_setting(setting, false, cx));
+    assert_eq!(zoom(&mut rig).0, 0.5);
+    rig.cx.cx.update(|cx| ide_gpui::theme::set_setting(Default::default(), false, cx));
 }

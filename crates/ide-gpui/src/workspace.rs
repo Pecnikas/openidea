@@ -458,8 +458,21 @@ impl Workspace {
                 WelcomeEvent::Browse => this.browse(window, cx),
                 WelcomeEvent::Open(path) => this.open_project(path.clone(), None, window, cx),
             }),
-            cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, _, cx| {
-                this.on_backend(event, cx)
+            cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, window, cx| {
+                if let BackendEvent::Ide(IdeEvent::FsChanged { created, modified, removed, .. }) = event {
+                    // The web closes the unmodified tabs of removed files; a path that is back (an atomic save) keeps its tab.
+                    let back: Vec<PathBuf> = created.iter().chain(modified).map(|p| p.to_path_buf()).collect();
+                    let open: Vec<PathBuf> = this.editors.read(cx).tabs().iter().map(|t| t.read(cx).path.clone()).collect();
+                    for gone in removed.iter().filter(|g| open.iter().any(|t| t.starts_with(&***g))) {
+                        if back.iter().any(|b| b == &**gone) {
+                            continue;
+                        }
+                        for tab in open.iter().filter(|t| t.starts_with(&**gone) && !back.contains(t) && !t.exists()) {
+                            this.editors.update(cx, |a, cx| a.forget_under(tab, window, cx));
+                        }
+                    }
+                }
+                this.on_backend(event, window, cx)
             }),
             cx.observe_in(&editors, window, |this, editors, window, cx| {
                 let path = editors.read(cx).active().map(|v| v.read(cx).path.clone());
@@ -956,6 +969,13 @@ impl Workspace {
         self.open_revs_diff(chain, 0, from, id, cx);
     }
 
+    /// Opens the diff viewer of a shelved change of `path` as a tab of the focused editor group.
+    pub fn open_shelf_diff(&mut self, path: PathBuf, before: String, after: String, cx: &mut Context<Self>) {
+        let (git, weak) = (self.git(cx), cx.weak_entity());
+        let tab = cx.new(|cx| crate::difftab::DiffTab::shelved(git, weak, path, (before, after), cx));
+        self.editors.update(cx, |a, cx| a.open_diff(tab, cx));
+    }
+
     /// Opens the diff viewer of `chain[at]` between revisions `from` and `to`; the tab steps through the chain.
     pub fn open_revs_diff(
         &mut self,
@@ -1334,8 +1354,27 @@ impl Workspace {
         self.tool_prompts.update(cx, |t, cx| t.notify(level, text, cx));
     }
 
-    fn on_backend(&mut self, event: &BackendEvent, cx: &mut Context<Self>) {
+    fn on_backend(&mut self, event: &BackendEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
+            // Only the hand-edit reload: the app's own `settings_set` calls apply their value themselves.
+            BackendEvent::Ide(IdeEvent::SettingsChanged { key }) if key == "settings.toml" => {
+                if let Some(a) = Backend::appearance(cx) {
+                    let setting = theme::Setting::from(&a);
+                    if setting != *cx.global::<theme::Setting>() {
+                        let compact = setting.compact_mode != theme::compact();
+                        theme::set_setting(setting, cx.window_appearance() == WindowAppearance::Dark, cx);
+                        theme::apply_zoom(window);
+                        if compact {
+                            cx.set_menus(crate::menus::menus());
+                            for view in self.editors.read(cx).tabs().to_vec() {
+                                let state = view.read(cx).state.clone();
+                                state.update(cx, |s, _| crate::hints::Hints::set_density(s));
+                            }
+                        }
+                        cx.refresh_windows();
+                    }
+                }
+            }
             BackendEvent::Ide(IdeEvent::ProjectTrustChanged { root, trusted }) => {
                 if let Some(p) = self.project.as_mut().filter(|p| p.root == **root) {
                     p.trusted = *trusted;
@@ -1860,6 +1899,7 @@ impl Workspace {
 
     fn header(&self, tool: ToolId, cx: &mut Context<Self>) -> Div {
         let p = *theme::palette(cx);
+        let menu_open = (tool == ToolId::Project && self.tree.read(cx).options_open()) || self.options_menu.is_some_and(|(open, _)| open == tool);
         let button = |id: SharedString, icon: &'static str, tip: &'static str, cx: &App| {
             div()
                 .id(id.clone())
@@ -1872,7 +1912,7 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(|d| d.bg(p.toolbar_hover))
                 .child(icons::icon(icon, metrics::ICON, cx))
-                .tooltip(theme::tooltip(tip))
+                .when(!menu_open, |d| d.tooltip(theme::tooltip(tip)))
         };
         let project = tool == ToolId::Project;
         let (tree, autoscroll) = (self.tree.clone(), self.tree.read(cx).autoscroll());
@@ -1985,7 +2025,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|d| d.bg(p.toolbar_hover))
             .child(icons::icon(icon, metrics::ICON, cx))
-            .tooltip(theme::tooltip(tip))
+            .when(id != "title-gear" || self.gear.is_none(), |d| d.tooltip(theme::tooltip(tip)))
     }
 
     pub fn todo(&self) -> Entity<crate::todo::TodoPanel> {

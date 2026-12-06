@@ -1002,6 +1002,10 @@ impl Tree {
         }
     }
 
+    pub fn options_open(&self) -> bool {
+        matches!(self.menu, Some(Pop::Options(_)))
+    }
+
     /// The library roots of the project, read off the UI thread.
     fn load_libs(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
@@ -2210,7 +2214,7 @@ impl Render for Tree {
                             .then(|| lower.find(&q))
                             .flatten()
                             .filter(|at| row.name.is_char_boundary(*at) && row.name.is_char_boundary(at + q.len()));
-                        let name = match hit {
+                        let mut name = match hit {
                             Some(at) => div()
                                 .min_w_0()
                                 .truncate()
@@ -2221,6 +2225,7 @@ impl Render for Tree {
                                 .child(row.name[at + q.len()..].to_owned()),
                             None => div().min_w_0().truncate().child(row.name.clone()),
                         };
+                        name.style().flex_shrink = Some(0.001);
                         div()
                             .id(("row", i))
                             .w_full()

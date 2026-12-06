@@ -153,6 +153,80 @@ pub struct Backend {
     tx: UnboundedSender<Tagged>,
 }
 
+type FileStamp = Option<(std::time::SystemTime, u64)>;
+
+fn stamp(path: Option<&std::path::Path>) -> FileStamp {
+    let meta = std::fs::metadata(path?).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// A hand edit of a `settings.toml` (the app's or the project's) reaches the window as `SettingsChanged`;
+/// polled, as no file watch covers the config folder or a gitignored `.openidea/`.
+async fn watch_settings(core: Arc<Core>, label: Arc<str>, tx: UnboundedSender<Tagged>) {
+    let stamps = |project: Option<&Arc<ide_host::Project>>| {
+        (
+            stamp(core.host.global_settings.file(ide_workspace::SettingsScope::Global)),
+            stamp(project.and_then(|p| p.settings.file(ide_workspace::SettingsScope::Project))),
+        )
+    };
+    let effective = |project: Option<&Arc<ide_host::Project>>| {
+        project.map_or_else(|| core.host.global_settings.effective(), |p| p.settings.effective())
+    };
+    let mut seen = stamps(core.host.project(&label).ok().as_ref());
+    let mut last = effective(core.host.project(&label).ok().as_ref());
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if !core.labels.lock().is_ok_and(|l| l.contains(&label)) {
+            return;
+        }
+        let project = core.host.project(&label).ok();
+        let now = stamps(project.as_ref());
+        if now == seen {
+            continue;
+        }
+        seen = now;
+        let files = [
+            core.host.global_settings.file(ide_workspace::SettingsScope::Global),
+            project.as_ref().and_then(|p| p.settings.file(ide_workspace::SettingsScope::Project)),
+        ];
+        // A half-saved or mistyped file keeps the settings in force until the next save.
+        if let Some(bad) = files.iter().flatten().find(|f| !parses(f)) {
+            tracing::warn!("{} is empty or invalid, keeping the previous settings", bad.display());
+            continue;
+        }
+        core.host.global_settings.reload();
+        let after = match &project {
+            Some(p) => {
+                let effective = p.settings.reload();
+                p.documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&effective, Some(&p.root)));
+                effective
+            }
+            None => core.host.global_settings.effective(),
+        };
+        if after == last {
+            continue;
+        }
+        last = after;
+        if let Some(p) = project {
+            let documents = p.clone();
+            tokio::task::spawn_blocking(move || documents.documents.reload_properties());
+        }
+        for key in ["mcpServer", "agents", "terminal", "languages.typescript.watchProblems"] {
+            ide_host::ops::project::apply_setting(&core.host, &label, key);
+        }
+        tx.unbounded_send((label.clone(), BackendEvent::Ide(IdeEvent::SettingsChanged { key: "settings.toml".into() })))
+            .ok();
+    }
+}
+
+/// A settings file that is missing is fine (defaults); an empty or unparsable one is not.
+fn parses(file: &std::path::Path) -> bool {
+    match std::fs::read_to_string(file) {
+        Ok(text) => !text.trim().is_empty() && text.parse::<toml::Table>().is_ok(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 impl Backend {
     /// Builds the host and installs the shared part. No plugin host is attached.
     /// The folder of the sessions and the other data of the app.
@@ -256,6 +330,7 @@ impl Backend {
         if let Ok(mut labels) = core.labels.lock() {
             labels.insert(label.clone());
         }
+        core.runtime.spawn(watch_settings(core.clone(), label.clone(), tx.clone()));
         Backend { host: core.host.clone(), recent, dirs, window: label, events, core, store, tx }
     }
 

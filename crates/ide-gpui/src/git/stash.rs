@@ -42,8 +42,14 @@ impl Git {
         untracked: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.busy.is_some() {
+            return;
+        }
         self.after_saving(
             move |this, cx| {
+                if this.busy.is_some() {
+                    return;
+                }
                 let task = this.backend.call_trusted(cx, move |host, w| async move {
                     vcs::vcs_stash_push(&host, &w, None, message, untracked, keep_index, None).await
                 });
@@ -54,15 +60,25 @@ impl Git {
     }
 
     pub fn apply_stash(&mut self, stash: Stash, pop: bool, cx: &mut Context<Self>) {
-        let task = self.backend.call_trusted(cx, move |host, w| async move {
-            vcs::vcs_stash_apply(&host, &w, None, stash, pop, false, None).await
-        });
-        self.exec(if pop { "Popping\u{2026}" } else { "Applying\u{2026}" }, task, cx, |this, result, cx| match result
-            .outcome
-        {
-            StashApplyOutcome::Done => this.done("Stash applied".into(), cx),
-            StashApplyOutcome::Conflicts { .. } => this.fail("Stash applied with conflicts".into(), cx),
-        });
+        if self.busy.is_some() {
+            return;
+        }
+        self.after_saving(
+            move |this, cx| {
+                if this.busy.is_some() {
+                    return;
+                }
+                let task = this.backend.call_trusted(cx, move |host, w| async move {
+                    vcs::vcs_stash_apply(&host, &w, None, stash, pop, false, None).await
+                });
+                let label = if pop { "Popping\u{2026}" } else { "Applying\u{2026}" };
+                this.exec(label, task, cx, |this, result, cx| match result.outcome {
+                    StashApplyOutcome::Done => this.done("Stash applied".into(), cx),
+                    StashApplyOutcome::Conflicts { .. } => this.fail("Stash applied with conflicts".into(), cx),
+                });
+            },
+            cx,
+        );
     }
 
     pub fn confirm_drop_stash(&mut self, stash: Stash, window: &mut Window, cx: &mut Context<Self>) {
@@ -80,6 +96,9 @@ impl Git {
     }
 
     fn drop_stash(&mut self, stash: Stash, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
         let task = self
             .backend
             .call_trusted(cx, move |host, w| async move { vcs::vcs_stash_drop(&host, &w, None, stash).await });
