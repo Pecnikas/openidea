@@ -131,3 +131,31 @@ fn a_hover_does_not_stay_on_a_tab_that_was_left(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     assert!(state.read_with(&rig.cx, |s, _| s.hover_popover().is_none()));
 }
+
+#[gpui_kit::test]
+fn a_right_click_closes_the_hover_popup(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"let value = 1;\n")]);
+    let file = rig.project().join("a.fk");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", move |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.run_until_parked();
+    let hover = lsp_types::Hover {
+        contents: lsp_types::HoverContents::Scalar(lsp_types::MarkedString::String("documentation".into())),
+        range: None,
+    };
+    rig.cx.update(|window, cx| {
+        state.update(cx, |s, cx| {
+            s.set_selected_range(14..14, cx);
+            s.present_hover(4..9, hover, cx)
+        })
+    });
+    assert!(state.read_with(&rig.cx, |s, _| s.hover_popover().is_some()));
+    let at = state.read_with(&rig.cx, |s, _| s.range_to_bounds(&(13..13)).unwrap().center() + gpui_kit::point(gpui_kit::px(150.), gpui_kit::px(0.)));
+    rig.cx.simulate_mouse_down(at, gpui_kit::MouseButton::Right, Modifiers::none());
+    rig.cx.simulate_mouse_up(at, gpui_kit::MouseButton::Right, Modifiers::none());
+    rig.cx.run_until_parked();
+    assert!(state.read_with(&rig.cx, |s, _| s.hover_popover().is_none()));
+}

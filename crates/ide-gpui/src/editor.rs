@@ -1081,6 +1081,7 @@ impl DocView {
                     state.set_selected_range(offset..offset, cx);
                 }
                 state.focus_handle(cx).focus(window, cx);
+                state.clear_hover_state(cx);
             });
             self.menu = Some(crate::ctxmenu::Menu::Text(event.position));
             cx.notify();
@@ -1103,6 +1104,7 @@ impl DocView {
             && self.breakpoints.read(cx).in_file(&path).iter().any(|b| b.line as usize == row);
         if event.button == MouseButton::Right && !on_breakpoint {
             cx.stop_propagation();
+            self.state.update(cx, |state, cx| state.clear_hover_state(cx));
             self.menu = Some(crate::ctxmenu::Menu::Gutter(event.position, row));
             cx.notify();
             return;

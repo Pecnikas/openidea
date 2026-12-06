@@ -709,6 +709,8 @@ pub fn usage_items(found: &[ide_core::Location]) -> Vec<crate::quick::Item> {
 
 /// Where the supertype `s` declares `method`: a line of its range with `method(` in it.
 pub fn method_in(s: &ide_lsp::types::HierarchyItem, method: &str) -> Option<(String, std::path::PathBuf, Pos)> {
+    // jdtls names a method with its parameter types (`charge(String, Money)`).
+    let method = method.split('(').next().unwrap_or(method).trim();
     let text = std::fs::read_to_string(s.path.to_path_buf()).ok()?;
     let (from, to) = (s.range.start.line as usize, s.range.end.line as usize);
     text.lines().enumerate().skip(from).take(to + 1 - from).find_map(|(row, line)| {
@@ -777,6 +779,26 @@ mod tests {
 
     fn lines(t: &'static str) -> impl Fn(u32) -> String {
         move |l| t.lines().nth(l as usize).unwrap_or("").to_owned()
+    }
+
+    #[test]
+    fn a_java_method_name_with_parameter_types_finds_the_kotlin_declaration() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("PaymentGateway.kt");
+        std::fs::write(&file, "interface PaymentGateway {\n    fun charge(orderId: String, amount: Money): Int\n}\n").unwrap();
+        let item = ide_lsp::types::HierarchyItem {
+            name: "PaymentGateway".into(),
+            kind: ide_core::SymbolKind::Interface,
+            detail: None,
+            path: file.clone().into(),
+            uri: None,
+            range: ide_core::Range::new(Pos::new(0, 0), Pos::new(3, 0)),
+            selection_range: ide_core::Range::new(Pos::new(0, 10), Pos::new(0, 24)),
+            from_ranges: Vec::new(),
+            from_path: None,
+        };
+        let found = method_in(&item, "charge(String, Money)").unwrap();
+        assert_eq!((found.1, found.2), (file, Pos::new(1, 8)));
     }
 
     #[test]
