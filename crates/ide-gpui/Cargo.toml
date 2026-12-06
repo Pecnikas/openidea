@@ -41,6 +41,7 @@ ide-build.workspace = true
 lsp-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 similar = { version = "2.7", default-features = false }
 # gpui-kit embeds its icons through this crate; without the feature a debug build reads them from the cargo registry at run time.
 rust-embed = { version = "8", features = ["debug-embed"] }

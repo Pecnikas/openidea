@@ -16,6 +16,7 @@ marked with `OpenIDEA:` in the code and listed here, one line per purpose (file,
 | `src/highlighter/highlighter.rs` | `SyntaxHighlighter::try_new` | a test sees a query that does not compile (it fell back to plain text silently) |
 | `src/highlighter/languages.rs` | tsx uses the patched typescript query and the javascript injections; lua and scala have no locals query, scala 0.26.3 like `ide-language` (two versions exported `tree_sitter_scala`), scala method calls are `function.call` | tsx methods and calls had no function colour; a Lua function declaration was coloured as a local definition |
 | `src/highlighter/registry.rs`, `src/input/input.rs` | `HighlightThemeStyle::editor_gutter_border` (`editor.gutter.border`) | gutter border (B8) |
+| `src/button/button.rs` | the focus ring is drawn only while the last input was the keyboard (`window.last_input_was_keyboard()`) | web `:focus-visible`: no ring after a mouse click (A20) |
 
 ## gpui-base 0.12.0
 
@@ -37,6 +38,7 @@ marked with `OpenIDEA:` in the code and listed here, one line per purpose (file,
 | `gpui-component/src/input/popovers/{completion,code_action}_menu.rs` | `handle_action` no longer calls `cx.propagate()` for a handled Enter | accepting an item with Enter also typed a newline (the key event kept propagating to the input handler) |
 | `src/input/editor/line_decorations.rs`, `base/{kind,element,state}.rs`, `editor/mod.rs` | `LineDecoration::with_slot`, `LineDecorationProvider::gutter_icon_slots` (the icon column is as many icons wide), `EditorState::gutter_icon_slot_at` | run and inheritance icons and the breakpoint on one row, each clickable (B6, B7) |
 | `src/input/base/state.rs` | `skip_history_step(redo)` moves the top undo (redo) step to the other stack without replaying it | a refactoring undone or redone by the host is one step in every open file (B45) |
+| `src/input/editor/lsp/completions.rs`, `src/input/base/state.rs` | `is_context_menu_open` and `indent_of_next_line_at` are public | shift+Enter (Start New Line) hands the key back to the completion list when it is open and indents like Enter (B23) |
 | `src/input/base/element.rs` | fold column 16 px (was 18), chevrons only on gutter hover or when folded, not on the current line | web fold gutter (B4) |
 | `src/input/base/state.rs`, `src/input/editor/lsp/overlay.rs` | `InputEvent::CompletionAccepted(data)` after an item is inserted | kotlin-lsp items carry no text: the host runs their command (B30) |
 | `src/input/mod.rs` | `LanguageConfig` is `pub` | `set_language_config` could not be called from outside the kit: YAML indent rule (B24) |

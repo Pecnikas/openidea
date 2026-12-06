@@ -86,6 +86,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("alt-shift-tab", PrevSplitter, ws),
         // navigate.fileStructure
         KeyBinding::new("cmd-f12", FileStructure, ws),
+        KeyBinding::new("ctrl-shift-.", crate::viewopts::IncreaseFontSize, ws),
+        KeyBinding::new("ctrl-shift-,", crate::viewopts::DecreaseFontSize, ws),
         // find.inFile (kit), find.replaceInFile, find.next / previous, find.inPath, find.usages
         KeyBinding::new("cmd-f", FindInFile, ed),
         KeyBinding::new("cmd-r", ReplaceInFile, ed),
@@ -124,6 +126,11 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("alt-shift-down", MoveLineDown, ed),
         KeyBinding::new("cmd-shift-up", MoveStatementUp, ed),
         KeyBinding::new("cmd-shift-down", MoveStatementDown, ed),
+        // code.joinLines, toggleCase, startNewLine; editor.pasteHistory
+        KeyBinding::new("ctrl-shift-j", JoinLines, ed),
+        KeyBinding::new("cmd-shift-u", ToggleCase, ed),
+        KeyBinding::new("shift-enter", StartNewLine, ed),
+        KeyBinding::new("cmd-shift-v", PasteFromHistory, ed),
         // code.addCaretNextOccurrence, selectAllOccurrences, addCaretsToLineEnds
         KeyBinding::new("ctrl-g", AddNextOccurrence, ed),
         KeyBinding::new("ctrl-cmd-g", SelectAllOccurrences, ed),

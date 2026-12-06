@@ -185,7 +185,7 @@ fn sticky(view: &mut DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                 .flex()
                 .flex_row()
                 .flex_none()
-                .h(metrics::LH_CODE)
+                .h(crate::viewopts::code_line_height())
                 .w_full()
                 .cursor_pointer()
                 .bg(p.island)
@@ -205,7 +205,7 @@ fn sticky(view: &mut DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                             .top_0()
                             .right(columns.code - columns.numbers.0 - columns.numbers.1)
                             .whitespace_nowrap()
-                            .text_size(metrics::FS_CODE - px(1.))
+                            .text_size(crate::viewopts::code_size() - px(1.))
                             .text_color(p.line_number)
                             .child((row + 1).to_string()),
                     ),
@@ -230,8 +230,8 @@ fn sticky(view: &mut DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
             .flex_col()
             .font_family(theme.mono_font_family.clone())
             .font_features(features)
-            .text_size(metrics::FS_CODE)
-            .line_height(metrics::LH_CODE)
+            .text_size(crate::viewopts::code_size())
+            .line_height(crate::viewopts::code_line_height())
             .text_color(p.editor_fg)
             .border_b_1()
             .border_color(p.border_gutter)
@@ -249,7 +249,7 @@ pub fn over_sticky(view: &DocView, position: Point<Pixels>, cx: &App) -> bool {
         && position.x >= ib.left()
         && position.x < ib.right() - RAIL
         && position.y >= ib.top()
-        && position.y < ib.top() + metrics::LH_CODE * n as f32
+        && position.y < ib.top() + crate::viewopts::code_line_height() * n as f32
 }
 
 /// Errors, warnings, weak warnings and typos of the widget. A greyed-out unused symbol and hints never count, as in
@@ -286,7 +286,7 @@ fn inspection(view: &DocView, cx: &mut Context<DocView>) -> AnyElement {
             .items_center()
             .justify_center()
             .size(px(18.))
-            .rounded(metrics::CONTROL_RADIUS)
+            .rounded(metrics::control_radius())
             .cursor_pointer()
             .hover(|d| d.bg(p.hover))
             .child(icons::icon(name, px(14.), cx))
@@ -311,7 +311,7 @@ fn inspection(view: &DocView, cx: &mut Context<DocView>) -> AnyElement {
         .gap(px(6.))
         .px(px(6.))
         .h(px(22.))
-        .rounded(metrics::CONTROL_RADIUS)
+        .rounded(metrics::control_radius())
         .bg(p.island.opacity(0.85))
         .text_size(metrics::FS_SMALL)
         .cursor_pointer()
@@ -350,7 +350,7 @@ fn run_menu(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
             .id(id)
             .px_2()
             .py_1()
-            .rounded(metrics::CONTROL_RADIUS)
+            .rounded(metrics::control_radius())
             .cursor_pointer()
             .hover(move |d| d.bg(p.hover))
             .child(label)
@@ -371,7 +371,7 @@ fn run_menu(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
             .id("run-menu")
             .occlude()
             .absolute()
-            .top(rb.top() - ib.top() + metrics::LH_CODE)
+            .top(rb.top() - ib.top() + crate::viewopts::code_line_height())
             .left(px(8.))
             .flex()
             .flex_col()
@@ -415,7 +415,7 @@ fn popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
             .id("hunk-popup")
             .occlude()
             .absolute()
-            .top(rb.top() - ib.top() + metrics::LH_CODE)
+            .top(rb.top() - ib.top() + crate::viewopts::code_line_height())
             .left(pad)
             .w(px(380.))
             .flex()
@@ -445,10 +445,10 @@ fn popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                         .overflow_x_scroll()
                         .px_2()
                         .py_1()
-                        .rounded(metrics::CONTROL_RADIUS)
+                        .rounded(metrics::control_radius())
                         .bg(p.elev)
                         .font_family(theme.mono_font_family.clone())
-                        .text_size(metrics::FS_CODE)
+                        .text_size(crate::viewopts::code_size())
                         .whitespace_nowrap()
                         .child(div().debug_selector(|| "hunk-old-text".into()).flex_none().child(old)),
                 )
@@ -524,7 +524,7 @@ fn crumb_popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> 
             .gap(px(6.))
             .px(px(8.))
             .h(px(22.))
-            .rounded(metrics::CONTROL_RADIUS)
+            .rounded(metrics::control_radius())
             .cursor_pointer()
             .hover(|d| d.bg(p.hover))
             .when(inside.contains(&i), |d| d.bg(p.selection))
@@ -618,7 +618,7 @@ pub fn breadcrumbs(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyEleme
                 .items_center()
                 .gap(px(4.))
                 .px(px(4.))
-                .rounded(metrics::CONTROL_RADIUS)
+                .rounded(metrics::control_radius())
                 .cursor_pointer()
                 .hover(|d| d.bg(p.hover))
                 .on_click(cx.listener(move |this, _, _, cx| {

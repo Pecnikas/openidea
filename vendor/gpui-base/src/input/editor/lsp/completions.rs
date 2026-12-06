@@ -479,7 +479,7 @@ impl InputBaseState<EditorMode> {
         cx.notify();
     }
 
-    pub(crate) fn is_context_menu_open(&self, _cx: &gpui::App) -> bool {
+    pub fn is_context_menu_open(&self, _cx: &gpui::App) -> bool {
         self.extras.context_menu_content.completion.open
             || self.extras.context_menu_content.code_action.open
     }
