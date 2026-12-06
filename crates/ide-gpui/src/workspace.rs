@@ -20,6 +20,7 @@ use crate::recovery::{Found, Recovery};
 use crate::run::{Run, RunBar};
 use crate::search::{FindInFiles, SearchPanel};
 use crate::term::TermPanel;
+use crate::toolbar;
 use crate::theme::{self, metrics};
 use crate::tree::{FileCommand, Tree, TreeEvent};
 use crate::welcome::{Welcome, WelcomeEvent};
@@ -268,6 +269,7 @@ pub struct Workspace {
     more: Option<Point<Pixels>>,
     stripe_menu: Option<(ToolId, Point<Pixels>)>,
     gear: Option<Point<Pixels>>,
+    toolbar_menu: Option<Point<Pixels>>,
     /// View > Recent Changes: where the list stands and its entries (newest first).
     recent: Option<(Point<Pixels>, Vec<ide_workspace::HistoryEntry>)>,
     recent_marked: Option<PathBuf>,
@@ -584,6 +586,7 @@ impl Workspace {
             more: None,
             stripe_menu: None,
             gear: None,
+            toolbar_menu: None,
             recent: None,
             recent_marked: None,
             maximized: None,
@@ -1121,6 +1124,70 @@ impl Workspace {
             .detach();
         self.gear = None;
         cx.notify();
+    }
+
+    /// Customize Main Toolbar: shows or hides the widget `id` (`None` restores the default toolbar) and stores `appearance.mainToolbar`.
+    fn customize_toolbar(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut setting = cx.global::<theme::Setting>().clone();
+        setting.main_toolbar = id.map(|id| toolbar::toggle(setting.main_toolbar.as_ref(), id));
+        let json = serde_json::to_string(&setting.main_toolbar).unwrap_or_else(|_| "null".into());
+        theme::set_setting(setting, window.appearance() == WindowAppearance::Dark, cx);
+        self.backend
+            .call(cx, move |host, w| async move {
+                use ide_host::ops::project::settings_set;
+                use ide_workspace::SettingsScope::Global;
+                settings_set(&host, &w, Global, "appearance.mainToolbar".into(), json).map(drop)
+            })
+            .detach();
+        self.gear = None;
+        self.toolbar_menu = None;
+        cx.notify();
+    }
+
+    /// The check items of the toolbar menu (ids `base..`) and "Reset to Default" (id `base + 100`).
+    fn toolbar_rows(base: usize, cx: &App) -> Vec<crate::ctxpop::Row> {
+        use crate::ctxpop::Row;
+        let layout = toolbar::layout(cx.global::<theme::Setting>().main_toolbar.as_ref());
+        let mut rows: Vec<Row> = toolbar::WIDGETS
+            .iter()
+            .enumerate()
+            .map(|(i, (id, label, _))| Row::item(base + i, *label).active(toolbar::shown(&layout, id)))
+            .collect();
+        rows.push(Row::Sep);
+        rows.push(Row::item(base + 100, "Reset to Default"));
+        rows
+    }
+
+    fn pick_toolbar(&mut self, id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let widget = (id < 100).then(|| toolbar::WIDGETS[id % 10].0);
+        self.customize_toolbar(widget, window, cx);
+    }
+
+    /// One title bar widget, or `None` for one that has nothing to show.
+    fn title_widget(&self, id: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        Some(match id {
+            toolbar::PROJECT => self.project_widget.clone().into_any_element(),
+            toolbar::VCS => self.git_bar.clone().into_any_element(),
+            toolbar::RUN => self.run_bar.clone().into_any_element(),
+            toolbar::BUILD => {
+                let building = self.build.read(cx).is_running();
+                self.title_button("title-build", "toolwindow-build", "Build Project", cx)
+                    .debug_selector(|| "title-build".into())
+                    .when(building, |b| b.opacity(0.4).cursor_default())
+                    .when(!building, |b| {
+                        b.on_click(cx.listener(|this, _, _, cx| {
+                            this.show_tool(ToolId::Build, cx);
+                            this.build().update(cx, |b, cx| b.start(ide_build::compile::BuildKind::Build, cx));
+                        }))
+                    })
+                    .into_any_element()
+            }
+            toolbar::SEARCH => self
+                .title_button("search-everywhere", "search", "Search Everywhere", cx)
+                .on_click(cx.listener(|this, _, window, cx| this.quick_open(Mode::Files, window, cx)))
+                .into_any_element(),
+            _ => return None,
+        })
     }
 
     /// View › Compact Mode: flips `appearance.compactMode` in every window, stores it and refreshes the menu check mark.
@@ -2034,36 +2101,26 @@ impl Render for Workspace {
                             .on_click(cx.listener(|this, _, _, cx| this.stay_restricted(cx))),
                     )
             });
-        let title = crate::titlebar::bar(window, cx).child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .size_full()
-                .gap(px(4.))
-                .px(px(10.))
-                .child(self.project_widget.clone())
-                .child(self.git_bar.clone())
-                .child(div().flex_1())
-                .when(self.project.is_some(), |d| {
-                    let building = self.build.read(cx).is_running();
-                    d.child(
-                        self.title_button("title-build", "toolwindow-build", "Build Project", cx)
-                            .debug_selector(|| "title-build".into())
-                            .when(building, |b| b.opacity(0.4).cursor_default())
-                            .when(!building, |b| {
-                                b.on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_tool(ToolId::Build, cx);
-                                    this.build().update(cx, |b, cx| b.start(ide_build::compile::BuildKind::Build, cx));
-                                }))
-                            }),
-                    )
-                })
-                .child(self.run_bar.clone())
-                .child(
-                    self.title_button("search-everywhere", "search", "Search Everywhere", cx)
-                        .on_click(cx.listener(|this, _, window, cx| this.quick_open(Mode::Files, window, cx))),
+        let setting = cx.global::<theme::Setting>().clone();
+        let layout = toolbar::layout(setting.main_toolbar.as_ref());
+        let zone = |ids: &[String], cx: &mut Context<Self>| -> Vec<AnyElement> {
+            toolbar::known(ids).filter_map(|id| self.title_widget(id, cx)).collect()
+        };
+        let mut row = div().flex().flex_row().items_center().size_full().gap(px(4.)).px(px(10.));
+        if setting.show_main_toolbar {
+            row = row
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                        this.toolbar_menu = Some(e.position);
+                        cx.notify();
+                    }),
                 )
+                .children(zone(&layout.left, cx))
+                .child(div().flex_1())
+                .children(zone(&layout.center, cx))
+                .child(div().flex_1())
+                .children(zone(&layout.right, cx))
                 .child(
                     self.title_button("title-gear", "settings", "IDE and Project Settings", cx)
                         .debug_selector(|| "title-gear".into())
@@ -2073,8 +2130,9 @@ impl Render for Workspace {
                                 if this.gear.is_some() { None } else { Some(e.position() - point(px(320.), px(0.))) };
                             cx.notify();
                         })),
-                ),
-        );
+                );
+        }
+        let title = crate::titlebar::bar(window, cx).child(row);
         let strip = |buttons: Vec<_>| div().flex().flex_col().gap(px(10.)).children(buttons);
         let shown = |t: &ToolId| {
             self.pinned.contains(t) || [self.left, self.left_low, self.right, self.bottom].contains(&Some(*t))
@@ -2211,16 +2269,41 @@ impl Render for Workspace {
             crate::ctxpop::menu(
                 "gear-menu",
                 at,
-                &[crate::ctxpop::Row::Sub { label: "Theme".into(), rows: themes }],
+                &[
+                    crate::ctxpop::Row::Sub { label: "Theme".into(), rows: themes },
+                    crate::ctxpop::Row::Sub { label: "Customize Main Toolbar".into(), rows: Self::toolbar_rows(10, cx) },
+                ],
                 move |id| {
                     let ws = pick.clone();
                     Box::new(move |_, window, cx| {
-                        ws.update(cx, |w, cx| w.choose_theme(["light", "dark"][id], window, cx))
+                        ws.update(cx, |w, cx| {
+                            if id < 2 { w.choose_theme(["light", "dark"][id], window, cx) } else { w.pick_toolbar(id - 10, window, cx) }
+                        })
                     })
                 },
                 move |_, cx| {
                     close.update(cx, |w, cx| {
                         w.gear = None;
+                        cx.notify();
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
+        let toolbar_menu = self.toolbar_menu.map(|at| {
+            let (pick, close) = (me.clone(), me.clone());
+            crate::ctxpop::menu(
+                "toolbar-menu",
+                at,
+                &Self::toolbar_rows(0, cx),
+                move |id| {
+                    let ws = pick.clone();
+                    Box::new(move |_, window, cx| ws.update(cx, |w, cx| w.pick_toolbar(id, window, cx)))
+                },
+                move |_, cx| {
+                    close.update(cx, |w, cx| {
+                        w.toolbar_menu = None;
                         cx.notify();
                     })
                 },
@@ -2410,6 +2493,7 @@ impl Render for Workspace {
             .child(self.status_bar.clone())
             .children(more_menu)
             .children(gear_menu)
+            .children(toolbar_menu)
             .children(bookmarks_menu)
             .children(recent_menu)
             .children(options_menu)

@@ -348,6 +348,10 @@ pub struct Setting {
     /// Theme used while the OS is dark.
     pub preferred_dark: String,
     pub compact_mode: bool,
+    /// `appearance.showMainToolbar`.
+    pub show_main_toolbar: bool,
+    /// `appearance.mainToolbar`; unset is the default toolbar.
+    pub main_toolbar: Option<ide_core::settings::MainToolbarSettings>,
 }
 
 impl Default for Setting {
@@ -364,6 +368,8 @@ impl From<&AppearanceSettings> for Setting {
             preferred_light: a.preferred_light_theme.clone(),
             preferred_dark: a.preferred_dark_theme.clone(),
             compact_mode: a.compact_mode,
+            show_main_toolbar: a.show_main_toolbar,
+            main_toolbar: a.main_toolbar.clone(),
         }
     }
 }
