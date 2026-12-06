@@ -2,9 +2,12 @@
 //! (gh's own login, as the web version does) for the commits of a github.com remote.
 
 use ide_core::IdeResult;
+use ide_host::github_auth::parse_github_owner_repo;
 use ide_vcs::Remote;
 use serde_json::Value;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Posts a GraphQL body; the production sender is `gh api`, tests put a local server in its place.
 pub type Sender = Arc<dyn Fn(String) -> IdeResult<String> + Send + Sync>;
@@ -51,27 +54,11 @@ impl Check {
     }
 }
 
-/// `owner/name` of a github.com remote URL (https, `git@github.com:` or ssh form).
-fn github_path(url: &str) -> Option<&str> {
-    if let Some(path) = url.strip_prefix("git@github.com:") {
-        return Some(path);
-    }
-    let rest = url.split_once("://")?.1;
-    rest.rsplit_once('@').map_or(rest, |(_, host)| host).strip_prefix("github.com/")
-}
-
 /// `(owner, name)` of the github.com remotes, `origin` first.
 pub fn github_repos(remotes: &[Remote]) -> Vec<(String, String)> {
     let mut found: Vec<(bool, (String, String))> = Vec::new();
     for r in remotes {
-        let Some(path) = github_path(r.resolved_url.as_deref().unwrap_or(&r.url)) else { continue };
-        let path = path.trim_end_matches('/').trim_end_matches(".git");
-        let Some((owner, name)) =
-            path.split_once('/').filter(|(o, n)| !o.is_empty() && !n.is_empty() && !n.contains('/'))
-        else {
-            continue;
-        };
-        let repo = (owner.to_owned(), name.to_owned());
+        let Some(repo) = parse_github_owner_repo(r.resolved_url.as_deref().unwrap_or(&r.url)) else { continue };
         if !found.iter().any(|(_, f)| *f == repo) {
             found.push((r.name == "origin", repo));
         }
@@ -123,6 +110,76 @@ pub fn fetch(remotes: &[Remote], ids: &[&String], send: &dyn Fn(String) -> IdeRe
     out
 }
 
+const BATCH: usize = 20;
+
+/// How long an answer holds before the commit is asked again: pending 30 s, none (failed or unknown) 60 s, else 5 min.
+fn ttl(check: Option<Check>) -> Duration {
+    Duration::from_secs(match check {
+        Some(Check::Pending) => 30,
+        None => 60,
+        Some(_) => 300,
+    })
+}
+
+/// The answers and the queue of commits waiting for one: batches of 20, one request in flight.
+#[derive(Default)]
+pub struct Cache {
+    done: HashMap<String, (Option<Check>, Instant)>,
+    queue: VecDeque<String>,
+    queued: HashSet<String>,
+    busy: bool,
+}
+
+impl Cache {
+    /// Forgets answers and the queue; a request in flight still has to be `finish`ed or `release`d.
+    pub fn clear(&mut self) {
+        self.done.clear();
+        self.queue.clear();
+        self.queued.clear();
+    }
+
+    pub fn check(&self, id: &str) -> Option<Check> {
+        self.done.get(id).and_then(|(c, _)| *c)
+    }
+
+    /// Queues the commits without a fresh answer.
+    pub fn want(&mut self, ids: impl IntoIterator<Item = String>, now: Instant) {
+        for id in ids {
+            if self.done.get(&id).is_some_and(|(_, until)| *until > now) || !self.queued.insert(id.clone()) {
+                continue;
+            }
+            self.queue.push_back(id);
+        }
+    }
+
+    pub fn has_work(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
+    /// The next request's commits, none while one is in flight.
+    pub fn next_batch(&mut self) -> Option<Vec<String>> {
+        if self.busy || self.queue.is_empty() {
+            return None;
+        }
+        self.busy = true;
+        Some(self.queue.drain(..BATCH.min(self.queue.len())).collect())
+    }
+
+    pub fn finish(&mut self, ids: Vec<String>, found: Vec<Option<Check>>, now: Instant) {
+        self.busy = false;
+        for (i, id) in ids.into_iter().enumerate() {
+            let check = found.get(i).copied().flatten();
+            self.queued.remove(&id);
+            self.done.insert(id, (check, now + ttl(check)));
+        }
+    }
+
+    /// The request in flight belonged to a log that is gone.
+    pub fn release(&mut self) {
+        self.busy = false;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +196,7 @@ mod tests {
             remote("origin", "git@github.com:me/w.git"),
             remote("ghe", "https://ghe.example.com/a/b"),
             remote("ssh", "ssh://git@github.com/me/w"),
+            remote("org", "org-123@github.com:up/w.git"),
         ];
         assert_eq!(github_repos(&remotes), [("me".into(), "w".into()), ("up".into(), "w".into())]);
     }
@@ -151,5 +209,40 @@ mod tests {
         use Check::*;
         assert_eq!(parse(text, 6), [Some(Success), Some(Failure), Some(Pending), None, None, None]);
         assert_eq!(parse("nonsense", 1), [None]);
+    }
+
+    #[test]
+    fn sixty_commits_go_out_in_three_serial_requests_of_twenty() {
+        let (mut cache, now) = (Cache::default(), Instant::now());
+        cache.want((0..60).map(|i| i.to_string()), now);
+        cache.want((0..60).map(|i| i.to_string()), now);
+        let mut sizes = Vec::new();
+        while let Some(batch) = cache.next_batch() {
+            assert!(cache.next_batch().is_none(), "one request in flight");
+            sizes.push(batch.len());
+            let found = vec![Some(Check::Success); batch.len()];
+            cache.finish(batch, found, now);
+        }
+        assert_eq!(sizes, [20, 20, 20]);
+        assert_eq!(cache.check("59"), Some(Check::Success));
+    }
+
+    #[test]
+    fn answers_are_asked_again_after_30_s_pending_60_s_failed_and_5_min_others() {
+        let (mut cache, now) = (Cache::default(), Instant::now());
+        cache.want(["p", "f", "s"].map(String::from), now);
+        let batch = cache.next_batch().unwrap();
+        cache.finish(batch, vec![Some(Check::Pending), None, Some(Check::Success)], now);
+        let again = |cache: &mut Cache, secs| {
+            cache.want(["p", "f", "s"].map(String::from), now + Duration::from_secs(secs));
+            let mut ids = cache.queue.drain(..).collect::<Vec<_>>();
+            cache.queued.clear();
+            ids.sort();
+            ids
+        };
+        assert!(again(&mut cache, 29).is_empty());
+        assert_eq!(again(&mut cache, 31), ["p"]);
+        assert_eq!(again(&mut cache, 61), ["f", "p"]);
+        assert_eq!(again(&mut cache, 301), ["f", "p", "s"]);
     }
 }

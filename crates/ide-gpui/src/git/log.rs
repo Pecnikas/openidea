@@ -200,8 +200,9 @@ pub struct LogPanel {
     checks_width: f32,
     show_checks: bool,
     /// Check state per commit, asked for the rows on screen; dropped with the log it was read for.
-    checks: std::collections::HashMap<String, checks::Check>,
-    checks_asked: HashSet<String>,
+    checks: checks::Cache,
+    checks_remotes: Option<Vec<ide_vcs::Remote>>,
+    checks_timer: Option<Task<()>>,
     checks_epoch: u64,
     checks_sender: Option<ChecksSender>,
     /// Verification code per commit, asked for the rows on screen; dropped with the log it was read for.
@@ -304,7 +305,8 @@ impl LogPanel {
             checks_width: 44.,
             show_checks: false,
             checks: Default::default(),
-            checks_asked: HashSet::new(),
+            checks_remotes: None,
+            checks_timer: None,
             checks_epoch: 0,
             checks_sender: None,
             signatures: Default::default(),
@@ -643,7 +645,7 @@ impl LogPanel {
         let chips = self.chips(&c.refs, remotes, cx);
         let (id, id_right) = (c.id.clone(), c.id.clone());
         let signature = self.signatures.get(&c.id).cloned();
-        let check = self.checks.get(&c.id).copied();
+        let check = self.checks.check(&c.id);
         let (summary, author, when, short) = (c.summary.clone(), c.author.clone(), date(c.time_ms), c.short_id.clone());
         Some(
             div()
@@ -784,7 +786,7 @@ impl LogPanel {
         self.checks_sender = Some(sender);
     }
 
-    /// Asks for the checks of the commits in `range` not asked for yet (one batch, rows on screen only).
+    /// Queues the checks of the commits in `range` that have no fresh answer (rows on screen only).
     fn ask_checks(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
         if !self.show_checks {
             return;
@@ -795,46 +797,73 @@ impl LogPanel {
         };
         if self.checks_epoch != epoch {
             self.checks.clear();
-            self.checks_asked.clear();
+            self.checks_remotes = None;
             self.checks_epoch = epoch;
         }
-        let wanted: Vec<String> = ids.into_iter().filter(|id| self.checks_asked.insert(id.clone())).collect();
-        if wanted.is_empty() {
+        self.checks.want(ids, std::time::Instant::now());
+        self.pump_checks(cx);
+    }
+
+    /// Sends the queue after a 40 ms pause, so rows scrolled in together share a request.
+    fn pump_checks(&mut self, cx: &mut Context<Self>) {
+        if self.checks_timer.is_some() || !self.checks.has_work() {
             return;
         }
-        let (ask, sender) = (wanted.clone(), self.checks_sender.clone());
-        let task = self.git.read(cx).backend.call(cx, move |host, w| async move {
-            let remotes = vcs::vcs_remotes(&host, &w, None).await.unwrap_or_default();
+        self.checks_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(40)).await;
+            this.update(cx, |this, cx| {
+                this.checks_timer = None;
+                this.send_checks(cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn send_checks(&mut self, cx: &mut Context<Self>) {
+        let Some(ids) = self.checks.next_batch() else { return };
+        let (epoch, sender, cached) = (self.checks_epoch, self.checks_sender.clone(), self.checks_remotes.clone());
+        let ask = ids.clone();
+        let task = self.git.read(cx).backend.call_trusted(cx, move |host, w| async move {
+            let remotes = match cached {
+                Some(remotes) => remotes,
+                None => vcs::vcs_remotes(&host, &w, None).await.unwrap_or_default(),
+            };
+            let wanted: Vec<&String> = ask.iter().collect();
             let found = match sender {
-                Some(send) => checks::fetch(&remotes, &ask.iter().collect::<Vec<_>>(), &*send),
+                Some(send) => checks::fetch(&remotes, &wanted, &*send),
                 None => {
                     let handle = tokio::runtime::Handle::current();
-                    tokio::task::spawn_blocking(move || {
-                        let send = |body: String| {
-                            let request = ide_github::GhApiRequest {
-                                method: "POST".into(),
-                                endpoint: "graphql".into(),
-                                body: Some(body),
-                                paginate: false,
-                                host: None,
-                            };
-                            handle.block_on(ide_host::ops::github::gh_api(&host, &w, None, request))
+                    let send = |body: String| {
+                        let request = ide_github::GhApiRequest {
+                            method: "POST".into(),
+                            endpoint: "graphql".into(),
+                            body: Some(body),
+                            paginate: false,
+                            host: None,
                         };
-                        checks::fetch(&remotes, &ask.iter().collect::<Vec<_>>(), &send)
-                    })
-                    .await
-                    .unwrap_or_default()
+                        handle.block_on(ide_host::ops::github::gh_api(&host, &w, None, request))
+                    };
+                    tokio::task::block_in_place(|| checks::fetch(&remotes, &wanted, &send))
                 }
             };
-            Ok(found)
+            Ok((remotes, found))
         });
         cx.spawn(async move |this, cx| {
-            let found = task.await.unwrap_or_default();
+            let result = task.await;
             this.update(cx, |this, cx| {
                 if this.checks_epoch == epoch {
-                    this.checks.extend(wanted.into_iter().zip(found).filter_map(|(id, c)| Some((id, c?))));
-                    cx.notify();
+                    let n = ids.len();
+                    let (remotes, found) = match result {
+                        Ok((remotes, found)) => (Some(remotes), found),
+                        Err(_) => (None, vec![None; n]),
+                    };
+                    this.checks_remotes = remotes.or(this.checks_remotes.take());
+                    this.checks.finish(ids, found, std::time::Instant::now());
+                } else {
+                    this.checks.release();
                 }
+                this.pump_checks(cx);
+                cx.notify();
             })
             .ok();
         })

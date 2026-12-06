@@ -1646,24 +1646,46 @@ fn the_signature_column_marks_signed_commits_of_the_rows_on_screen(cx: &mut Test
 }
 
 fn checks_log(rig: &mut Rig, remote: Option<&str>) -> (Entity<ide_gpui::git::LogPanel>, Entity<Git>) {
+    checks_log_of(rig, remote, true, 2)
+}
+
+fn checks_log_of(
+    rig: &mut Rig,
+    remote: Option<&str>,
+    trusted: bool,
+    more: usize,
+) -> (Entity<ide_gpui::git::LogPanel>, Entity<Git>) {
+    if trusted {
+        rig.trust();
+    }
     let (git, dir) = repo(rig);
-    for n in ["b", "c"] {
+    for n in (0..more).map(|i| format!("c{i}")) {
         std::fs::write(dir.join(format!("{n}.txt")), "x\n").unwrap();
         git_cli(&dir, &["add", "."]);
-        git_cli(&dir, &["commit", "-qm", n]);
+        git_cli(&dir, &["commit", "-qm", &n]);
     }
     if let Some(url) = remote {
         git_cli(&dir, &["remote", "add", "origin", url]);
     }
     refresh(rig, &git);
     let panel = open_log(rig, &git);
-    wait(rig, &git, "the log", |g| g.log.len() == 3);
+    wait(rig, &git, "the log", |g| g.log.len() == more + 1);
     (panel, git)
+}
+
+fn settle_log(rig: &mut Rig) {
+    for _ in 0..5 {
+        rig.cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        rig.cx.run_until_parked();
+        rig.cx.update(|window, _| window.refresh());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 fn show_checks(rig: &mut Rig, panel: &Entity<ide_gpui::git::LogPanel>, until: &'static str) {
     rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_view(5, cx)));
     for _ in 0..50 {
+        rig.cx.executor().advance_clock(std::time::Duration::from_millis(50));
         rig.cx.run_until_parked();
         rig.cx.update(|window, _| window.refresh());
         if rig.cx.debug_bounds(until).is_some() {
@@ -1711,9 +1733,11 @@ fn the_github_checks_column_shows_a_state_icon_per_commit_from_a_local_server(cx
                 .unwrap();
         }
     });
-    assert!(rig.cx.debug_bounds("git-check-0-success").is_none(), "off by default");
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
     panel.update(&mut rig.cx, |p, _| {
         p.set_checks_sender(std::sync::Arc::new(move |body: String| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let mut conn = std::net::TcpStream::connect(addr).unwrap();
             write!(conn, "POST /graphql HTTP/1.1\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
                 .unwrap();
@@ -1722,6 +1746,9 @@ fn the_github_checks_column_shows_a_state_icon_per_commit_from_a_local_server(cx
             Ok(text.split_once("\r\n\r\n").unwrap().1.to_owned())
         }))
     });
+    settle_log(&mut rig);
+    assert!(rig.cx.debug_bounds("git-check-0-success").is_none(), "off by default");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing is asked while the column is off");
     show_checks(&mut rig, &panel, "git-check-2-pending");
     assert!(rig.cx.debug_bounds("git-check-0-success").is_some());
     assert!(rig.cx.debug_bounds("git-check-1-failure").is_some());
@@ -1756,6 +1783,67 @@ fn the_github_checks_column_stays_empty_without_a_login(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn the_github_checks_column_does_not_ask_for_a_non_github_remote(cx: &mut TestAppContext) {
     checks_stay_empty(cx, "https://gitlab.com/acme/widgets.git", false);
+}
+
+#[gpui_kit::test]
+fn the_github_checks_column_runs_no_gh_in_an_untrusted_project(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let dir = rig.project();
+    for args in [
+        &["init", "-q"][..],
+        &["config", "user.name", "Tester"],
+        &["config", "user.email", "t@example.com"],
+        &["config", "commit.gpgsign", "false"],
+        &["remote", "add", "origin", "https://github.com/acme/widgets.git"],
+        &["commit", "-q", "--allow-empty", "-m", "first"],
+    ] {
+        git_cli(&dir, args);
+    }
+    let git = model(&mut rig);
+    wait(&mut rig, &git, "the repository state", |g| g.repo == RepoState::Repo);
+    let panel = open_log(&mut rig, &git);
+    wait(&mut rig, &git, "the log", |g| g.log.len() == 1);
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    panel.update(&mut rig.cx, |p, _| {
+        p.set_checks_sender(std::sync::Arc::new(move |_| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(String::new())
+        }))
+    });
+    show_checks(&mut rig, &panel, "never");
+    settle_log(&mut rig);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+#[gpui_kit::test]
+fn the_github_checks_column_asks_in_serial_batches_of_at_most_twenty(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (panel, _) = checks_log_of(&mut rig, Some("https://github.com/acme/widgets.git"), true, 45);
+    let (live, peak, sizes) = (
+        std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::<usize>::new())),
+    );
+    let (l, pk, sz) = (live.clone(), peak.clone(), sizes.clone());
+    panel.update(&mut rig.cx, |p, _| {
+        p.set_checks_sender(std::sync::Arc::new(move |body: String| {
+            use std::sync::atomic::Ordering::SeqCst;
+            pk.fetch_max(l.fetch_add(1, SeqCst) + 1, SeqCst);
+            let n = body.matches("GitObjectID!").count();
+            sz.lock().unwrap().push(n);
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            l.fetch_sub(1, SeqCst);
+            Err(ide_core::IdeError::unavailable("offline"))
+        }))
+    });
+    show_checks(&mut rig, &panel, "never");
+    for _ in 0..30 {
+        settle_log(&mut rig);
+    }
+    let sizes = sizes.lock().unwrap().clone();
+    assert!(!sizes.is_empty() && sizes.iter().all(|n| *n <= 20), "{sizes:?}");
+    assert_eq!(peak.load(std::sync::atomic::Ordering::SeqCst), 1, "one request in flight at a time");
 }
 
 #[gpui_kit::test]

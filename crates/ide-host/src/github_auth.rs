@@ -122,18 +122,27 @@ fn pick_best_account(candidates: &[(GhAuthAccount, RepoAccess)]) -> Option<(&GhA
     Some((best, auto_detected))
 }
 
-/// Parses `github.com` `(owner, repo)` from HTTPS, SSH, or SCP-style remote URLs.
-pub(crate) fn parse_github_owner_repo(url: &str) -> Option<(String, String)> {
+/// Parses `github.com` `(owner, repo)` from HTTPS, git, SSH or SCP-style remote URLs: any `user@`, an optional
+/// port, a `www.` or `ssh.` host prefix and any letter case, as the web version's `parseGitHubRemote` does.
+pub fn parse_github_owner_repo(url: &str) -> Option<(String, String)> {
     let url = url.trim();
-    let path = if let Some(rest) =
-        url.strip_prefix("https://github.com/").or_else(|| url.strip_prefix("http://github.com/"))
-    {
-        rest
-    } else if let Some(rest) = url.strip_prefix("ssh://") {
-        rest.strip_prefix("git@github.com/").or_else(|| rest.strip_prefix("github.com/"))?
+    let (authority, path) = if let Some((scheme, rest)) = url.split_once("://") {
+        if !["https", "http", "ssh", "git"].contains(&scheme.to_ascii_lowercase().as_str()) {
+            return None;
+        }
+        rest.split_once('/')?
     } else {
-        url.strip_prefix("git@github.com:")?
+        let at = url.find([':', '/'])?;
+        (&url[..at], &url[at + 1..])
     };
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host =
+        host.split_once(':').map_or(host, |(h, port)| if port.bytes().all(|b| b.is_ascii_digit()) { h } else { host });
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_prefix("www.").or_else(|| host.strip_prefix("ssh.")).unwrap_or(&host);
+    if host != "github.com" {
+        return None;
+    }
     let path = path.trim_matches('/');
     let (owner, rest) = path.split_once('/')?;
     let repo = rest.split('/').next()?;
@@ -302,6 +311,35 @@ mod tests {
         );
         assert_eq!(parse_github_owner_repo("ssh://git@github.com/alice/demo/"), Some(("alice".into(), "demo".into())));
         assert_eq!(parse_github_owner_repo("https://gitlab.com/foo/bar.git"), None);
+    }
+
+    #[test]
+    fn parses_every_github_remote_form_the_web_version_knows() {
+        let want = Some(("o".to_owned(), "r".to_owned()));
+        for url in [
+            "org-123@github.com:o/r.git",
+            "git@github.com:o/r",
+            "ssh://git@ssh.github.com:443/o/r.git",
+            "ssh://git@github.com:22/o/r",
+            "ssh://github.com/o/r/",
+            "https://user:token@github.com/o/r.git",
+            "https://www.github.com/o/r",
+            "HTTPS://GitHub.COM/o/r.git",
+            "git://github.com/o/r.git",
+            "  https://github.com/o/r.git \n",
+            "github.com:o/r.git",
+        ] {
+            assert_eq!(parse_github_owner_repo(url), want, "{url}");
+        }
+        for url in [
+            "https://ghe.example.com/o/r",
+            "git@gitlab.com:o/r.git",
+            "https://github.com.evil.com/o/r",
+            "ftp://github.com/o/r",
+            "https://github.com/o",
+        ] {
+            assert_eq!(parse_github_owner_repo(url), None, "{url}");
+        }
     }
 
     #[test]
