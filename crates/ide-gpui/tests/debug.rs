@@ -975,7 +975,7 @@ fn cmd_r_with_the_key_focus_in_the_debug_window_runs_the_session_again(cx: &mut 
     open(&mut rig, &file);
     select(&mut rig, config(&["run", "--target-dir", "target"]));
     let dbg = debugger(&mut rig);
-    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.end_session_for_test("dbgtest", "test:cargo", cx)));
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.end_session_for_test("dbgtest", config(&[]), cx)));
     rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Debug, cx)));
     rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
     rig.cx.run_until_parked();
@@ -989,24 +989,13 @@ fn cmd_r_with_the_key_focus_in_the_debug_window_runs_the_session_again(cx: &mut 
     });
 }
 
-fn tool_present(name: &str) -> bool {
-    ide_dap::adapter::resolve_binary(name, Path::new("/")).is_some() || which(name)
-}
-
-fn which(name: &str) -> bool {
+fn on_path(name: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
-        || Path::new("/opt/homebrew/bin").join(name).is_file()
 }
 
 #[gpui_kit::test]
 fn a_gutter_test_session_that_ended_is_rerun_from_the_kept_configuration(cx: &mut TestAppContext) {
-    // The app's own tools folder, where the installed delve lives on a developer machine.
-    let tools = "/private/tmp/gpui-check/data/tools/delve/bin";
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let extra = [PathBuf::from(tools), PathBuf::from("/opt/homebrew/bin")];
-    // SAFETY: set before the rig starts; no other test of this binary reads PATH while it runs concurrently.
-    unsafe { std::env::set_var("PATH", std::env::join_paths(extra.into_iter().chain(std::env::split_paths(&path))).unwrap()) };
-    if !tool_present("dlv") || !tool_present("go") {
+    if !on_path("dlv") || !on_path("go") {
         println!("SKIPPED: needs delve and go");
         return;
     }
@@ -1034,21 +1023,17 @@ fn a_gutter_test_session_that_ended_is_rerun_from_the_kept_configuration(cx: &mu
     let d = dbg.clone();
     rig.until("the first stop", |cx| d.read_with(cx, |d, _| d.is_stopped() || d.message().is_some()));
     let refused = dbg.read_with(&rig.cx, |d, _| d.message().map(str::to_owned));
-    if refused.is_none() {
-        rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
-        let d = dbg.clone();
-        rig.until("the session to end", |cx| d.read_with(cx, |d, _| !d.is_live()));
-        assert!(dbg.read_with(&rig.cx, |d, _| d.can_rerun()));
-        rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.rerun(cx)));
-        let d = dbg.clone();
-        rig.until("the stop after the rerun", |cx| d.read_with(cx, |d, _| d.is_stopped() || d.message().is_some()));
-        assert!(dbg.read_with(&rig.cx, |d, _| d.is_stopped()), "the rerun did not stop at the breakpoint");
-        rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
-        let d = dbg.clone();
-        rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live()));
-    }
-    for name in ["dlv", "sumtest.test", "go"] {
-        std::process::Command::new("pkill").args(["-f", &format!("{}.*sumtest", name)]).status().ok();
-    }
     assert!(refused.is_none(), "debugging refused: {refused:?}");
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+    let d = dbg.clone();
+    rig.until("the session to end", |cx| d.read_with(cx, |d, _| !d.is_live()));
+    assert!(dbg.read_with(&rig.cx, |d, _| d.can_rerun()));
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.rerun(cx)));
+    let d = dbg.clone();
+    rig.until("the stop after the rerun", |cx| d.read_with(cx, |d, _| d.is_stopped() || d.message().is_some()));
+    let stopped = dbg.read_with(&rig.cx, |d, _| d.is_stopped());
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+    let d = dbg.clone();
+    rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live()));
+    assert!(stopped, "the rerun did not stop at the breakpoint");
 }

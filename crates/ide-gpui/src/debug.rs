@@ -170,8 +170,8 @@ struct Session {
     watches: Vec<Node>,
     console: Vec<Line>,
     exit: Option<i32>,
-    /// The run configuration this session was started from.
-    config: Option<String>,
+    /// The run configuration this session was started from, as it was when it started: Rerun starts that again.
+    config: Option<ide_run::RunConfig>,
     /// The Java module whose jdtls built the program: HotSwap compiles it again.
     module: Option<String>,
     /// Answers that arrive for a stop or frame the user has moved on from are dropped.
@@ -237,7 +237,7 @@ impl Session {
 /// What is left of a session that ended: its console and how it exited.
 pub struct Finished {
     pub name: String,
-    config: Option<String>,
+    config: Option<ide_run::RunConfig>,
     pub code: Option<i32>,
     pub console: Vec<Line>,
 }
@@ -265,8 +265,6 @@ pub struct Debugger {
     breakpoints: Entity<Breakpoints>,
     intel: Entity<Intel>,
     sessions: Vec<Session>,
-    /// Every configuration a session was started from: one made on the fly (a gutter test) is in no saved list.
-    launched: std::collections::HashMap<String, ide_run::RunConfig>,
     /// Sessions that ended, newest last: a late result or output of one must not bring it back.
     ended: Vec<DebugSessionId>,
     late: Option<Session>,
@@ -364,7 +362,6 @@ impl Debugger {
             store,
             key: None,
             starting: false,
-            launched: Default::default(),
             tab_request: None,
             eval: None,
             menu: None,
@@ -401,8 +398,8 @@ impl Debugger {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn end_session_for_test(&mut self, name: &str, config: &str, cx: &mut Context<Self>) {
-        self.finished = Some(Finished { name: name.into(), config: Some(config.into()), code: Some(0), console: Vec::new() });
+    pub fn end_session_for_test(&mut self, name: &str, config: ide_run::RunConfig, cx: &mut Context<Self>) {
+        self.finished = Some(Finished { name: name.into(), config: Some(config), code: Some(0), console: Vec::new() });
         cx.notify();
     }
 
@@ -1224,7 +1221,7 @@ impl Debugger {
         Some((view.path.clone(), view.cursor(cx).line))
     }
 
-    fn rerunnable(&self) -> Option<String> {
+    fn rerunnable(&self) -> Option<ide_run::RunConfig> {
         self.current().map_or_else(|| self.finished.as_ref()?.config.clone(), |s| s.config.clone())
     }
 
@@ -1234,16 +1231,8 @@ impl Debugger {
 
     /// Starts the session's own configuration again; the old session of it stops first.
     pub fn rerun(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.rerunnable() else { return };
-        let saved = self.workspace.as_ref().and_then(|w| {
-            w.read_with(cx, |w, cx| w.run_bar().read(cx).run().read(cx).configs().iter().find(|c| c.id == id).cloned())
-                .ok()
-                .flatten()
-        });
-        let config = saved.or_else(|| self.launched.get(&id).cloned());
-        if config.is_some() {
-            self.start_with(config, cx);
-        }
+        let Some(config) = self.rerunnable() else { return };
+        self.start_with(Some(config), cx);
     }
 
     /// Opens the Debug window on `tab`.
@@ -1342,7 +1331,6 @@ impl Debugger {
         let Some(config) = config.or_else(|| run.read(cx).selected_config().cloned()) else {
             return self.fail("No run configuration selected.".into(), cx);
         };
-        self.launched.insert(config.id.clone(), config.clone());
         if config.debug_adapter.is_none() && crate::jvmagent::debuggable(&config) {
             return self.start_agent(config, root, run, cx);
         }
@@ -1351,8 +1339,8 @@ impl Debugger {
         self.starting = true;
         // A program that is still running would be rebuilt over: its session stops first.
         let stale: Vec<DebugSessionId> =
-            self.sessions.iter().filter(|s| s.config.as_deref() == Some(config.id.as_str())).map(|s| s.id).collect();
-        let config_id = config.id.clone();
+            self.sessions.iter().filter(|s| s.config.as_ref().is_some_and(|c| c.id == config.id)).map(|s| s.id).collect();
+        let launched = config.clone();
         let task = self.backend.call_trusted(cx, move |host, w| async move {
             stop_and_wait(&host, &w, &stale).await?;
             let mut config = config;
@@ -1417,18 +1405,18 @@ impl Debugger {
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            this.update(cx, |this, cx| this.started(result, config_id, cx)).ok();
+            this.update(cx, |this, cx| this.started(result, launched, cx)).ok();
         })
         .detach();
         cx.notify();
     }
 
-    fn started(&mut self, result: IdeResult<Started>, config_id: String, cx: &mut Context<Self>) {
+    fn started(&mut self, result: IdeResult<Started>, config: ide_run::RunConfig, cx: &mut Context<Self>) {
         match result {
             Ok(Started::Session(id, module)) => {
                 self.starting = false;
                 let session = self.session_mut(id);
-                session.config = Some(config_id);
+                session.config = Some(config);
                 session.module = module;
                 self.active = Some(id);
                 self.finished = None;
@@ -1454,7 +1442,7 @@ impl Debugger {
         self.show(cx);
         self.starting = true;
         let stale: Vec<DebugSessionId> =
-            self.sessions.iter().filter(|s| s.config.as_deref() == Some(config.id.as_str())).map(|s| s.id).collect();
+            self.sessions.iter().filter(|s| s.config.as_ref().is_some_and(|c| c.id == config.id)).map(|s| s.id).collect();
         let prepared = config.clone();
         let task = self.backend.call_trusted(cx, move |host, w| async move {
             stop_and_wait(&host, &w, &stale).await?;
@@ -1481,7 +1469,7 @@ impl Debugger {
             let (launch, pinned) = match task.await {
                 Ok(prepared) => prepared,
                 Err(e) => {
-                    this.update(cx, |this, cx| this.started(Err(e), String::new(), cx)).ok();
+                    this.update(cx, |this, cx| this.started(Err(e), config.clone(), cx)).ok();
                     return;
                 }
             };
@@ -1498,7 +1486,7 @@ impl Debugger {
             }
             if seen.is_empty() {
                 let none = IdeError::unavailable("the run ended without starting a JVM that waits for a debugger");
-                this.update(cx, |this, cx| this.started(Err(none), String::new(), cx)).ok();
+                this.update(cx, |this, cx| this.started(Err(none), config.clone(), cx)).ok();
             }
         })
         .detach();
@@ -1508,7 +1496,7 @@ impl Debugger {
     fn attach_jvm(&mut self, config: ide_run::RunConfig, root: PathBuf, port: u16, cx: &mut Context<Self>) {
         let files = self.breakpoints.read(cx).for_host();
         let kotlin_breakpoint = crate::javadebug::has_kotlin_breakpoint(&files);
-        let config_id = config.id.clone();
+        let launched = config.clone();
         let task = self.backend.call_trusted(cx, move |host, w| async move {
             let (launch, module) =
                 match crate::javadebug::attach_launch(&host, &w, &root, &config, port, kotlin_breakpoint).await {
@@ -1526,7 +1514,7 @@ impl Debugger {
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            this.update(cx, |this, cx| this.started(result, config_id, cx)).ok();
+            this.update(cx, |this, cx| this.started(result, launched, cx)).ok();
         })
         .detach();
     }

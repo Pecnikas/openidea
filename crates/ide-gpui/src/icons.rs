@@ -296,6 +296,16 @@ mod tests {
     }
 
     #[test]
+    fn the_thread_state_icons_have_a_dark_variant_the_loader_picks() {
+        for name in ["thread-breakpoint", "thread-running", "thread-suspended"] {
+            let base = base(name).unwrap();
+            assert!(Embedded::get(&file(base, "_dark")).is_some(), "{name} has no _dark file");
+            let e = entry(base).unwrap();
+            assert!(e.dark && !e.mono, "{name} is drawn as a single-colour mask");
+        }
+    }
+
+    #[test]
     fn every_name_has_its_file_and_the_tables_are_sorted() {
         for (name, base) in table::NAMES {
             assert!(Embedded::get(&file(base, "")).is_some(), "{name}: {base}");
