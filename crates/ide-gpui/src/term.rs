@@ -6,6 +6,7 @@
 
 use crate::backend::{Backend, BackendEvent};
 use crate::ctxpop;
+use crate::findbar::{Closed, FindBar};
 use crate::icons;
 use crate::links::{self, Link};
 use crate::serial::Serial;
@@ -43,7 +44,7 @@ const QUEUED_CHUNKS: usize = 256;
 const BATCH_BYTES: usize = 256 * 1024;
 const FRAME: Duration = Duration::from_millis(8);
 
-actions!(terminal, [Tab, BackTab, Interrupt]);
+actions!(terminal, [Tab, BackTab, Interrupt, Find, NewTab]);
 
 /// Key bindings that must beat the root's (tab moves focus, ctrl-c / cmd-c copy there).
 fn bind_keys(cx: &mut App) {
@@ -166,6 +167,8 @@ pub struct TermView {
     no_wrap: bool,
     hscroll: usize,
     viewport_cols: u16,
+    /// The latched Scroll to End: new output keeps the view at the bottom until the user scrolls up.
+    follow: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -208,6 +211,7 @@ impl TermView {
             no_wrap: false,
             hscroll: 0,
             viewport_cols: 80,
+            follow: true,
         }
     }
 
@@ -270,6 +274,9 @@ impl TermView {
 
     pub fn process(&mut self, text: &str, cx: &mut Context<Self>) {
         self.parser.advance(&mut self.term, text.as_bytes());
+        if self.follow {
+            self.term.scroll_display(Scroll::Bottom);
+        }
         let events: Vec<Event> = self.events.borrow_mut().drain(..).collect();
         for event in events {
             match event {
@@ -306,6 +313,7 @@ impl TermView {
     pub fn write(&mut self, text: String, cx: &mut Context<Self>) {
         self.marked = None;
         self.term.selection = None;
+        self.follow = true;
         self.term.scroll_display(Scroll::Bottom);
         if self.line_mode {
             self.process(&text.replace('\r', "\r\n"), cx);
@@ -392,7 +400,12 @@ impl TermView {
         self.term.selection = None;
     }
 
+    pub fn following(&self) -> bool {
+        self.follow
+    }
+
     pub fn scroll_to_end(&mut self, cx: &mut Context<Self>) {
+        self.follow = true;
         self.term.scroll_display(Scroll::Bottom);
         cx.notify();
     }
@@ -455,11 +468,40 @@ impl TermView {
             let offset = self.display_offset() as i32;
             if line + offset < 0 || line + offset >= visible {
                 self.term.scroll_display(Scroll::Delta(-(line + offset) + visible / 2));
+                self.follow = self.display_offset() == 0;
             }
             cx.notify();
             return true;
         }
         false
+    }
+
+    /// The number (1-based, 0 when none is selected) of the selected match of `query` and the number of matches.
+    pub fn find_status(&self, query: &str) -> (usize, usize) {
+        if query.is_empty() {
+            return (0, 0);
+        }
+        let q: Vec<char> = query.to_lowercase().chars().collect();
+        let selected = self
+            .term
+            .selection
+            .as_ref()
+            .and_then(|s| s.to_range(&self.term))
+            .map(|r| (r.start.line.0, r.start.column.0));
+        let (mut total, mut at) = (0, 0);
+        for line in self.term.topmost_line().0..=self.term.bottommost_line().0 {
+            let lower: Vec<char> =
+                self.line_text(Line(line)).chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
+            for col in 0..lower.len() {
+                if lower.get(col..col + q.len()) == Some(&q[..]) {
+                    total += 1;
+                    if selected == Some((line, col)) {
+                        at = total;
+                    }
+                }
+            }
+        }
+        (at, total)
     }
 
     fn palette(&self, index: usize, cx: &App) -> Rgb {
@@ -595,6 +637,7 @@ impl TermView {
             (self.send)(arrow.unwrap_or_default().repeat(lines.unsigned_abs() as usize), cx);
         } else {
             self.term.scroll_display(Scroll::Delta(lines));
+            self.follow = self.display_offset() == 0;
             cx.notify();
         }
     }
@@ -1198,6 +1241,7 @@ pub struct TermPanel {
     shells: Vec<String>,
     shell_menu: Option<(Point<Pixels>, u32)>,
     tab_menu: Option<(usize, Point<Pixels>)>,
+    find: Option<(Entity<FindBar>, Subscription)>,
     _events: Subscription,
 }
 
@@ -1225,6 +1269,7 @@ impl TermPanel {
             shells: Vec::new(),
             shell_menu: None,
             tab_menu: None,
+            find: None,
             _events: events,
         }
     }
@@ -1235,6 +1280,26 @@ impl TermPanel {
 
     pub fn active_view(&self) -> Option<&Entity<TermView>> {
         self.tabs.get(self.active).map(|t| &t.view)
+    }
+
+    pub fn find_bar(&self) -> Option<&Entity<FindBar>> {
+        self.find.as_ref().map(|(bar, _)| bar)
+    }
+
+    /// Opens the find bar over the active terminal, or puts the cursor back in it.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.active_view().cloned() else { return };
+        if let Some((bar, _)) = self.find.as_ref().filter(|(bar, _)| bar.read(cx).view() == &view) {
+            bar.update(cx, |b, cx| b.focus(window, cx));
+        } else {
+            let bar = cx.new(|cx| FindBar::new(view, window, cx));
+            let sub = cx.subscribe(&bar, |this, _, _: &Closed, cx| {
+                this.find = None;
+                cx.notify();
+            });
+            self.find = Some((bar, sub));
+        }
+        cx.notify();
     }
 
     pub fn tab_title(&self, tab: usize) -> Option<&str> {
@@ -1738,6 +1803,9 @@ impl TermPanel {
         });
         let view =
             self.selected.get(&g).and_then(|s| self.tabs.iter().find(|t| t.serial == *s)).map(|t| t.view.clone());
+        let find = self.find.as_ref().map(|(bar, _)| bar.clone()).filter(|bar| {
+            view.as_ref().is_some_and(|v| bar.read(cx).view() == v)
+        });
         let own_single = cx.try_global::<DragFrom>().is_some_and(|f| self.tab_group(f.0) == Some(g))
             && self.group_tabs(g).len() == 1;
         let dragging = cx.has_active_drag() && !own_single;
@@ -1817,6 +1885,7 @@ impl TermPanel {
                             })),
                     ),
             )
+            .children(find)
             .child(
                 div()
                     .id(("term-body", g as usize))
@@ -1929,6 +1998,8 @@ impl Render for TermPanel {
         div()
             .size_full()
             .relative()
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(window, cx)))
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(None, window, cx)))
             .child(self.layout_view(&self.layout, cx))
             .children(rename)
             .children(shell_menu)

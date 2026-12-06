@@ -445,6 +445,7 @@ fn settle(rig: &mut Rig) {
 #[gpui_kit::test]
 fn split_right_makes_a_second_group_and_a_dragged_tab_keeps_its_shell(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
     let panel = shown_panel(&mut rig);
     rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.new_tab(None, window, cx)));
     let p = panel.clone();
@@ -520,6 +521,7 @@ fn the_chevron_of_a_group_opens_its_shell_in_that_group_and_a_body_drop_on_its_o
     cx: &mut TestAppContext,
 ) {
     let mut rig = rig(cx);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
     let panel = shown_panel(&mut rig);
     rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.new_tab(None, window, cx)));
     let p = panel.clone();
@@ -588,4 +590,110 @@ fn closing_the_last_group_activates_the_group_before_it(cx: &mut TestAppContext)
         "the neighbour before, not the first group"
     );
     let _ = middle;
+}
+
+fn clipboard(cx: &VisualTestContext) -> Option<String> {
+    cx.read_from_clipboard().and_then(|c| c.text())
+}
+
+#[gpui_kit::test]
+fn soft_wrap_folds_long_lines_and_off_keeps_them_on_one_row(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    let rows = |s: &Standalone| {
+        s.view.read_with(&s.cx, |v, _| {
+            use alacritty_terminal::index::{Column, Line, Point};
+            let grid = v.grid();
+            let screen = alacritty_terminal::grid::Dimensions::screen_lines(grid) as i32;
+            (-(v.history() as i32)..screen).filter(|&l| grid[Point::new(Line(l), Column(0))].c == 'x').count()
+        })
+    };
+    let long = format!("{}\r\n", "x".repeat(300));
+    let cols = s.view.read_with(&s.cx, |v, _| v.size().0 as usize);
+    assert!(cols < 300, "the window is narrower than the line: {cols}");
+    s.feed(&long);
+    assert!(rows(&s) >= 2, "wrapped onto {} rows", rows(&s));
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.clear(cx)));
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.set_soft_wrap(false, cx)));
+    s.feed(&long);
+    assert_eq!(rows(&s), 1);
+    assert!(s.view.read_with(&s.cx, |v, _| v.size().0 as usize) >= 512);
+}
+
+#[gpui_kit::test]
+fn find_selects_the_match_and_counts_them(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    s.feed("alpha\r\nbeta\r\nAlpha two\r\n");
+    let status = |s: &Standalone, q: &str| s.view.read_with(&s.cx, |v, _| v.find_status(q));
+    assert_eq!(status(&s, "alpha"), (0, 2), "none selected yet");
+    assert_eq!(status(&s, "zzz"), (0, 0));
+    assert!(s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.find("alpha", true, cx))));
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.copy(cx)));
+    assert_eq!(clipboard(&s.cx).as_deref(), Some("alpha"));
+    assert_eq!(status(&s, "alpha"), (1, 2));
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.find("alpha", true, cx)));
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.copy(cx)));
+    assert_eq!(clipboard(&s.cx).as_deref(), Some("Alpha"));
+    assert_eq!(status(&s, "alpha"), (2, 2));
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.find("alpha", false, cx)));
+    assert_eq!(status(&s, "alpha"), (1, 2));
+}
+
+#[gpui_kit::test]
+fn scroll_to_end_is_latched_until_the_user_scrolls_up(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    let lines = |from: usize| (from..from + 100).map(|i| format!("line {i}\r\n")).collect::<String>();
+    s.feed(&lines(0));
+    assert!(s.view.read_with(&s.cx, |v, _| v.following()));
+    s.cx.simulate_event(gpui_kit::ScrollEvent {
+        position: gpui_kit::point(gpui_kit::px(12.), gpui_kit::px(4.)),
+        delta: gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., 5.)),
+        modifiers: Default::default(),
+        touch_phase: gpui_kit::TouchPhase::Moved,
+        source: Default::default(),
+    });
+    assert!(!s.view.read_with(&s.cx, |v, _| v.following()));
+    s.feed(&lines(100));
+    assert!(s.view.read_with(&s.cx, |v, _| v.display_offset()) > 0, "output does not drag the view down");
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.scroll_to_end(cx)));
+    assert!(s.view.read_with(&s.cx, |v, _| v.following() && v.display_offset() == 0));
+    s.feed(&lines(200));
+    assert_eq!(s.view.read_with(&s.cx, |v, _| v.display_offset()), 0);
+}
+
+#[gpui_kit::test]
+fn cmd_f_in_the_terminal_finds_in_real_shell_output_and_escape_closes(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let panel = shown_panel(&mut rig);
+    let view = view(&rig, &panel);
+    type_line(&mut rig, &view, r"printf '%smarker\n%smarker\n%smarker\n' $((6*7)) $((6*7)) $((6*7))");
+    wait_text(&mut rig, &view, "42marker");
+    rig.cx.update(|window, cx| window.focus(&view.focus_handle(cx), cx));
+    rig.cx.simulate_keystrokes("cmd-f");
+    let bar = panel.read_with(&rig.cx, |p, _| p.find_bar().cloned()).expect("the find bar opened");
+    rig.cx.simulate_input("42marker");
+    rig.cx.run_until_parked();
+    assert_eq!(bar.read_with(&rig.cx, |b, _| b.status()), (1, 3));
+    assert!(rig.cx.debug_bounds("find-count").is_some());
+    rig.cx.simulate_keystrokes("enter");
+    assert_eq!(bar.read_with(&rig.cx, |b, _| b.status()), (2, 3));
+    rig.cx.simulate_keystrokes("shift-enter");
+    assert_eq!(bar.read_with(&rig.cx, |b, _| b.status()), (1, 3));
+    view.update(&mut rig.cx, |v, cx| v.copy(cx));
+    assert_eq!(clipboard(&rig.cx).as_deref(), Some("42marker"));
+    rig.cx.simulate_keystrokes("escape");
+    rig.cx.run_until_parked();
+    assert!(panel.read_with(&rig.cx, |p, _| p.find_bar().is_none()));
+}
+
+#[gpui_kit::test]
+fn cmd_t_in_the_terminal_opens_a_tab(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let panel = shown_panel(&mut rig);
+    let view = view(&rig, &panel);
+    rig.cx.update(|window, cx| window.focus(&view.focus_handle(cx), cx));
+    rig.cx.simulate_keystrokes("cmd-t");
+    let p = panel.clone();
+    rig.until("a second tab", |cx| p.read_with(cx, |p, _| p.tab_count() == 2));
 }
