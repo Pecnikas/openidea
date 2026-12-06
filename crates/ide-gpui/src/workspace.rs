@@ -188,13 +188,12 @@ impl ToolId {
     }
 
     /// The tools whose stripe button shows from the start.
-    pub const PINNED: [ToolId; 7] = [
+    pub const PINNED: [ToolId; 6] = [
         ToolId::Project,
         ToolId::Commit,
         ToolId::Structure,
         ToolId::Terminal,
         ToolId::Problems,
-        ToolId::Todo,
         ToolId::Git,
     ];
 
@@ -976,7 +975,13 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             for _ in 0..100 {
                 let done = this.update_in(cx, |this, window, cx| {
-                    let Some(view) = this.editors.read(cx).tabs().iter().find(|t| t.read(cx).path == path).cloned()
+                    let area = this.editors.read(cx);
+                    // In a split the caret moved in the view of the focused group, which may be the second view.
+                    let Some(view) = area
+                        .active()
+                        .filter(|v| v.read(cx).path == path)
+                        .or_else(|| area.tabs().iter().find(|t| t.read(cx).path == path))
+                        .cloned()
                     else {
                         return false;
                     };

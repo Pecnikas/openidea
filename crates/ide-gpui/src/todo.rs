@@ -1,7 +1,7 @@
 //! The TODO tool window (`features/todo`): the TODO, FIXME, HACK and XXX comments of the project or of the current file,
 //! grouped by file. The list comes from the project search with a keyword regexp; a match counts when it stands in a comment.
 
-use crate::backend::Backend;
+use crate::backend::{Backend, BackendEvent};
 use crate::editor::EditorArea;
 use crate::lsp;
 use crate::theme::{self, metrics};
@@ -9,13 +9,42 @@ use futures::StreamExt as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use ide_core::{Pos, RequestId};
+use ide_core::{IdeEvent, IdeResult, Pos, RequestId};
 use ide_host::ops::{self, Channel, search::SearchEvent};
 use ide_search::{ProjectFileSet, SearchContext, SearchQuery, SearchScope};
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::time::Duration;
 
 const KEYWORDS: [&str; 4] = ["TODO", "FIXME", "HACK", "XXX"];
+
+/// Results arriving from a scan show in one batch per this long.
+const FLUSH_AFTER: Duration = Duration::from_millis(150);
+/// Files changed on disk are scanned again after this quiet time.
+const RESCAN_AFTER: Duration = Duration::from_millis(600);
+/// More changed files than this scan the whole project again.
+const MAX_INCREMENTAL: usize = 200;
+const IGNORED: [&str; 8] = [".git", "node_modules", "target", "dist", "build", ".idea", ".gradle", "__pycache__"];
+
+/// The file sets of the Scope Based tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scoped {
+    Production,
+    Test,
+    Open,
+}
+
+impl Scoped {
+    const ALL: [Scoped; 3] = [Scoped::Production, Scoped::Test, Scoped::Open];
+
+    fn label(self) -> &'static str {
+        match self {
+            Scoped::Production => "Project Production Files",
+            Scoped::Test => "Project Test Files",
+            Scoped::Open => "Open Files",
+        }
+    }
+}
 
 /// Rows drawn; the rest is counted in the header.
 const MAX_ROWS: usize = 500;
@@ -77,7 +106,9 @@ fn items_of(lines: &[(u32, String, Vec<(u32, u32)>, u32)]) -> Vec<Item> {
             if out.iter().any(|i| i.line == *line && i.col == col) {
                 continue;
             }
-            out.push(Item { line: *line, col, keyword: text[a..b].to_owned(), text: clean(&text[a..]) });
+            let matched = &text[a..b];
+            let keyword = KEYWORDS.iter().find(|k| k.eq_ignore_ascii_case(matched)).map_or(matched, |k| *k);
+            out.push(Item { line: *line, col, keyword: keyword.to_owned(), text: clean(&text[a..]) });
         }
     }
     out.sort_by_key(|i| (i.line, i.col));
@@ -92,6 +123,14 @@ pub struct TodoPanel {
     collapsed: HashSet<PathBuf>,
     case: bool,
     current_file: bool,
+    scope: Option<Scoped>,
+    /// Files that arrived from the running scan and are not shown yet.
+    incoming: Vec<Group>,
+    flush: Option<Task<()>>,
+    changed: HashSet<PathBuf>,
+    removed: HashSet<PathBuf>,
+    rescan_task: Option<Task<()>>,
+    patching: Option<Task<()>>,
     scanned_file: Option<PathBuf>,
     started: bool,
     running: bool,
@@ -113,6 +152,16 @@ impl TodoPanel {
                     cx.notify();
                 }
             }),
+            cx.subscribe(&backend.events.clone(), |this, _, event: &BackendEvent, cx| {
+                if let BackendEvent::Ide(IdeEvent::FsChanged { created, modified, removed, .. }) = event {
+                    let keep = |p: &&ide_core::IpcPath| {
+                        !p.components().any(|c| IGNORED.iter().any(|i| c.as_os_str() == *i))
+                    };
+                    let changed = created.iter().chain(modified).filter(keep).map(|p| p.to_path_buf()).collect();
+                    let gone = removed.iter().filter(keep).map(|p| p.to_path_buf()).collect();
+                    this.queue_rescan(changed, gone, RESCAN_AFTER, cx);
+                }
+            }),
             cx.observe(&editors, |this, _, cx| {
                 if this.current_file && this.started && this.scanned_file != this.active(cx) {
                     this.refresh(cx);
@@ -125,8 +174,15 @@ impl TodoPanel {
             filter,
             groups: Vec::new(),
             collapsed: HashSet::new(),
-            case: false,
+            case: true,
             current_file: false,
+            scope: None,
+            incoming: Vec::new(),
+            flush: None,
+            changed: HashSet::new(),
+            removed: HashSet::new(),
+            rescan_task: None,
+            patching: None,
             scanned_file: None,
             started: false,
             running: false,
@@ -145,8 +201,18 @@ impl TodoPanel {
     }
 
     pub fn set_current_file(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.current_file != on {
+        if self.current_file != on || self.scope.is_some() {
             self.current_file = on;
+            self.scope = None;
+            self.refresh(cx);
+        }
+    }
+
+    /// The Scope Based tab over `scope`.
+    pub fn set_scope(&mut self, scope: Scoped, cx: &mut Context<Self>) {
+        if self.scope != Some(scope) || self.current_file {
+            self.current_file = false;
+            self.scope = Some(scope);
             self.refresh(cx);
         }
     }
@@ -177,19 +243,16 @@ impl TodoPanel {
         self.preview.as_ref().map(|p| p.lines.clone()).unwrap_or_default()
     }
 
-    /// The files with their items after the filter text, by relative path.
+    /// The files with their items after the filter text; the groups are kept sorted by relative path.
     fn visible(&self, cx: &App) -> Vec<(PathBuf, String, Vec<Item>)> {
         let needle = self.filter.read(cx).value().to_string();
         let lower = needle.to_lowercase();
         let keep = |i: &Item| needle.is_empty() || if self.case { i.text.contains(&needle) } else { i.text.to_lowercase().contains(&lower) };
-        let mut out: Vec<_> = self
-            .groups
+        self.groups
             .iter()
             .map(|g| (g.path.clone(), g.rel.clone(), g.items.iter().filter(|i| keep(i)).cloned().collect::<Vec<_>>()))
             .filter(|(_, _, items)| !items.is_empty())
-            .collect();
-        out.sort_by(|a, b| a.1.cmp(&b.1));
-        out
+            .collect()
     }
 
     /// (relative path, [(line, keyword, text)]) as the list shows them.
@@ -202,7 +265,14 @@ impl TodoPanel {
         let scope = if self.current_file {
             SearchScope::Files { paths: vec![self.active(cx)?.into()] }
         } else {
-            SearchScope::FileSet { set: ProjectFileSet::All }
+            match self.scope {
+                None => SearchScope::FileSet { set: ProjectFileSet::All },
+                Some(Scoped::Production) => SearchScope::FileSet { set: ProjectFileSet::Production },
+                Some(Scoped::Test) => SearchScope::FileSet { set: ProjectFileSet::Test },
+                Some(Scoped::Open) => SearchScope::Files {
+                    paths: self.editors.read(cx).tabs().iter().map(|t| t.read(cx).path.clone().into()).collect(),
+                },
+            }
         };
         Some(SearchQuery {
             pattern: format!("\\b({})\\b", KEYWORDS.join("|")),
@@ -219,6 +289,23 @@ impl TodoPanel {
         })
     }
 
+    /// Starts a search: its id, the events and the call that ends with it.
+    fn stream(
+        &self,
+        query: SearchQuery,
+        cx: &App,
+    ) -> (RequestId, futures::channel::mpsc::UnboundedReceiver<SearchEvent>, Task<IdeResult<()>>) {
+        let id = RequestId::next();
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let call = self.backend.call(cx, move |host, w| async move {
+            let sink = Channel::new(move |event| {
+                tx.unbounded_send(event).ok();
+            });
+            ops::search::search_start(&host, &w, id, query, sink).await
+        });
+        (id, rx, call)
+    }
+
     /// Scans again: the project, or the file in front.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.started = true;
@@ -226,6 +313,9 @@ impl TodoPanel {
             self.backend.host.cancel_request(id);
         }
         self.task = None;
+        self.patching = None;
+        self.flush = None;
+        self.incoming.clear();
         self.groups.clear();
         self.limit_hit = false;
         self.scanned_file = self.active(cx);
@@ -234,15 +324,8 @@ impl TodoPanel {
             return cx.notify();
         };
         self.running = true;
-        let id = RequestId::next();
+        let (id, mut rx, call) = self.stream(query, cx);
         self.request = Some(id);
-        let (tx, mut rx) = futures::channel::mpsc::unbounded();
-        let call = self.backend.call(cx, move |host, w| async move {
-            let sink = Channel::new(move |event| {
-                tx.unbounded_send(event).ok();
-            });
-            ops::search::search_start(&host, &w, id, query, sink).await
-        });
         self.task = Some(cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
                 let alive = this.update(cx, |this, cx| {
@@ -257,6 +340,7 @@ impl TodoPanel {
             call.await.ok();
             this.update(cx, |this, cx| {
                 if this.request == Some(id) {
+                    this.flush_incoming();
                     this.running = false;
                     cx.notify();
                 }
@@ -266,29 +350,117 @@ impl TodoPanel {
         cx.notify();
     }
 
+    fn group_of(&self, file: ide_search::FileMatches) -> Option<Group> {
+        let lines: Vec<_> = file.matches.into_iter().map(|m| (m.line, m.text, m.ranges, m.text_offset)).collect();
+        let items = items_of(&lines);
+        if items.is_empty() {
+            return None;
+        }
+        let path = file.path.to_path_buf();
+        let root = self.backend.host.project(&self.backend.window).ok().map(|p| p.root.clone());
+        let rel = if file.rel_path.starts_with('/') {
+            crate::problems::shown(&path, root.as_deref())
+        } else {
+            file.rel_path
+        };
+        Some(Group { rel, path, items })
+    }
+
+    /// Moves the files that arrived into the list, which stays sorted.
+    fn flush_incoming(&mut self) {
+        self.flush = None;
+        if self.incoming.is_empty() {
+            return;
+        }
+        self.groups.append(&mut self.incoming);
+        self.groups.sort_by(|a, b| a.rel.cmp(&b.rel));
+    }
+
     fn on_event(&mut self, event: SearchEvent, cx: &mut Context<Self>) {
         match event {
             SearchEvent::File { file } => {
-                let lines: Vec<_> =
-                    file.matches.into_iter().map(|m| (m.line, m.text, m.ranges, m.text_offset)).collect();
-                let items = items_of(&lines);
-                if !items.is_empty() {
-                    let path = file.path.to_path_buf();
-                    let root = self.backend.host.project(&self.backend.window).ok().map(|p| p.root.clone());
-                    let rel = if file.rel_path.starts_with('/') {
-                        crate::problems::shown(&path, root.as_deref())
-                    } else {
-                        file.rel_path
-                    };
-                    self.groups.push(Group { rel, path, items });
+                self.incoming.extend(self.group_of(file));
+                if self.flush.is_none() {
+                    self.flush = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(FLUSH_AFTER).await;
+                        this.update(cx, |this, cx| {
+                            this.flush_incoming();
+                            cx.notify();
+                        })
+                        .ok();
+                    }));
                 }
             }
             SearchEvent::Done { summary } => {
+                self.flush_incoming();
                 self.limit_hit = summary.limit_hit;
                 self.running = false;
+                cx.notify();
             }
         }
-        cx.notify();
+    }
+
+    /// Files changed on disk are scanned again once the changes settle, as the web's TODO index does.
+    fn queue_rescan(&mut self, changed: Vec<PathBuf>, removed: Vec<PathBuf>, delay: Duration, cx: &mut Context<Self>) {
+        if !self.started || (changed.is_empty() && removed.is_empty()) {
+            return;
+        }
+        self.changed.extend(changed);
+        self.removed.extend(removed);
+        self.rescan_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |this, cx| this.rescan(cx)).ok();
+        }));
+    }
+
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<PathBuf> = std::mem::take(&mut self.changed).into_iter().collect();
+        let gone: Vec<PathBuf> = std::mem::take(&mut self.removed).into_iter().collect();
+        let whole = paths.len() > MAX_INCREMENTAL
+            || self.scope.is_some()
+            || (self.current_file && paths.iter().any(|p| Some(p) == self.scanned_file.as_ref()));
+        if whole {
+            return self.refresh(cx);
+        }
+        if self.current_file {
+            return;
+        }
+        if self.running || self.patching.is_some() {
+            return self.queue_rescan(paths, gone, Duration::from_secs(1), cx);
+        }
+        let before = self.groups.len();
+        self.groups.retain(|g| !gone.iter().any(|r| g.path.starts_with(r)));
+        if paths.is_empty() {
+            if self.groups.len() != before {
+                cx.notify();
+            }
+            return;
+        }
+        let at: Vec<PathBuf> = paths.clone();
+        let mut query = self.query(cx);
+        if let Some(q) = query.as_mut() {
+            q.scope = SearchScope::Files { paths: at.iter().cloned().map(Into::into).collect() };
+        }
+        let Some(query) = query else { return };
+        let (_, mut rx, call) = self.stream(query, cx);
+        self.patching = Some(cx.spawn(async move |this, cx| {
+            let mut found = Vec::new();
+            while let Some(event) = rx.next().await {
+                if let SearchEvent::File { file } = event {
+                    found.push(file);
+                }
+            }
+            call.await.ok();
+            this.update(cx, |this, cx| {
+                this.patching = None;
+                this.groups.retain(|g| !at.contains(&g.path));
+                let groups: Vec<Group> = found.into_iter().filter_map(|f| this.group_of(f)).collect();
+                this.groups.extend(groups);
+                this.groups.sort_by(|a, b| a.rel.cmp(&b.rel));
+                cx.notify();
+            })
+            .ok();
+        }));
     }
 
     /// Selects the item, shows its line in the preview and opens the file there.
@@ -344,10 +516,27 @@ impl Render for TodoPanel {
                 .items_center()
                 .rounded(metrics::CONTROL_RADIUS)
                 .cursor_pointer()
-                .when(self.current_file == mine, |d| d.bg(p.selected))
+                .when(self.scope.is_none() && self.current_file == mine, |d| d.bg(p.selected))
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_current_file(mine, cx)))
         };
+        let scope_tab = div()
+            .id("todo-scope")
+            .px_2()
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .rounded(metrics::CONTROL_RADIUS)
+            .cursor_pointer()
+            .when(self.scope.is_some(), |d| d.bg(p.selected))
+            .child(match self.scope {
+                Some(s) => format!("Scope Based: {}", s.label()),
+                None => "Scope Based".to_owned(),
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                let at = Scoped::ALL.iter().position(|s| Some(*s) == this.scope);
+                this.set_scope(Scoped::ALL[at.map_or(0, |i| (i + 1) % Scoped::ALL.len())], cx)
+            }));
         let toolbar = div()
             .flex()
             .flex_row()
@@ -356,6 +545,7 @@ impl Render for TodoPanel {
             .px_2()
             .child(tab("todo-project", "Project", false, cx))
             .child(tab("todo-file", "Current File", true, cx))
+            .child(scope_tab)
             .child(div().flex_1())
             .child(
                 button("todo-expand", "expand-all", false, &p, cx)
@@ -479,6 +669,7 @@ mod tests {
     fn only_a_keyword_in_a_comment_is_an_item() {
         assert_eq!(one("  // TODO: fix this */", 5, 9, 0)[0].text, "TODO: fix this");
         assert_eq!(one("x = 1  # FIXME", 9, 14, 0)[0].keyword, "FIXME");
+        assert_eq!(one("x = 1  # fixme", 9, 14, 0)[0].keyword, "FIXME", "the pattern name, not the text");
         assert!(one("let s = \"TODO\";", 9, 13, 0).is_empty());
         assert!(one("see http://x/TODO", 13, 17, 0).is_empty());
         assert_eq!(one(" * HACK around", 3, 7, 0).len(), 1);

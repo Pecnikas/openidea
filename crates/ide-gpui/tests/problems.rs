@@ -161,3 +161,20 @@ fn show_quick_fixes_on_a_problem_lists_the_fixes_of_its_place_and_applies_one(cx
     rig.cx.simulate_keystrokes("enter");
     rig.until("the fix", |cx| view.read_with(cx, |v, cx| v.text(cx)) == "_let value = 1;\n");
 }
+
+#[gpui_kit::test]
+fn the_selected_problem_follows_its_diagnostic_and_goes_when_it_is_gone(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"l0\nl1\nl2\nl3\n")]);
+    let a = rig.project().join("a.txt");
+    send(&mut rig, &a, Severity::Error, 1);
+    let (backend, intel, editors) =
+        rig.ws.read_with(&rig.cx, |w, _| (w.backend().clone(), w.intel().clone(), w.editors().clone()));
+    let panel = rig.cx.update(|_, cx| cx.new(|cx| ProblemsPanel::new(backend, intel, editors, cx)));
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.select(a.clone(), Pos::new(1, 0), cx)));
+    send(&mut rig, &a, Severity::Error, 3);
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.selected()), Some((a.clone(), Pos::new(3, 0))));
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let none = IdeEvent::Diagnostics { path: a.clone().into(), source: "test".into(), items: Vec::new() };
+    rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(none))));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.selected()), None);
+}

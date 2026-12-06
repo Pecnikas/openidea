@@ -307,6 +307,9 @@ impl Bookmarks {
 
     pub fn set_default_list(&mut self, id: &str, cx: &mut Context<Self>) {
         if known_in(&self.lists, id) && self.default_list != id {
+            for b in &self.paths {
+                self.path_lists.entry(b.path.clone()).or_insert_with(|| self.default_list.clone());
+            }
             self.default_list = id.to_owned();
             self.save(cx);
         }
@@ -386,6 +389,9 @@ impl Bookmarks {
             self.paths.retain(|p| !targets.iter().any(|t| t.path == p.path));
         } else {
             let new: Vec<PathBookmark> = targets.iter().filter(|t| !self.has_path(&t.path)).cloned().collect();
+            for b in &new {
+                self.path_lists.insert(b.path.clone(), self.default_list.clone());
+            }
             self.paths.extend(new);
         }
         self.settle();
@@ -631,17 +637,19 @@ impl BookmarksPanel {
 
     pub fn ask_delete_list(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let store = self.store.clone();
-        let count = {
+        let (name, count) = {
             let s = store.read(cx);
-            (0..s.items.len()).filter(|&i| s.list_of(Mark::Line(i)) == id).count()
-                + (0..s.paths.len()).filter(|&i| s.list_of(Mark::Path(i)) == id).count()
+            let name = s.lists.iter().find(|l| l.id == id).map(|l| l.name.clone()).unwrap_or_default();
+            let n = (0..s.items.len()).filter(|&i| s.list_of(Mark::Line(i)) == id).count()
+                + (0..s.paths.len()).filter(|&i| s.list_of(Mark::Path(i)) == id).count();
+            (name, n)
         };
         if count == 0 {
             return store.update(cx, |s, cx| s.delete_list(&id, cx));
         }
         let prompt = Prompt {
             title: "Delete Bookmark List".into(),
-            body: format!("Delete the list with its {count} bookmarks?"),
+            body: format!("Delete the list '{name}' with its {count} bookmark{}?", if count == 1 { "" } else { "s" }),
             input: None,
             choices: vec![
                 Choice::new("Delete", move |_, _, cx| store.update(cx, |s, cx| s.delete_list(&id, cx))).danger(),
@@ -691,14 +699,6 @@ impl Render for BookmarksPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
         let store = self.store.read(cx);
-        if store.items.is_empty() && store.paths.is_empty() && store.lists.len() == 1 {
-            return div()
-                .id("bookmarks-empty")
-                .p(px(12.))
-                .text_color(p.fg_muted)
-                .child("No bookmarks yet. Toggle a line bookmark with F3")
-                .into_any_element();
-        }
         let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let lists_of: Vec<&str> = (0..store.paths.len())
             .map(|i| store.list_of(Mark::Path(i)))
@@ -775,7 +775,7 @@ impl Render for BookmarksPanel {
             let mine: Vec<usize> = (0..rows.len()).filter(|&i| lists_of[i] == list.id).collect();
             let folded = self.folded.contains(&list.id);
             let (id, picked) = (list.id.clone(), self.selected_list.as_deref() == Some(list.id.as_str()));
-            let (toggle_id, menu_id) = (id.clone(), id.clone());
+            let (toggle_id, menu_id, chevron_id) = (id.clone(), id.clone(), id.clone());
             grouped.push(
                 div()
                     .id(("bookmark-list-head", li))
@@ -793,7 +793,22 @@ impl Render for BookmarksPanel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(picked, |d| d.bg(p.selected))
                     .when(!picked, |d| d.hover(|d| d.bg(p.hover)))
-                    .child(if folded { "\u{25b8}" } else { "\u{25be}" })
+                    .child(
+                        div()
+                            .id(("bookmark-list-fold", li))
+                            .debug_selector(move || format!("bookmark-list-fold-{li}"))
+                            .child(if folded { "\u{25b8}" } else { "\u{25be}" })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.selected = None;
+                                this.selected_list = Some(chevron_id.clone());
+                                window.focus(&this.focus, cx);
+                                if !this.folded.remove(&chevron_id) {
+                                    this.folded.insert(chevron_id.clone());
+                                }
+                                cx.notify();
+                            })),
+                    )
                     .child(div().flex_1().min_w_0().truncate().child(format!("{} ({})", list.name, mine.len())))
                     .when(list.id == store.default_list, |d| {
                         d.child(
@@ -805,11 +820,11 @@ impl Render for BookmarksPanel {
                                 .child("default"),
                         )
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                         this.selected = None;
                         this.selected_list = Some(toggle_id.clone());
                         window.focus(&this.focus, cx);
-                        if !this.folded.remove(&toggle_id) {
+                        if e.click_count() >= 2 && !this.folded.remove(&toggle_id) {
                             this.folded.insert(toggle_id.clone());
                         }
                         cx.notify();
@@ -954,9 +969,11 @@ impl Render for BookmarksPanel {
                     this.open(i, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &DeleteBookmark, _, cx| {
+            .on_action(cx.listener(|this, _: &DeleteBookmark, window, cx| {
                 if let Some(i) = this.selected {
                     this.remove(i, cx);
+                } else if let Some(id) = this.selected_list.clone() {
+                    this.ask_delete_list(id, window, cx);
                 }
             }))
             .size_full()
@@ -974,7 +991,15 @@ impl Render for BookmarksPanel {
                     .child(div().flex_1().text_color(p.fg_muted).child(format!("Bookmarks \u{b7} {count}")))
                     .child(trash),
             )
-            .child(div().id("bookmark-list").flex_1().min_h_0().overflow_y_scroll().px(px(4.)).children(rows))
+            .child(div().id("bookmark-list").flex_1().min_h_0().overflow_y_scroll().px(px(4.)).children(rows).children(
+                (count == 0 && self.store.read(cx).lists.len() == 1).then(|| {
+                    div()
+                        .id("bookmarks-empty")
+                        .p(px(12.))
+                        .text_color(p.fg_muted)
+                        .child("No bookmarks yet. Toggle a line bookmark with F3")
+                }),
+            ))
             .children(menu)
             .children(list_menu)
             .into_any_element()

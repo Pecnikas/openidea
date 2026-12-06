@@ -4,7 +4,8 @@ mod common;
 
 use common::{Rig, rig_with};
 use gpui_kit::{AppContext as _, Entity, TestAppContext};
-use ide_gpui::todo::TodoPanel;
+use ide_gpui::todo::{Scoped, TodoPanel};
+use std::time::Duration;
 
 type Shown = Vec<(String, Vec<(u32, String, String)>)>;
 
@@ -35,40 +36,40 @@ fn the_window_lists_the_todo_comments_of_the_project_and_the_current_file(cx: &m
     );
     let panel = panel(&mut rig);
     let both = scanned(&mut rig, &panel);
+    assert_eq!(both, vec![("a.rs".to_owned(), vec![item(0, "TODO", "TODO: one"), item(2, "FIXME", "FIXME two")])]);
+
+    assert_eq!(both.len(), 1, "Match Case is on from the start and drops the lower case keyword: {both:?}");
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.toggle_case(cx)));
+    let p = panel.clone();
+    rig.until("the scan", move |cx| p.read_with(cx, |p, _| !p.running()));
+    let both = panel.read_with(&rig.cx, |p, cx| p.shown(cx));
+
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.set_filter("two", window, cx)));
+    let filtered = panel.read_with(&rig.cx, |p, cx| p.shown(cx));
     assert_eq!(
         both,
         vec![
             ("a.rs".to_owned(), vec![item(0, "TODO", "TODO: one"), item(2, "FIXME", "FIXME two")]),
-            ("b.txt".to_owned(), vec![item(0, "todo", "todo three")]),
+            ("b.txt".to_owned(), vec![item(0, "TODO", "todo three")]),
         ]
     );
-
-    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.toggle_case(cx)));
-    let p = panel.clone();
-    rig.until("the scan", move |cx| p.read_with(cx, |p, _| !p.running()));
-    let matched = panel.read_with(&rig.cx, |p, cx| p.shown(cx));
-    assert_eq!(matched.len(), 1, "Match Case drops the lower case keyword: {matched:?}");
-
-    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.set_filter("two", window, cx)));
-    let filtered = panel.read_with(&rig.cx, |p, cx| p.shown(cx));
     assert_eq!(filtered, vec![("a.rs".to_owned(), vec![item(2, "FIXME", "FIXME two")])]);
     rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.set_filter("", window, cx)));
 
     rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.collapse_all(true, cx)));
-    assert_eq!(panel.read_with(&rig.cx, |p, _| p.collapsed_count()), 1);
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.collapsed_count()), 2);
 
     let file = rig.project().join("b.txt");
     rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
     let ws = rig.ws.clone();
     rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.active_editor(cx).is_some()));
-    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.toggle_case(cx)));
     rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.set_current_file(true, cx)));
     let p = panel.clone();
     rig.until("the scan", move |cx| p.read_with(cx, |p, _| !p.running()));
     let here = panel.read_with(&rig.cx, |p, cx| p.shown(cx));
     assert_eq!(here.len(), 1);
     assert!(here[0].0.ends_with("b.txt"), "{here:?}");
-    assert_eq!(here[0].1, vec![item(0, "todo", "todo three")]);
+    assert_eq!(here[0].1, vec![item(0, "TODO", "todo three")]);
 }
 
 #[gpui_kit::test]
@@ -85,4 +86,35 @@ fn a_click_opens_the_file_at_the_line_and_shows_it_in_the_preview(cx: &mut TestA
     let p = panel.clone();
     rig.until("the preview", move |cx| p.read_with(cx, |p, _| !p.preview_lines().is_empty()));
     assert!(panel.read_with(&rig.cx, |p, _| p.preview_lines()).contains(&"// TODO: later".to_owned()));
+}
+
+#[gpui_kit::test]
+fn a_file_changed_on_disk_is_scanned_again_and_the_scope_tab_lists_the_open_files(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"// TODO: one\n"), ("b.rs", b"fn b() {}\n")]);
+    let panel = panel(&mut rig);
+    scanned(&mut rig, &panel);
+    std::fs::write(rig.project().join("b.rs"), b"// FIXME: later\n").unwrap();
+    let p = panel.clone();
+    rig.until("the rescan", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(200));
+        p.read_with(cx, |p, cx| p.shown(cx).len() == 2)
+    });
+    std::fs::remove_file(rig.project().join("a.rs")).unwrap();
+    let p = panel.clone();
+    rig.until("the removal", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(200));
+        p.read_with(cx, |p, cx| p.shown(cx).len() == 1)
+    });
+
+    let file = rig.project().join("b.rs");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.active_editor(cx).is_some()));
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.set_scope(Scoped::Open, cx)));
+    let p = panel.clone();
+    rig.until("the scan", move |cx| p.read_with(cx, |p, _| !p.running()));
+    let open = panel.read_with(&rig.cx, |p, cx| p.shown(cx));
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert!(open[0].0.ends_with("b.rs"), "{open:?}");
+    assert_eq!(open[0].1, vec![item(0, "FIXME", "FIXME: later")]);
 }
