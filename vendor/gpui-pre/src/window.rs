@@ -2312,7 +2312,12 @@ impl Window {
             let mut cx = cx.to_async();
             Box::new(move |event| {
                 handle
-                    .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
+                    .update(&mut cx, |_, window, cx| {
+                        // OpenIDEA: only OS events carry OS positions; events GPUI makes itself are already zoomed.
+                        let mut event = event;
+                        event.unzoom(window.ui_zoom);
+                        window.dispatch_event(event, cx)
+                    })
                     .with_context(|| {
                         format!("dispatching input for window {:?}", handle.window_id())
                     })
@@ -6282,8 +6287,6 @@ impl Window {
             self.refresh();
         }
 
-        let mut event = event;
-        event.unzoom(self.ui_zoom);
         // Handlers may set this to false by calling `stop_propagation`.
         cx.propagate_event = true;
         // Handlers may set this to true by calling `prevent_default`.

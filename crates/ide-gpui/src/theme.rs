@@ -647,12 +647,15 @@ pub fn set_setting(setting: Setting, system_dark: bool, cx: &mut App) {
     }
 }
 
-/// Zooms the whole window to the IDE zoom (`appearance.zoom`); the macOS traffic lights keep their
-/// size and are placed in the zoomed space.
+/// Zooms the whole window to the IDE zoom (`appearance.zoom`). The macOS traffic lights keep their size and
+/// x in OS points; their y follows the middle of the zoomed title bar.
 pub fn apply_zoom(window: &mut Window) {
     window.set_ui_zoom(zoom() as f32 / 100.);
     if cfg!(target_os = "macos") {
-        window.set_traffic_light_position(gpui_kit::point(gpui_kit::px(9.), gpui_kit::px(9.)));
+        let z = window.ui_zoom();
+        let y = 9. + (f32::from(metrics::titlebar()) * (z - 1.)) / 2.;
+        // `set_traffic_light_position` takes logical points and multiplies by the zoom.
+        window.set_traffic_light_position(gpui_kit::point(gpui_kit::px(9. / z), gpui_kit::px(y / z)));
     }
 }
 
