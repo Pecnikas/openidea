@@ -32,10 +32,20 @@ pub enum Sec {
     Endpoints,
     Actions,
     Text,
+    Commands,
 }
 
-const SECTIONS: [Sec; 8] =
-    [Sec::Recent, Sec::RecentActions, Sec::Classes, Sec::Files, Sec::Symbols, Sec::Endpoints, Sec::Actions, Sec::Text];
+const SECTIONS: [Sec; 9] = [
+    Sec::Commands,
+    Sec::Recent,
+    Sec::RecentActions,
+    Sec::Classes,
+    Sec::Files,
+    Sec::Symbols,
+    Sec::Endpoints,
+    Sec::Actions,
+    Sec::Text,
+];
 
 impl Sec {
     fn title(self) -> &'static str {
@@ -48,6 +58,7 @@ impl Sec {
             Sec::Endpoints => "Endpoints",
             Sec::Actions => "Actions",
             Sec::Text => "Text",
+            Sec::Commands => "Commands",
         }
     }
     fn index(self) -> usize {
@@ -109,6 +120,17 @@ pub fn split_command(query: &str) -> Option<(Tab, &str)> {
     let rest = query.strip_prefix('/')?;
     let (word, tail) = rest.split_once(' ')?;
     TABS.iter().find(|(_, label)| label.eq_ignore_ascii_case(word)).map(|(tab, _)| (*tab, tail))
+}
+
+/// `/` or `/fi` lists the scope commands that start with the typed word (the All tab has none).
+pub fn command_list(query: &str) -> Vec<(String, &'static str)> {
+    let Some(word) = query.strip_prefix('/').filter(|w| !w.contains(char::is_whitespace)) else { return Vec::new() };
+    let word = word.to_lowercase();
+    TABS.iter()
+        .skip(1)
+        .map(|(_, label)| (format!("/{}", label.to_lowercase()), *label))
+        .filter(|(name, _)| name.starts_with(&format!("/{word}")))
+        .collect()
 }
 
 /// Matched char positions of `query` in `text`: a substring, else word or camel-hump starts.
@@ -346,11 +368,11 @@ pub struct Everywhere {
     input: Entity<InputState>,
     tab: Tab,
     open: bool,
-    sections: [Section; 8],
+    sections: [Section; 9],
     rows: Vec<Row>,
     selected: usize,
     recent_actions: Vec<&'static str>,
-    tasks: [Option<Task<()>>; 8],
+    tasks: [Option<Task<()>>; 9],
     scroll: UniformListScrollHandle,
     restore: Option<FocusHandle>,
     focus_pending: bool,
@@ -593,8 +615,23 @@ impl Everywhere {
         }
         self.cancel_all();
         self.selected = 0;
-        let wanted = sections_for(self.tab, query.trim().is_empty());
-        for sec in SECTIONS {
+        let commands = command_list(&query);
+        let section = &mut self.sections[Sec::Commands.index()];
+        section.entries = commands
+            .into_iter()
+            .map(|(name, label)| Entry {
+                label: name,
+                detail: label.to_owned(),
+                icon: "search",
+                marks: Vec::new(),
+                path: PathBuf::new(),
+                pos: None,
+                action: None,
+            })
+            .collect();
+        let listing = !section.entries.is_empty();
+        let wanted = if listing { Vec::new() } else { sections_for(self.tab, query.trim().is_empty()) };
+        for sec in SECTIONS.into_iter().filter(|s| *s != Sec::Commands) {
             let section = &mut self.sections[sec.index()];
             if !wanted.contains(&sec) {
                 *section = Section { generation: section.generation, ..Default::default() };
@@ -631,6 +668,7 @@ impl Everywhere {
             }
         };
         match sec {
+            Sec::Commands => {}
             Sec::RecentActions => {
                 let titles = action_titles();
                 let entries = self
@@ -802,7 +840,7 @@ impl Everywhere {
             if section.entries.is_empty() {
                 continue;
             }
-            if self.tab == Tab::All {
+            if self.tab == Tab::All && sec != Sec::Commands {
                 self.rows.push(Row::Head(sec));
             }
             self.rows.extend((0..section.entries.len()).map(|n| Row::Entry(sec, n)));
@@ -839,6 +877,14 @@ impl Everywhere {
                 let step = if self.tab == Tab::All { MORE_ALL } else { MORE_TAB };
                 self.sections[sec.index()].limit += step;
                 self.run(sec, query, window, cx);
+            }
+            Some(Row::Entry(Sec::Commands, n)) => {
+                let label = self.sections[Sec::Commands.index()].entries[n].detail.clone();
+                if let Some((tab, _)) = TABS.iter().find(|(_, l)| *l == label) {
+                    self.tab = *tab;
+                }
+                self.input.update(cx, |i, cx| i.set_value("", window, cx));
+                self.query_changed(window, cx);
             }
             Some(Row::Entry(sec, n)) => {
                 let entry = self.sections[sec.index()].entries[n].clone();
@@ -1127,7 +1173,26 @@ impl Render for Everywhere {
                             .child(eye)
                             .children(funnel),
                     )
-                    .child(div().h(px(30.)).px_2().child(Input::new(&self.input)))
+                    .child(
+                        div()
+                            .h(px(30.))
+                            .px_2()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().child(Input::new(&self.input)))
+                            .when(self.tab == Tab::All, |d| {
+                                d.child(
+                                    div()
+                                        .flex_none()
+                                        .debug_selector(|| "se-hint".to_owned())
+                                        .text_size(metrics::FS_SMALL)
+                                        .text_color(p.fg_subtle)
+                                        .child("Type / to see commands"),
+                                )
+                            }),
+                    )
                     .child(list)
                     .children(pane)
                     .children(popup),
@@ -1147,6 +1212,14 @@ mod tests {
         assert_eq!(split_command("/Actions "), Some((Tab::Actions, "")));
         assert_eq!(split_command("/nothing x"), None);
         assert_eq!(split_command("files x"), None);
+    }
+
+    #[test]
+    fn a_slash_lists_the_commands_that_start_with_the_word() {
+        let names = |q: &str| super::command_list(q).into_iter().map(|c| c.0).collect::<Vec<_>>();
+        assert_eq!(names("/fi"), ["/files"]);
+        assert_eq!(names("/").len(), 6);
+        assert!(names("/files x").is_empty() && names("src/a").is_empty() && names("/zz").is_empty());
     }
 
     #[test]
