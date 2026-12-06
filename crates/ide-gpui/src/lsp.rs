@@ -840,7 +840,12 @@ impl CompletionProvider for Provider {
                     Extra { index, start: range.start, snippet, edits: i.additional_edits.clone() }
                 })
                 .collect();
-            let items = list.items.iter().enumerate().map(|(n, i)| lsp_item(i, &text, offset, n, parens)).collect();
+            let items = list
+                .items
+                .iter()
+                .enumerate()
+                .map(|(n, i)| lsp_types::CompletionItem { documentation: None, ..lsp_item(i, &text, offset, n, parens) })
+                .collect();
             *extras_cell.0.borrow_mut() = extras;
             *listed_cell.borrow_mut() = Listed { text: Some(text), offset, items: list.items };
             Ok(lsp_types::CompletionResponse::Array(items))
@@ -866,13 +871,20 @@ impl CompletionProvider for Provider {
             ide_host::ops::lsp::lsp_resolve_completion(&host, &w, doc, asked).await
         });
         let (extras, parens) = (self.extras.clone(), self.parens());
-        cx.spawn(async move |_| {
+        let completion = ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window).editor.completion;
+        cx.spawn(async move |cx| {
             let mut resolved = ask.await?;
             if resolved.documentation.is_none() {
                 resolved.documentation = host_item.documentation.clone();
             }
             extras.resolved(index, resolved.additional_edits.clone());
-            Ok(lsp_item(&resolved, &text, offset, index, parens))
+            let mut item = lsp_item(&resolved, &text, offset, index, parens);
+            if completion.show_documentation {
+                cx.background_executor().timer(Duration::from_millis(completion.documentation_delay.into())).await;
+            } else {
+                item.documentation = None;
+            }
+            Ok(item)
         })
     }
 

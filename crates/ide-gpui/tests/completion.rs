@@ -22,6 +22,21 @@ fn selected_item_is_resolved_and_a_commit_character_accepts_it(cx: &mut TestAppC
     state.update_in(&mut rig.cx, |s, window, cx| s.focus(window, cx));
     assert_eq!(state.read_with(&rig.cx, |s, _| s.lsp().completion_menu.row_height), gpui_kit::px(24.));
 
+    let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
+    rig.cx.update(|_, cx| {
+        backend
+            .call(cx, |host, w| async move {
+                use ide_workspace::SettingsScope::Global;
+                let set = |key: &str, value: &str| {
+                    ide_host::ops::project::settings_set(&host, &w, Global, key.into(), value.into()).map(drop)
+                };
+                set("editor.completion.showDocumentation", "true")?;
+                set("editor.completion.documentationDelay", "0")
+            })
+            .detach()
+    });
+    rig.cx.run_until_parked();
+
     rig.cx.simulate_keystrokes(".");
     let s = state.clone();
     rig.until("the menu", move |cx| {
@@ -194,4 +209,29 @@ fn backspace_after_escape_or_a_caret_move_stays_closed(cx: &mut TestAppContext) 
     menu_for(&mut rig, &state, ".alp");
     rig.cx.simulate_keystrokes("left backspace");
     stays_closed(&mut rig, &state);
+}
+
+#[gpui_kit::test]
+fn documentation_stays_hidden_while_the_setting_is_off(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let file = rig.project().join("a.fk");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", move |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| s.focus(window, cx));
+    rig.cx.simulate_keystrokes(".");
+    let s = state.clone();
+    rig.until("the menu", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        s.read_with(cx, |s, _| s.completion_menu_state().items.len() == 2)
+    });
+    rig.cx.simulate_keystrokes("down");
+    for _ in 0..20 {
+        rig.cx.executor().advance_clock(Duration::from_millis(30));
+        rig.cx.run_until_parked();
+    }
+    assert!(rig.asked("completionItem/resolve") >= 1);
+    assert!(!state.read_with(&rig.cx, |s, _| docs(s, 1)));
 }

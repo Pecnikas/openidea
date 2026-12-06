@@ -2,7 +2,9 @@
 
 use crate::theme::metrics;
 use crate::workspace::Workspace;
-use gpui_kit::{App, Context, Global, Pixels, Window, actions, px};
+use gpui_kit::component::input::{EditorState, WrappingIndent};
+use gpui_kit::{App, Context, Entity, EntityId, Global, Pixels, Window, actions, px};
+use std::collections::{HashMap, HashSet};
 use ide_core::settings::Settings;
 use std::path::Path;
 
@@ -21,23 +23,83 @@ actions!(
 const MIN_ZOOM: i32 = -6;
 const MAX_ZOOM: i32 = 36;
 
-#[derive(Default)]
-struct Zoom(i32);
+thread_local! {
+    static ZOOM: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    static CHECKS: std::cell::Cell<[bool; 3]> = const { std::cell::Cell::new([false; 3]) };
+}
 
-impl Global for Zoom {}
+/// Editors whose soft wrap / whitespace the user set from the View menu; settings no longer move them.
+#[derive(Default)]
+struct Touched {
+    wrap: HashSet<EntityId>,
+    whitespace: HashSet<EntityId>,
+    /// What each editor shows now: soft wrap, whitespace.
+    shown: HashMap<EntityId, [bool; 2]>,
+}
+
+impl Global for Touched {}
 
 /// The zoom after `step` more points; 0 resets.
 pub fn stepped(current: i32, step: i32) -> i32 {
     if step == 0 { 0 } else { (current + step).clamp(MIN_ZOOM, MAX_ZOOM) }
 }
 
-pub fn code_size(cx: &App) -> Pixels {
-    metrics::FS_CODE + px(cx.try_global::<Zoom>().map_or(0, |z| z.0) as f32)
+/// Code font size with the zoom applied; UI thread only.
+pub fn code_size() -> Pixels {
+    metrics::FS_CODE + px(ZOOM.get() as f32)
 }
 
-/// Rows grow with the font.
-pub fn code_line_height(cx: &App) -> Pixels {
-    metrics::LH_CODE * (code_size(cx) / metrics::FS_CODE)
+/// Rows grow with the font, rounded to whole pixels.
+pub fn code_line_height() -> Pixels {
+    px((f32::from(metrics::LH_CODE) * f32::from(code_size()) / f32::from(metrics::FS_CODE)).round())
+}
+
+/// Wrapped continuation lines keep the indent of the first line when `editor.general.softWrapIndent` is on.
+pub fn wrap_indent(settings: &Settings) -> WrappingIndent {
+    if settings.editor.general.soft_wrap_indent { WrappingIndent::Same } else { WrappingIndent::None }
+}
+
+/// Settings changed: editors the user did not toggle take wrap and whitespace from them again.
+pub fn reapply(
+    state: &Entity<EditorState>,
+    path: &Path,
+    plain: bool,
+    settings: &Settings,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let id = state.entity_id();
+    let touched = cx.default_global::<Touched>();
+    let (wrap, whitespace) = (touched.wrap.contains(&id), touched.whitespace.contains(&id));
+    let shown = touched.shown.entry(id).or_default();
+    if !wrap {
+        shown[0] = !plain && soft_wrap(settings, path);
+    }
+    if !whitespace {
+        shown[1] = settings.editor.show_whitespace;
+    }
+    let [on_wrap, on_whitespace] = *shown;
+    state.update(cx, |s, cx| {
+        s.set_soft_wrap(on_wrap, window, cx);
+        s.set_show_whitespaces(on_whitespace, window, cx);
+        s.set_wrapping_indent(wrap_indent(settings), window, cx);
+    });
+}
+
+/// Soft wrap and whitespace of the editor, as last applied.
+pub fn shown(state: &Entity<EditorState>, cx: &mut App) -> [bool; 2] {
+    cx.default_global::<Touched>().shown.get(&state.entity_id()).copied().unwrap_or_default()
+}
+
+/// Keeps the View and Git menu check marks in step with the focused editor.
+pub fn sync_menu(checks: [bool; 3], cx: &mut App) {
+    if CHECKS.replace(checks) != checks {
+        cx.set_menus(crate::menus::menus());
+    }
+}
+
+pub fn checks() -> [bool; 3] {
+    CHECKS.get()
 }
 
 /// `*` and `?` match, case does not matter, as the web's file patterns do.
@@ -70,38 +132,54 @@ pub fn soft_wrap(settings: &Settings, path: &Path) -> bool {
 
 impl Workspace {
     pub fn zoom_editors(&mut self, step: i32, cx: &mut Context<Self>) {
-        let now = stepped(cx.try_global::<Zoom>().map_or(0, |z| z.0), step);
-        cx.set_global(Zoom(now));
+        ZOOM.set(stepped(ZOOM.get(), step));
         cx.refresh_windows();
     }
 
     pub fn toggle_soft_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.active_editor(cx) {
             let state = view.read(cx).state.clone();
-            state.update(cx, |s, cx| {
-                let on = !s.is_soft_wrap();
-                s.set_soft_wrap(on, window, cx)
-            });
+            let touched = cx.default_global::<Touched>();
+            touched.wrap.insert(state.entity_id());
+            let on = {
+                let shown = touched.shown.entry(state.entity_id()).or_default();
+                shown[0] = !shown[0];
+                shown[0]
+            };
+            state.update(cx, |s, cx| s.set_soft_wrap(on, window, cx));
+            cx.notify();
         }
     }
 
     pub fn toggle_whitespaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.active_editor(cx) {
             let state = view.read(cx).state.clone();
-            state.update(cx, |s, cx| {
-                let on = !s.is_showing_whitespaces();
-                s.set_show_whitespaces(on, window, cx)
-            });
+            let touched = cx.default_global::<Touched>();
+            touched.whitespace.insert(state.entity_id());
+            let on = {
+                let shown = touched.shown.entry(state.entity_id()).or_default();
+                shown[1] = !shown[1];
+                shown[1]
+            };
+            state.update(cx, |s, cx| s.set_show_whitespaces(on, window, cx));
+            cx.notify();
         }
     }
 
-    /// Flips `vcs.git.inlineBlame`; every editor takes it from the settings event.
+    /// Flips the effective `vcs.git.inlineBlame` in the layer that sets it (the project's, else the user's); editors follow the settings event.
     pub fn toggle_inline_blame(&mut self, cx: &mut Context<Self>) {
-        let on = !ide_host::ops::project::settings_get(&self.backend().host, &self.backend().window).vcs.git.inline_blame;
+        use ide_workspace::SettingsScope::{Global, Project};
+        let (host, window) = (&self.backend().host, &self.backend().window);
+        let on = !ide_host::ops::project::settings_get(host, window).vcs.git.inline_blame;
+        let in_project = host
+            .project(window)
+            .ok()
+            .and_then(|p| std::fs::read_to_string(p.settings.file(Project)?).ok())
+            .is_some_and(|t| t.contains("inlineBlame") || t.contains("inline_blame"));
+        let scope = if in_project { Project } else { Global };
         self.backend()
             .call(cx, move |host, w| async move {
-                use ide_workspace::SettingsScope::Global;
-                ide_host::ops::project::settings_set(&host, &w, Global, "vcs.git.inlineBlame".into(), on.to_string())
+                ide_host::ops::project::settings_set(&host, &w, scope, "vcs.git.inlineBlame".into(), on.to_string())
                     .map(drop)
             })
             .detach();

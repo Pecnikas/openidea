@@ -99,7 +99,7 @@ pub fn click(view: &mut DocView, position: Point<Pixels>, window: &mut Window, c
     let text = state.text().clone();
     let height = f32::from(bounds.size.height);
     let row_y = |offset: usize| {
-        height * f32::from(crate::theme::metrics::LH_CODE) * text.offset_to_position(offset).line as f32 / seen.content
+        height * f32::from(crate::viewopts::code_line_height()) * text.offset_to_position(offset).line as f32 / seen.content
     };
     let starts = decor::lane_marks(view, cx);
     let marks: Vec<Range<f32>> = starts.iter().map(|r| row_y(r.start)..row_y(r.end)).collect();

@@ -395,7 +395,11 @@ impl ConflictsDialog {
                     .id(id)
                     .flex_1()
                     .min_h_0()
-                    .child(Editor::new(state).h(relative(1.)).bordered(false).line_height(metrics::LH_CODE)),
+                    .child(Editor::new(state)
+                        .h(relative(1.))
+                        .bordered(false)
+                        .text_size(crate::viewopts::code_size())
+                        .line_height(crate::viewopts::code_line_height())),
             )
     }
 }
