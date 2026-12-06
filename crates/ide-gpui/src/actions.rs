@@ -500,6 +500,9 @@ fn map_pos(edits: &[(Range<usize>, String)], p: usize) -> usize {
     let mut p2 = p as isize;
     for (r, x) in edits {
         if r.end > p {
+            if r.start < p {
+                return (r.start as isize + p2 - p as isize) as usize;
+            }
             break;
         }
         p2 += x.len() as isize - r.len() as isize;
@@ -595,14 +598,12 @@ pub fn toggle_case(t: &str, sels: &[Sel]) -> Option<Out> {
     (!edits.is_empty()).then_some(Out { edits, sels: out })
 }
 
-/// shift-Enter: a new line below each caret line, indented like it, with the caret on it whatever the caret column.
-pub fn start_new_line(t: &str, sels: &[Sel]) -> Out {
+/// shift-Enter: a new line below each caret line, indented as the editor indents the line after it (`indent_of` the line end), with the caret on it whatever the caret column.
+pub fn start_new_line(t: &str, sels: &[Sel], indent_of: &dyn Fn(usize) -> String) -> Out {
     let ends: std::collections::BTreeSet<usize> = sels.iter().map(|s| line_end(t, s.head)).collect();
     let (mut edits, mut carets) = (Vec::new(), Vec::new());
     for at in ends {
-        let line = &t[line_start(t, at)..at];
-        let indent = &line[..blank_prefix(line)];
-        let text = format!("\n{indent}");
+        let text = format!("\n{}", indent_of(at));
         let caret = map_pos(&edits, at) + text.len();
         edits.push((at..at, text));
         carets.push(Sel::caret(caret));
@@ -619,6 +620,29 @@ pub fn copy_lines(t: &str, sels: &[Sel]) -> Option<String> {
     Some(starts.into_iter().map(|a| format!("{}\n", &t[a..line_end(t, a)])).collect())
 }
 
+/// The caret lines as a selection each, line break included: what copying them leaves selected.
+pub fn copied_selection(t: &str, sels: &[Sel]) -> Vec<Sel> {
+    let starts: std::collections::BTreeSet<usize> = sels.iter().map(|s| line_start(t, s.head)).collect();
+    starts.into_iter().map(|a| Sel { anchor: a, head: (line_end(t, a) + 1).min(t.len()) }).collect()
+}
+
+/// A copied line pasted with no selection, by `editor.smartKeys.linePasteMode` (`above` | `caret` | `trim`) as the web does.
+pub fn line_paste(t: &str, sels: &[Sel], text: &str, mode: &str) -> Option<Out> {
+    let boundary = sels.iter().all(|s| s.head == line_start(t, s.head) || s.head == line_end(t, s.head));
+    let [one] = sels else {
+        return (mode != "caret" && (mode != "trim" || boundary)).then(|| paste_above(t, sels, text));
+    };
+    let insert = |text: String| {
+        let caret = one.head + text.len();
+        Out { edits: vec![(one.head..one.head, text)], sels: vec![Sel::caret(caret)] }
+    };
+    match mode {
+        "caret" => Some(insert(if text.ends_with('\n') { text.to_owned() } else { format!("{text}\n") })),
+        "trim" if !boundary => Some(insert(text.trim().to_owned())),
+        _ => Some(paste_above(t, sels, text)),
+    }
+}
+
 /// A copied line pasted at carets goes above the caret line; the carets stay on their text.
 pub fn paste_above(t: &str, sels: &[Sel], text: &str) -> Out {
     let starts: std::collections::BTreeSet<usize> = sels.iter().map(|s| line_start(t, s.head)).collect();
@@ -626,6 +650,15 @@ pub fn paste_above(t: &str, sels: &[Sel], text: &str) -> Out {
     let edits: Vec<_> = starts.into_iter().map(|a| (a..a, insert.clone())).collect();
     let sels = sels.iter().map(|s| Sel::caret(map_pos(&edits, s.head))).collect();
     Out { edits, sels }
+}
+
+fn pad(n: usize, tabs: bool, tab: usize) -> String {
+    if tabs { "\t".repeat(n / tab) + &" ".repeat(n % tab) } else { " ".repeat(n) }
+}
+
+/// Indentation columns of the nearest non-blank line above the line that starts at `line`.
+fn indent_above(t: &str, line: usize, tab: usize) -> usize {
+    t[..line].lines().rev().find(|l| !l.trim().is_empty()).map_or(0, |l| columns(l, tab))
 }
 
 fn columns(s: &str, tab: usize) -> usize {
@@ -647,7 +680,7 @@ pub fn indent_pasted(text: &str, target: usize, tabs: bool, tab: usize, unit_col
         base = base.saturating_sub(unit_cols);
     }
     let delta = target as isize - base as isize;
-    let pad = |n: usize| if tabs { "\t".repeat(n / tab) + &" ".repeat(n % tab) } else { " ".repeat(n) };
+    let pad = |n| pad(n, tabs, tab);
     lines
         .iter()
         .enumerate()
@@ -670,8 +703,18 @@ pub fn reindent_paste(t: &str, sel: &Sel, text: &str, indent: &crate::indent::In
     let line = line_start(t, r.start);
     let before = &t[line..r.start];
     let at_indent = before.trim().is_empty();
-    let target = columns(if at_indent { before } else { &t[line..] }, indent.tab_size);
-    let block = indent_pasted(&text, target, !indent.insert_spaces, indent.tab_size, indent.width());
+    let mut target = columns(if at_indent { before } else { &t[line..] }, indent.tab_size);
+    let (tabs, tab) = (!indent.insert_spaces, indent.tab_size);
+    let mut prefix = String::new();
+    if at_indent && target == 0 {
+        // No language indent here: a paste on an empty line starts at the indent of the line above.
+        let above = indent_above(t, line, tab);
+        if above > 0 {
+            (target, prefix) = (above, pad(above, tabs, tab));
+        }
+    }
+    let block = indent_pasted(&text, target, tabs, tab, indent.width());
+    let block = if prefix.is_empty() { block } else { prefix + block.trim_start() };
     let caret = r.start + block.len();
     Some(Out { edits: vec![(r, block)], sels: vec![Sel::caret(caret)] })
 }
@@ -725,31 +768,45 @@ where
     }
 }
 
-/// Puts `text` into the editor like Paste: a copied line goes above the caret line, a block is re-indented. `force` (from the
-/// history list) always inserts. False when the kit's own paste should do it.
+/// What pasting `text` does: a copied line by `line_mode`, a block re-indented when `reformat`, and with `force` (the history
+/// list) a plain replacement of every selection. `None` leaves the paste to the kit.
+pub fn plan_paste(
+    t: &str,
+    sels: &[Sel],
+    text: &str,
+    linewise: bool,
+    line_mode: &str,
+    reformat: bool,
+    indent: &crate::indent::Indent,
+    force: bool,
+) -> Option<Out> {
+    let line = (linewise && sels.iter().all(|s| s.empty())).then(|| line_paste(t, sels, text, line_mode)).flatten();
+    let one = || match (reformat, sels) {
+        (true, [one]) => reindent_paste(t, one, text, indent),
+        _ => None,
+    };
+    line.or_else(one).or_else(|| {
+        force.then(|| {
+            let sorted = sorted(sels);
+            let edits: Vec<_> = sorted.iter().map(|s| (s.range(), text.to_owned())).collect();
+            let carets = sorted.iter().map(|s| Sel::caret(map_pos(&edits, s.range().end))).collect();
+            Out { edits, sels: carets }
+        })
+    })
+}
+
+/// Puts `text` into the editor like Paste. False when the kit's own paste should do it.
 fn paste_text(view: &mut DocView, text: &str, linewise: bool, force: bool, w: &mut Window, cx: &mut Context<DocView>) -> bool {
     let state = view.state.clone();
     let (doc, sels) = {
         let s = state.read(cx);
         (s.text().to_string(), selections(s))
     };
-    let reformat = smart(view, |s| matches!(s.editor.smart_keys.reformat_on_paste.as_str(), "indentBlock" | "indentEachLine"));
-    let out = if linewise && sels.iter().all(|s| s.empty()) {
-        Some(paste_above(&doc, &sels, text))
-    } else if let (true, [one]) = (reformat, sels.as_slice()) {
-        reindent_paste(&doc, one, text, &view.indent)
-    } else {
-        None
-    };
-    let out = out.or_else(|| {
-        force.then(|| {
-            let sorted = sorted(&sels);
-            let edits: Vec<_> = sorted.iter().map(|s| (s.range(), text.to_owned())).collect();
-            let carets = sorted.iter().map(|s| Sel::caret(map_pos(&edits, s.range().end) + text.len())).collect();
-            Out { edits, sels: carets }
-        })
+    let (reformat, mode) = smart(view, |s| {
+        let k = &s.editor.smart_keys;
+        (matches!(k.reformat_on_paste.as_str(), "indentBlock" | "indentEachLine"), k.line_paste_mode.clone())
     });
-    let Some(out) = out else { return false };
+    let Some(out) = plan_paste(&doc, &sels, text, linewise, &mode, reformat, &view.indent, force) else { return false };
     let ranges = crate::importpaste::inserted(&out.edits);
     state.update(cx, |s, cx| apply(s, out, w, cx));
     crate::importpaste::note(view, ranges, cx);
@@ -767,10 +824,14 @@ pub fn paste_entry(view: &mut DocView, index: usize, w: &mut Window, cx: &mut Co
     }
 }
 
+/// The selected texts in document order, one per line, as the kit copies them.
+pub fn selected_text(t: &str, sels: &[Sel]) -> String {
+    sorted(sels).iter().filter(|s| !s.empty()).map(|s| &t[s.range()]).collect::<Vec<_>>().join("\n")
+}
+
 fn remember_selection(view: &DocView, cx: &mut Context<DocView>) {
     let s = view.state.read(cx);
-    let text = s.text().to_string();
-    let joined = selections(s).iter().filter(|s| !s.empty()).map(|s| &text[s.range()]).collect::<Vec<_>>().join("\n");
+    let joined = selected_text(&s.text().to_string(), &selections(s));
     cx.default_global::<ClipHistory>().record(joined, false);
 }
 
@@ -1171,6 +1232,9 @@ fn clip_line(view: &mut DocView, cut: bool, w: &mut Window, cx: &mut Context<Doc
     cx.default_global::<ClipHistory>().record(copied, true);
     if cut {
         edit(view, w, cx, |t, s, _| delete_lines(t, s));
+    } else if smart(view, |s| s.editor.smart_keys.select_copied_line) {
+        let state = view.state.clone();
+        state.update(cx, |s, cx| set_selections(s, &copied_selection(&text, &sels), cx));
     }
     cx.stop_propagation();
 }
@@ -1212,7 +1276,21 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
             w.dispatch_action(Enter { secondary: false, shift: true }.boxed_clone(), cx);
             return;
         }
-        edit(this, w, cx, |t, s, _| Some(start_new_line(t, s)))
+        if this.read_only {
+            return;
+        }
+        let state = this.state.clone();
+        let (text, sels) = {
+            let s = state.read(cx);
+            (s.text().to_string(), selections(s))
+        };
+        let indents: std::collections::HashMap<usize, String> = sels
+            .iter()
+            .map(|s| line_end(&text, s.head))
+            .map(|at| (at, state.update(cx, |s, _| s.indent_of_next_line_at(at))))
+            .collect();
+        let out = start_new_line(&text, &sels, &|at| indents[&at].clone());
+        state.update(cx, |s, cx| apply(s, out, w, cx));
     }))
     .on_action(cx.listener(|this, _: &PasteFromHistory, _, cx| {
         if this.read_only {
@@ -1621,9 +1699,14 @@ mod tests {
 
     #[test]
     fn start_new_line_keeps_the_line_indent_from_any_column() {
-        let o = start_new_line("  ab\ncd", &[caret(3)]);
+        let same = |at: usize| "  ab\ncd"[..at].rsplit('\n').next().map(|l| l[..l.len() - l.trim_start().len()].to_owned()).unwrap();
+        let o = start_new_line("  ab\ncd", &[caret(3)], &same);
         assert_eq!(run("  ab\ncd", &o), "  ab\n  \ncd");
         assert_eq!(o.sels, [caret(7)]);
+        let deeper = |_: usize| "    ".to_owned();
+        let o = start_new_line("if (x) {", &[caret(2)], &deeper);
+        assert_eq!(run("if (x) {", &o), "if (x) {\n    ");
+        assert_eq!(o.sels, [caret(13)]);
     }
 
     #[test]
@@ -1665,5 +1748,56 @@ mod tests {
         }
         assert_eq!(h.0.len(), MAX_CLIPS);
         assert_eq!(clip_label("\n  first  \nsecond"), "first  (3 lines)");
+    }
+
+    #[test]
+    fn join_keeps_a_selection_end_that_was_inside_the_removed_indent() {
+        let t = "a\n    b";
+        let o = join_lines(t, &[Sel { anchor: 0, head: 4 }]).unwrap();
+        assert_eq!(run(t, &o), "a b");
+        assert_eq!(o.sels, [Sel { anchor: 0, head: 1 }]);
+    }
+
+    #[test]
+    fn history_paste_puts_the_caret_after_the_text() {
+        let indent = crate::indent::Indent { tab_size: 4, insert_spaces: true, indent_size: None };
+        let plan = |t: &str, sels: &[Sel]| plan_paste(t, sels, "XY", false, "above", false, &indent, true).unwrap();
+        let o = plan("ab", &[caret(1)]);
+        assert_eq!((run("ab", &o), o.sels), ("aXYb".to_owned(), vec![caret(3)]));
+        let o = plan("ab cd", &[Sel { anchor: 0, head: 2 }, caret(5)]);
+        assert_eq!((run("ab cd", &o), o.sels), ("XY cdXY".to_owned(), vec![caret(2), caret(7)]));
+        assert!(plan_paste("ab", &[caret(1)], "XY", false, "above", false, &indent, false).is_none());
+    }
+
+    #[test]
+    fn line_paste_follows_the_mode() {
+        let t = "ab\ncd";
+        let o = line_paste(t, &[caret(4)], "x\n", "above").unwrap();
+        assert_eq!((run(t, &o), o.sels), ("ab\nx\ncd".to_owned(), vec![caret(6)]));
+        let o = line_paste(t, &[caret(4)], "x\n", "caret").unwrap();
+        assert_eq!((run(t, &o), o.sels), ("ab\ncx\nd".to_owned(), vec![caret(6)]));
+        let o = line_paste(t, &[caret(4)], "x\n", "trim").unwrap();
+        assert_eq!((run(t, &o), o.sels), ("ab\ncxd".to_owned(), vec![caret(5)]));
+        let o = line_paste(t, &[caret(3)], "x\n", "trim").unwrap();
+        assert_eq!(run(t, &o), "ab\nx\ncd");
+        assert!(line_paste(t, &[caret(1), caret(4)], "x\n", "caret").is_none());
+    }
+
+    #[test]
+    fn copied_lines_are_selected_and_selections_join_in_document_order() {
+        assert_eq!(copied_selection("ab\ncd", &[caret(1), caret(4)]), [Sel { anchor: 0, head: 3 }, Sel { anchor: 3, head: 5 }]);
+        let t = "one two three";
+        let sels = [Sel { anchor: 8, head: 13 }, Sel { anchor: 0, head: 3 }];
+        assert_eq!(selected_text(t, &sels), "one\nthree");
+    }
+
+    #[test]
+    fn paste_on_an_empty_line_starts_at_the_indent_above() {
+        let indent = crate::indent::Indent { tab_size: 4, insert_spaces: true, indent_size: None };
+        let t = "fn f() {\n    a;\n\n}";
+        let o = reindent_paste(t, &caret(16), "if x {\n    y\n}", &indent).unwrap();
+        assert_eq!(run(t, &o), "fn f() {\n    a;\n    if x {\n        y\n    }\n}");
+        let o = reindent_paste("a\n\nb", &caret(2), "p\n  q", &indent).unwrap();
+        assert_eq!(run("a\n\nb", &o), "a\np\nq\nb");
     }
 }

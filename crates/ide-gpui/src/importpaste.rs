@@ -377,7 +377,7 @@ mod tests {
             }),
             command: None,
             data: None,
-            server: Default::default(),
+            server: ide_core::ServerId(0),
         }
     }
 
