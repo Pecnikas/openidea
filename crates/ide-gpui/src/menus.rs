@@ -22,6 +22,7 @@ actions!(
         ViewCommit,
         ViewGit,
         ViewProblems,
+        ViewTodo,
         ViewStructure,
         ViewBookmarks,
         ViewTerminal,
@@ -40,6 +41,7 @@ actions!(
         GitInit,
         GitCommit,
         GitShowHistory,
+        GitShowHistoryForSelection,
         GitCommitAndPush,
         GitBranches,
         LocalHistoryShow,
@@ -89,7 +91,11 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
             crate::templates::InsertLiveTemplate,
             crate::templates::SurroundWith,
             crate::templates::SurroundWithLiveTemplate,
-            OptimizeImports
+            OptimizeImports,
+            JoinLines,
+            ToggleCase,
+            StartNewLine,
+            PasteFromHistory
         );
     }
     let project = ws.project().map(|p| p.trusted);
@@ -100,6 +106,7 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     on!(true, ViewCommit, |this, window, cx| this.open_tool(ToolId::Commit, window, cx));
     on!(true, ViewGit, |this, window, cx| this.open_tool(ToolId::Git, window, cx));
     on!(true, ViewProblems, |this, window, cx| this.open_tool(ToolId::Problems, window, cx));
+    on!(true, ViewTodo, |this, window, cx| this.open_tool(ToolId::Todo, window, cx));
     on!(true, ViewBookmarks, |this, window, cx| this.open_tool(ToolId::Bookmarks, window, cx));
     let editing = ws.active_editor(cx).is_some();
     on!(editing, crate::bookmarks::ToggleBookmark, |this, _, cx| {
@@ -178,12 +185,23 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
             this.show_file_history(path, cx);
         }
     });
+    on!(in_repo, GitShowHistoryForSelection, |this, _, cx| {
+        if let Some((path, lines)) = this.active_editor(cx).map(|v| v.read(cx).selected_lines(cx)) {
+            this.show_selection_history(path, lines, cx);
+        }
+    });
     on!(true, LocalHistoryShow, |this, _, cx| {
         if let Some(path) = this.active_editor(cx).map(|v| v.read(cx).path.clone()) {
             this.open_local_history(path, cx);
         }
     });
     on!(true, RecentChanges, |this, window, cx| this.show_recent_changes(window, cx));
+    on!(true, crate::viewopts::IncreaseFontSize, |this, _, cx| this.zoom_editors(1, cx));
+    on!(true, crate::viewopts::DecreaseFontSize, |this, _, cx| this.zoom_editors(-1, cx));
+    on!(true, crate::viewopts::ResetFontSize, |this, _, cx| this.zoom_editors(0, cx));
+    on!(editing, crate::viewopts::ToggleSoftWrap, |this, window, cx| this.toggle_soft_wrap(window, cx));
+    on!(editing, crate::viewopts::ToggleWhitespaces, |this, window, cx| this.toggle_whitespaces(window, cx));
+    on!(in_repo, crate::viewopts::ToggleInlineBlame, |this, _, cx| this.toggle_inline_blame(cx));
     on!(true, ToggleCompactMode, |this, window, cx| this.toggle_compact_mode(window, cx));
     on!(true, LocalHistoryPutLabel, |this, window, cx| this.put_label(window, cx));
     on!(in_repo, GitBranches, |this, _, cx| this.git_bar().update(cx, |b, cx| b.toggle(cx)));
@@ -195,6 +213,7 @@ fn tools() -> Vec<MenuItem> {
         MenuItem::action("Project", ViewProject),
         MenuItem::action("Git", ViewGit),
         MenuItem::action("Problems", ViewProblems),
+        MenuItem::action("TODO", ViewTodo),
         MenuItem::action("Structure", ViewStructure),
         MenuItem::action("Bookmarks", ViewBookmarks),
         MenuItem::action("Find in Files", FindInFiles),
@@ -203,6 +222,12 @@ fn tools() -> Vec<MenuItem> {
         MenuItem::action("Debug", ViewDebug),
         MenuItem::separator(),
         MenuItem::action("Compact Mode", ToggleCompactMode).checked(crate::theme::compact()),
+        MenuItem::separator(),
+        MenuItem::action("Soft-Wrap", crate::viewopts::ToggleSoftWrap).checked(crate::viewopts::checks()[0]),
+        MenuItem::action("Show Whitespaces", crate::viewopts::ToggleWhitespaces).checked(crate::viewopts::checks()[1]),
+        MenuItem::action("Increase Font Size", crate::viewopts::IncreaseFontSize),
+        MenuItem::action("Decrease Font Size", crate::viewopts::DecreaseFontSize),
+        MenuItem::action("Reset Font Size", crate::viewopts::ResetFontSize),
     ]
 }
 
@@ -210,7 +235,7 @@ fn tools() -> Vec<MenuItem> {
 pub fn debug_items() -> Vec<MenuItem> {
     use crate::debug::{
         PauseDebug, ReloadChangedClasses, Resume, RunToCursor, StartDebug, StepInto, StepOut, StepOver, StopDebug,
-        ToggleBreakpoint,
+        ToggleBreakpoint, ViewBreakpoints,
     };
     vec![
         MenuItem::action("Debug", StartDebug),
@@ -224,6 +249,7 @@ pub fn debug_items() -> Vec<MenuItem> {
         MenuItem::action("Reload Changed Classes", ReloadChangedClasses),
         MenuItem::separator(),
         MenuItem::action("Toggle Breakpoint", ToggleBreakpoint),
+        MenuItem::action("View Breakpoints\u{2026}", ViewBreakpoints),
     ]
 }
 
@@ -267,7 +293,12 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Cut", Cut),
                 MenuItem::action("Copy", Copy),
                 MenuItem::action("Paste", Paste),
+                MenuItem::action("Paste from History\u{2026}", PasteFromHistory),
                 MenuItem::action("Select All", SelectAll),
+                MenuItem::separator(),
+                MenuItem::action("Join Lines", JoinLines),
+                MenuItem::action("Toggle Case", ToggleCase),
+                MenuItem::action("Start New Line", StartNewLine),
                 MenuItem::separator(),
                 MenuItem::action("Find\u{2026}", FindInFile),
                 MenuItem::action("Replace\u{2026}", ReplaceInFile),
@@ -326,6 +357,8 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Commit\u{2026}", GitCommit),
                 MenuItem::action("Commit and Push", GitCommitAndPush),
                 MenuItem::action("Show History", GitShowHistory),
+                MenuItem::action("Show History for Selection", GitShowHistoryForSelection),
+                MenuItem::action("Show Inline Blame", crate::viewopts::ToggleInlineBlame).checked(crate::viewopts::checks()[2]),
                 MenuItem::action("Show Local History", LocalHistoryShow),
                 MenuItem::action("Recent Changes", RecentChanges),
                 MenuItem::action("Local History: Put Label\u{2026}", LocalHistoryPutLabel),

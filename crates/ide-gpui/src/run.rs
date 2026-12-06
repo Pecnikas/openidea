@@ -7,6 +7,7 @@
 use crate::backend::{Backend, BackendEvent};
 use crate::debug::Debugger;
 use crate::envdialog::EnvEditor;
+use crate::findbar::{Closed, FindBar};
 use crate::icons;
 use crate::links::{self, Link};
 use crate::prompt::{Choice, Prompt};
@@ -23,7 +24,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::select::{Select, SelectItem, SelectState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -88,7 +89,7 @@ pub struct Run {
     soft_wrap: bool,
     trace_at: Option<usize>,
     window: Rc<Cell<Option<AnyWindowHandle>>>,
-    find: Option<(Entity<InputState>, Subscription)>,
+    find: Option<(Entity<FindBar>, Subscription)>,
     find_open: bool,
     more_at: Option<Point<Pixels>>,
     _events: Subscription,
@@ -151,6 +152,10 @@ impl Run {
 
     pub fn soft_wrap(&self) -> bool {
         self.soft_wrap
+    }
+
+    pub fn find_query(&self, cx: &App) -> Option<String> {
+        self.find.as_ref().map(|(bar, _)| bar.read(cx).query(cx))
     }
 
     pub fn find_open(&self) -> bool {
@@ -1136,26 +1141,18 @@ impl Run {
             )
     }
 
-    fn find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        if self.find.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
-            let sub = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
-                let query = input.read(cx).value().to_string();
-                let Some(view) = this.tabs.get(this.active).map(|t| t.view.clone()) else { return };
-                match event {
-                    InputEvent::Change => view.update(cx, |v, cx| {
-                        v.unselect();
-                        v.find(&query, true, cx);
-                    }),
-                    InputEvent::PressEnter { .. } => {
-                        view.update(cx, |v, cx| v.find(&query, true, cx));
-                    }
-                    _ => {}
-                }
+    fn find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<FindBar>> {
+        let view = self.tabs.get(self.active)?.view.clone();
+        if !self.find.as_ref().is_some_and(|(bar, _)| bar.read(cx).view_id() == view.entity_id()) {
+            let bar = cx.new(|cx| FindBar::new(view, window, cx));
+            let sub = cx.subscribe(&bar, |this, _, _: &Closed, cx| {
+                this.find_open = false;
+                this.find = None;
+                cx.notify();
             });
-            self.find = Some((input, sub));
+            self.find = Some((bar, sub));
         }
-        self.find.as_ref().unwrap().0.clone()
+        self.find.as_ref().map(|(bar, _)| bar.clone())
     }
 }
 
@@ -1167,7 +1164,7 @@ impl Render for Run {
         if let Some(tab) = self.tabs.get(self.active) {
             tab.view.update(cx, |v, cx| v.set_soft_wrap(wrap, cx));
         }
-        let find = if self.find_open { Some(self.find_bar(window, cx)) } else { None };
+        let find = if self.find_open { self.find_bar(window, cx) } else { None };
         let panel = self.tabs.get(self.active).and_then(|t| t.tests.as_ref()).map(|t| t.1.clone());
         let selected_output = panel.as_ref().and_then(|p| p.read(cx).selected_output());
         let output_el = selected_output.map(|l| self.test_output(l, cx).into_any_element());
@@ -1223,7 +1220,7 @@ impl Render for Run {
         let active = self.tabs.get(self.active);
         let running = active.is_some_and(|t| t.exit.is_none());
         let has = active.is_some();
-        let at_end = active.is_some_and(|t| t.view.read(cx).display_offset() == 0);
+        let at_end = active.is_some_and(|t| t.view.read(cx).following());
         let rerun = active.map(|t| t.config.clone());
         let empty = self.message.clone().unwrap_or_else(|| "Pick a configuration and press Run.".into());
         let toolbar = div()
@@ -1328,6 +1325,13 @@ impl Render for Run {
             .size_full()
             .flex()
             .flex_col()
+            .on_action(cx.listener(|this, _: &crate::term::Find, window, cx| {
+                this.find_open = true;
+                cx.notify();
+                if let Some(bar) = this.find.as_ref().map(|(bar, _)| bar.clone()) {
+                    window.defer(cx, move |window, cx| bar.update(cx, |b, cx| b.focus(window, cx)));
+                }
+            }))
             .child(
                 div()
                     .flex_none()
@@ -1358,14 +1362,7 @@ impl Render for Run {
                             .flex()
                             .flex_col()
                             .when_some(find, |d, input| {
-                                d.child(
-                                    div()
-                                        .flex_none()
-                                        .p_1()
-                                        .border_b_1()
-                                        .border_color(theme.border)
-                                        .child(Input::new(&input)),
-                                )
+                                d.child(input)
                             })
                             .child(div().flex_1().min_h_0().p_1().map(|d| match active {
                                 Some(_) if output_el.is_some() => d.child(output_el.unwrap()),

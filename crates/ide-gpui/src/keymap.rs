@@ -86,6 +86,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("alt-shift-tab", PrevSplitter, ws),
         // navigate.fileStructure
         KeyBinding::new("cmd-f12", FileStructure, ws),
+        KeyBinding::new("ctrl-shift-.", crate::viewopts::IncreaseFontSize, ws),
+        KeyBinding::new("ctrl-shift-,", crate::viewopts::DecreaseFontSize, ws),
         // find.inFile (kit), find.replaceInFile, find.next / previous, find.inPath, find.usages
         KeyBinding::new("cmd-f", FindInFile, ed),
         KeyBinding::new("cmd-r", ReplaceInFile, ed),
@@ -124,6 +126,11 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("alt-shift-down", MoveLineDown, ed),
         KeyBinding::new("cmd-shift-up", MoveStatementUp, ed),
         KeyBinding::new("cmd-shift-down", MoveStatementDown, ed),
+        // code.joinLines, toggleCase, startNewLine; editor.pasteHistory
+        KeyBinding::new("ctrl-shift-j", JoinLines, ed),
+        KeyBinding::new("cmd-shift-u", ToggleCase, ed),
+        KeyBinding::new("shift-enter", StartNewLine, ed),
+        KeyBinding::new("cmd-shift-v", PasteFromHistory, ed),
         // code.addCaretNextOccurrence, selectAllOccurrences, addCaretsToLineEnds
         KeyBinding::new("ctrl-g", AddNextOccurrence, ed),
         KeyBinding::new("ctrl-cmd-g", SelectAllOccurrences, ed),
@@ -165,6 +172,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("f3", crate::bookmarks::ToggleBookmark, ws),
         KeyBinding::new("cmd-f3", crate::bookmarks::ShowBookmarks, ws),
         KeyBinding::new("alt-f3", crate::bookmarks::ToggleBookmarkWithMnemonic, ws),
+        KeyBinding::new("alt-enter", crate::problems::ShowQuickFixes, Some("ProblemsPanel")),
         KeyBinding::new("enter", crate::bookmarks::OpenBookmark, Some("BookmarksPanel")),
         KeyBinding::new("f2", crate::bookmarks::RenameBookmark, Some("BookmarksPanel")),
         KeyBinding::new("delete", crate::bookmarks::DeleteBookmark, Some("BookmarksPanel")),
@@ -198,6 +206,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-d", StartDebug, ws),
         KeyBinding::new("ctrl-r", NoAction, Some("Terminal")),
         KeyBinding::new("ctrl-d", NoAction, Some("Terminal")),
+        KeyBinding::new("cmd-f", crate::term::Find, Some("Terminal")),
+        KeyBinding::new("cmd-t", crate::term::NewTab, Some("Terminal")),
+        KeyBinding::new("escape", QuickClose, Some("FindBar")),
         KeyBinding::new("cmd-f2", StopSelected, ws),
         KeyBinding::new("cmd-f9", BuildProject, ws),
         KeyBinding::new("cmd-f2", StopDebug, ws),

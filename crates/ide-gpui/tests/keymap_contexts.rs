@@ -26,3 +26,10 @@ fn a_terminal_keeps_the_keys_of_the_hierarchy_and_the_bookmarks(cx: &mut TestApp
         assert_eq!(bound(cx, key, &["Workspace", "Terminal"]), None, "{key} in a terminal");
     }
 }
+
+#[gpui_kit::test]
+fn cmd_t_pulls_in_the_workspace_and_opens_a_tab_in_a_terminal(cx: &mut TestAppContext) {
+    assert!(bound(cx, "cmd-t", &["Workspace"]).is_some_and(|n| n.ends_with("GitPull")));
+    assert!(bound(cx, "cmd-t", &["Workspace", "Terminal"]).is_some_and(|n| n.ends_with("NewTab")));
+    assert!(bound(cx, "cmd-f", &["Workspace", "Terminal"]).is_some_and(|n| n.ends_with("Find")));
+}

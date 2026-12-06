@@ -4,7 +4,7 @@ mod common;
 
 use common::{Rig, rig_with};
 use gpui_kit::component::input::Position;
-use gpui_kit::{Modifiers, MouseButton, TestAppContext, point, px};
+use gpui_kit::{AppContext as _, Modifiers, MouseButton, TestAppContext, point, px};
 
 #[gpui_kit::test]
 fn f3_and_mnemonics_fill_the_window_and_a_click_goes_to_the_line(cx: &mut TestAppContext) {
@@ -188,7 +188,6 @@ fn the_project_tree_bookmarks_a_file_and_the_window_lists_it(cx: &mut TestAppCon
 
 #[gpui_kit::test]
 fn a_bookmark_edit_is_written_later_and_off_the_ui_thread(cx: &mut TestAppContext) {
-    use gpui_kit::AppContext as _;
     let data = tempfile::tempdir().unwrap();
     let store = cx.new(|_| ide_gpui::bookmarks::Bookmarks::new(data.path().to_owned()));
     let root = std::path::PathBuf::from("/proj");
@@ -225,4 +224,151 @@ fn remove_all_asks_first(cx: &mut TestAppContext) {
     assert_eq!(store.read_with(&rig.cx, |b, _| b.items().len()), 1);
     answer(&mut rig, "Remove All");
     assert_eq!(store.read_with(&rig.cx, |b, _| b.items().len()), 0);
+}
+
+fn right_click(rig: &mut Rig, selector: &'static str) {
+    rig.cx.update(|window, _| window.refresh());
+    let at = rig.cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}")).center();
+    rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    rig.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    rig.cx.run_until_parked();
+}
+
+fn click(rig: &mut Rig, selector: &'static str) {
+    let at = rig.cx.debug_bounds(selector).unwrap_or_else(|| panic!("{selector}")).center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    rig.cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn named_lists_are_made_renamed_given_a_default_and_deleted_from_the_window(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\n")]);
+    let store = rig.ws.read_with(&rig.cx, |w, _| w.bookmarks());
+    rig.cx.update(|_, cx| store.update(cx, |b, cx| b.toggle(std::path::Path::new("/p/a.txt"), 0, "x", None, cx)));
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Bookmarks, cx)));
+    rig.cx.run_until_parked();
+    let names = |rig: &Rig| store.read_with(&rig.cx, |b, _| b.lists().iter().map(|l| l.name.clone()).collect::<Vec<_>>());
+    assert_eq!(names(&rig).len(), 1);
+
+    right_click(&mut rig, "bookmark-list-0");
+    click(&mut rig, "bookmark-list-menu-0");
+    assert_eq!(title(&rig).as_deref(), Some("New Bookmark List"));
+    type_into_prompt(&mut rig, "Work");
+    answer(&mut rig, "Create");
+    assert_eq!(names(&rig)[1], "Work");
+
+    right_click(&mut rig, "bookmark-list-1");
+    click(&mut rig, "bookmark-list-menu-2");
+    let default = store.read_with(&rig.cx, |b, _| b.lists().iter().position(|l| l.id == b.default_list()));
+    assert_eq!(default, Some(1), "Make Default");
+
+    right_click(&mut rig, "bookmark-list-1");
+    click(&mut rig, "bookmark-list-menu-1");
+    assert_eq!(title(&rig).as_deref(), Some("Rename Bookmark List"));
+    type_into_prompt(&mut rig, "Later");
+    answer(&mut rig, "Rename");
+    assert_eq!(names(&rig)[1], "Later");
+
+    let id = store.read_with(&rig.cx, |b, _| b.lists()[1].id.clone());
+    rig.cx.update(|_, cx| store.update(cx, |b, cx| b.move_to_list(ide_gpui::bookmarks::Mark::Line(0), &id, cx)));
+    assert_eq!(store.read_with(&rig.cx, |b, _| b.list_of(ide_gpui::bookmarks::Mark::Line(0)).to_owned()), id);
+
+    right_click(&mut rig, "bookmark-list-1");
+    click(&mut rig, "bookmark-list-menu-3");
+    assert_eq!(title(&rig).as_deref(), Some("Delete Bookmark List"));
+    answer(&mut rig, "Delete");
+    assert_eq!(names(&rig).len(), 1);
+    assert_eq!(store.read_with(&rig.cx, |b, _| b.items().len()), 0, "the bookmark went with its list");
+}
+
+#[gpui_kit::test]
+fn lists_and_the_list_of_each_bookmark_are_kept_with_the_project(cx: &mut TestAppContext) {
+    use ide_gpui::bookmarks::{Bookmarks, Mark};
+    let data = tempfile::tempdir().unwrap();
+    let root = std::path::PathBuf::from("/proj");
+    let store = cx.new(|_| Bookmarks::new(data.path().to_owned()));
+    store.update(cx, |b, cx| {
+        b.set_root(Some(root.clone()), cx);
+        b.toggle(std::path::Path::new("/proj/a.txt"), 3, "x", None, cx);
+        b.toggle(std::path::Path::new("/proj/a.txt"), 5, "y", None, cx);
+        let id = b.new_list("Work", cx).unwrap();
+        b.move_to_list(Mark::Line(1), &id, cx);
+        assert!(b.new_list(" Work ", cx).is_err(), "a name is taken once");
+        assert!(b.new_list("  ", cx).is_err());
+        b.set_default_list(&id, cx);
+    });
+    drop(store);
+    cx.run_until_parked();
+    let store = cx.new(|_| Bookmarks::new(data.path().to_owned()));
+    store.update(cx, |b, cx| b.set_root(Some(root), cx));
+    store.read_with(cx, |b, _| {
+        assert_eq!(b.lists().iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["proj", "Work"]);
+        assert_eq!(b.default_list(), b.lists()[1].id);
+        assert_eq!(b.list_of(Mark::Line(0)), b.lists()[0].id);
+        assert_eq!(b.list_of(Mark::Line(1)), b.lists()[1].id);
+    });
+}
+
+#[gpui_kit::test]
+fn the_move_to_another_list_menu_moves_a_bookmark(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\n")]);
+    let store = rig.ws.read_with(&rig.cx, |w, _| w.bookmarks());
+    rig.cx.update(|_, cx| {
+        store.update(cx, |b, cx| {
+            b.toggle(std::path::Path::new("/p/a.txt"), 0, "x", None, cx);
+            b.new_list("Work", cx).unwrap();
+        })
+    });
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Bookmarks, cx)));
+    rig.cx.run_until_parked();
+    right_click(&mut rig, "bookmark-row-0");
+    let sub = rig.cx.debug_bounds("bookmark-menu-sub-2").expect("Move to Another List").center();
+    rig.cx.simulate_mouse_move(sub, None, Modifiers::none());
+    rig.cx.run_until_parked();
+    click(&mut rig, "bookmark-menu-2-101");
+    let moved = store.read_with(&rig.cx, |b, _| b.list_of(ide_gpui::bookmarks::Mark::Line(0)) == b.lists()[1].id);
+    assert!(moved, "the bookmark is in the Work list");
+}
+
+#[gpui_kit::test]
+fn a_file_bookmark_stays_in_the_list_it_was_made_in(cx: &mut TestAppContext) {
+    use ide_gpui::bookmarks::{Bookmarks, Mark, PathBookmark};
+    let data = tempfile::tempdir().unwrap();
+    let store = cx.new(|_| Bookmarks::new(data.path().to_owned()));
+    store.update(cx, |b, cx| {
+        b.toggle_paths(&[PathBookmark { path: "/p/a.txt".into(), dir: false }], cx);
+        let a = b.default_list().to_owned();
+        let work = b.new_list("Work", cx).unwrap();
+        b.set_default_list(&work, cx);
+        b.delete_list(&work, cx);
+        assert_eq!(b.paths().len(), 1);
+        assert_eq!(b.list_of(Mark::Path(0)), a);
+    });
+}
+
+#[gpui_kit::test]
+fn a_list_header_selects_without_folding_and_delete_asks_with_the_list_name(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.txt", b"one\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let store = rig.ws.read_with(&rig.cx, |w, _| w.bookmarks());
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Bookmarks, cx)));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    assert!(rig.cx.debug_bounds("bookmark-list-0").is_some(), "the header of a lone empty list is there");
+    rig.cx.update(|_, cx| store.update(cx, |b, cx| b.toggle(std::path::Path::new("/p/a.txt"), 0, "x", None, cx)));
+    rig.cx.update(|_, cx| store.update(cx, |b, cx| drop(b.new_list("Work", cx))));
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+
+    click(&mut rig, "bookmark-list-0");
+    rig.cx.update(|window, _| window.refresh());
+    assert!(rig.cx.debug_bounds("bookmark-row-0").is_some(), "a click on the header does not fold the list");
+    click(&mut rig, "bookmark-list-fold-0");
+    rig.cx.update(|window, _| window.refresh());
+    assert!(rig.cx.debug_bounds("bookmark-row-0").is_none(), "the chevron folds it");
+    click(&mut rig, "bookmark-list-fold-0");
+
+    rig.cx.simulate_keystrokes("delete");
+    rig.cx.run_until_parked();
+    assert_eq!(title(&rig).as_deref(), Some("Delete Bookmark List"));
 }

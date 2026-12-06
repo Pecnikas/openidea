@@ -8,6 +8,7 @@ mod branchmenu;
 mod checks;
 mod commit;
 mod graph;
+mod history;
 mod log;
 mod merge;
 mod mutate;
@@ -22,6 +23,7 @@ pub use branchmenu::rows as branch_menu_rows;
 pub use checks::{Check, Sender as ChecksSender};
 pub use commit::{CommitAndPush, CommitPanel, CommitTab, ShowHistory, ToggleAmend, TreeRow, build as build_tree};
 pub use graph::{GraphRow, RefKind, lane_color};
+pub use history::{HistoryRow, HistoryTab};
 pub use log::LogPanel;
 pub use merge::{ConflictsDialog, How};
 pub use panel::GitBar;
@@ -126,6 +128,9 @@ pub struct Git {
     pub shelf_error: Option<String>,
     pub log_more: bool,
     pub filter: LogFilter,
+    /// The History tabs next to the Log, and the one shown (`None`: the Log).
+    pub histories: Vec<HistoryTab>,
+    pub history_shown: Option<usize>,
     /// Branch comparison shown in the log: (the other branch, the current one).
     pub compare: Option<(String, String)>,
     /// What the last update brought in: the range `from..to` and the number of commits.
@@ -205,6 +210,8 @@ impl Git {
             shelf_error: None,
             log_more: false,
             filter: LogFilter::default(),
+            histories: Vec::new(),
+            history_shown: None,
             compare: None,
             update_info: None,
             merge_seen: false,
@@ -1176,41 +1183,12 @@ impl Git {
             this.update(cx, |this, cx| {
                 if this.selected.as_deref() == Some(wanted.as_str()) {
                     this.commit_files = files;
-                    this.open_history_diff(&wanted, cx);
                     cx.notify();
                 }
             })
             .ok();
         })
         .detach();
-    }
-
-    /// File history: the log of `path` with renames followed, on the Git tool window.
-    pub fn show_history(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let filter = LogFilter { path: Some(path.to_string_lossy().into_owned()), follow: true, ..Default::default() };
-        self.set_filter(filter, cx);
-    }
-
-    /// In a file's history, selecting a commit shows what it changed in that file; a commit from before a rename
-    /// has the one file the history followed.
-    fn open_history_diff(&mut self, id: &str, cx: &mut Context<Self>) {
-        let (Some(root), Some(path)) = (self.key.clone(), self.filter.path.clone().filter(|_| self.filter.follow))
-        else {
-            return;
-        };
-        let file = match self.commit_files.as_slice() {
-            [only] => only,
-            files => match files.iter().find(|f| root.join(&f.path) == Path::new(&path)) {
-                Some(f) => f,
-                None => return,
-            },
-        };
-        let (new, old) = (root.join(&file.path), file.old_path.as_ref().map(|o| root.join(o)));
-        let id = id.to_owned();
-        let workspace = self.workspace.clone();
-        cx.defer(move |cx| {
-            workspace.update(cx, |w, cx| w.open_commit_diff(new, old, id, cx)).ok();
-        });
     }
 }
 

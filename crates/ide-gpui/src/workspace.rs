@@ -117,11 +117,12 @@ pub enum ToolId {
     Git,
     Build,
     Hierarchy,
+    Todo,
 }
 
 impl ToolId {
     /// In stripe order: the upper group, then the bottom tools as the web orders them.
-    pub const ALL: [ToolId; 12] = [
+    pub const ALL: [ToolId; 13] = [
         ToolId::Project,
         ToolId::Commit,
         ToolId::Structure,
@@ -132,6 +133,7 @@ impl ToolId {
         ToolId::Terminal,
         ToolId::Debug,
         ToolId::Problems,
+        ToolId::Todo,
         ToolId::Git,
         ToolId::Hierarchy,
     ];
@@ -145,6 +147,7 @@ impl ToolId {
             ToolId::Hierarchy => "Hierarchy",
             ToolId::Git => "Git",
             ToolId::Problems => "Problems",
+            ToolId::Todo => "TODO",
             ToolId::Search => "Find",
             ToolId::Terminal => "Terminal",
             ToolId::Run => "Run",
@@ -176,6 +179,7 @@ impl ToolId {
             ToolId::Hierarchy => "toolwindow-hierarchy",
             ToolId::Git => "toolwindow-git",
             ToolId::Problems => "toolwindow-problems",
+            ToolId::Todo => "toolwindow-todo",
             ToolId::Search => "toolwindow-find",
             ToolId::Terminal => "toolwindow-terminal",
             ToolId::Run => "toolwindow-run",
@@ -185,8 +189,14 @@ impl ToolId {
     }
 
     /// The tools whose stripe button shows from the start.
-    pub const PINNED: [ToolId; 6] =
-        [ToolId::Project, ToolId::Commit, ToolId::Structure, ToolId::Terminal, ToolId::Problems, ToolId::Git];
+    pub const PINNED: [ToolId; 6] = [
+        ToolId::Project,
+        ToolId::Commit,
+        ToolId::Structure,
+        ToolId::Terminal,
+        ToolId::Problems,
+        ToolId::Git,
+    ];
 
     pub fn shortcut(self) -> Option<&'static str> {
         match self {
@@ -200,7 +210,7 @@ impl ToolId {
             ToolId::Git => Some("\u{2318}9"),
             ToolId::Commit => Some("\u{2318}0"),
             ToolId::Terminal => Some("\u{2325}F12"),
-            ToolId::Build | ToolId::Hierarchy => None,
+            ToolId::Build | ToolId::Hierarchy | ToolId::Todo => None,
         }
     }
 }
@@ -366,6 +376,7 @@ impl Workspace {
                 ToolId::Problems,
                 cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), editors.clone(), cx)).into(),
             ),
+            (ToolId::Todo, cx.new(|cx| crate::todo::TodoPanel::new(backend.clone(), editors.clone(), window, cx)).into()),
             (ToolId::Search, search_panel.clone().into()),
             (ToolId::Terminal, term.clone().into()),
             (ToolId::Build, build.clone().into()),
@@ -386,6 +397,11 @@ impl Workspace {
             cx.subscribe_in(&tree, window, |this, _, event: &TreeEvent, window, cx| match event {
                 TreeEvent::Open(path) => this.open_file(path.clone(), None, window, cx),
                 TreeEvent::InFile(path, command) => this.in_file(path.clone(), *command, window, cx),
+                TreeEvent::Preview(path) => {
+                    this.editors.update(cx, |area, cx| area.open_preview(path.clone(), window, cx));
+                    let focus = this.tree.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                }
                 TreeEvent::Peek(path) => {
                     this.open_file(path.clone(), None, window, cx);
                     let focus = this.tree.read(cx).focus_handle(cx);
@@ -491,6 +507,12 @@ impl Workspace {
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| match event {
                 IntelEvent::Open(path, pos) => this.open_file(path.clone(), *pos, window, cx),
                 IntelEvent::Show(tool) => this.show_tool(*tool, cx),
+                IntelEvent::QuickFixes(path, pos) => {
+                    this.open_file(path.clone(), Some(*pos), window, cx);
+                    this.when_synced(path.clone(), window, cx, |view, window, cx| {
+                        view.update(cx, |v, cx| v.show_quick_fixes(window, cx))
+                    })
+                }
                 IntelEvent::Usages(path, at) => {
                     let view = this.editors.read(cx).tabs().iter().find(|t| t.read(cx).path == *path).cloned();
                     match view {
@@ -794,8 +816,24 @@ impl Workspace {
         self.editors.update(cx, |a, cx| a.open_diff(tab, cx));
     }
 
+    /// Opens `path` as a tab without showing it, so the diff viewer can edit its document.
+    pub fn open_doc_behind(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<EditorArea> {
+        self.editors.update(cx, |a, cx| a.open_behind(path, window, cx));
+        self.editors.clone()
+    }
+
     pub fn show_file_history(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.git(cx).update(cx, |g, cx| g.show_history(&path, cx));
+        self.show_tool(ToolId::Git, cx);
+    }
+
+    pub fn show_selection_history(&mut self, path: PathBuf, lines: (u32, u32), cx: &mut Context<Self>) {
+        self.git(cx).update(cx, |g, cx| g.show_selection_history(&path, lines, cx));
         self.show_tool(ToolId::Git, cx);
     }
 
@@ -946,10 +984,33 @@ impl Workspace {
     /// Opens `path`, then runs the editor command on it once the host holds its text.
     fn in_file(&mut self, path: PathBuf, command: FileCommand, window: &mut Window, cx: &mut Context<Self>) {
         self.open_file(path.clone(), None, window, cx);
+        self.when_synced(path, window, cx, move |view, window, cx| {
+            view.update(cx, |v, cx| match command {
+                FileCommand::Reformat => v.format_document(window, cx),
+                FileCommand::OptimizeImports => crate::actions::optimize_imports(v, window, cx),
+            })
+        })
+    }
+
+    /// Focuses the editor of `path` once the host holds its text, then runs `run` on its view directly: an action
+    /// dispatched in the step that moved the focus goes to the focus of the last drawn frame and is lost.
+    fn when_synced(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl Fn(&Entity<DocView>, &mut Window, &mut App) + 'static,
+    ) {
         cx.spawn_in(window, async move |this, cx| {
             for _ in 0..100 {
                 let done = this.update_in(cx, |this, window, cx| {
-                    let Some(view) = this.editors.read(cx).tabs().iter().find(|t| t.read(cx).path == path).cloned()
+                    let area = this.editors.read(cx);
+                    // In a split the caret moved in the view of the focused group, which may be the second view.
+                    let Some(view) = area
+                        .active()
+                        .filter(|v| v.read(cx).path == path)
+                        .or_else(|| area.tabs().iter().find(|t| t.read(cx).path == path))
+                        .cloned()
                     else {
                         return false;
                     };
@@ -960,12 +1021,7 @@ impl Workspace {
                     }
                     let focus = state.read(cx).focus_handle(cx);
                     window.focus(&focus, cx);
-                    match command {
-                        FileCommand::Reformat => window.dispatch_action(lsp::FormatDocument.boxed_clone(), cx),
-                        FileCommand::OptimizeImports => {
-                            window.dispatch_action(crate::actions::OptimizeImports.boxed_clone(), cx)
-                        }
-                    }
+                    run(&view, window, cx);
                     true
                 });
                 if done.unwrap_or(true) {
@@ -1937,6 +1993,10 @@ impl Workspace {
             .hover(|d| d.bg(p.toolbar_hover))
             .child(icons::icon(icon, metrics::ICON, cx))
             .tooltip(theme::tooltip(tip))
+    }
+
+    pub fn todo(&self) -> Entity<crate::todo::TodoPanel> {
+        self.panel(ToolId::Todo).downcast().expect("the todo panel")
     }
 
     pub fn problems(&self) -> Entity<ProblemsPanel> {

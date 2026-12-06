@@ -495,6 +495,27 @@ fn run_to_cursor_stops_at_the_cursor_line(cx: &mut TestAppContext) {
     rig.until("the result tree", |cx| d.read_with(cx, |d, _| !d.eval_rows().is_empty()));
     let rows = dbg.read_with(&rig.cx, |d, _| d.eval_rows());
     assert!(rows[0].3.ends_with("20"), "{rows:?}");
+    let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
+    let task = rig.cx.update(|_, cx| {
+        backend.call_trusted(cx, |host, w| async move {
+            let filters = ide_host::ops::debug::debug_exception_filters(&host, &w)?;
+            let first = filters.iter().flat_map(|s| s.filters.iter()).next().map(|f| f.filter.clone());
+            if let Some(f) = &first {
+                ide_host::ops::debug::debug_set_exception_breakpoints(&host, [(f.clone(), true)].into()).await?;
+            }
+            Ok((filters.len(), first))
+        })
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    rig.cx.update(|_, cx| cx.spawn(async move |_| drop(tx.send(task.await))).detach());
+    let mut out = None;
+    rig.until("the host answer", |_| {
+        out = rx.try_recv().ok();
+        out.is_some()
+    });
+    let (sessions, first) = out.unwrap().expect("the host takes the choice");
+    assert_eq!(sessions, 1);
+    assert!(first.is_some(), "the adapter offers filters");
     rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
     let d = dbg.clone();
     rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live()));
@@ -795,7 +816,7 @@ fn the_toolbar_has_icon_buttons_in_the_web_order_and_mute_reaches_the_breakpoint
     rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
     rig.cx.simulate_keystrokes("cmd-shift-f8");
     rig.cx.run_until_parked();
-    assert!(rig.cx.debug_bounds("dbg-tab-bps").is_some());
+    assert!(rig.cx.debug_bounds("bpd-lines").is_some(), "cmd-shift-F8 opens the Breakpoints dialog");
 }
 
 #[gpui_kit::test]
@@ -1036,4 +1057,112 @@ fn a_gutter_test_session_that_ended_is_rerun_from_the_kept_configuration(cx: &mu
     let d = dbg.clone();
     rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live()));
     assert!(stopped, "the rerun did not stop at the breakpoint");
+}
+
+fn at(rig: &mut Rig, s: &'static str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    rig.cx.debug_bounds(s).unwrap_or_else(|| panic!("no {s}"))
+}
+
+fn leak(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+fn show_debug(rig: &mut Rig) {
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Debug, cx)));
+    rig.cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_lone_session_has_a_tab_with_a_state_icon_and_a_close_that_removes_it(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stand_at(file.clone(), 0, cx)));
+    show_debug(&mut rig);
+    let (id, icon) = dbg.read_with(&rig.cx, |d, _| {
+        let id = d.sessions()[0].0;
+        (id, d.session_icon(id))
+    });
+    assert_eq!(icon, "thread-suspended", "stopped at a line");
+    assert!(rig.cx.debug_bounds(leak(format!("dbg-session-{}", id.0))).is_some(), "the tab of the only session");
+    let close = rig.cx.debug_bounds(leak(format!("dbg-session-close-{}", id.0))).expect("its close button");
+    rig.cx.simulate_click(close.center(), Modifiers::default());
+    rig.until("the session is gone", |cx| dbg.read_with(cx, |d, _| d.sessions().is_empty()));
+    assert!(rig.cx.debug_bounds(leak(format!("dbg-session-{}", id.0))).is_none());
+}
+
+#[gpui_kit::test]
+fn the_breakpoints_dialog_lists_line_breakpoints_and_hints_at_exception_breakpoints(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| {
+        bps.update(cx, |b, cx| {
+            b.toggle(&file, 1, cx);
+            b.toggle(&file, LOOP_LINE, cx);
+            b.update(&file, LOOP_LINE, |bp| bp.condition = Some("i == 3".into()), cx);
+        })
+    });
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|window, cx| ide_gpui::debug::open_breakpoints(dbg.clone(), window, cx));
+    rig.cx.run_until_parked();
+    let (heading, exceptions) = (at(&mut rig, "bpd-lines"), at(&mut rig, "bpd-exceptions"));
+    assert!(heading.origin.y < at(&mut rig, "bpd-line-0").origin.y && at(&mut rig, "bpd-line-1").origin.y < exceptions.origin.y);
+    assert!(exceptions.origin.y < at(&mut rig, "bpd-exceptions-hint").origin.y, "no session: only the hint");
+    assert!(rig.cx.debug_bounds("bpd-filter-0").is_none());
+    let remove = at(&mut rig, "bpd-rm-0").center();
+    rig.cx.simulate_click(remove, Modifiers::default());
+    rig.cx.run_until_parked();
+    assert_eq!(lines(&mut rig, &file), vec![LOOP_LINE]);
+    assert!(rig.cx.debug_bounds("bpd-line-1").is_none());
+}
+
+#[gpui_kit::test]
+fn a_live_adapter_offers_exception_filters_and_accepts_a_choice(cx: &mut TestAppContext) {
+    if ide_dap::adapter::resolve_binary("lldb-dap", Path::new("/")).is_none() {
+        println!("SKIPPED: lldb-dap is not installed on this machine");
+        return;
+    }
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&file, LOOP_LINE, cx)));
+    select(&mut rig, config(&["run", "--target-dir", "target"]));
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start(cx)));
+    let d = dbg.clone();
+    rig.until("a stop or a start failure", |cx| d.read_with(cx, |d, _| d.is_stopped() || d.message().is_some()));
+    if let Some(message) = dbg.read_with(&rig.cx, |d, _| d.message().map(str::to_owned)) {
+        println!("DEBUGGING REFUSED BY THE HOST: {message}");
+        return;
+    }
+    rig.cx.update(|window, cx| ide_gpui::debug::open_breakpoints(dbg.clone(), window, cx));
+    rig.until("the filters of the adapter", |cx| cx.debug_bounds("bpd-filter-0").is_some());
+    assert!(rig.cx.debug_bounds("bpd-exceptions-hint").is_none());
+    let filter = rig.cx.debug_bounds("bpd-filter-0").unwrap().center();
+    rig.cx.simulate_click(filter, Modifiers::default());
+    rig.cx.run_until_parked();
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+    let d = dbg.clone();
+    rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live()));
+}
+
+#[gpui_kit::test]
+fn exception_choices_are_kept_and_sent_whole(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| {
+        dbg.update(cx, |d, cx| {
+            d.set_exception_choice("caught", true, cx);
+            d.set_exception_choice("uncaught", false, cx);
+        })
+    });
+    rig.cx.run_until_parked();
+    let choices = dbg.read_with(&rig.cx, |d, _| d.exception_choices().clone());
+    assert_eq!(choices, [("caught".to_owned(), true), ("uncaught".to_owned(), false)].into());
+    assert_eq!(dbg.read_with(&rig.cx, |d, _| d.exception_error().map(str::to_owned)), None);
 }

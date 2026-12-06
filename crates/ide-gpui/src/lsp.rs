@@ -807,6 +807,8 @@ impl CompletionProvider for Provider {
             })
         });
         let parens = self.parens();
+        let docs_on =
+            ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window).editor.completion.show_documentation;
         let extras_cell = self.extras.clone();
         let listed_cell = self.listed.clone();
         let (view, config) = (self.view.clone(), self.backend.dirs.config.clone());
@@ -840,7 +842,16 @@ impl CompletionProvider for Provider {
                     Extra { index, start: range.start, snippet, edits: i.additional_edits.clone() }
                 })
                 .collect();
-            let items = list.items.iter().enumerate().map(|(n, i)| lsp_item(i, &text, offset, n, parens)).collect();
+            let items = list
+                .items
+                .iter()
+                .enumerate()
+                .map(|(n, i)| {
+                    let item = lsp_item(i, &text, offset, n, parens);
+                    // Docs the server sent inline have nothing to resolve; they wait for the setting.
+                    if docs_on && i.data.is_none() { item } else { lsp_types::CompletionItem { documentation: None, ..item } }
+                })
+                .collect();
             *extras_cell.0.borrow_mut() = extras;
             *listed_cell.borrow_mut() = Listed { text: Some(text), offset, items: list.items };
             Ok(lsp_types::CompletionResponse::Array(items))
@@ -866,13 +877,20 @@ impl CompletionProvider for Provider {
             ide_host::ops::lsp::lsp_resolve_completion(&host, &w, doc, asked).await
         });
         let (extras, parens) = (self.extras.clone(), self.parens());
-        cx.spawn(async move |_| {
+        let completion = ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window).editor.completion;
+        cx.spawn(async move |cx| {
             let mut resolved = ask.await?;
             if resolved.documentation.is_none() {
                 resolved.documentation = host_item.documentation.clone();
             }
             extras.resolved(index, resolved.additional_edits.clone());
-            Ok(lsp_item(&resolved, &text, offset, index, parens))
+            let mut item = lsp_item(&resolved, &text, offset, index, parens);
+            if completion.show_documentation {
+                cx.background_executor().timer(Duration::from_millis(completion.documentation_delay.into())).await;
+            } else {
+                item.documentation = None;
+            }
+            Ok(item)
         })
     }
 
@@ -1042,6 +1060,8 @@ pub enum IntelEvent {
     ),
     /// Asks the editor of the file to list the usages at the place again.
     Usages(PathBuf, Pos),
+    /// Opens the file at the place and lists its code actions, as alt-enter does.
+    QuickFixes(PathBuf, Pos),
     Changed,
     /// A language server became ready: answers asked while it started may have been empty.
     Ready,
@@ -1177,6 +1197,10 @@ impl Intel {
 
     pub fn open(&mut self, path: PathBuf, pos: Option<Pos>, cx: &mut Context<Self>) {
         cx.emit(IntelEvent::Open(path, pos));
+    }
+
+    pub fn quick_fixes(&mut self, path: PathBuf, at: Pos, cx: &mut Context<Self>) {
+        cx.emit(IntelEvent::QuickFixes(path, at));
     }
 
     pub fn rerun_usages(&mut self, path: PathBuf, at: Pos, cx: &mut Context<Self>) {

@@ -133,13 +133,14 @@ pub struct DocView {
     pub library: Option<Library>,
     /// Counts edit events, so an answer to a question asked before an edit can tell the text moved.
     edits: u64,
+    pub(crate) pasted: Option<crate::importpaste::Pasted>,
     pub hier: Option<crate::pullup::Dialog>,
     pub sig: Option<crate::javadlg::SignatureCard>,
     pub iface: Option<crate::javadlg::InterfaceCard>,
     /// The file changed (`Some(false)`) or vanished (`Some(true)`) on disk under unsaved edits.
     pub conflict: Option<bool>,
     sync: DocSync,
-    provider: Option<Rc<Provider>>,
+    pub(crate) provider: Option<Rc<Provider>>,
     /// The tab stops of the snippet just inserted, while the user walks them.
     snippet: Option<Session>,
     /// Whether the completion list was open at the last frame: the kit closes it before the Escape key reaches us.
@@ -239,6 +240,7 @@ impl DocView {
         let plain = info.too_large || info.large;
         let language = info.language.0.clone();
         let language_id = language.clone();
+        let settings = ide_host::ops::project::settings_get(&backend.host, &backend.window);
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .line_number(true)
@@ -251,7 +253,7 @@ impl DocView {
             }
             state
         });
-        let settings = ide_host::ops::project::settings_get(&backend.host, &backend.window);
+        crate::viewopts::reapply(&state, &info.path, plain, &settings, window, cx);
         let features = theme::code_features(settings.editor.ligatures);
         let known = crate::indent::convention(&backend.host, &language);
         let indent = crate::indent::effective(
@@ -340,6 +342,7 @@ impl DocView {
             read_only: info.read_only || info.too_large,
             library: None,
             edits: 0,
+            pasted: None,
             hier: None,
             sig: None,
             iface: None,
@@ -351,6 +354,8 @@ impl DocView {
                 } else {
                     "The file is read-only."
                 })
+            } else if info.large {
+                Some("The file is large: code insight is disabled.")
             } else {
                 None
             },
@@ -547,6 +552,7 @@ impl DocView {
         self.state.update(cx, |s, _| s.set_corner_inset(inset));
         self.push_diags(cx);
         decor::stripe(self, cx);
+        crate::importpaste::published(self, cx);
     }
 
     fn push_diags(&mut self, cx: &mut Context<Self>) {
@@ -1018,7 +1024,7 @@ impl DocView {
         );
     }
 
-    fn format_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn format_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let range = {
             let s = self.state.read(cx);
             let r = s.selected_range();
@@ -1216,8 +1222,27 @@ impl DocView {
         self.hints.bulb_row().get()
     }
 
+    /// Whether edits of this view are still on their way to the host.
+    pub(crate) fn sending(&self) -> bool {
+        !self.sync.is_idle()
+    }
+
+    /// How many edits the view has seen; it moves when the text does, whoever typed.
+    pub fn edit_count(&self) -> u64 {
+        self.edits
+    }
+
     pub fn text(&self, cx: &App) -> String {
         self.state.read(cx).text().to_string()
+    }
+
+    /// The file and the lines (0-based, inclusive) the selection covers; a caret alone covers its line.
+    pub fn selected_lines(&self, cx: &App) -> (PathBuf, (u32, u32)) {
+        let state = self.state.read(cx);
+        let range = state.selected_range();
+        let line = |offset| state.text().offset_to_position(offset).line;
+        let end = if range.is_empty() { range.end } else { range.end.saturating_sub(1).max(range.start) };
+        (self.path.clone(), (line(range.start), line(end)))
     }
 
     pub fn ligatures(&self) -> bool {
@@ -1248,7 +1273,8 @@ impl DocView {
     pub fn view_state(&self, cx: &App) -> crate::session::View {
         let state = self.state.read(cx);
         let range = state.selected_range();
-        let top_line = (state.scroll_y_f64().abs() / f64::from(metrics::LH_CODE)).floor() as usize;
+        let row = (state.scroll_y_f64().abs() / f64::from(crate::viewopts::code_line_height())).floor() as usize;
+        let top_line = state.display_map().display_row_to_buffer_line(row);
         crate::session::View { anchor: range.start, head: range.end, top_line }
     }
 
@@ -1386,6 +1412,7 @@ impl DocView {
     }
 
     fn on_edits(&mut self, event: &InputEditsEvent, window: &mut Window, cx: &mut Context<Self>) {
+        crate::importpaste::edited(self, cx);
         let mut last = None;
         let mut pasted_cr = false;
         let breakpoints = self.breakpoints.clone();
@@ -1538,6 +1565,28 @@ impl DocView {
             if provider.only.get() == Some(only) {
                 provider.only.set(None);
             }
+        })
+        .detach();
+    }
+
+    /// The list alt-enter shows, without going through the focus: the kit's handler is crate-private.
+    pub(crate) fn show_quick_fixes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        state.update(cx, |s, cx| s.clear_hover_state(cx));
+        let range = state.read(cx).selected_range();
+        let providers = state.read(cx).lsp().code_action_providers.clone();
+        let tasks: Vec<_> =
+            providers.iter().map(|p| (p.id(), p.code_actions(state.clone(), range.clone(), window, cx))).collect();
+        cx.spawn(async move |_, cx| {
+            let mut items = Vec::new();
+            for (provider_id, task) in tasks {
+                let actions = task.await.unwrap_or_default();
+                items.extend(actions.into_iter().map(|action| gpui_kit::component::input::CodeActionItem {
+                    provider_id: provider_id.clone(),
+                    action,
+                }));
+            }
+            state.update(cx, |s, cx| s.present_code_actions(items, cx));
         })
         .detach();
     }
@@ -1891,6 +1940,7 @@ impl DocView {
         if matches!(event, BackendEvent::Ide(IdeEvent::SettingsChanged { .. })) {
             let settings = ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window);
             self.features = theme::code_features(settings.editor.ligatures);
+            crate::viewopts::reapply(&self.state, &self.path, self.provider.is_none(), &settings, window, cx);
             cx.notify();
         }
         let ours = match event {
@@ -2263,6 +2313,10 @@ impl Render for DocView {
             let state = self.state.clone();
             self.hints.tick(&provider, &state, cx);
         }
+        if self.state.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            let [wrap, whitespace] = crate::viewopts::shown(&self.state, cx);
+            crate::viewopts::sync_menu([wrap, whitespace, self.blame.read(cx).inline()], cx);
+        }
         let signature = self.hints.signature_popup(self.state.read(cx), cx);
         let at = (self.state.read(cx).text().len(), self.state.read(cx).cursor());
         self.quick.tick(at);
@@ -2282,7 +2336,10 @@ impl Render for DocView {
         }
         if self.pending_top.is_some() && self.state.read(cx).visible_row_range().is_some() {
             let top = self.pending_top.take().unwrap_or(0);
-            self.state.update(cx, |s, cx| s.set_scroll_y_f64(-(top as f64) * f64::from(metrics::LH_CODE), cx));
+            self.state.update(cx, |s, cx| {
+                let row = s.display_map().buffer_line_to_display_row(top);
+                s.set_scroll_y_f64(-(row as f64) * f64::from(crate::viewopts::code_line_height()), cx)
+            });
         }
         crate::rename::tick(self, window, cx);
         decor::tick(self, cx);
@@ -2445,7 +2502,8 @@ impl Render for DocView {
                             Editor::new(&self.state)
                                 .h(relative(1.))
                                 .bordered(false)
-                                .line_height(metrics::LH_CODE)
+                                .text_size(crate::viewopts::code_size())
+                                .line_height(crate::viewopts::code_line_height())
                                 .gutter_style(theme::gutter_style(theme::palette(cx))),
                         )
                         .child(lens::paint(self, cx))
@@ -2536,6 +2594,32 @@ pub enum AreaEvent {
 
 impl EventEmitter<AreaEvent> for EditorArea {}
 
+/// A tab dragged by its title: the ghost under the pointer.
+#[derive(Clone)]
+struct DraggedDocTab {
+    view: Entity<DocView>,
+    from: usize,
+    name: String,
+}
+
+impl Render for DraggedDocTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        div().px(px(8.)).py(px(3.)).rounded(metrics::TAB_RADIUS).bg(p.tab_selected).child(self.name.clone())
+    }
+}
+
+/// The tab being dragged, so that its own slot shows empty; the ghost dies with the drag.
+struct DragFrom(EntityId, WeakEntity<DraggedDocTab>);
+
+impl Global for DragFrom {}
+
+/// The view of the tab being dragged now: none for a drag of something else (a tree row, a Finder file).
+fn dragged_tab(cx: &App) -> Option<EntityId> {
+    let from = cx.try_global::<DragFrom>()?;
+    (cx.has_active_drag() && from.1.upgrade().is_some()).then_some(from.0)
+}
+
 /// One tab strip with its tabs. A document open in two groups is the same [`DocView`] in both.
 struct Group {
     id: usize,
@@ -2545,11 +2629,13 @@ struct Group {
     /// The diff viewer tab of this group, one at most; `diff_front` tells it is the shown one.
     diff: Option<Entity<DiffTab>>,
     diff_front: bool,
+    /// The second view of the file the diff shows side by side: while the diff is in front it is the active editor.
+    diff_doc: Option<Entity<DocView>>,
 }
 
 impl Group {
     fn new(id: usize) -> Self {
-        Self { id, tabs: Vec::new(), active: 0, scroll: ScrollHandle::new(), diff: None, diff_front: false }
+        Self { id, tabs: Vec::new(), active: 0, scroll: ScrollHandle::new(), diff: None, diff_front: false, diff_doc: None }
     }
 }
 
@@ -2637,11 +2723,22 @@ pub struct EditorArea {
     restoring: Restoring,
     /// The second views of a file, by group and tab: only the first group that shows a file shows the tab's own view.
     mirrors: HashMap<(usize, EntityId), Entity<DocView>>,
+    /// Paths a diff viewer asked to open behind the tabs, and the tabs it opened that way.
+    diff_wanted: std::collections::HashSet<PathBuf>,
+    diff_opened: Vec<Entity<DocView>>,
+    /// The tabs the open diff viewers hold on to (the viewer drops its token when it goes), and their second views,
+    /// which stay until what was typed in them has reached the host.
+    claims: Vec<(Entity<DocView>, std::rc::Weak<()>)>,
+    diff_views: Vec<(Entity<DocView>, std::rc::Weak<()>)>,
     mirror_wait: std::collections::HashSet<(usize, EntityId)>,
     /// The focused group waits for its second view and should take the keyboard when it is there.
     focus_mirror: bool,
     /// Pinned tabs sit first in their group and keep to it when other tabs are closed.
     pinned: std::collections::HashSet<EntityId>,
+    /// The preview tab: the next preview open replaces it; an edit, a double click or a pin makes it a normal tab.
+    preview: Option<EntityId>,
+    /// The file a preview open waits for until its tab is there.
+    want_preview: Option<PathBuf>,
     /// Paths of the documents closed last, newest at the end.
     closed: Vec<PathBuf>,
 }
@@ -2710,9 +2807,15 @@ impl EditorArea {
             nav_target: None,
             restoring: Restoring::default(),
             mirrors: HashMap::new(),
+            diff_wanted: Default::default(),
+            diff_opened: Vec::new(),
+            claims: Vec::new(),
+            diff_views: Vec::new(),
             mirror_wait: Default::default(),
             focus_mirror: false,
             pinned: Default::default(),
+            preview: None,
+            want_preview: None,
             closed: Vec::new(),
         }
     }
@@ -2802,6 +2905,9 @@ impl EditorArea {
     /// view when another group shows the same file in its first view.
     pub fn active(&self) -> Option<&Entity<DocView>> {
         let g = self.cur();
+        if g.diff_front && let Some(doc) = &g.diff_doc {
+            return Some(doc);
+        }
         let tab = g.tabs.get(g.active)?;
         Some(self.mirrors.get(&(g.id, tab.entity_id())).unwrap_or(tab))
     }
@@ -2927,10 +3033,18 @@ impl EditorArea {
         cx.notify();
     }
 
+    /// The diff viewer `tab` shows `doc` in an editor of its own (or none any more).
+    pub fn set_diff_doc(&mut self, tab: &Entity<DiffTab>, doc: Option<Entity<DocView>>, cx: &mut Context<Self>) {
+        if let Some(g) = self.groups.iter_mut().find(|g| g.diff.as_ref() == Some(tab)) {
+            g.diff_doc = doc;
+            cx.notify();
+        }
+    }
+
     /// Shows `tab` as the diff tab of the focused group, in place of the one it had.
     pub fn open_diff(&mut self, tab: Entity<DiffTab>, cx: &mut Context<Self>) {
         let g = self.cur_mut();
-        (g.diff, g.diff_front) = (Some(tab), true);
+        (g.diff, g.diff_front, g.diff_doc) = (Some(tab), true, None);
         self.changed(cx);
     }
 
@@ -2950,7 +3064,7 @@ impl EditorArea {
 
     pub fn close_diff(&mut self, gid: usize, cx: &mut Context<Self>) {
         if let Some(gi) = self.at(gid) {
-            (self.groups[gi].diff, self.groups[gi].diff_front) = (None, false);
+            (self.groups[gi].diff, self.groups[gi].diff_front, self.groups[gi].diff_doc) = (None, false, None);
             if self.groups[gi].tabs.is_empty() {
                 self.drop_group(gid);
             }
@@ -3102,6 +3216,8 @@ impl EditorArea {
             }
         };
         if activate {
+            self.diff_opened.retain(|t| t != view);
+            let group = &mut self.groups[gi];
             group.active = i;
             group.diff_front = false;
             self.focus = target;
@@ -3114,7 +3230,102 @@ impl EditorArea {
         }
     }
 
+    /// Opens `path` as the preview tab, in place of the one the last preview open made; a file that is open stays as it is.
+    pub fn open_preview(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.want_preview = (!self.tabs.iter().any(|t| t.read(cx).path == path)).then(|| path.clone());
+        let group = self.focus;
+        self.open_in(path, None, group, true, false, window, cx);
+    }
+
+    pub fn preview_path(&self, cx: &App) -> Option<PathBuf> {
+        let id = self.preview?;
+        self.tabs.iter().find(|t| t.entity_id() == id).map(|t| t.read(cx).path.clone())
+    }
+
+    fn make_preview(&mut self, view: &Entity<DocView>, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.preview.replace(view.entity_id()).filter(|id| *id != view.entity_id());
+        if let Some(old) = self.tabs.iter().find(|t| Some(t.entity_id()) == old).cloned()
+            && !old.read(cx).is_dirty()
+        {
+            self.remove(&old, window, cx);
+        }
+    }
+
+    /// Opens `path` as a tab of the focused group that stays in the background.
+    pub fn open_behind(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let group = self.focus;
+        if !self.tabs.iter().any(|t| t.read(cx).path == path) {
+            self.diff_wanted.insert(path.clone());
+        }
+        self.open_in(path, None, group, false, false, window, cx);
+    }
+
+    /// A diff viewer holds on to `tab` for as long as it keeps the returned token.
+    pub fn claim_doc(&mut self, tab: &Entity<DocView>) -> std::rc::Rc<()> {
+        let token = std::rc::Rc::new(());
+        self.claims.push((tab.clone(), std::rc::Rc::downgrade(&token)));
+        token
+    }
+
+    /// A second view of the document of `tab` for a diff viewer; `None` when the document moved on meanwhile.
+    pub fn diff_sibling(
+        &mut self,
+        tab: Entity<DocView>,
+        claim: &std::rc::Rc<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<Entity<DocView>>> {
+        let doc = tab.read(cx).doc;
+        let claim = std::rc::Rc::downgrade(claim);
+        let task = self.services.backend.call(cx, move |host, w| async move { ops::doc::doc_snapshot(&host, &w, doc).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let info = task.await.ok()?;
+            this.update_in(cx, |this, window, cx| {
+                if info.version != tab.read(cx).sync_version() {
+                    return None;
+                }
+                let (overlay, services) = (this.overlay.clone(), this.services.clone());
+                let view = cx.new(|cx| DocView::new_sibling(info, &tab, overlay, services, window, cx));
+                view.update(cx, |v, _| v.root = this.root.clone());
+                cx.subscribe_in(&view, window, Self::on_doc_event).detach();
+                tab.update(cx, |t, cx| t.watch_sibling(&view, cx));
+                this.diff_views.push((view.clone(), claim));
+                Some(view)
+            })
+            .ok()
+            .flatten()
+        })
+    }
+
+    /// Lets go of the tabs only a closed diff viewer opened, unless they hold unsaved text. The second views of a
+    /// closed viewer stay until what was typed in them has reached the host.
+    fn sweep_diff_tabs(&mut self, cx: &mut Context<Self>) {
+        self.claims.retain(|(_, token)| token.strong_count() > 0);
+        self.diff_views.retain(|(v, token)| token.strong_count() > 0 || v.read(cx).sending());
+        let ready: Vec<_> = self
+            .diff_opened
+            .iter()
+            .filter(|tab| {
+                let doc = tab.read(cx).doc;
+                !self.claims.iter().any(|(t, _)| t == *tab) && !self.diff_views.iter().any(|(v, _)| v.read(cx).doc == doc)
+            })
+            .cloned()
+            .collect();
+        for tab in ready {
+            self.diff_opened.retain(|t| *t != tab);
+            if !tab.read(cx).is_dirty() {
+                self.remove_tab(&tab, cx);
+            } else if !self.groups.iter().any(|g| g.tabs.contains(&tab)) {
+                self.cur_mut().tabs.push(tab);
+            }
+        }
+    }
+
     pub fn open(&mut self, path: PathBuf, pos: Option<Pos>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_path(cx).as_ref() == Some(&path) {
+            self.preview = None;
+        }
+        self.want_preview.take_if(|p| *p == path);
         let group = self.focus;
         self.open_in(path, pos, group, true, false, window, cx);
     }
@@ -3182,13 +3393,25 @@ impl EditorArea {
                                     }
                                 });
                                 cx.subscribe_in(&view, window, Self::on_doc_event).detach();
-                                cx.observe(&view, |_, _, cx| cx.notify()).detach();
+                                cx.observe(&view, |this, view, cx| {
+                                    if this.preview == Some(view.entity_id()) && view.read(cx).is_dirty() {
+                                        this.preview = None;
+                                    }
+                                    cx.notify()
+                                })
+                                .detach();
                                 this.tabs.push(view.clone());
+                                if this.diff_wanted.remove(&path) {
+                                    this.diff_opened.push(view.clone());
+                                }
                                 view
                             }
                         };
                         this.apply_recovered(&view, window, cx);
                         this.place(&view, gid, activate, cx);
+                        if this.want_preview.take_if(|p| *p == path).is_some() {
+                            this.make_preview(&view, window, cx);
+                        }
                         if let Some(pos) = pos {
                             this.goto_in(&view, gid, pos, window, cx);
                         }
@@ -3201,6 +3424,7 @@ impl EditorArea {
                 }
                 Err(e) => {
                     this.update(cx, |this, cx| {
+                        this.want_preview.take_if(|p| *p == path);
                         if restore {
                             this.restored_one(&path, None, cx);
                         }
@@ -3308,13 +3532,15 @@ impl EditorArea {
                     .tabs
                     .iter()
                     .chain(self.mirrors.values())
-                    .filter(|v| *v != view && v.read(cx).doc == doc)
                     .cloned()
+                    .chain(self.diff_views.iter().map(|(v, _)| v.clone()))
+                    .filter(|v| v != view && v.read(cx).doc == doc)
                     .collect();
                 for other in others {
                     other.update(cx, |v, cx| v.sibling_patch(*base_version, *version, changes.clone(), window, cx));
                 }
                 self.tab_of(view, cx).update(cx, |v, cx| v.poke(cx));
+                cx.notify();
             }
             DocEvent::Saved => {
                 // Typed again while saving: what was asked for is not true any more.
@@ -3348,7 +3574,7 @@ impl EditorArea {
     }
 
     pub fn save_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(view) = self.active_tab().cloned() {
+        if let Some(view) = self.active().or(self.active_tab()).cloned() {
             view.update(cx, |v, cx| v.save(cx));
         }
     }
@@ -3405,7 +3631,8 @@ impl EditorArea {
         if !view.read(cx).is_dirty() {
             return self.remove(view, window, cx);
         }
-        if let Some(gi) = self.groups.iter().position(|g| g.tabs.contains(view)) {
+        // A diff viewer that shows the document stays in front: the prompt names the file.
+        if let Some(gi) = self.groups.iter().position(|g| g.tabs.contains(view)).filter(|_| !self.claimed(view)) {
             let (id, at) = (self.groups[gi].id, self.groups[gi].tabs.iter().position(|t| t == view).unwrap_or(0));
             self.focus = id;
             self.activate(at, cx);
@@ -3425,7 +3652,12 @@ impl EditorArea {
                 })
                 .primary(),
                 Choice::new("Don't Save", move |_, window, cx| {
-                    area2.update(cx, |a, cx| a.remove(&drop_view, window, cx))
+                    area2.update(cx, |a, cx| {
+                        if a.claimed(&drop_view) {
+                            drop_view.update(cx, |v, cx| v.reload_from_disk(cx));
+                        }
+                        a.remove(&drop_view, window, cx)
+                    })
                 })
                 .danger(),
                 Choice::cancel(),
@@ -3461,13 +3693,33 @@ impl EditorArea {
         }
     }
 
-    /// Drops the document and its backend document from every group, whatever it holds.
+    fn claimed(&self, view: &Entity<DocView>) -> bool {
+        self.claims.iter().any(|(t, token)| t == view && token.strong_count() > 0)
+    }
+
+    /// Drops the document and its backend document from every group, whatever it holds. A document a diff viewer
+    /// still shows only leaves the groups: the host keeps it open for the viewer, which lets go of it later.
     pub fn remove(&mut self, view: &Entity<DocView>, _: &mut Window, cx: &mut Context<Self>) {
+        if self.claimed(view) {
+            for id in self.groups.iter().map(|g| g.id).collect::<Vec<_>>() {
+                self.detach(view, id);
+            }
+            self.close_when_clean.retain(|v| v != view);
+            if !self.diff_opened.contains(view) {
+                self.diff_opened.push(view.clone());
+            }
+            return self.changed(cx);
+        }
+        self.remove_tab(view, cx);
+    }
+
+    fn remove_tab(&mut self, view: &Entity<DocView>, cx: &mut Context<Self>) {
         let Some(i) = self.tabs.iter().position(|t| t == view) else { return };
         let gone = self.tabs.remove(i);
         gone.update(cx, |v, _| v.recovery_discard());
         let doc = gone.read(cx).doc;
         self.pinned.remove(&gone.entity_id());
+        self.preview = self.preview.filter(|id| *id != gone.entity_id());
         self.closed.push(gone.read(cx).path.clone());
         self.closed.drain(..self.closed.len().saturating_sub(20));
         self.close_when_clean.retain(|v| v != view);
@@ -3500,6 +3752,80 @@ impl EditorArea {
     pub fn save_all_then(&mut self, then: impl FnOnce(&mut Window, &mut App) + 'static, cx: &mut Context<Self>) {
         self.when_clean = Some(Box::new(then));
         self.save_all(cx);
+    }
+
+    pub fn group_ids(&self) -> Vec<usize> {
+        self.layout.leaves()
+    }
+
+    /// Moves the tab at `index` of group `from` into group `to` at slot `at` (in the slots before the move);
+    /// within a group it is a reorder. Pinned tabs stay in front of the others.
+    pub fn move_tab(&mut self, from: usize, index: usize, to: usize, at: usize, cx: &mut Context<Self>) {
+        let (Some(fi), Some(ti)) = (self.at(from), self.at(to)) else { return };
+        let Some(view) = self.groups[fi].tabs.get(index).cloned() else { return };
+        let pins = self.groups[ti].tabs.iter().filter(|t| self.pinned.contains(&t.entity_id())).count();
+        let pinned = self.pinned.contains(&view.entity_id());
+        let g = &mut self.groups[ti];
+        let active = g.tabs.get(g.active).cloned().filter(|a| *a != view).unwrap_or_else(|| view.clone());
+        let mut at = at.min(g.tabs.len());
+        let mut removed = false;
+        if from == to {
+            at -= usize::from(index < at);
+            g.tabs.remove(index);
+            removed = true;
+        } else if let Some(i) = g.tabs.iter().position(|t| *t == view) {
+            g.tabs.remove(i);
+            at -= usize::from(i < at);
+            removed = true;
+        }
+        let pins = pins - usize::from(pinned && removed);
+        let at = if pinned { at.min(pins) } else { at.max(pins) }.min(g.tabs.len());
+        g.tabs.insert(at, view.clone());
+        g.active = g.tabs.iter().position(|t| *t == active).unwrap_or(0);
+        if from != to {
+            self.detach(&view, from);
+        }
+        self.focus_tab(to, &view, cx);
+        self.changed(cx);
+    }
+
+    fn drop_tab(&mut self, d: &DraggedDocTab, to: usize, at: usize, cx: &mut Context<Self>) {
+        if let Some(i) = self.at(d.from).and_then(|g| self.groups[g].tabs.iter().position(|t| *t == d.view)) {
+            self.move_tab(d.from, i, to, at, cx);
+        }
+    }
+
+    fn drop_split(&mut self, d: &DraggedDocTab, anchor: usize, dir: Dir, before: bool, cx: &mut Context<Self>) {
+        if let Some(i) = self.at(d.from).and_then(|g| self.groups[g].tabs.iter().position(|t| *t == d.view)) {
+            self.split_tab(d.from, i, anchor, dir, before, cx);
+        }
+    }
+
+    /// Moves the tab at `index` of group `from` into a new group on the `before` or after side of group `anchor`.
+    pub fn split_tab(
+        &mut self,
+        from: usize,
+        index: usize,
+        anchor: usize,
+        dir: Dir,
+        before: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.at(from).and_then(|i| self.groups[i].tabs.get(index).cloned()) else { return };
+        let id = self.next_group;
+        if (from == anchor && self.groups[self.at(from).unwrap()].tabs.len() < 2)
+            || !self.layout.split_side(anchor, dir, id, before)
+        {
+            return;
+        }
+        self.next_group += 1;
+        let mut group = Group::new(id);
+        group.tabs.push(view.clone());
+        self.groups.push(group);
+        self.detach(&view, from);
+        self.maximized = false;
+        self.focus_tab(id, &view, cx);
+        self.changed(cx);
     }
 
     pub fn group_count(&self) -> usize {
@@ -3755,6 +4081,7 @@ impl EditorArea {
     /// Pins or unpins `view`; a pinned tab moves in front of the unpinned ones of its group.
     fn toggle_pin(&mut self, gid: usize, view: &Entity<DocView>) {
         let id = view.entity_id();
+        self.preview = self.preview.filter(|p| *p != id);
         if !self.pinned.remove(&id) {
             self.pinned.insert(id);
             let Some(gi) = self.at(gid) else { return };
@@ -3971,8 +4298,21 @@ impl EditorArea {
         let key = if gi == 0 { format!("{i}") } else { format!("{gi}-{i}") };
         let (tab_key, close_key) = (format!("tab-{key}"), format!("tab-close-{key}"));
         let group = SharedString::from(format!("tab-{gid}-{i}"));
+        let preview = self.preview == Some(view.entity_id());
+        let ghost = DraggedDocTab { view: view.clone(), from: gid, name: name.clone() };
+        let lifted = dragged_tab(cx) == Some(view.entity_id());
+        let line = group.clone();
+        let promote = view.clone();
         div()
             .id(("tab", gid * 10_000 + i))
+            .relative()
+            .when(lifted, |d| d.invisible())
+            .on_drag(ghost, |d, _, _, cx| {
+                let ghost = cx.new(|_| d.clone());
+                cx.set_global(DragFrom(d.view.entity_id(), ghost.downgrade()));
+                ghost
+            })
+            .on_drop(cx.listener(move |this, d: &DraggedDocTab, _, cx| this.drop_tab(d, gid, i, cx)))
             .debug_selector(move || tab_key.clone())
             .group(group.clone())
             .flex()
@@ -3992,6 +4332,9 @@ impl EditorArea {
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.focus = gid;
+                if event.click_count() >= 2 && this.preview == Some(promote.entity_id()) {
+                    this.preview = None;
+                }
                 if event.modifiers().alt {
                     if let Some(keep) = this.at(gid).and_then(|g| this.groups[g].tabs.get(i).cloned()) {
                         this.close_others(&keep, window, cx);
@@ -4017,7 +4360,17 @@ impl EditorArea {
                     .truncate()
                     .when_some(status, |d, kind| d.text_color(crate::tree::status_colour(kind, &p)))
                     .when(errors, |d| d.underline().text_decoration_wavy().text_decoration_color(p.wave_error))
+                    .when(preview, |d| d.italic())
                     .child(name),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(-3.))
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.))
+                    .group_drag_over::<DraggedDocTab>(line, |d| d.bg(p.tab_selected_border)),
             )
             .child(
                 div()
@@ -4177,6 +4530,38 @@ impl EditorArea {
                     },
                 )))
         });
+        let lone = self.groups[gi].tabs.len() < 2;
+        let dragging = dragged_tab(cx)
+            .is_some_and(|f| !lone || self.groups[gi].tabs.iter().all(|t| t.entity_id() != f));
+        let edges: Vec<_> = dragging
+            .then(|| {
+                [
+                    ("left", Dir::Row, true),
+                    ("right", Dir::Row, false),
+                    ("top", Dir::Column, true),
+                    ("bottom", Dir::Column, false),
+                ]
+                .into_iter()
+                .map(|(name, dir, before)| {
+                    let row = dir == Dir::Row;
+                    div()
+                        .id(format!("tab-edge-{id}-{name}"))
+                        .debug_selector(move || format!("tab-edge-{id}-{name}"))
+                        .absolute()
+                        .when(row, |d| d.top_0().bottom_0().w(relative(0.25)))
+                        .when(!row, |d| d.left(relative(0.25)).right(relative(0.25)).h(relative(0.25)))
+                        .when(name == "left", |d| d.left_0())
+                        .when(name == "right", |d| d.right_0())
+                        .when(name == "top", |d| d.top_0())
+                        .when(name == "bottom", |d| d.bottom_0())
+                        .drag_over::<DraggedDocTab>(move |d, _, _, _| d.bg(p.hover))
+                        .on_drop(
+                            cx.listener(move |this, d: &DraggedDocTab, _, cx| this.drop_split(d, id, dir, before, cx)),
+                        )
+                })
+                .collect()
+            })
+            .unwrap_or_default();
         let diff_body = self.groups[gi].diff.clone().filter(|_| self.groups[gi].diff_front);
         let body = match views.get(self.groups[gi].active) {
             _ if diff_body.is_some() => div().size_full().child(diff_body.unwrap()).into_any_element(),
@@ -4269,6 +4654,9 @@ impl EditorArea {
                             .gap(px(4.))
                             .overflow_x_scroll()
                             .track_scroll(&self.groups[gi].scroll)
+                            .on_drop(
+                                cx.listener(move |this, d: &DraggedDocTab, _, cx| this.drop_tab(d, id, usize::MAX, cx)),
+                            )
                             .children(tabs),
                     )
                     .children(more)
@@ -4278,6 +4666,9 @@ impl EditorArea {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .relative()
+                    .on_drop(cx.listener(move |this, d: &DraggedDocTab, _, cx| this.drop_tab(d, id, usize::MAX, cx)))
+                    .children(edges)
                     .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                         if this.focus != id {
                             this.focus = id;
@@ -4351,6 +4742,7 @@ impl Render for EditorArea {
             Vec::new()
         };
         self.sync_mirrors(window, cx);
+        self.sweep_diff_tabs(cx);
         self.nav_tick(cx);
         let mut live = HashMap::new();
         for id in self.layout.leaves() {

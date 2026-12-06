@@ -178,6 +178,10 @@ impl Blame {
             ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window).vcs.git.inline_blame;
     }
 
+    pub fn inline(&self) -> bool {
+        self.inline
+    }
+
     pub fn lines(&self) -> &[BlameLine] {
         &self.lines
     }
@@ -334,7 +338,7 @@ impl Blame {
                         .top(y)
                         .left_0()
                         .w_full()
-                        .h(metrics::LH_CODE)
+                        .h(crate::viewopts::code_line_height())
                         .px(px(6.))
                         .flex()
                         .flex_row()
@@ -396,7 +400,7 @@ impl Render for Blame {
                 let label = div()
                     .id("inline-blame")
                     .px(px(12.))
-                    .h(metrics::LH_CODE)
+                    .h(crate::viewopts::code_line_height())
                     .flex()
                     .items_center()
                     .whitespace_nowrap()
