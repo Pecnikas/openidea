@@ -962,6 +962,12 @@ impl Server {
         self.combine(path)
     }
 
+    /// Drops what the server pushed for `path`; what the file shows now, `None` when nothing was pushed.
+    pub fn clear_pushed(&self, path: &Path) -> Option<Vec<lsp::Diagnostic>> {
+        self.pushed.lock().remove(path)?;
+        Some(self.combine(path.to_owned()))
+    }
+
     /// [`Server::set_diagnostics`] for a publication tagged with a document version older than
     /// the text the server has now: shown, but not an answer for the current text, so
     /// [`Server::last_published`] keeps its time.

@@ -115,6 +115,20 @@ struct Refactor {
     undone: bool,
 }
 
+/// Scrolls the caret line to the middle when it is outside the visible rows or near their edge.
+fn reveal_caret(state: &mut EditorState, cx: &mut Context<EditorState>) {
+    let at = state.text().offset_to_position(state.selected_range().start);
+    let row = state
+        .display_map()
+        .buffer_pos_to_display_pos(gpui_kit::component::input::BufferPoint::new(at.line as usize, at.character as usize))
+        .row;
+    if let (Some(rows), Some(line)) = (state.visible_row_range(), state.line_height()) {
+        if row < rows.start + 5 || row + 5 > rows.end {
+            state.set_scroll_y_f64(-(row.saturating_sub(rows.len() / 2) as f64) * f64::from(line), cx);
+        }
+    }
+}
+
 pub struct DocView {
     pub blame: Entity<crate::blame::Blame>,
     pub path: PathBuf,
@@ -151,6 +165,8 @@ pub struct DocView {
     pub(crate) diags: Vec<Diag>,
     /// The widget's counts of `diags`, set when they are replaced.
     pub(crate) inspections: [usize; 4],
+    /// Hash of the text the diagnostics were last taken for: they describe another text once it differs.
+    diags_text: u64,
     pub(crate) grown: Vec<Vec<crate::actions::Sel>>,
     pub(crate) chord: crate::carets::Chord,
     pub(crate) block: Option<crate::carets::Block>,
@@ -368,6 +384,7 @@ impl DocView {
             hints,
             diags: Vec::new(),
             inspections: [0; 4],
+            diags_text: 0,
             grown: Vec::new(),
             chord: Default::default(),
             block: None,
@@ -547,12 +564,25 @@ impl DocView {
         let items = self.intel.read(cx).diagnostics_for(&self.path);
         // The host analysed the text it held; with edits still on their way the columns can be a few off until it reports again.
         self.diags = lsp::diags_in(self.state.read(cx).text(), &items);
+        self.diags_text = self.text_hash(cx);
         self.inspections = deco_ui::inspection_counts(&self.diags);
         let inset = deco_ui::corner_inset(self.inspections);
         self.state.update(cx, |s, _| s.set_corner_inset(inset));
         self.push_diags(cx);
         decor::stripe(self, cx);
         crate::importpaste::published(self, cx);
+    }
+
+    fn text_hash(&self, cx: &App) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.state.read(cx).text().to_string().hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Whether the diagnostics were taken for the text the editor holds now.
+    pub(crate) fn diagnostics_current(&self, cx: &App) -> bool {
+        self.diags_text == self.text_hash(cx)
     }
 
     fn push_diags(&mut self, cx: &mut Context<Self>) {
@@ -1296,19 +1326,7 @@ impl DocView {
         let position = lsp::char_pos(self.state.read(cx).text(), pos);
         self.state.update(cx, |state, cx| {
             state.set_cursor_position(position, window, cx);
-            let at = state.text().offset_to_position(state.selected_range().start);
-            let row = state
-                .display_map()
-                .buffer_pos_to_display_pos(gpui_kit::component::input::BufferPoint::new(
-                    at.line as usize,
-                    at.character as usize,
-                ))
-                .row;
-            if let (Some(rows), Some(line)) = (state.visible_row_range(), state.line_height()) {
-                if row < rows.start + 5 || row + 5 > rows.end {
-                    state.set_scroll_y_f64(-(row.saturating_sub(rows.len() / 2) as f64) * f64::from(line), cx);
-                }
-            }
+            reveal_caret(state, cx);
         });
         self.focus_pending = true;
         self.jumped = true;
@@ -1574,6 +1592,7 @@ impl DocView {
     /// The list alt-enter shows, without going through the focus: the kit's handler is crate-private.
     pub(crate) fn show_quick_fixes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let state = self.state.clone();
+        state.update(cx, reveal_caret);
         state.update(cx, |s, cx| s.clear_hover_state(cx));
         let range = state.read(cx).selected_range();
         let providers = state.read(cx).lsp().code_action_providers.clone();

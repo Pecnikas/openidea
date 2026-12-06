@@ -49,6 +49,8 @@ def publish(uri):
             out.append({"range": {"start": {"line": n, "character": m.start()}, "end": {"line": n, "character": m.end()}},
                         "severity": 1, "code": "E0425", "source": "fake",
                         "message": "cannot find value `%s` in this scope" % m.group(0)})
+    if os.environ.get("FAKE_LS_STALE") and not out:
+        return
     if out or uri in published:
         published.add(uri)
         send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "diagnostics": out}})

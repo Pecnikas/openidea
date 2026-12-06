@@ -217,3 +217,69 @@ fn the_selected_problem_follows_its_diagnostic_and_goes_when_it_is_gone(cx: &mut
     rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(BackendEvent::Ide(none))));
     assert_eq!(panel.read_with(&rig.cx, |p, _| p.selected()), None);
 }
+
+fn stale_server(project: &Path) {
+    let languages = project.parent().unwrap().join("config/languages");
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/fake_ls.py");
+    let log = project.parent().unwrap().join("fake_ls.log");
+    std::fs::write(
+        languages.join("stale.toml"),
+        format!(
+            "id = \"stale\"\nname = \"Stale\"\nextensions = [\"stl\"]\n\n[[language-servers]]\nname = \"stale-ls\"\ncommand = \"python3\"\nargs = [\"{script}\"]\nenv = {{ FAKE_LS_LOG = \"{}\", FAKE_LS_STALE = \"1\" }}\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn closing_an_edited_and_undone_file_leaves_no_diagnostics_of_the_closed_text(cx: &mut TestAppContext) {
+    let (mut rig, _) = common::rig_fake_with(cx, &[("a.stl", b"fn main() {}\n")], stale_server);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = rig.project().join("a.stl");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file.clone(), None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.insert("Unresolved ".to_owned(), window, cx)));
+    let intel = rig.ws.read_with(&rig.cx, |w, _| w.intel().clone());
+    let shown = |rig: &Rig| intel.read_with(&rig.cx, |i, _| i.diagnostics_for(&file).len());
+    rig.until("the diagnostic of the edited text", |cx| intel.read_with(cx, |i, _| !i.diagnostics_for(&file).is_empty()));
+    rig.cx.simulate_keystrokes("cmd-z");
+    rig.until("the undo", |cx| view.read_with(cx, |v, cx| v.text(cx)) == "fn main() {}\n");
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    rig.until("the time to pass", |_| std::time::Instant::now() >= end);
+    assert_eq!(shown(&rig), 1, "the server does not report the undo, as rust-analyzer does not");
+    rig.cx.simulate_keystrokes("cmd-w");
+    rig.until("the tab closed", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().is_empty()));
+    rig.until("no diagnostics of the closed text", |cx| intel.read_with(cx, |i, _| i.diagnostics_for(&file).is_empty()));
+}
+
+#[gpui_kit::test]
+fn a_problem_row_of_an_older_text_does_not_list_fixes_at_its_old_place(cx: &mut TestAppContext) {
+    let (mut rig, _) = common::rig_fake(cx, &[("a.fk", b"let value = 1;\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = rig.project().join("a.fk");
+    send(&mut rig, &file, Severity::Warning, 0);
+    let (backend, intel, editors) =
+        rig.ws.read_with(&rig.cx, |w, _| (w.backend().clone(), w.intel().clone(), w.editors().clone()));
+    let panel = rig.cx.update(|_, cx| cx.new(|cx| ProblemsPanel::new(backend, intel, editors, cx)));
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file.clone(), None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.insert("// moved\n".to_owned(), window, cx)));
+    rig.cx.run_until_parked();
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.show_quick_fixes(file.clone(), Pos::new(0, 4), cx)));
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(800);
+    rig.until("the time to pass", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        std::time::Instant::now() >= end
+    });
+    assert!(!state.read_with(&rig.cx, |s, _| s.code_action_menu_state().open));
+    assert_eq!(view.read_with(&rig.cx, |v, cx| v.text(cx)), "// moved\nlet value = 1;\n");
+}

@@ -523,7 +523,13 @@ impl Workspace {
                 IntelEvent::QuickFixes(path, pos) => {
                     this.open_file(path.clone(), Some(*pos), window, cx);
                     this.when_synced(path.clone(), window, cx, |view, window, cx| {
-                        view.update(cx, |v, cx| v.show_quick_fixes(window, cx))
+                        view.update(cx, |v, cx| {
+                            if v.diagnostics_current(cx) {
+                                v.show_quick_fixes(window, cx)
+                            } else {
+                                v.say(Level::Info, "The problem is out of date: the file changed since it was reported".into(), cx)
+                            }
+                        })
                     })
                 }
                 IntelEvent::Usages(path, at) => {
