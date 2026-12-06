@@ -288,6 +288,14 @@ mod tests {
     }
 
     #[test]
+    fn no_icon_paints_with_a_css_variable() {
+        for (name, base) in table::NAMES {
+            let svg = Embedded::get(&file(base, "")).unwrap();
+            assert!(!String::from_utf8_lossy(&svg.data).contains("var(--"), "{name} paints with a CSS variable");
+        }
+    }
+
+    #[test]
     fn every_name_has_its_file_and_the_tables_are_sorted() {
         for (name, base) in table::NAMES {
             assert!(Embedded::get(&file(base, "")).is_some(), "{name}: {base}");
