@@ -788,7 +788,7 @@ impl Render for BookmarksPanel {
                     .items_center()
                     .gap(px(6.))
                     .px(px(8.))
-                    .rounded(metrics::CONTROL_RADIUS)
+                    .rounded(metrics::control_radius())
                     .cursor_pointer()
                     .font_weight(FontWeight::SEMIBOLD)
                     .when(picked, |d| d.bg(p.selected))
