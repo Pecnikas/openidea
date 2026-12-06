@@ -1216,6 +1216,16 @@ impl DocView {
         self.hints.bulb_row().get()
     }
 
+    /// Whether edits of this view are still on their way to the host.
+    pub(crate) fn sending(&self) -> bool {
+        !self.sync.is_idle()
+    }
+
+    /// How many edits the view has seen; it moves when the text does, whoever typed.
+    pub fn edit_count(&self) -> u64 {
+        self.edits
+    }
+
     pub fn text(&self, cx: &App) -> String {
         self.state.read(cx).text().to_string()
     }
@@ -2646,6 +2656,13 @@ pub struct EditorArea {
     restoring: Restoring,
     /// The second views of a file, by group and tab: only the first group that shows a file shows the tab's own view.
     mirrors: HashMap<(usize, EntityId), Entity<DocView>>,
+    /// Paths a diff viewer asked to open behind the tabs, and the tabs it opened that way.
+    diff_wanted: std::collections::HashSet<PathBuf>,
+    diff_opened: Vec<Entity<DocView>>,
+    /// The tabs the open diff viewers hold on to (the viewer drops its token when it goes), and their second views,
+    /// which stay until what was typed in them has reached the host.
+    claims: Vec<(Entity<DocView>, std::rc::Weak<()>)>,
+    diff_views: Vec<(Entity<DocView>, std::rc::Weak<()>)>,
     mirror_wait: std::collections::HashSet<(usize, EntityId)>,
     /// The focused group waits for its second view and should take the keyboard when it is there.
     focus_mirror: bool,
@@ -2719,6 +2736,10 @@ impl EditorArea {
             nav_target: None,
             restoring: Restoring::default(),
             mirrors: HashMap::new(),
+            diff_wanted: Default::default(),
+            diff_opened: Vec::new(),
+            claims: Vec::new(),
+            diff_views: Vec::new(),
             mirror_wait: Default::default(),
             focus_mirror: false,
             pinned: Default::default(),
@@ -3111,6 +3132,8 @@ impl EditorArea {
             }
         };
         if activate {
+            self.diff_opened.retain(|t| t != view);
+            let group = &mut self.groups[gi];
             group.active = i;
             group.diff_front = false;
             self.focus = target;
@@ -3126,7 +3149,69 @@ impl EditorArea {
     /// Opens `path` as a tab of the focused group that stays in the background.
     pub fn open_behind(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let group = self.focus;
+        if !self.tabs.iter().any(|t| t.read(cx).path == path) {
+            self.diff_wanted.insert(path.clone());
+        }
         self.open_in(path, None, group, false, false, window, cx);
+    }
+
+    /// A diff viewer holds on to `tab` for as long as it keeps the returned token.
+    pub fn claim_doc(&mut self, tab: &Entity<DocView>) -> std::rc::Rc<()> {
+        let token = std::rc::Rc::new(());
+        self.claims.push((tab.clone(), std::rc::Rc::downgrade(&token)));
+        token
+    }
+
+    /// A second view of the document of `tab` for a diff viewer; `None` when the document moved on meanwhile.
+    pub fn diff_sibling(
+        &mut self,
+        tab: Entity<DocView>,
+        claim: &std::rc::Rc<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<Entity<DocView>>> {
+        let doc = tab.read(cx).doc;
+        let claim = std::rc::Rc::downgrade(claim);
+        let task = self.services.backend.call(cx, move |host, w| async move { ops::doc::doc_snapshot(&host, &w, doc).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let info = task.await.ok()?;
+            this.update_in(cx, |this, window, cx| {
+                if info.version != tab.read(cx).sync_version() {
+                    return None;
+                }
+                let (overlay, services) = (this.overlay.clone(), this.services.clone());
+                let view = cx.new(|cx| DocView::new_sibling(info, &tab, overlay, services, window, cx));
+                view.update(cx, |v, _| v.root = this.root.clone());
+                cx.subscribe_in(&view, window, Self::on_doc_event).detach();
+                tab.update(cx, |t, cx| t.watch_sibling(&view, cx));
+                this.diff_views.push((view.clone(), claim));
+                Some(view)
+            })
+            .ok()
+            .flatten()
+        })
+    }
+
+    /// Lets go of the tabs only a closed diff viewer opened, unless they hold unsaved text. The second views of a
+    /// closed viewer stay until what was typed in them has reached the host.
+    fn sweep_diff_tabs(&mut self, cx: &mut Context<Self>) {
+        self.claims.retain(|(_, token)| token.strong_count() > 0);
+        self.diff_views.retain(|(v, token)| token.strong_count() > 0 || v.read(cx).sending());
+        let ready: Vec<_> = self
+            .diff_opened
+            .iter()
+            .filter(|tab| {
+                let doc = tab.read(cx).doc;
+                !self.claims.iter().any(|(t, _)| t == *tab) && !self.diff_views.iter().any(|(v, _)| v.read(cx).doc == doc)
+            })
+            .cloned()
+            .collect();
+        for tab in ready {
+            self.diff_opened.retain(|t| *t != tab);
+            if !tab.read(cx).is_dirty() {
+                self.remove_tab(&tab, cx);
+            }
+        }
     }
 
     pub fn open(&mut self, path: PathBuf, pos: Option<Pos>, window: &mut Window, cx: &mut Context<Self>) {
@@ -3199,6 +3284,9 @@ impl EditorArea {
                                 cx.subscribe_in(&view, window, Self::on_doc_event).detach();
                                 cx.observe(&view, |_, _, cx| cx.notify()).detach();
                                 this.tabs.push(view.clone());
+                                if this.diff_wanted.remove(&path) {
+                                    this.diff_opened.push(view.clone());
+                                }
                                 view
                             }
                         };
@@ -3323,13 +3411,15 @@ impl EditorArea {
                     .tabs
                     .iter()
                     .chain(self.mirrors.values())
-                    .filter(|v| *v != view && v.read(cx).doc == doc)
                     .cloned()
+                    .chain(self.diff_views.iter().map(|(v, _)| v.clone()))
+                    .filter(|v| v != view && v.read(cx).doc == doc)
                     .collect();
                 for other in others {
                     other.update(cx, |v, cx| v.sibling_patch(*base_version, *version, changes.clone(), window, cx));
                 }
                 self.tab_of(view, cx).update(cx, |v, cx| v.poke(cx));
+                cx.notify();
             }
             DocEvent::Saved => {
                 // Typed again while saving: what was asked for is not true any more.
@@ -3418,6 +3508,16 @@ impl EditorArea {
             return self.changed(cx);
         }
         if !view.read(cx).is_dirty() {
+            if self.claims.iter().any(|(t, token)| t == view && token.strong_count() > 0) {
+                // A diff viewer still shows this document: the tab leaves the groups, the document stays.
+                for id in self.groups.iter().map(|g| g.id).collect::<Vec<_>>() {
+                    self.detach(view, id);
+                }
+                if !self.diff_opened.contains(view) {
+                    self.diff_opened.push(view.clone());
+                }
+                return self.changed(cx);
+            }
             return self.remove(view, window, cx);
         }
         if let Some(gi) = self.groups.iter().position(|g| g.tabs.contains(view)) {
@@ -3478,6 +3578,10 @@ impl EditorArea {
 
     /// Drops the document and its backend document from every group, whatever it holds.
     pub fn remove(&mut self, view: &Entity<DocView>, _: &mut Window, cx: &mut Context<Self>) {
+        self.remove_tab(view, cx);
+    }
+
+    fn remove_tab(&mut self, view: &Entity<DocView>, cx: &mut Context<Self>) {
         let Some(i) = self.tabs.iter().position(|t| t == view) else { return };
         let gone = self.tabs.remove(i);
         gone.update(cx, |v, _| v.recovery_discard());
@@ -4366,6 +4470,7 @@ impl Render for EditorArea {
             Vec::new()
         };
         self.sync_mirrors(window, cx);
+        self.sweep_diff_tabs(cx);
         self.nav_tick(cx);
         let mut live = HashMap::new();
         for id in self.layout.leaves() {
