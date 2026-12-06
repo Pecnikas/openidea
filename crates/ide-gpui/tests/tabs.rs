@@ -294,3 +294,102 @@ fn the_empty_editor_hints_find_their_shortcuts_with_nothing_focused(cx: &mut Tes
     assert_eq!(label(&mut rig, &ide_gpui::quick::NavigationBar).as_deref(), Some("\u{2318}\u{2191}"));
     assert_eq!(label(&mut rig, &ide_gpui::quick::OpenFile).as_deref(), Some("\u{21E7}\u{2318}O"));
 }
+
+fn area<R>(
+    rig: &mut Rig,
+    f: impl FnOnce(
+        &mut ide_gpui::editor::EditorArea,
+        &mut gpui_kit::Window,
+        &mut gpui_kit::Context<ide_gpui::editor::EditorArea>,
+    ) -> R,
+) -> R {
+    rig.cx.update(|window, cx| {
+        let editors = rig.ws.read(cx).editors().clone();
+        editors.update(cx, |a, cx| f(a, window, cx))
+    })
+}
+
+fn names_of(rig: &Rig) -> Vec<Vec<String>> {
+    let paths = rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).group_paths(cx));
+    paths.iter().map(|g| g.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect()).collect()
+}
+
+#[gpui_kit::test]
+fn dragging_a_tab_reorders_it_moves_it_to_another_group_or_splits_at_an_edge(cx: &mut TestAppContext) {
+    let all = names(4);
+    let mut rig = rig(cx, &all);
+    for n in &all {
+        rig.open(n);
+    }
+    let g = area(&mut rig, |a, _, _| a.group_ids()[0]);
+    area(&mut rig, |a, _, cx| a.move_tab(g, 0, g, 3, cx));
+    assert_eq!(names_of(&rig)[0], [all[1].clone(), all[2].clone(), all[0].clone(), all[3].clone()]);
+    area(&mut rig, |a, _, cx| a.move_tab(g, 3, g, 0, cx));
+    assert_eq!(names_of(&rig)[0], [all[3].clone(), all[1].clone(), all[2].clone(), all[0].clone()]);
+    area(&mut rig, |a, _, cx| a.move_tab(g, 1, g, usize::MAX, cx));
+    assert_eq!(names_of(&rig)[0], [all[3].clone(), all[2].clone(), all[0].clone(), all[1].clone()]);
+
+    area(&mut rig, |a, _, cx| a.split_tab(g, 1, g, ide_gpui::groups::Dir::Row, true, cx));
+    assert_eq!(rig.groups(), 2);
+    assert_eq!(names_of(&rig), [vec![all[2].clone()], vec![all[3].clone(), all[0].clone(), all[1].clone()]]);
+
+    let ids = area(&mut rig, |a, _, _| a.group_ids());
+    area(&mut rig, |a, _, cx| a.move_tab(ids[1], 2, ids[0], 0, cx));
+    assert_eq!(names_of(&rig), [vec![all[1].clone(), all[2].clone()], vec![all[3].clone(), all[0].clone()]]);
+    area(&mut rig, |a, _, cx| a.move_tab(ids[0], 0, ids[1], 5, cx));
+    area(&mut rig, |a, _, cx| a.move_tab(ids[0], 0, ids[1], 0, cx));
+    assert_eq!(rig.groups(), 1, "the emptied group went away");
+    assert_eq!(names_of(&rig)[0].len(), 4);
+}
+
+#[gpui_kit::test]
+fn a_pinned_tab_keeps_its_place_in_front_when_dragged(cx: &mut TestAppContext) {
+    let all = names(3);
+    let mut rig = rig(cx, &all);
+    for n in &all {
+        rig.open(n);
+    }
+    rig.right_click("tab-2");
+    rig.click("tab-menu-19");
+    assert_eq!(order(&rig)[0], all[2]);
+    let g = area(&mut rig, |a, _, _| a.group_ids()[0]);
+    area(&mut rig, |a, _, cx| a.move_tab(g, 0, g, 3, cx));
+    assert_eq!(order(&rig)[0], all[2], "the pinned tab cannot pass the others");
+    area(&mut rig, |a, _, cx| a.move_tab(g, 2, g, 0, cx));
+    assert_eq!(order(&rig)[0], all[2], "nor can another tab go in front of it");
+}
+
+#[gpui_kit::test]
+fn a_preview_tab_is_replaced_by_the_next_preview_and_becomes_normal_on_open_or_pin(cx: &mut TestAppContext) {
+    let all = names(4);
+    let mut rig = rig(cx, &all);
+    let preview = |rig: &mut Rig, n: &String| {
+        let file = rig.project.join(n);
+        area(rig, |a, window, cx| a.open_preview(file, window, cx));
+        rig.until("the preview", |r| r.active_name().as_deref() == Some(n.as_str()));
+    };
+    let shown = |rig: &Rig| {
+        rig.ws.read_with(&rig.cx, |w, cx| {
+            w.editors().read(cx).preview_path(cx).map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        })
+    };
+    preview(&mut rig, &all[0]);
+    assert_eq!(shown(&rig).as_deref(), Some(all[0].as_str()));
+    preview(&mut rig, &all[1]);
+    rig.until("the first preview closed", |r| r.tabs() == 1);
+    assert_eq!(shown(&rig).as_deref(), Some(all[1].as_str()));
+
+    preview(&mut rig, &all[1]);
+    assert_eq!(rig.tabs(), 1, "the same file again keeps the preview");
+    assert_eq!(shown(&rig).as_deref(), Some(all[1].as_str()));
+
+    rig.open(&all[1]);
+    assert_eq!(shown(&rig), None, "a normal open makes it a normal tab");
+    preview(&mut rig, &all[2]);
+    assert_eq!(rig.tabs(), 2);
+    rig.right_click("tab-1");
+    rig.click("tab-menu-19");
+    assert_eq!(shown(&rig), None, "pinning makes it a normal tab");
+    preview(&mut rig, &all[3]);
+    assert_eq!(rig.tabs(), 3, "the pinned tab stayed");
+}

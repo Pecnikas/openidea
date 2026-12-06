@@ -213,6 +213,8 @@ pub enum TreeEvent {
     Open(PathBuf),
     /// Autoscroll to Source: the selected file shows in the editor, the focus stays in the tree.
     Peek(PathBuf),
+    /// A single click opened the file: it shows in the preview tab.
+    Preview(PathBuf),
     /// Reformat Code or Optimize Imports on a file: it opens, then the editor command runs on it.
     InFile(PathBuf, FileCommand),
     /// Where other files use a file: shown in the Find window.
@@ -910,6 +912,12 @@ impl Tree {
         } else {
             cx.emit(TreeEvent::Open(path));
         }
+    }
+
+    fn select_preview(&mut self, index: usize, cx: &mut Context<Self>) {
+        let path = self.rows[index].path.clone();
+        self.select(path.clone(), cx);
+        cx.emit(TreeEvent::Preview(path));
     }
 
     fn open_selected(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
@@ -2085,6 +2093,11 @@ impl Render for Tree {
                                 if mods.shift || (mods.platform || mods.control) {
                                     this.click_select(i, mods);
                                     cx.notify();
+                                } else if event.click_count() < 2
+                                    && this.single_click_open
+                                    && this.rows.get(i).is_some_and(|r| !r.dir && !r.new)
+                                {
+                                    this.select_preview(i, cx);
                                 } else if event.click_count() >= 2
                                     || this.single_click_open
                                     || this.rows.get(i).is_some_and(|r| r.dir)

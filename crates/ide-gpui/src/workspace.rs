@@ -384,6 +384,11 @@ impl Workspace {
             cx.subscribe_in(&tree, window, |this, _, event: &TreeEvent, window, cx| match event {
                 TreeEvent::Open(path) => this.open_file(path.clone(), None, window, cx),
                 TreeEvent::InFile(path, command) => this.in_file(path.clone(), *command, window, cx),
+                TreeEvent::Preview(path) => {
+                    this.editors.update(cx, |area, cx| area.open_preview(path.clone(), window, cx));
+                    let focus = this.tree.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                }
                 TreeEvent::Peek(path) => {
                     this.open_file(path.clone(), None, window, cx);
                     let focus = this.tree.read(cx).focus_handle(cx);
