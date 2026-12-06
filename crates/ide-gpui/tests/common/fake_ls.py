@@ -217,6 +217,10 @@ def handle(req):
             reply(req, {"isIncomplete": False, "items": [
                 {"label": "imp", "kind": 3, "insertTextFormat": 2, "sortText": "1", "data": "imp",
                  "insertText": "imp(${1:arg})"}]})
+        elif before.endswith("q"):
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "inl", "filterText": "q", "kind": 3, "sortText": "1",
+                 "documentation": {"kind": "markdown", "value": "inline docs"}}]})
         elif before.endswith("m"):
             reply(req, {"isIncomplete": False, "items": [
                 {"label": "имя1", "filterText": "m1", "kind": 6, "sortText": "1"},

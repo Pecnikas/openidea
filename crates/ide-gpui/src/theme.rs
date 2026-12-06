@@ -30,7 +30,7 @@ pub fn gutter_style(p: &Palette) -> GutterStyle {
     GutterStyle::default()
         .with_line_number_color(p.line_number)
         .with_active_line_number_color(p.line_number_current)
-        .with_line_number_font_size(metrics::FS_CODE - gpui_kit::px(1.))
+        .with_line_number_font_size(crate::viewopts::code_size() - gpui_kit::px(1.))
 }
 
 thread_local! {

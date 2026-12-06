@@ -86,6 +86,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("alt-shift-tab", PrevSplitter, ws),
         // navigate.fileStructure
         KeyBinding::new("cmd-f12", FileStructure, ws),
+        KeyBinding::new("ctrl-shift-.", crate::viewopts::IncreaseFontSize, ws),
+        KeyBinding::new("ctrl-shift-,", crate::viewopts::DecreaseFontSize, ws),
         // find.inFile (kit), find.replaceInFile, find.next / previous, find.inPath, find.usages
         KeyBinding::new("cmd-f", FindInFile, ed),
         KeyBinding::new("cmd-r", ReplaceInFile, ed),

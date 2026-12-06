@@ -240,6 +240,7 @@ impl DocView {
         let plain = info.too_large || info.large;
         let language = info.language.0.clone();
         let language_id = language.clone();
+        let settings = ide_host::ops::project::settings_get(&backend.host, &backend.window);
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .line_number(true)
@@ -252,7 +253,7 @@ impl DocView {
             }
             state
         });
-        let settings = ide_host::ops::project::settings_get(&backend.host, &backend.window);
+        crate::viewopts::reapply(&state, &info.path, plain, &settings, window, cx);
         let features = theme::code_features(settings.editor.ligatures);
         let known = crate::indent::convention(&backend.host, &language);
         let indent = crate::indent::effective(
@@ -353,6 +354,8 @@ impl DocView {
                 } else {
                     "The file is read-only."
                 })
+            } else if info.large {
+                Some("The file is large: code insight is disabled.")
             } else {
                 None
             },
@@ -1251,7 +1254,8 @@ impl DocView {
     pub fn view_state(&self, cx: &App) -> crate::session::View {
         let state = self.state.read(cx);
         let range = state.selected_range();
-        let top_line = (state.scroll_y_f64().abs() / f64::from(metrics::LH_CODE)).floor() as usize;
+        let row = (state.scroll_y_f64().abs() / f64::from(crate::viewopts::code_line_height())).floor() as usize;
+        let top_line = state.display_map().display_row_to_buffer_line(row);
         crate::session::View { anchor: range.start, head: range.end, top_line }
     }
 
@@ -1895,6 +1899,7 @@ impl DocView {
         if matches!(event, BackendEvent::Ide(IdeEvent::SettingsChanged { .. })) {
             let settings = ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window);
             self.features = theme::code_features(settings.editor.ligatures);
+            crate::viewopts::reapply(&self.state, &self.path, self.provider.is_none(), &settings, window, cx);
             cx.notify();
         }
         let ours = match event {
@@ -2267,6 +2272,10 @@ impl Render for DocView {
             let state = self.state.clone();
             self.hints.tick(&provider, &state, cx);
         }
+        if self.state.read(cx).focus_handle(cx).contains_focused(window, cx) {
+            let [wrap, whitespace] = crate::viewopts::shown(&self.state, cx);
+            crate::viewopts::sync_menu([wrap, whitespace, self.blame.read(cx).inline()], cx);
+        }
         let signature = self.hints.signature_popup(self.state.read(cx), cx);
         let at = (self.state.read(cx).text().len(), self.state.read(cx).cursor());
         self.quick.tick(at);
@@ -2286,7 +2295,10 @@ impl Render for DocView {
         }
         if self.pending_top.is_some() && self.state.read(cx).visible_row_range().is_some() {
             let top = self.pending_top.take().unwrap_or(0);
-            self.state.update(cx, |s, cx| s.set_scroll_y_f64(-(top as f64) * f64::from(metrics::LH_CODE), cx));
+            self.state.update(cx, |s, cx| {
+                let row = s.display_map().buffer_line_to_display_row(top);
+                s.set_scroll_y_f64(-(row as f64) * f64::from(crate::viewopts::code_line_height()), cx)
+            });
         }
         crate::rename::tick(self, window, cx);
         decor::tick(self, cx);
@@ -2449,7 +2461,8 @@ impl Render for DocView {
                             Editor::new(&self.state)
                                 .h(relative(1.))
                                 .bordered(false)
-                                .line_height(metrics::LH_CODE)
+                                .text_size(crate::viewopts::code_size())
+                                .line_height(crate::viewopts::code_line_height())
                                 .gutter_style(theme::gutter_style(theme::palette(cx))),
                         )
                         .child(lens::paint(self, cx))
