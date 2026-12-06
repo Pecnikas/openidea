@@ -707,9 +707,9 @@ pub fn reindent_paste(t: &str, sel: &Sel, text: &str, indent: &crate::indent::In
     let mut target = columns(if at_indent { before } else { &t[line..] }, indent.tab_size);
     let (tabs, tab) = (!indent.insert_spaces, indent.tab_size);
     let mut prefix = String::new();
-    if blank_line && target == 0 {
-        // No language indent here: a paste on an empty line starts at the indent of the line above.
-        let above = indent_above(t, line, tab);
+    if at_indent && target == 0 {
+        // No language indent here: a paste in front of a line's text takes that line's indent, on an empty line the one above.
+        let above = if blank_line { indent_above(t, line, tab) } else { columns(&t[line..], tab) };
         if above > 0 {
             (target, prefix) = (above, pad(above, tabs, tab));
         }
@@ -1800,6 +1800,16 @@ mod tests {
         assert_eq!(run(t, &o), "fn f() {\n    a;\n    if x {\n        y\n    }\n}");
         let o = reindent_paste("a\n\nb", &caret(2), "p\n  q", &indent).unwrap();
         assert_eq!(run("a\n\nb", &o), "a\np\nq\nb");
+    }
+
+    #[test]
+    fn paste_at_column_zero_before_text_takes_the_indent_of_that_line() {
+        let indent = crate::indent::Indent { tab_size: 4, insert_spaces: true, indent_size: None };
+        let t = "fn f() {\n    a;\n}";
+        let o = reindent_paste(t, &caret(9), "if x {\n    y\n}\n", &indent).unwrap();
+        assert_eq!(run(t, &o), "fn f() {\n    if x {\n        y\n    }\n    a;\n}");
+        let o = reindent_paste(t, &caret(0), "p\n  q\n", &indent).unwrap();
+        assert_eq!(run(t, &o), "p\nq\nfn f() {\n    a;\n}");
     }
 
     #[test]
