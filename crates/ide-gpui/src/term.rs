@@ -1104,6 +1104,17 @@ impl Layout {
         if let Layout::Split { children, .. } = self {
             children.retain(|c| *c != Layout::Group(group));
             children.iter_mut().for_each(|c| c.remove(group));
+            if let Layout::Split { horizontal, children } = self {
+                *children = std::mem::take(children)
+                    .into_iter()
+                    .flat_map(|c| match c {
+                        Layout::Split { horizontal: h, children: inner } if h == *horizontal => inner,
+                        c => vec![c],
+                    })
+                    .collect();
+            }
+        }
+        if let Layout::Split { children, .. } = self {
             if children.len() == 1 {
                 let only = children.pop().unwrap();
                 *self = only;
@@ -1142,6 +1153,11 @@ impl Edge {
 #[derive(Clone)]
 struct DraggedTerm(usize, String);
 
+/// The index of the tab being dragged, set when the drag starts.
+struct DragFrom(usize);
+
+impl Global for DragFrom {}
+
 impl Render for DraggedTerm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
@@ -1178,9 +1194,9 @@ pub struct TermPanel {
     count: usize,
     early: Vec<(TerminalId, Option<i32>)>,
     window: Rc<StdCell<Option<AnyWindowHandle>>>,
-    rename: Option<(usize, Entity<input::InputState>, Subscription)>,
+    rename: Option<(usize, Entity<input::InputState>, Subscription, Point<Pixels>)>,
     shells: Vec<String>,
-    shell_menu: Option<Point<Pixels>>,
+    shell_menu: Option<(Point<Pixels>, u32)>,
     tab_menu: Option<(usize, Point<Pixels>)>,
     _events: Subscription,
 }
@@ -1254,12 +1270,12 @@ impl TermPanel {
             s.focus(window, cx);
             s.select_all(window, cx)
         });
-        self.rename = Some((tab, state, sub));
+        self.rename = Some((tab, state, sub, window.mouse_position()));
         cx.notify();
     }
 
     fn end_rename(&mut self, apply: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((tab, state, _)) = self.rename.take() else { return };
+        let Some((tab, state, ..)) = self.rename.take() else { return };
         if apply {
             let name = state.read(cx).value().to_string();
             self.rename_tab(tab, &name, cx);
@@ -1313,13 +1329,19 @@ impl TermPanel {
         }
     }
 
+    /// Makes the selected tab of `group` the active one, so the next new tab opens there.
+    fn activate_group(&mut self, group: u32) {
+        if let Some(i) = self.selected.get(&group).and_then(|s| self.tabs.iter().position(|t| t.serial == *s)) {
+            self.active = i;
+        }
+    }
+
     /// Makes the selected tab of the group beside `group` (or of `group`) the active one.
-    fn activate_near(&mut self, group: u32) {
-        let groups = self.groups();
-        let at = groups.iter().position(|g| *g == group).unwrap_or(0);
+    fn activate_near(&mut self, group: u32, before: &[u32]) {
+        let at = before.iter().position(|g| *g == group).unwrap_or(0);
         let order = std::iter::once(group)
-            .chain(groups[..at].iter().rev().copied())
-            .chain(groups[at.min(groups.len())..].iter().copied());
+            .chain(before[..at].iter().rev().copied())
+            .chain(before[(at + 1).min(before.len())..].iter().copied());
         for g in order {
             if let Some(i) = self.selected.get(&g).and_then(|s| self.tabs.iter().position(|t| t.serial == *s)) {
                 self.active = i;
@@ -1437,8 +1459,8 @@ impl TermPanel {
         cx.notify();
     }
 
-    pub fn open_shell_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.shell_menu = Some(at);
+    pub fn open_shell_menu(&mut self, at: Point<Pixels>, group: u32, cx: &mut Context<Self>) {
+        self.shell_menu = Some((at, group));
         if self.shells.is_empty() {
             let found = cx.background_spawn(async { ops::term::term_available_shells() });
             cx.spawn(async move |this, cx| {
@@ -1595,13 +1617,14 @@ impl TermPanel {
         }
         let pos = self.group_tabs(self.tabs[index].group).iter().position(|i| *i == index).unwrap_or(0);
         let active_serial = self.tabs.get(self.active).map(|t| t.serial);
+        let groups_before = self.groups();
         let tab = self.tabs.remove(index);
         if let Some(id) = tab.id.get() {
             self.backend.call(cx, move |host, _| async move { ops::term::term_kill(&host, id) }).detach();
         }
         self.left_group(tab.group, tab.serial, pos);
         if active_serial == Some(tab.serial) {
-            self.activate_near(tab.group);
+            self.activate_near(tab.group, &groups_before);
         } else {
             self.active = self.tabs.iter().position(|t| Some(t.serial) == active_serial).unwrap_or(0);
         }
@@ -1674,7 +1697,10 @@ impl TermPanel {
                 .when(selected, |d| d.bg(p.tab_selected))
                 .when(!selected, |d| d.hover(|d| d.bg(p.tab_hover)))
                 .when(dead, |d| d.italic().text_color(p.fg_muted))
-                .on_drag(ghost, |d, _, _, cx| cx.new(|_| d.clone()))
+                .on_drag(ghost, |d, _, _, cx| {
+                    cx.set_global(DragFrom(d.0));
+                    cx.new(|_| d.clone())
+                })
                 .on_drop(cx.listener(move |this, d: &DraggedTerm, _, cx| this.move_tab(d.0, i, cx)))
                 .child(icons::icon("toolwindow-terminal", px(14.), cx))
                 .child(name)
@@ -1712,7 +1738,9 @@ impl TermPanel {
         });
         let view =
             self.selected.get(&g).and_then(|s| self.tabs.iter().find(|t| t.serial == *s)).map(|t| t.view.clone());
-        let dragging = cx.has_active_drag();
+        let own_single = cx.try_global::<DragFrom>().is_some_and(|f| self.tab_group(f.0) == Some(g))
+            && self.group_tabs(g).len() == 1;
+        let dragging = cx.has_active_drag() && !own_single;
         let edge = |e: Edge, cx: &mut Context<Self>| {
             let (horizontal, before) = (e.horizontal(), e.before());
             let name = e.name();
@@ -1720,11 +1748,14 @@ impl TermPanel {
                 .id(format!("term-edge-{g}-{name}"))
                 .debug_selector(move || format!("term-edge-{g}-{name}"))
                 .absolute()
-                .when(matches!(e, Edge::Left | Edge::Top | Edge::Right), |d| d)
-                .when(matches!(e, Edge::Left), |d| d.left_0().top_0().bottom_0().w(relative(0.25)))
-                .when(matches!(e, Edge::Right), |d| d.right_0().top_0().bottom_0().w(relative(0.25)))
-                .when(matches!(e, Edge::Top), |d| d.top_0().left_0().right_0().h(relative(0.25)))
-                .when(matches!(e, Edge::Bottom), |d| d.bottom_0().left_0().right_0().h(relative(0.25)))
+                .when(matches!(e, Edge::Left | Edge::Right), |d| d.top_0().bottom_0().w(relative(0.25)))
+                .when(matches!(e, Edge::Top | Edge::Bottom), |d| {
+                    d.left(relative(0.25)).right(relative(0.25)).h(relative(0.25))
+                })
+                .when(matches!(e, Edge::Left), |d| d.left_0())
+                .when(matches!(e, Edge::Right), |d| d.right_0())
+                .when(matches!(e, Edge::Top), |d| d.top_0())
+                .when(matches!(e, Edge::Bottom), |d| d.bottom_0())
                 .drag_over::<DraggedTerm>(|d, _, _, cx| d.bg(theme::palette(cx).hover))
                 .on_drop(cx.listener(move |this, d: &DraggedTerm, _, cx| {
                     this.move_to_new_group(d.0, g, horizontal, before, cx)
@@ -1761,11 +1792,7 @@ impl TermPanel {
                             .child(icons::icon("plus", metrics::ICON, cx))
                             .tooltip(theme::tooltip("New Tab".to_owned()))
                             .on_click(cx.listener(move |this, _, window, cx| {
-                                if let Some(i) =
-                                    this.selected.get(&g).and_then(|s| this.tabs.iter().position(|t| t.serial == *s))
-                                {
-                                    this.active = i;
-                                }
+                                this.activate_group(g);
                                 this.new_tab(None, window, cx)
                             })),
                     )
@@ -1786,7 +1813,7 @@ impl TermPanel {
                             .tooltip(theme::tooltip("New Predefined Session".to_owned()))
                             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                                 let at = e.position();
-                                this.open_shell_menu(point(at.x, at.y + px(12.)), cx)
+                                this.open_shell_menu(point(at.x, at.y + px(12.)), g, cx)
                             })),
                     ),
             )
@@ -1797,7 +1824,12 @@ impl TermPanel {
                     .min_h_0()
                     .relative()
                     .p_1()
-                    .on_drop(cx.listener(move |this, d: &DraggedTerm, _, cx| this.move_to_group(d.0, g, None, cx)))
+                    .debug_selector(move || format!("term-body-{g}"))
+                    .on_drop(cx.listener(move |this, d: &DraggedTerm, _, cx| {
+                        if this.tab_group(d.0) != Some(g) {
+                            this.move_to_group(d.0, g, None, cx)
+                        }
+                    }))
                     .when_some(view, |d, view| d.child(view))
                     .when(dragging, |d| {
                         d.child(edge(Edge::Top, cx))
@@ -1814,15 +1846,13 @@ impl Render for TermPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.window.set(Some(window.window_handle()));
         self.sync_project(window, cx);
-        let rename = self.rename.as_ref().map(|(_, state, _)| {
-            div()
-                .absolute()
-                .top(px(28.))
-                .left(px(8.))
-                .w(px(220.))
-                .child(ctxpop::frame(vec![input::Input::new(state).small().into_any_element()], cx))
+        let rename = self.rename.as_ref().map(|(_, state, _, at)| {
+            deferred(anchored().position(*at).snap_to_window_with_margin(px(8.)).child(
+                div().w(px(220.)).child(ctxpop::frame(vec![input::Input::new(state).small().into_any_element()], cx)),
+            ))
+            .with_priority(2)
         });
-        let shell_menu = self.shell_menu.map(|at| {
+        let shell_menu = self.shell_menu.map(|(at, group)| {
             let mut rows: Vec<ctxpop::Row> =
                 shell_labels(&self.shells).into_iter().enumerate().map(|(i, l)| ctxpop::Row::item(i, l)).collect();
             if rows.is_empty() {
@@ -1839,6 +1869,7 @@ impl Render for TermPanel {
                         this.update(cx, |this, cx| {
                             this.shell_menu = None;
                             if let Some(shell) = this.shells.get(id).cloned() {
+                                this.activate_group(group);
                                 this.new_tab(Some(shell), window, cx);
                             }
                             cx.notify();
@@ -1919,8 +1950,28 @@ mod layout_tests {
         l.groups(&mut all);
         assert_eq!(all, [3, 0, 1, 2]);
         l.remove(3);
+        assert_eq!(
+            l,
+            Layout::Split { horizontal: true, children: vec![Layout::Group(0), Layout::Group(1), Layout::Group(2)] }
+        );
         l.remove(1);
         l.remove(2);
         assert_eq!(l, Layout::Group(0));
+    }
+}
+
+#[cfg(test)]
+mod layout_merge_tests {
+    use super::Layout;
+
+    #[test]
+    fn a_branch_that_collapses_joins_a_parent_running_the_same_way() {
+        let mut l = Layout::Group(0);
+        l.split(0, 1, true, false);
+        l.split(1, 2, false, false);
+        l.split(2, 3, true, false);
+        l.remove(1);
+        l.remove(2);
+        assert_eq!(l, Layout::Split { horizontal: true, children: vec![Layout::Group(0), Layout::Group(3)] });
     }
 }
