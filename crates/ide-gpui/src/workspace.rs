@@ -116,11 +116,12 @@ pub enum ToolId {
     Git,
     Build,
     Hierarchy,
+    Todo,
 }
 
 impl ToolId {
     /// In stripe order: the upper group, then the bottom tools as the web orders them.
-    pub const ALL: [ToolId; 12] = [
+    pub const ALL: [ToolId; 13] = [
         ToolId::Project,
         ToolId::Commit,
         ToolId::Structure,
@@ -131,6 +132,7 @@ impl ToolId {
         ToolId::Terminal,
         ToolId::Debug,
         ToolId::Problems,
+        ToolId::Todo,
         ToolId::Git,
         ToolId::Hierarchy,
     ];
@@ -144,6 +146,7 @@ impl ToolId {
             ToolId::Hierarchy => "Hierarchy",
             ToolId::Git => "Git",
             ToolId::Problems => "Problems",
+            ToolId::Todo => "TODO",
             ToolId::Search => "Find",
             ToolId::Terminal => "Terminal",
             ToolId::Run => "Run",
@@ -175,6 +178,7 @@ impl ToolId {
             ToolId::Hierarchy => "toolwindow-hierarchy",
             ToolId::Git => "toolwindow-git",
             ToolId::Problems => "toolwindow-problems",
+            ToolId::Todo => "toolwindow-todo",
             ToolId::Search => "toolwindow-find",
             ToolId::Terminal => "toolwindow-terminal",
             ToolId::Run => "toolwindow-run",
@@ -184,8 +188,15 @@ impl ToolId {
     }
 
     /// The tools whose stripe button shows from the start.
-    pub const PINNED: [ToolId; 6] =
-        [ToolId::Project, ToolId::Commit, ToolId::Structure, ToolId::Terminal, ToolId::Problems, ToolId::Git];
+    pub const PINNED: [ToolId; 7] = [
+        ToolId::Project,
+        ToolId::Commit,
+        ToolId::Structure,
+        ToolId::Terminal,
+        ToolId::Problems,
+        ToolId::Todo,
+        ToolId::Git,
+    ];
 
     pub fn shortcut(self) -> Option<&'static str> {
         match self {
@@ -199,7 +210,7 @@ impl ToolId {
             ToolId::Git => Some("\u{2318}9"),
             ToolId::Commit => Some("\u{2318}0"),
             ToolId::Terminal => Some("\u{2325}F12"),
-            ToolId::Build | ToolId::Hierarchy => None,
+            ToolId::Build | ToolId::Hierarchy | ToolId::Todo => None,
         }
     }
 }
@@ -364,6 +375,7 @@ impl Workspace {
                 ToolId::Problems,
                 cx.new(|cx| ProblemsPanel::new(backend.clone(), intel.clone(), editors.clone(), cx)).into(),
             ),
+            (ToolId::Todo, cx.new(|cx| crate::todo::TodoPanel::new(backend.clone(), editors.clone(), window, cx)).into()),
             (ToolId::Search, search_panel.clone().into()),
             (ToolId::Terminal, term.clone().into()),
             (ToolId::Build, build.clone().into()),
@@ -1883,6 +1895,10 @@ impl Workspace {
             .hover(|d| d.bg(p.toolbar_hover))
             .child(icons::icon(icon, metrics::ICON, cx))
             .tooltip(theme::tooltip(tip))
+    }
+
+    pub fn todo(&self) -> Entity<crate::todo::TodoPanel> {
+        self.panel(ToolId::Todo).downcast().expect("the todo panel")
     }
 
     pub fn problems(&self) -> Entity<ProblemsPanel> {

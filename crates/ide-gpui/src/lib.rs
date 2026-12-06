@@ -45,6 +45,7 @@ pub mod nav;
 pub mod newfile;
 pub mod outline;
 pub mod problems;
+pub mod todo;
 pub mod prompt;
 pub mod pullup;
 pub mod quick;

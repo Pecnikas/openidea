@@ -1,0 +1,492 @@
+//! The TODO tool window (`features/todo`): the TODO, FIXME, HACK and XXX comments of the project or of the current file,
+//! grouped by file. The list comes from the project search with a keyword regexp; a match counts when it stands in a comment.
+
+use crate::backend::Backend;
+use crate::editor::EditorArea;
+use crate::lsp;
+use crate::theme::{self, metrics};
+use futures::StreamExt as _;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use ide_core::{Pos, RequestId};
+use ide_host::ops::{self, Channel, search::SearchEvent};
+use ide_search::{ProjectFileSet, SearchContext, SearchQuery, SearchScope};
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+const KEYWORDS: [&str; 4] = ["TODO", "FIXME", "HACK", "XXX"];
+
+/// Rows drawn; the rest is counted in the header.
+const MAX_ROWS: usize = 500;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub line: u32,
+    /// UTF-16 column of the keyword in the real line.
+    pub col: u32,
+    pub keyword: String,
+    /// The comment from the keyword on.
+    pub text: String,
+}
+
+struct Group {
+    path: PathBuf,
+    rel: String,
+    items: Vec<Item>,
+}
+
+struct Preview {
+    first: u32,
+    hit: u32,
+    lines: Vec<String>,
+}
+
+/// Whether the text before a keyword has a comment opener: `//`, `/*`, `<!--`, `#`, `--`, `{-`, `(*` at the start or
+/// after a space, or `*`, `;`, `%`, `"""`, `'''` at the line start. A line the search cut starts at any opener.
+fn in_comment(prefix: &str, cut: bool) -> bool {
+    const ANY: [&str; 8] = ["//", "/*", "<!--", "#", "--", "{-", "(*", "*"];
+    if cut {
+        return ANY.iter().chain(&[";", "%", "\"\"\"", "'''"]).any(|m| prefix.contains(m));
+    }
+    let after_space = |m: &str| prefix.match_indices(m).any(|(i, _)| i == 0 || prefix[..i].ends_with(char::is_whitespace));
+    let lead = prefix.trim_start();
+    ANY[..7].iter().any(|m| after_space(m)) || [";", "%", "*", "\"\"\"", "'''"].iter().any(|m| lead.starts_with(m))
+}
+
+fn clean(text: &str) -> String {
+    let text = text.trim_end();
+    for end in ["*/", "-->", "-}", "*)", "\"\"\"", "'''"] {
+        if let Some(rest) = text.strip_suffix(end) {
+            return rest.trim_end().to_owned();
+        }
+    }
+    text.to_owned()
+}
+
+/// The TODO items of the lines the search found: (line, text, UTF-16 ranges, column offset of the text).
+fn items_of(lines: &[(u32, String, Vec<(u32, u32)>, u32)]) -> Vec<Item> {
+    let mut out: Vec<Item> = Vec::new();
+    for (line, text, ranges, offset) in lines {
+        for &(from, to) in ranges {
+            let (a, b) = (lsp::utf16_to_byte(text, from), lsp::utf16_to_byte(text, to));
+            if !in_comment(&text[..a], *offset > 0) {
+                continue;
+            }
+            let col = offset + from;
+            if out.iter().any(|i| i.line == *line && i.col == col) {
+                continue;
+            }
+            out.push(Item { line: *line, col, keyword: text[a..b].to_owned(), text: clean(&text[a..]) });
+        }
+    }
+    out.sort_by_key(|i| (i.line, i.col));
+    out
+}
+
+pub struct TodoPanel {
+    backend: Backend,
+    editors: Entity<EditorArea>,
+    filter: Entity<InputState>,
+    groups: Vec<Group>,
+    collapsed: HashSet<PathBuf>,
+    case: bool,
+    current_file: bool,
+    scanned_file: Option<PathBuf>,
+    started: bool,
+    running: bool,
+    limit_hit: bool,
+    request: Option<RequestId>,
+    selected: Option<(PathBuf, u32, u32)>,
+    preview: Option<Preview>,
+    task: Option<Task<()>>,
+    preview_task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl TodoPanel {
+    pub fn new(backend: Backend, editors: Entity<EditorArea>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter TODO items"));
+        let subscriptions = vec![
+            cx.subscribe_in(&filter, window, |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            }),
+            cx.observe(&editors, |this, _, cx| {
+                if this.current_file && this.started && this.scanned_file != this.active(cx) {
+                    this.refresh(cx);
+                }
+            }),
+        ];
+        Self {
+            backend,
+            editors,
+            filter,
+            groups: Vec::new(),
+            collapsed: HashSet::new(),
+            case: false,
+            current_file: false,
+            scanned_file: None,
+            started: false,
+            running: false,
+            limit_hit: false,
+            request: None,
+            selected: None,
+            preview: None,
+            task: None,
+            preview_task: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn active(&self, cx: &App) -> Option<PathBuf> {
+        self.editors.read(cx).active().map(|v| v.read(cx).path.clone())
+    }
+
+    pub fn set_current_file(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.current_file != on {
+            self.current_file = on;
+            self.refresh(cx);
+        }
+    }
+
+    pub fn toggle_case(&mut self, cx: &mut Context<Self>) {
+        self.case = !self.case;
+        self.refresh(cx);
+    }
+
+    pub fn set_filter(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |f, cx| f.set_value(text.to_owned(), window, cx));
+    }
+
+    pub fn running(&self) -> bool {
+        self.running
+    }
+
+    pub fn collapsed_count(&self) -> usize {
+        self.collapsed.len()
+    }
+
+    pub fn collapse_all(&mut self, collapse: bool, cx: &mut Context<Self>) {
+        self.collapsed = if collapse { self.groups.iter().map(|g| g.path.clone()).collect() } else { HashSet::new() };
+        cx.notify();
+    }
+
+    pub fn preview_lines(&self) -> Vec<String> {
+        self.preview.as_ref().map(|p| p.lines.clone()).unwrap_or_default()
+    }
+
+    /// The files with their items after the filter text, by relative path.
+    fn visible(&self, cx: &App) -> Vec<(PathBuf, String, Vec<Item>)> {
+        let needle = self.filter.read(cx).value().to_string();
+        let lower = needle.to_lowercase();
+        let keep = |i: &Item| needle.is_empty() || if self.case { i.text.contains(&needle) } else { i.text.to_lowercase().contains(&lower) };
+        let mut out: Vec<_> = self
+            .groups
+            .iter()
+            .map(|g| (g.path.clone(), g.rel.clone(), g.items.iter().filter(|i| keep(i)).cloned().collect::<Vec<_>>()))
+            .filter(|(_, _, items)| !items.is_empty())
+            .collect();
+        out.sort_by(|a, b| a.1.cmp(&b.1));
+        out
+    }
+
+    /// (relative path, [(line, keyword, text)]) as the list shows them.
+    pub fn shown(&self, cx: &App) -> Vec<(String, Vec<(u32, String, String)>)> {
+        let item = |i: Item| (i.line, i.keyword, i.text);
+        self.visible(cx).into_iter().map(|(_, rel, items)| (rel, items.into_iter().map(item).collect())).collect()
+    }
+
+    fn query(&self, cx: &App) -> Option<SearchQuery> {
+        let scope = if self.current_file {
+            SearchScope::Files { paths: vec![self.active(cx)?.into()] }
+        } else {
+            SearchScope::FileSet { set: ProjectFileSet::All }
+        };
+        Some(SearchQuery {
+            pattern: format!("\\b({})\\b", KEYWORDS.join("|")),
+            is_regex: true,
+            case_sensitive: self.case,
+            whole_word: false,
+            include: Vec::new(),
+            exclude: Vec::new(),
+            scope,
+            max_matches: 0,
+            context: SearchContext::Any,
+            include_excluded: false,
+            skip_large_files: true,
+        })
+    }
+
+    /// Scans again: the project, or the file in front.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.started = true;
+        if let Some(id) = self.request.take() {
+            self.backend.host.cancel_request(id);
+        }
+        self.task = None;
+        self.groups.clear();
+        self.limit_hit = false;
+        self.scanned_file = self.active(cx);
+        let Some(query) = self.query(cx) else {
+            self.running = false;
+            return cx.notify();
+        };
+        self.running = true;
+        let id = RequestId::next();
+        self.request = Some(id);
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        let call = self.backend.call(cx, move |host, w| async move {
+            let sink = Channel::new(move |event| {
+                tx.unbounded_send(event).ok();
+            });
+            ops::search::search_start(&host, &w, id, query, sink).await
+        });
+        self.task = Some(cx.spawn(async move |this, cx| {
+            while let Some(event) = rx.next().await {
+                let alive = this.update(cx, |this, cx| {
+                    if this.request == Some(id) {
+                        this.on_event(event, cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+            call.await.ok();
+            this.update(cx, |this, cx| {
+                if this.request == Some(id) {
+                    this.running = false;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn on_event(&mut self, event: SearchEvent, cx: &mut Context<Self>) {
+        match event {
+            SearchEvent::File { file } => {
+                let lines: Vec<_> =
+                    file.matches.into_iter().map(|m| (m.line, m.text, m.ranges, m.text_offset)).collect();
+                let items = items_of(&lines);
+                if !items.is_empty() {
+                    let path = file.path.to_path_buf();
+                    let root = self.backend.host.project(&self.backend.window).ok().map(|p| p.root.clone());
+                    let rel = if file.rel_path.starts_with('/') {
+                        crate::problems::shown(&path, root.as_deref())
+                    } else {
+                        file.rel_path
+                    };
+                    self.groups.push(Group { rel, path, items });
+                }
+            }
+            SearchEvent::Done { summary } => {
+                self.limit_hit = summary.limit_hit;
+                self.running = false;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Selects the item, shows its line in the preview and opens the file there.
+    pub fn select(&mut self, path: PathBuf, line: u32, col: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = Some((path.clone(), line, col));
+        self.editors.update(cx, |e, cx| e.open(path.clone(), Some(Pos::new(line, col)), window, cx));
+        let first = line.saturating_sub(4);
+        let read = cx.background_spawn(async move {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            text.lines().skip(first as usize).take((line - first + 8) as usize).map(str::to_owned).collect::<Vec<_>>()
+        });
+        self.preview_task = Some(cx.spawn(async move |this, cx| {
+            let lines = read.await;
+            this.update(cx, |this, cx| {
+                this.preview = Some(Preview { first, hit: line, lines });
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+}
+
+fn button(id: &'static str, name: &'static str, pressed: bool, p: &theme::Palette, cx: &App) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(metrics::CONTROL_RADIUS)
+        .cursor_pointer()
+        .when(pressed, |d| d.bg(p.selected))
+        .hover(|d| d.bg(p.hover))
+        .child(crate::icons::icon(name, metrics::ICON, cx))
+}
+
+impl Render for TodoPanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.started {
+            self.started = true;
+            cx.spawn(async move |this, cx| this.update(cx, |this, cx| this.refresh(cx)).ok().unwrap_or_default()).detach();
+        }
+        let p = *theme::palette(cx);
+        let files = self.visible(cx);
+        let total: usize = files.iter().map(|g| g.2.len()).sum();
+        let tab = |id: &'static str, label: &'static str, mine: bool, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .px_2()
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .rounded(metrics::CONTROL_RADIUS)
+                .cursor_pointer()
+                .when(self.current_file == mine, |d| d.bg(p.selected))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| this.set_current_file(mine, cx)))
+        };
+        let toolbar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .child(tab("todo-project", "Project", false, cx))
+            .child(tab("todo-file", "Current File", true, cx))
+            .child(div().flex_1())
+            .child(
+                button("todo-expand", "expand-all", false, &p, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.collapse_all(false, cx))),
+            )
+            .child(
+                button("todo-collapse", "collapse-all", false, &p, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.collapse_all(true, cx))),
+            )
+            .child(
+                button("todo-case", "case", self.case, &p, cx)
+                    .tooltip(theme::tooltip("Match Case".to_owned()))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_case(cx))),
+            )
+            .child(
+                button("todo-refresh", "refresh", false, &p, cx)
+                    .tooltip(theme::tooltip("Refresh".to_owned()))
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            );
+        let mut rows = Vec::new();
+        let mut drawn = 0;
+        for (n, (path, rel, items)) in files.into_iter().enumerate() {
+            if drawn >= MAX_ROWS {
+                break;
+            }
+            let folded = self.collapsed.contains(&path);
+            let key = path.clone();
+            rows.push(
+                div()
+                    .id(("todo-file-row", n))
+                    .px_2()
+                    .flex()
+                    .flex_row()
+                    .gap_1()
+                    .cursor_pointer()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if folded { "\u{25b8}" } else { "\u{25be}" })
+                    .child(format!("{rel} ({})", items.len()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.collapsed.remove(&key) {
+                            this.collapsed.insert(key.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+            if folded {
+                continue;
+            }
+            for (i, item) in items.into_iter().enumerate().take(MAX_ROWS - drawn) {
+                drawn += 1;
+                let (target, line, col) = (path.clone(), item.line, item.col);
+                let selected = self.selected.as_ref() == Some(&(path.clone(), line, col));
+                rows.push(
+                    div()
+                        .id(("todo-item", n * 100_000 + i))
+                        .debug_selector(move || format!("todo-item-{n}-{i}"))
+                        .pl_6()
+                        .pr_2()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .cursor_pointer()
+                        .when(selected, |d| d.bg(p.selected))
+                        .when(!selected, |d| d.hover(|d| d.bg(p.hover)))
+                        .child(div().flex_1().min_w_0().truncate().child(item.text.clone()))
+                        .child(div().flex_none().text_color(p.fg_muted).child(format!("{}:{}", line + 1, col + 1)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select(target.clone(), line, col, window, cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        let preview = self.preview.as_ref().map(|pv| {
+            div().h(px(150.)).flex_none().overflow_hidden().border_t_1().border_color(p.border).children(
+                pv.lines.iter().enumerate().map(|(n, text)| {
+                    let line = pv.first + n as u32;
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .px_2()
+                        .when(line == pv.hit, |d| d.bg(p.selected))
+                        .child(div().w(px(36.)).text_color(p.fg_secondary).child((line + 1).to_string()))
+                        .child(text.clone())
+                }),
+            )
+        });
+        let status = if self.running {
+            "Scanning for TODO items\u{2026}".to_owned()
+        } else if total == 0 {
+            "No TODO items found".to_owned()
+        } else {
+            format!("{total} TODO items{}", if self.limit_hit { " (limit reached)" } else { "" })
+        };
+        div()
+            .id("todo")
+            .size_full()
+            .flex()
+            .flex_col()
+            .text_size(metrics::FS_UI)
+            .child(toolbar)
+            .child(div().px_2().pb_1().child(Input::new(&self.filter)))
+            .child(div().px_2().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(status))
+            .child(div().id("todo-rows").flex_1().min_h_0().overflow_y_scroll().children(rows))
+            .children(preview)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn one(text: &str, from: u32, to: u32, offset: u32) -> Vec<Item> {
+        items_of(&[(3, text.to_owned(), vec![(from, to)], offset)])
+    }
+
+    #[test]
+    fn only_a_keyword_in_a_comment_is_an_item() {
+        assert_eq!(one("  // TODO: fix this */", 5, 9, 0)[0].text, "TODO: fix this");
+        assert_eq!(one("x = 1  # FIXME", 9, 14, 0)[0].keyword, "FIXME");
+        assert!(one("let s = \"TODO\";", 9, 13, 0).is_empty());
+        assert!(one("see http://x/TODO", 13, 17, 0).is_empty());
+        assert_eq!(one(" * HACK around", 3, 7, 0).len(), 1);
+        assert_eq!(one("TODO", 0, 4, 12).len(), 0);
+    }
+
+    #[test]
+    fn a_column_counts_from_the_real_line_start() {
+        assert_eq!(one("// TODO", 3, 7, 40)[0].col, 43);
+    }
+}
