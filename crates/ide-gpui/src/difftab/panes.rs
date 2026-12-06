@@ -164,8 +164,9 @@ impl DiffTab {
             cx.observe(&right, |this, _, cx| this.right_changed(cx)),
         ];
         if let Some(editors) = self.editors.clone() {
-            let (me, doc) = (cx.entity(), right.clone());
-            editors.update(cx, |a, cx| a.set_diff_doc(&me, Some(doc), cx));
+            let (me, doc) =
+                (cx.entity(), (self.mode == gpui_kit::component::diff::DiffMode::Split).then(|| right.clone()));
+            editors.update(cx, |a, cx| a.set_diff_doc(&me, doc, cx));
         }
         self.panes = Some(Panes { left, right, left_fill, right_fill, left_gutter, _subs: subs });
         self.last_scroll = (0., 0.);
@@ -332,19 +333,24 @@ impl DiffTab {
                 let me = me.clone();
                 let tip = if unstage { "Unstage Change" } else { "Stage Change" };
                 buttons.push(
-                    div().absolute().top(px(c0 + (c1 - c0).max(lh) / 2. - 10.)).left(px(STRIP / 2. - 10.)).child(
-                        crate::find::icon_button(
-                            "diff-stage",
-                            if unstage { "minus" } else { "plus" },
-                            tip.into(),
-                            false,
-                            cx,
-                        )
-                        .debug_selector(move || format!("diff-stage-{k}"))
-                        .on_click(move |_, _, cx| {
-                            me.update(cx, |t, cx| t.stage_change(k, cx)).ok();
-                        }),
-                    ),
+                    div()
+                        .id(("diff-stage-at", k))
+                        .absolute()
+                        .top(px(c0 + (c1 - c0).max(lh) / 2. - 10.))
+                        .left(px(STRIP / 2. - 10.))
+                        .child(
+                            crate::find::icon_button(
+                                "diff-stage",
+                                if unstage { "minus" } else { "plus" },
+                                tip.into(),
+                                false,
+                                cx,
+                            )
+                            .debug_selector(move || format!("diff-stage-{k}"))
+                            .on_click(move |_, _, cx| {
+                                me.update(cx, |t, cx| t.stage_change(k, cx)).ok();
+                            }),
+                        ),
                 );
             }
         }

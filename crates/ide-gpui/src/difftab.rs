@@ -326,6 +326,8 @@ pub struct DiffTab {
     /// The pane the other one was scrolled to follow, and where it was sent.
     drive: Option<(bool, f64)>,
     hunks: Vec<Hunk>,
+    /// Sides a load read that no diff has landed for yet: an edit's rebuild builds on them, not on the old ones.
+    pending: Option<(String, String)>,
     built: u64,
     _subscriptions: Vec<Subscription>,
 }
@@ -418,6 +420,7 @@ impl DiffTab {
             last_scroll: (0., 0.),
             drive: None,
             hunks: Vec::new(),
+            pending: None,
             built: 0,
             _subscriptions: subscriptions,
         };
@@ -825,8 +828,10 @@ impl DiffTab {
         loaded: Option<(String, String)>,
         cx: &mut Context<Self>,
     ) {
-        let Some((old, current)) = loaded.or_else(|| self.sides.clone()) else { return };
-        let edit_only = typed.is_some() && self.panes.is_some();
+        let loaded = loaded.or_else(|| self.pending.clone());
+        let Some((old, current)) = loaded.clone().or_else(|| self.sides.clone()) else { return };
+        self.pending = loaded;
+        let edit_only = typed.is_some() && self.panes.is_some() && self.pending.is_none();
         let new = typed.unwrap_or(current);
         self.built += 1;
         let (built, rel, old_rel, ignore) =
@@ -851,6 +856,7 @@ impl DiffTab {
                         this.marks = marks;
                         this.hunks = hunks;
                         this.sides = Some(sides);
+                        this.pending = None;
                         if !edit_only {
                             this.state.update(cx, |s, cx| s.set_files(files, cx));
                         }
@@ -867,6 +873,10 @@ impl DiffTab {
     pub fn set_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
         self.mode = mode;
         self.state.update(cx, |s, cx| s.set_mode(mode, cx));
+        if let (Some(editors), Some(p)) = (self.editors.clone(), &self.panes) {
+            let (me, doc) = (cx.entity(), (mode == DiffMode::Split).then(|| p.right.clone()));
+            editors.update(cx, |a, cx| a.set_diff_doc(&me, doc, cx));
+        }
         if self.panes.is_some() {
             self.rebuild(cx);
         }

@@ -661,3 +661,58 @@ fn the_strip_follows_folded_imports_and_wrapped_lines(cx: &mut TestAppContext) {
         "the line is not where line times height puts it: {row:?} in {input:?}"
     );
 }
+
+#[gpui_kit::test]
+fn typing_right_after_staging_diffs_against_the_new_index(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir, a, tab) = editing(&mut rig);
+    type_at(&mut rig, &tab, 0, "ADDED\n");
+    rig.cx.dispatch_action(ide_gpui::workspace::Save);
+    rig.until("the file on disk", |_| std::fs::read_to_string(&a).is_ok_and(|t| t.starts_with("ADDED\n")));
+    let doc = tab.read_with(&rig.cx, |t, _| t.doc().cloned().unwrap());
+    rig.until("a clean buffer", |cx| !doc.read_with(cx, |d, _| d.is_dirty()));
+    wait(&mut rig, &git, "the saved change", |g| g.unstaged().len() == 1);
+    rig.cx.update(|_, cx| tab.update(cx, |t, cx| t.set_staging(ide_gpui::git::Staging::Unstaged, cx)));
+    rig.until("the unstaged view", |cx| {
+        tab.read_with(cx, |t, _| {
+            !t.is_loading() && t.hunks().len() == 2 && t.sides().is_some_and(|s| !s.0.contains("TWO"))
+        })
+    });
+    rig.until("the editors and their diff", |cx| {
+        tab.read_with(cx, |t, _| t.doc().is_some() && !t.is_loading() && t.hunks().len() == 2)
+    });
+    wait(&mut rig, &git, "an idle repository", |_| true);
+    rig.cx.run_until_parked();
+    click(&mut rig, "diff-stage-1");
+    type_at_end(&mut rig, &tab, "X\n");
+    wait(&mut rig, &git, "TWO staged", |g| g.staged().len() == 1);
+    assert!(git_cli(&dir, &["diff", "--cached"]).contains("+TWO"));
+    rig.until("hunks against the new index", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(200));
+        tab.read_with(cx, |t, _| {
+            !t.is_loading()
+                && t.sides().is_some_and(|s| {
+                    s.0.contains("TWO")
+                        && s.1.ends_with("X\n")
+                        && ide_gpui::difftab::hunk_ranges(&s.0, &s.1, false) == t.hunks()
+                })
+        })
+    });
+    assert_eq!(tab.read_with(&rig.cx, |t, _| t.hunks().len()), 2, "ADDED and X, not TWO again");
+}
+
+#[gpui_kit::test]
+fn the_unified_viewer_hands_the_editor_back_to_the_tab(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::DiffMode;
+    let mut rig = rig(cx);
+    let (_git, dir, a, tab) = editing(&mut rig);
+    let active =
+        |rig: &Rig| rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).active().unwrap().read(cx).path.clone());
+    assert_eq!(active(&rig), a);
+    rig.cx.update(|_, cx| tab.update(cx, |t, cx| t.set_mode(DiffMode::Unified, cx)));
+    rig.cx.run_until_parked();
+    assert_eq!(active(&rig), dir.join("b.txt"), "the group's tab, not the hidden editor");
+    rig.cx.update(|_, cx| tab.update(cx, |t, cx| t.set_mode(DiffMode::Split, cx)));
+    rig.cx.run_until_parked();
+    assert_eq!(active(&rig), a);
+}
