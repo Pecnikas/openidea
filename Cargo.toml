@@ -169,3 +169,4 @@ strip = "debuginfo"
 tauri-plugin-mcp-bridge = { path = "vendor/tauri-plugin-mcp-bridge" }
 gpui-base = { path = "vendor/gpui-base" }
 gpui-component = { path = "vendor/gpui-component" }
+gpui-pre = { path = "vendor/gpui-pre" }

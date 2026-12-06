@@ -38,6 +38,10 @@ thread_local! {
     static ZOOM: std::cell::Cell<u32> = const { std::cell::Cell::new(100) };
 }
 
+/// The IDE zoom range in percent, as the web's `ZOOM_STEPS`.
+pub const MIN_ZOOM: u32 = 50;
+pub const MAX_ZOOM: u32 = 300;
+
 /// The IDE zoom in percent (`appearance.zoom`); read by the UI thread only.
 pub fn zoom() -> u32 {
     ZOOM.get()
@@ -378,7 +382,7 @@ impl From<&AppearanceSettings> for Setting {
             preferred_light: a.preferred_light_theme.clone(),
             preferred_dark: a.preferred_dark_theme.clone(),
             compact_mode: a.compact_mode,
-            zoom: a.zoom,
+            zoom: a.zoom.clamp(MIN_ZOOM, MAX_ZOOM),
             show_main_toolbar: a.show_main_toolbar,
             main_toolbar: a.main_toolbar.clone(),
         }
@@ -607,8 +611,6 @@ fn install(dark: bool, cx: &mut App) {
         theme.light_theme = light;
         theme.dark_theme = night;
         theme.apply_config(&current);
-        // gpui-component text sized in rems follows the zoom; the px constants of the app do not.
-        theme.font_size = theme.font_size * (ZOOM.get() as f32 / 100.);
     });
 }
 
@@ -639,11 +641,25 @@ pub fn set_setting(setting: Setting, system_dark: bool, cx: &mut App) {
     ZOOM.set(setting.zoom);
     cx.set_global(setting);
     install(dark, cx);
+    for handle in cx.windows() {
+        // A window that is being updated right now applies the zoom itself (`apply_zoom`).
+        handle.update(cx, |_, window, _| apply_zoom(window)).ok();
+    }
+}
+
+/// Zooms the whole window to the IDE zoom (`appearance.zoom`); the macOS traffic lights keep their
+/// size and are placed in the zoomed space.
+pub fn apply_zoom(window: &mut Window) {
+    window.set_ui_zoom(zoom() as f32 / 100.);
+    if cfg!(target_os = "macos") {
+        window.set_traffic_light_position(gpui_kit::point(gpui_kit::px(9.), gpui_kit::px(9.)));
+    }
 }
 
 /// Prepares the app for `window` and keeps the palette in step with the OS appearance while the setting follows it.
 pub fn attach(window: &mut Window, cx: &mut App) {
     init(cx);
+    apply_zoom(window);
     let system = |window: &Window| window.appearance() == gpui_kit::WindowAppearance::Dark;
     window
         .observe_window_appearance(move |window, cx| {

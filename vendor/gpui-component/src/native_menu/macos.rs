@@ -64,6 +64,8 @@ pub(super) fn show(
     // Inherent `Window::window_handle` (GPUI's `AnyWindowHandle`), not the
     // `raw_window_handle::HasWindowHandle` trait method in scope below.
     let handle = Window::window_handle(window);
+    // The menu is positioned in the view's own (unzoomed) points.
+    let position = position * window.ui_zoom();
 
     cx.spawn(async move |cx| {
         let action = run_menu(view_ptr, &items, &keys, asset_source.as_ref(), position);

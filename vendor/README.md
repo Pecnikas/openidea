@@ -49,3 +49,18 @@ marked with `OpenIDEA:` in the code and listed here, one line per purpose (file,
 | `src/input/editor/highlighting.rs`, `base/element.rs` | `InputEditorStyle::editor_gutter_border`: 1 px line at the gutter's right edge | gutter border (B8) |
 | `src/input/base/state.rs` | `syntax_styles(range)`: the highlighter's styles of a byte range | sticky lines are drawn with the syntax colours (B12) |
 | `src/highlighter/input_adapter.rs`, `src/input/base/element.rs` | the closer row of a brace fold goes with the fold, the placeholder repeats it after the chip | fold keeps `}` on the folded line as the web (screen-4 #3) |
+
+## gpui-pre 0.3.15 (the `gpui` of gpui-kit's default feature)
+
+| file | what | why |
+|---|---|---|
+| `src/window.rs` | `Window::set_ui_zoom` / `ui_zoom`: `scale_factor` = platform scale x zoom, `viewport_size`, `bounds().size`, `visual_viewport_bounds` and the tracked mouse position are divided by the zoom; `resize`, `show_window_menu`, `set_traffic_light_position` and the IME rectangle are multiplied by it; `window_bounds` (saved frame) stays in OS points | whole-window IDE zoom (View > Zoom IDE), every px size scales |
+| `src/interactive.rs` | `PlatformInput::unzoom`, called first in `Window::dispatch_event`: mouse, scroll (pixel deltas), pinch, touch, long press, drag and file drop positions are divided by the zoom | pointer input in the zoomed space |
+| `src/platform.rs` | `PlatformInputHandler`: `bounds_for_range` / `selection_bounds_for_range` are multiplied, `character_index_for_point` divided by the zoom | IME candidate window and text services use OS points |
+
+## gpui-component 0.12.0 (zoom)
+
+| file | what | why |
+|---|---|---|
+| `src/native_menu/macos.rs` | the popup position is multiplied by `Window::ui_zoom()` | AppKit places the menu in unzoomed view points |
+| `src/menu/popup_menu.rs` | the menu height limit reads `viewport_size` (zoomed) instead of `window_bounds` (OS points) | menu height under IDE zoom |

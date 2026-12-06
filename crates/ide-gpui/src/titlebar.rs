@@ -22,7 +22,7 @@ const COLORS: [(u32, u32); 9] = [
     (0x5fad65, 0x3d968b),
 ];
 const RECENT_SHOWN: usize = 8;
-/// Room for the traffic lights that the transparent title bar leaves to the system.
+/// Room for the traffic lights that the transparent title bar leaves to the system, in unzoomed points.
 const LIGHTS: Pixels = px(80.);
 
 pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
@@ -36,7 +36,7 @@ pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
 /// The one bar of a window: draggable, zooms on double click, and leaves room for the traffic lights
 /// except in full screen, where there are none.
 pub fn bar(window: &Window, cx: &App) -> gpui_kit::component::TitleBar {
-    let lights = if cfg!(target_os = "macos") && !window.is_fullscreen() { LIGHTS } else { px(0.) };
+    let lights = if cfg!(target_os = "macos") && !window.is_fullscreen() { LIGHTS * (100. / theme::zoom() as f32) } else { px(0.) };
     gpui_kit::component::TitleBar::new()
         .h(metrics::titlebar())
         .pl(lights)
