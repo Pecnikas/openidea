@@ -588,27 +588,35 @@ pub fn highlight(typed: &str, item: &lsp_types::CompletionItem) -> Vec<Range<usi
     m.ranges.into_iter().map(|r| at[r.start]..at[r.end]).collect()
 }
 
-/// The expui symbol icon of a completion kind (web `SYMBOL_ICONS`); keywords have none.
-pub fn kind_icon(kind: lsp_types::CompletionItemKind, cx: &App) -> AnyElement {
+/// The icon name of a completion kind: the web's `KIND_TO_SYMBOL` and `SYMBOL_ICONS`. Keywords have none; an operator
+/// (kotlin-lsp `rangeTo`) is drawn as a function where the web has no icon for it.
+fn kind_icon_name(kind: lsp_types::CompletionItemKind) -> &'static str {
     use lsp_types::CompletionItemKind as K;
-    let name = match kind {
+    match kind {
         K::METHOD => "symbol-method",
-        K::FUNCTION => "symbol-function",
+        K::FUNCTION | K::OPERATOR => "symbol-function",
         K::CONSTRUCTOR => "symbol-constructor",
-        K::FIELD => "symbol-field",
+        K::FIELD | K::EVENT => "symbol-field",
         K::PROPERTY => "symbol-property",
-        K::VARIABLE => "symbol-variable",
+        K::VARIABLE | K::REFERENCE => "symbol-variable",
         K::CLASS => "symbol-class",
         K::STRUCT => "symbol-struct",
         K::INTERFACE => "symbol-interface",
         K::MODULE => "symbol-module",
         K::ENUM | K::ENUM_MEMBER => "symbol-enum",
-        K::CONSTANT | K::VALUE | K::UNIT => "symbol-constant",
+        K::CONSTANT | K::VALUE | K::UNIT | K::COLOR => "symbol-constant",
         K::SNIPPET => "symbol-snippet",
         K::TYPE_PARAMETER => "symbol-type",
+        K::FOLDER => "symbol-package",
+        K::FILE => "folder",
+        K::TEXT => "symbol-variable",
         _ => "",
-    };
-    crate::icons::icon(name, px(16.), cx)
+    }
+}
+
+/// The expui symbol icon of a completion kind.
+pub fn kind_icon(kind: lsp_types::CompletionItemKind, cx: &App) -> AnyElement {
+    crate::icons::icon(kind_icon_name(kind), px(16.), cx)
 }
 
 const CALLABLE: [ide_lsp::types::CompletionKind; 3] = [
@@ -1358,6 +1366,17 @@ mod tests {
         assert_eq!(super::highlight(".ti", &item("timezoneOffset")), vec![0..2]);
         assert_eq!(super::highlight(".gY", &item("getYear")), vec![0..1, 3..4]);
         assert!(super::highlight(".", &item("time")).is_empty());
+    }
+
+    #[test]
+    fn every_completion_kind_but_the_keyword_has_an_icon() {
+        use lsp_types::CompletionItemKind as K;
+        for n in 1..=25 {
+            let kind: K = serde_json::from_value(n.into()).unwrap();
+            let name = super::kind_icon_name(kind);
+            assert_eq!(name.is_empty(), kind == K::KEYWORD, "{kind:?}");
+            assert!(name.is_empty() || crate::icons::known(name), "{kind:?} -> {name}");
+        }
     }
 
     #[test]
