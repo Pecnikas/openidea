@@ -210,7 +210,7 @@ fn tools() -> Vec<MenuItem> {
 pub fn debug_items() -> Vec<MenuItem> {
     use crate::debug::{
         PauseDebug, ReloadChangedClasses, Resume, RunToCursor, StartDebug, StepInto, StepOut, StepOver, StopDebug,
-        ToggleBreakpoint,
+        ToggleBreakpoint, ViewBreakpoints,
     };
     vec![
         MenuItem::action("Debug", StartDebug),
@@ -224,6 +224,7 @@ pub fn debug_items() -> Vec<MenuItem> {
         MenuItem::action("Reload Changed Classes", ReloadChangedClasses),
         MenuItem::separator(),
         MenuItem::action("Toggle Breakpoint", ToggleBreakpoint),
+        MenuItem::action("View Breakpoints\u{2026}", ViewBreakpoints),
     ]
 }
 
