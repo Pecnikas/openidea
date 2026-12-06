@@ -34,7 +34,7 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{
     Editor, EditorState, GutterColumn, IndentInline, InlayHint, InputEditsEvent, InputEvent, InputHitArea,
-    OutdentInline, Position, RopeExt as _, TabSize, ToggleCodeActions,
+    OutdentInline, Position, RopeExt as _, TabSize, ToggleCodeActions, GoToDefinition,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -1090,6 +1090,19 @@ impl DocView {
             });
             self.menu = Some(crate::ctxmenu::Menu::Text(event.position));
             cx.notify();
+            return;
+        }
+        if let (MouseButton::Left, InputHitArea::Text { offset, .. }) = (event.button, hit.area)
+            && event.modifiers.platform
+            && !event.modifiers.alt
+        {
+            cx.stop_propagation();
+            let focus = self.state.update(cx, |state, cx| {
+                state.set_selected_range(offset..offset, cx);
+                state.focus_handle(cx)
+            });
+            window.focus(&focus, cx);
+            window.dispatch_action(GoToDefinition.boxed_clone(), cx);
             return;
         }
         let (InputHitArea::Gutter { column, .. }, Some(row)) = (hit.area, hit.row) else { return };

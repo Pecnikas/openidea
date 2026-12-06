@@ -30,3 +30,42 @@ fn the_bulb_floats_left_of_the_text_and_a_click_opens_the_fixes(cx: &mut TestApp
     rig.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     rig.until("the list", |cx| state.read_with(cx, |s, _| s.code_action_menu_state().open));
 }
+
+#[gpui_kit::test]
+fn cmd_click_in_the_text_puts_the_caret_there_and_goes_to_the_definition(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::DefinitionProvider;
+    use std::{cell::RefCell, rc::Rc};
+    struct Asked(Rc<RefCell<Vec<usize>>>);
+    impl DefinitionProvider for Asked {
+        fn definitions(
+            &self,
+            _: &gpui_kit::component::input::Rope,
+            offset: usize,
+            _: &mut gpui_kit::Window,
+            _: &mut gpui_kit::App,
+        ) -> gpui_kit::Task<gpui_kit::Result<Vec<lsp_types::LocationLink>>> {
+            self.0.borrow_mut().push(offset);
+            gpui_kit::Task::ready(Ok(vec![]))
+        }
+    }
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"let value = 1;\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = rig.project().join("a.fk");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let asked = Rc::new(RefCell::new(vec![]));
+    state.update(&mut rig.cx, |s, _| s.lsp_mut().definition_provider = Some(Rc::new(Asked(asked.clone()))));
+    rig.cx.run_until_parked();
+    let at = state.read_with(&rig.cx, |s, _| s.range_to_bounds(&(4..9)).unwrap().center());
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+    assert!(asked.borrow().is_empty(), "a plain click does not ask");
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::command());
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::command());
+    rig.cx.run_until_parked();
+    assert_eq!(asked.borrow().len(), 1, "cmd-click asks for the definition once");
+    assert!((5..=7).contains(&asked.borrow()[0]), "at the clicked symbol: {:?}", asked.borrow());
+}
