@@ -2480,7 +2480,7 @@ impl Render for DocView {
                     if !this.list_open {
                         this.snippet = None;
                     }
-                    if this.hints.close_signature() | this.quick.close_unpinned() {
+                    if this.hints.close_signature() | this.quick.close_unpinned() | this.decor.run_menu.take().is_some() {
                         cx.notify();
                     }
                 }

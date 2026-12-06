@@ -366,13 +366,11 @@ fn run_menu(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
             }))
     };
     let name = crate::targets::label(&target);
-    Some(
-        div()
+    let at = point(ib.left() + px(8.), rb.top() + crate::viewopts::code_line_height());
+    let menu = div()
             .id("run-menu")
+            .debug_selector(|| "run-menu".to_owned())
             .occlude()
-            .absolute()
-            .top(rb.top() - ib.top() + crate::viewopts::code_line_height())
-            .left(px(8.))
             .flex()
             .flex_col()
             .p_1()
@@ -388,9 +386,8 @@ fn run_menu(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {
                 cx.notify();
             }))
             .child(item("run-item", format!("Run '{name}'"), false, config.clone(), cx))
-            .child(item("debug-item", format!("Debug '{name}'"), true, config, cx))
-            .into_any_element(),
-    )
+            .child(item("debug-item", format!("Debug '{name}'"), true, config, cx));
+    Some(deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(menu)).with_priority(2).into_any_element())
 }
 
 fn popup(view: &DocView, cx: &mut Context<DocView>) -> Option<AnyElement> {

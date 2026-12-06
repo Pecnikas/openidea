@@ -306,6 +306,31 @@ fn a_play_icon_opens_a_menu_and_the_breakpoint_beside_it_stays_clickable(cx: &mu
 }
 
 #[gpui_kit::test]
+fn the_run_menu_is_drawn_inside_the_window_above_the_panels_and_escape_closes_it(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton, point, px};
+    let mut rig = rig_with(cx, &[]);
+    project_file(&rig, "src/main.rs", RUST);
+    rig.trust();
+    let view = open(&mut rig, "src/main.rs");
+    wait(&mut rig, "the run target", |cx| view.read_with(cx, |v, _| v.decor.marks.nth(13, 0).is_some()));
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let (rb, lh, icons) = state.read_with(&rig.cx, |s, _| {
+        let (x, width) = s.gutter_column_span(gpui_kit::component::input::GutterColumn::Icons).unwrap();
+        (s.row_bounds(13).unwrap(), s.line_height().unwrap(), x + width)
+    });
+    let window = rig.cx.update(|window, _| window.bounds().size);
+    rig.cx.simulate_mouse_down(point(icons - lh * 0.8 - px(6.), rb.center().y), MouseButton::Left, Modifiers::none());
+    rig.cx.simulate_mouse_down(point(icons - px(6.), rb.center().y), MouseButton::Left, Modifiers::none());
+    rig.cx.run_until_parked();
+    assert!(view.read_with(&rig.cx, |v, _| v.decor.run_menu.is_some()));
+    let menu = rig.cx.debug_bounds("run-menu").expect("the menu");
+    assert!(menu.bottom() <= window.height && menu.top() >= px(0.), "{menu:?} inside {window:?}");
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
+    rig.cx.simulate_keystrokes("escape");
+    assert!(view.read_with(&rig.cx, |v, _| v.decor.run_menu.is_none()), "Escape closes the menu");
+}
+
+#[gpui_kit::test]
 fn the_status_bar_branch_opens_its_popup_and_the_theme_has_a_current_line(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("a.txt", b"x\n")]);
     let branch = rig.ws.read_with(&rig.cx, |w, _| w.status_branch().clone());
