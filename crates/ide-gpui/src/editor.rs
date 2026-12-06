@@ -3720,7 +3720,9 @@ impl EditorArea {
         let doc = gone.read(cx).doc;
         self.pinned.remove(&gone.entity_id());
         self.preview = self.preview.filter(|id| *id != gone.entity_id());
-        self.closed.push(gone.read(cx).path.clone());
+        if gone.read(cx).path.exists() {
+            self.closed.push(gone.read(cx).path.clone());
+        }
         self.closed.drain(..self.closed.len().saturating_sub(20));
         self.close_when_clean.retain(|v| v != view);
         for id in self.groups.iter().map(|g| g.id).collect::<Vec<_>>() {

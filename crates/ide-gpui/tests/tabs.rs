@@ -437,3 +437,53 @@ fn a_file_deleted_on_disk_closes_its_unmodified_tab(cx: &mut TestAppContext) {
     rig.until("the tab of the deleted file closed", |r| r.tabs() == 1);
     assert_eq!(rig.active_name().as_deref(), Some(all[1].as_str()));
 }
+
+fn fs_removed(rig: &mut Rig, created: &[&PathBuf], removed: &[&PathBuf]) {
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let list = |v: &[&PathBuf]| v.iter().map(|p| (*p).clone().into()).collect::<Vec<_>>();
+    let event = ide_core::IdeEvent::FsChanged { created: list(created), modified: vec![], removed: list(removed), ignore_rules: vec![] };
+    rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(ide_gpui::backend::BackendEvent::Ide(event))));
+    rig.cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn deleted_files_keep_dirty_tabs_and_recreated_ones_keep_theirs(cx: &mut TestAppContext) {
+    let all = names(3);
+    let mut rig = rig(cx, &all);
+    std::fs::create_dir_all(rig.project.join("d")).unwrap();
+    std::fs::write(rig.project.join("d/kept.txt"), "k\n").unwrap();
+    std::fs::write(rig.project.join("d/lost.txt"), "l\n").unwrap();
+    for name in [&all[0], &all[1], &all[2], &"d/kept.txt".to_owned(), &"d/lost.txt".to_owned()] {
+        let file = rig.project.join(name);
+        let n = rig.tabs();
+        rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+        rig.until("the tab", |r| r.tabs() == n + 1);
+    }
+    let view = |rig: &Rig, i: usize| rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).tabs()[i].clone());
+
+    let dirty = view(&rig, 0);
+    let state = dirty.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.insert("x".to_owned(), window, cx)));
+    rig.until("the edit", |r| dirty.read_with(&r.cx, |v, _| v.is_dirty()));
+    let gone = rig.project.join(&all[0]);
+    std::fs::remove_file(&gone).unwrap();
+    fs_removed(&mut rig, &[], &[&gone]);
+    assert_eq!(rig.tabs(), 5, "the modified tab stays");
+    let doc = dirty.read_with(&rig.cx, |v, _| v.doc);
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let conflict = ide_core::IdeEvent::DocDiskConflict { doc, path: gone.display().to_string(), deleted: true };
+    rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(ide_gpui::backend::BackendEvent::Ide(conflict))));
+    rig.until("the deleted on disk bar", |r| dirty.read_with(&r.cx, |v, _| v.conflict == Some(true)));
+    assert_eq!(rig.tabs(), 5);
+
+    let again = rig.project.join(&all[1]);
+    fs_removed(&mut rig, &[&again], &[&again]);
+    assert_eq!(rig.tabs(), 5, "removed and created in one batch keeps the tab");
+
+    let dir = rig.project.join("d");
+    std::fs::remove_file(dir.join("lost.txt")).unwrap();
+    fs_removed(&mut rig, &[&dir], &[&dir]);
+    rig.until("the missing file's tab closed", |r| r.tabs() == 4);
+    let names: Vec<String> = (0..4).map(|i| view(&rig, i).read_with(&rig.cx, |v, _| v.name())).collect();
+    assert!(names.contains(&"kept.txt".to_owned()) && !names.contains(&"lost.txt".to_owned()), "{names:?}");
+}

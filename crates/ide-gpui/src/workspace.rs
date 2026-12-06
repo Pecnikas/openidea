@@ -459,10 +459,17 @@ impl Workspace {
                 WelcomeEvent::Open(path) => this.open_project(path.clone(), None, window, cx),
             }),
             cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, window, cx| {
-                if let BackendEvent::Ide(IdeEvent::FsChanged { removed, .. }) = event {
+                if let BackendEvent::Ide(IdeEvent::FsChanged { created, modified, removed, .. }) = event {
                     // The web closes the unmodified tabs of removed files; a path that is back (an atomic save) keeps its tab.
-                    for gone in removed.iter().filter(|p| !p.exists()) {
-                        this.editors.update(cx, |a, cx| a.forget_under(gone, window, cx));
+                    let back: Vec<PathBuf> = created.iter().chain(modified).map(|p| p.to_path_buf()).collect();
+                    let open: Vec<PathBuf> = this.editors.read(cx).tabs().iter().map(|t| t.read(cx).path.clone()).collect();
+                    for gone in removed.iter().filter(|g| open.iter().any(|t| t.starts_with(&***g))) {
+                        if back.iter().any(|b| b == &**gone) {
+                            continue;
+                        }
+                        for tab in open.iter().filter(|t| t.starts_with(&**gone) && !back.contains(t) && !t.exists()) {
+                            this.editors.update(cx, |a, cx| a.forget_under(tab, window, cx));
+                        }
                     }
                 }
                 this.on_backend(event, cx)
@@ -1866,7 +1873,7 @@ impl Workspace {
 
     fn header(&self, tool: ToolId, cx: &mut Context<Self>) -> Div {
         let p = *theme::palette(cx);
-        let menu_open = self.tree.read(cx).options_open() || self.options_menu.is_some();
+        let menu_open = (tool == ToolId::Project && self.tree.read(cx).options_open()) || self.options_menu.is_some_and(|(open, _)| open == tool);
         let button = |id: SharedString, icon: &'static str, tip: &'static str, cx: &App| {
             div()
                 .id(id.clone())

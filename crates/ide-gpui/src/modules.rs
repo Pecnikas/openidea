@@ -127,19 +127,36 @@ pub fn std_library_in(sysroot: &Path) -> Option<PathBuf> {
     Some(sysroot.join("lib/rustlib/src/rust/library")).filter(|d| d.is_dir())
 }
 
-/// The std sources of the toolchain `rustc` resolves to in `root` (the project's `rust-toolchain`, PATH and env), else of the rustup settings.
+/// The toolchain a project pins: `channel` of `rust-toolchain.toml` or the legacy `rust-toolchain`. A `path` is never followed.
+fn pinned_toolchain(root: &Path) -> Option<String> {
+    ["rust-toolchain.toml", "rust-toolchain"].iter().find_map(|f| {
+        let text = std::fs::read_to_string(root.join(f)).ok()?;
+        let name = text
+            .lines()
+            .map(|l| l.split('#').next().unwrap_or("").trim())
+            .find_map(|l| l.strip_prefix("channel")?.trim_start().strip_prefix('=').map(|v| v.trim().trim_matches(['"', '\'']).to_owned()))
+            .or_else(|| {
+                let first = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))?;
+                (!first.contains(['=', '[', ' '])).then(|| first.to_owned())
+            })?;
+        name.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)).then_some(name)
+    })
+}
+
+/// The std sources of the toolchain the project pins, else the rustup default, else every installed one. Nothing is executed.
 fn rust_std_for_project(root: &Path, rustup_home: Option<&Path>) -> Vec<PathBuf> {
-    let sysroot = std::process::Command::new("rustc")
-        .args(["--print", "sysroot"])
-        .current_dir(root)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok());
-    match sysroot.and_then(|s| std_library_in(Path::new(s.trim()))) {
-        Some(dir) => vec![dir],
-        None => rustup_home.map(rust_std_sources).unwrap_or_default(),
-    }
+    let (Some(pinned), Some(home)) = (pinned_toolchain(root), rustup_home) else { return rustup_home.map(rust_std_sources).unwrap_or_default() };
+    let Ok(toolchains) = std::fs::read_dir(home.join("toolchains")) else { return Vec::new() };
+    let mut dirs: Vec<PathBuf> = toolchains
+        .flatten()
+        .filter(|t| {
+            let name = t.file_name().to_string_lossy().into_owned();
+            name == pinned || name.starts_with(&format!("{pinned}-"))
+        })
+        .filter_map(|t| std_library_in(&t.path()))
+        .collect();
+    dirs.sort();
+    dirs
 }
 
 /// The module folders of a `go.sum` inside the module cache; capitals are escaped as `!` and the lower letter.
@@ -295,5 +312,28 @@ mod tests {
             dependency_jars(&[dep(false), dep(true)], &base.join("m2"), &base.join("gr")),
             [base.join("gr/caches/modules-2/files-2.1/org.acme/lib/1.0/abc/lib-1.0.jar"), base.join("m2/org/acme/lib/1.0/lib-1.0.jar")]
         );
+    }
+
+    #[test]
+    fn the_pinned_toolchain_is_read_from_files_and_never_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let lib = |t: &str| base.join(format!("rustup/toolchains/{t}/lib/rustlib/src/rust/library"));
+        for t in ["stable-aarch64-apple-darwin", "nightly-aarch64-apple-darwin", "1.75.0-aarch64-apple-darwin"] {
+            std::fs::create_dir_all(lib(t)).unwrap();
+        }
+        std::fs::write(base.join("rustup/settings.toml"), "default_toolchain = \"stable-aarch64-apple-darwin\"\n").unwrap();
+        let (proj, rustup) = (base.join("proj"), base.join("rustup"));
+        std::fs::create_dir_all(proj.join("tc/lib/rustlib/src/rust/library")).unwrap();
+        assert_eq!(rust_std_for_project(&proj, Some(&rustup)), [lib("stable-aarch64-apple-darwin")]);
+        std::fs::write(proj.join("rust-toolchain.toml"), "[toolchain]\nchannel = \"nightly\" # pin\n").unwrap();
+        assert_eq!(rust_std_for_project(&proj, Some(&rustup)), [lib("nightly-aarch64-apple-darwin")]);
+        std::fs::write(proj.join("rust-toolchain.toml"), "[toolchain]\npath = \"./tc\"\n").unwrap();
+        assert_eq!(rust_std_for_project(&proj, Some(&rustup)), [lib("stable-aarch64-apple-darwin")]);
+        std::fs::remove_file(proj.join("rust-toolchain.toml")).unwrap();
+        std::fs::write(proj.join("rust-toolchain"), "1.75.0\n").unwrap();
+        assert_eq!(rust_std_for_project(&proj, Some(&rustup)), [lib("1.75.0-aarch64-apple-darwin")]);
+        std::fs::write(proj.join("rust-toolchain"), "1.99.0\n").unwrap();
+        assert!(rust_std_for_project(&proj, Some(&rustup)).is_empty());
     }
 }

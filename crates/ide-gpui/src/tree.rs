@@ -2214,7 +2214,7 @@ impl Render for Tree {
                             .then(|| lower.find(&q))
                             .flatten()
                             .filter(|at| row.name.is_char_boundary(*at) && row.name.is_char_boundary(at + q.len()));
-                        let name = match hit {
+                        let mut name = match hit {
                             Some(at) => div()
                                 .min_w_0()
                                 .truncate()
@@ -2225,8 +2225,6 @@ impl Render for Tree {
                                 .child(row.name[at + q.len()..].to_owned()),
                             None => div().min_w_0().truncate().child(row.name.clone()),
                         };
-                        let mut name = name;
-                        // the path hint gives way first: it takes the shrink, the name keeps its width until the hint is gone
                         name.style().flex_shrink = Some(0.001);
                         div()
                             .id(("row", i))
