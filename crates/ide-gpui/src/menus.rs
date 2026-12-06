@@ -89,7 +89,11 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
             crate::templates::InsertLiveTemplate,
             crate::templates::SurroundWith,
             crate::templates::SurroundWithLiveTemplate,
-            OptimizeImports
+            OptimizeImports,
+            JoinLines,
+            ToggleCase,
+            StartNewLine,
+            PasteFromHistory
         );
     }
     let project = ws.project().map(|p| p.trusted);
@@ -267,7 +271,12 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Cut", Cut),
                 MenuItem::action("Copy", Copy),
                 MenuItem::action("Paste", Paste),
+                MenuItem::action("Paste from History\u{2026}", PasteFromHistory),
                 MenuItem::action("Select All", SelectAll),
+                MenuItem::separator(),
+                MenuItem::action("Join Lines", JoinLines),
+                MenuItem::action("Toggle Case", ToggleCase),
+                MenuItem::action("Start New Line", StartNewLine),
                 MenuItem::separator(),
                 MenuItem::action("Find\u{2026}", FindInFile),
                 MenuItem::action("Replace\u{2026}", ReplaceInFile),

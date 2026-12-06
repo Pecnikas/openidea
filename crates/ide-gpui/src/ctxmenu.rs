@@ -100,6 +100,7 @@ pub fn entries(selection: bool, read_only: bool) -> Vec<Entry> {
 pub enum Menu {
     Gutter(Point<Pixels>, usize),
     Text(Point<Pixels>),
+    History(Point<Pixels>),
 }
 
 pub mod gutter {
@@ -190,8 +191,14 @@ pub fn menu_view(view: &DocView, window: &Window, cx: &mut Context<DocView>) -> 
             let focus = view.state.read(cx).focus_handle(cx);
             (at, rows(entries(selection, view.read_only), window, &focus, &mut actions), "editor-menu")
         }
+        Menu::History(at) => {
+            let clips = cx.try_global::<crate::actions::ClipHistory>().map(|h| h.0.clone()).unwrap_or_default();
+            let list = clips.iter().enumerate().map(|(i, c)| Row::item(i, crate::actions::clip_label(&c.text))).collect();
+            (at, list, "history-menu")
+        }
     };
     let text = matches!(view.menu, Some(Menu::Text(_)));
+    let history = matches!(view.menu, Some(Menu::History(_)));
     let gutter_row = match view.menu {
         Some(Menu::Gutter(_, row)) => Some(row),
         _ => None,
@@ -229,7 +236,13 @@ pub fn menu_view(view: &DocView, window: &Window, cx: &mut Context<DocView>) -> 
                         cx.notify();
                         v.state.read(cx).focus_handle(cx)
                     });
-                    if let Some(action) = text.then(|| actions.get(id).map(|a| a.boxed_clone())).flatten() {
+                    if history {
+                        let view = view.clone();
+                        window.defer(cx, move |window, cx| {
+                            window.focus(&handle, cx);
+                            view.update(cx, |v, cx| crate::actions::paste_entry(v, id, window, cx));
+                        });
+                    } else if let Some(action) = text.then(|| actions.get(id).map(|a| a.boxed_clone())).flatten() {
                         window.defer(cx, move |window, cx| {
                             window.focus(&handle, cx);
                             window.dispatch_action(action, cx);

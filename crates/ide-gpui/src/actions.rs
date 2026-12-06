@@ -9,7 +9,8 @@ use crate::quick::Item;
 use crate::workspace::Workspace;
 use gpui_kit::base::actions::{SelectDown, SelectLeft, SelectRight, SelectUp};
 use gpui_kit::base::input::{AddCursorAbove, AddCursorBelow, MoveHome, SelectToStartOfLine};
-use gpui_kit::component::input::{EditorState, IndentInline};
+use gpui_kit::base::input::Enter;
+use gpui_kit::component::input::{Copy, Cut, EditorState, IndentInline, Paste};
 use gpui_kit::*;
 use std::ops::Range;
 
@@ -37,6 +38,10 @@ actions!(
         FindPrevious,
         FileStructure,
         OptimizeImports,
+        JoinLines,
+        ToggleCase,
+        StartNewLine,
+        PasteFromHistory,
     ]
 );
 
@@ -490,6 +495,283 @@ pub fn toggle_block_comment(t: &str, sels: &[Sel], open: &str, close: &str) -> O
     (!edits.is_empty()).then_some(Out { edits, sels: out })
 }
 
+/// Where `p` lands once `edits` (ascending, disjoint) are applied; a point inside an edit goes to its start.
+fn map_pos(edits: &[(Range<usize>, String)], p: usize) -> usize {
+    let mut p2 = p as isize;
+    for (r, x) in edits {
+        if r.end > p {
+            break;
+        }
+        p2 += x.len() as isize - r.len() as isize;
+    }
+    p2 as usize
+}
+
+fn blank_prefix(s: &str) -> usize {
+    s.len() - s.trim_start_matches([' ', '\t']).len()
+}
+
+/// ctrl-shift-J: joins every line a selection spans (a caret: the next line) with the next one; the leading blanks of the
+/// next line go and one space stays, except beside an opening bracket or before a closing one, `.`, `,`, `;`.
+pub fn join_lines(t: &str, sels: &[Sel]) -> Option<Out> {
+    let mut eols = std::collections::BTreeSet::new();
+    for s in sels {
+        let l = lines_of(t, &s.range());
+        let mut at = line_end(t, l.start);
+        if at >= l.end && at < t.len() {
+            eols.insert(at);
+        }
+        while at < l.end {
+            eols.insert(at);
+            at = line_end(t, at + 1);
+        }
+    }
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    for eol in eols {
+        let cur = &t[line_start(t, eol)..eol];
+        let kept = cur.trim_end_matches([' ', '\t']);
+        let next = &t[eol + 1..line_end(t, eol + 1)];
+        let lead = blank_prefix(next);
+        let rest = &next[lead..];
+        let tight = kept.is_empty()
+            || rest.is_empty()
+            || kept.ends_with(['(', '[', '{'])
+            || rest.starts_with([')', ']', '}', '.', ',', ';']);
+        let start = eol - (cur.len() - kept.len());
+        if edits.last().is_some_and(|(r, _)| r.end > start) {
+            continue;
+        }
+        edits.push((start..eol + 1 + lead, if tight { "" } else { " " }.to_owned()));
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let sels = sels
+        .iter()
+        .map(|s| {
+            let r = s.range();
+            if r.is_empty() {
+                let at = line_end(t, r.start);
+                let join = edits.iter().find(|(e, _)| e.start <= at && at <= e.end);
+                Sel::caret(map_pos(&edits, join.map_or(r.start, |(e, _)| e.start)))
+            } else {
+                s.like(map_pos(&edits, r.start)..map_pos(&edits, r.end))
+            }
+        })
+        .collect();
+    Some(Out { edits, sels })
+}
+
+/// cmd-shift-U: the selections (the word at a caret, which gets selected) go to lower case when any has an upper case letter,
+/// else to upper case, as the web editor does.
+pub fn toggle_case(t: &str, sels: &[Sel]) -> Option<Out> {
+    let sels = sorted(sels);
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let targets: Vec<Range<usize>> = sels
+        .iter()
+        .map(|s| {
+            let r = s.range();
+            if !r.is_empty() {
+                return r;
+            }
+            let a = t[..r.start].char_indices().rev().take_while(|(_, c)| word(*c)).last().map_or(r.start, |(i, _)| i);
+            let b = t[r.start..].find(|c| !word(c)).map_or(t.len(), |i| r.start + i);
+            a..b
+        })
+        .collect();
+    let lower = targets.iter().any(|r| t[r.clone()] != t[r.clone()].to_lowercase());
+    let (mut edits, mut out, mut shift): (Vec<(Range<usize>, String)>, Vec<Sel>, isize) = (Vec::new(), Vec::new(), 0);
+    for (s, r) in sels.iter().zip(&targets) {
+        let new = if lower { t[r.clone()].to_lowercase() } else { t[r.clone()].to_uppercase() };
+        let start = (r.start as isize + shift) as usize;
+        if edits.last().is_some_and(|(e, _)| e.end > r.start) || r.is_empty() {
+            out.push(Sel { anchor: (s.anchor as isize + shift) as usize, head: (s.head as isize + shift) as usize });
+            continue;
+        }
+        shift += new.len() as isize - r.len() as isize;
+        out.push(if s.range().is_empty() { Sel { anchor: start, head: start + new.len() } } else { s.like(start..start + new.len()) });
+        edits.push((r.clone(), new));
+    }
+    (!edits.is_empty()).then_some(Out { edits, sels: out })
+}
+
+/// shift-Enter: a new line below each caret line, indented like it, with the caret on it whatever the caret column.
+pub fn start_new_line(t: &str, sels: &[Sel]) -> Out {
+    let ends: std::collections::BTreeSet<usize> = sels.iter().map(|s| line_end(t, s.head)).collect();
+    let (mut edits, mut carets) = (Vec::new(), Vec::new());
+    for at in ends {
+        let line = &t[line_start(t, at)..at];
+        let indent = &line[..blank_prefix(line)];
+        let text = format!("\n{indent}");
+        let caret = map_pos(&edits, at) + text.len();
+        edits.push((at..at, text));
+        carets.push(Sel::caret(caret));
+    }
+    Out { edits, sels: carets }
+}
+
+/// cmd-C without a selection: the caret lines, each with its line break.
+pub fn copy_lines(t: &str, sels: &[Sel]) -> Option<String> {
+    if sels.iter().any(|s| !s.empty()) {
+        return None;
+    }
+    let starts: std::collections::BTreeSet<usize> = sels.iter().map(|s| line_start(t, s.head)).collect();
+    Some(starts.into_iter().map(|a| format!("{}\n", &t[a..line_end(t, a)])).collect())
+}
+
+/// A copied line pasted at carets goes above the caret line; the carets stay on their text.
+pub fn paste_above(t: &str, sels: &[Sel], text: &str) -> Out {
+    let starts: std::collections::BTreeSet<usize> = sels.iter().map(|s| line_start(t, s.head)).collect();
+    let insert = if text.ends_with('\n') { text.to_owned() } else { format!("{text}\n") };
+    let edits: Vec<_> = starts.into_iter().map(|a| (a..a, insert.clone())).collect();
+    let sels = sels.iter().map(|s| Sel::caret(map_pos(&edits, s.head))).collect();
+    Out { edits, sels }
+}
+
+fn columns(s: &str, tab: usize) -> usize {
+    s.chars().take_while(|c| matches!(c, ' ' | '\t')).fold(0, |col, c| if c == ' ' { col + 1 } else { col + tab - col % tab })
+}
+
+/// Reformat on paste: the lines of `text` after the first move so the block starts at column `target`, keeping their
+/// indentation relative to each other.
+pub fn indent_pasted(text: &str, target: usize, tabs: bool, tab: usize, unit_cols: usize) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let rest: Vec<&str> = lines[1..].iter().copied().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() < 2 || rest.is_empty() {
+        return text.to_owned();
+    }
+    let first_indented = lines[0].starts_with([' ', '\t']);
+    let own = if first_indented { Some(lines[0]) } else { None };
+    let mut base = own.into_iter().chain(rest.iter().copied()).map(|l| columns(l, tab)).min().unwrap_or(0);
+    if !first_indented && base > 0 && lines[0].trim_end().ends_with([':', '{', '(', '[']) {
+        base = base.saturating_sub(unit_cols);
+    }
+    let delta = target as isize - base as isize;
+    let pad = |n: usize| if tabs { "\t".repeat(n / tab) + &" ".repeat(n % tab) } else { " ".repeat(n) };
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| match (i, l.trim().is_empty()) {
+            (0, _) => l.trim_start().to_owned(),
+            (_, true) => String::new(),
+            _ => pad((columns(l, tab) as isize + delta).max(0) as usize) + l.trim_start(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Pastes `text` over a single selection with the block moved to the indentation of the caret line.
+pub fn reindent_paste(t: &str, sel: &Sel, text: &str, indent: &crate::indent::Indent) -> Option<Out> {
+    let text = text.replace("\r\n", "\n");
+    let r = sel.range();
+    if !text.contains('\n') || text.trim().is_empty() {
+        return None;
+    }
+    let line = line_start(t, r.start);
+    let before = &t[line..r.start];
+    let at_indent = before.trim().is_empty();
+    let target = columns(if at_indent { before } else { &t[line..] }, indent.tab_size);
+    let block = indent_pasted(&text, target, !indent.insert_spaces, indent.tab_size, indent.width());
+    let caret = r.start + block.len();
+    Some(Out { edits: vec![(r, block)], sels: vec![Sel::caret(caret)] })
+}
+
+pub const MAX_CLIPS: usize = 30;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    pub text: String,
+    pub linewise: bool,
+}
+
+/// What was copied or cut in the editor, newest first (Paste from History).
+#[derive(Default)]
+pub struct ClipHistory(pub Vec<Clip>);
+
+impl Global for ClipHistory {}
+
+impl ClipHistory {
+    pub fn record(&mut self, text: String, linewise: bool) {
+        if text.is_empty() {
+            return;
+        }
+        self.0.retain(|c| c.text != text);
+        self.0.insert(0, Clip { text, linewise });
+        self.0.truncate(MAX_CLIPS);
+    }
+
+    /// Only the latest copy decides whether the clipboard text is pasted as a line.
+    pub fn linewise(&self, text: &str) -> bool {
+        self.0.first().is_some_and(|c| c.linewise && c.text == text)
+    }
+}
+
+/// A row of the history list: the first non-blank line, shortened, and the line count.
+pub fn clip_label(text: &str) -> String {
+    let first = text.lines().find(|l| !l.trim().is_empty()).map_or("", str::trim);
+    let first = if first.chars().count() > 80 { format!("{}\u{2026}", first.chars().take(79).collect::<String>()) } else { first.to_owned() };
+    let n = text.lines().count();
+    let first = if first.is_empty() { "(whitespace)".to_owned() } else { first };
+    if n > 1 { format!("{first}  ({n} lines)") } else { first }
+}
+
+fn smart<T>(view: &DocView, f: impl Fn(&ide_core::settings::Settings) -> T) -> T
+where
+    T: Clone + Send + Sync + 'static,
+{
+    match view.backend.host.project(&view.backend.window) {
+        Ok(project) => project.settings.read_effective(f),
+        Err(_) => view.backend.host.global_settings.read_effective(f),
+    }
+}
+
+/// Puts `text` into the editor like Paste: a copied line goes above the caret line, a block is re-indented. `force` (from the
+/// history list) always inserts. False when the kit's own paste should do it.
+fn paste_text(view: &mut DocView, text: &str, linewise: bool, force: bool, w: &mut Window, cx: &mut Context<DocView>) -> bool {
+    let state = view.state.clone();
+    let (doc, sels) = {
+        let s = state.read(cx);
+        (s.text().to_string(), selections(s))
+    };
+    let reformat = smart(view, |s| matches!(s.editor.smart_keys.reformat_on_paste.as_str(), "indentBlock" | "indentEachLine"));
+    let out = if linewise && sels.iter().all(|s| s.empty()) {
+        Some(paste_above(&doc, &sels, text))
+    } else if let (true, [one]) = (reformat, sels.as_slice()) {
+        reindent_paste(&doc, one, text, &view.indent)
+    } else {
+        None
+    };
+    let out = out.or_else(|| {
+        force.then(|| {
+            let sorted = sorted(&sels);
+            let edits: Vec<_> = sorted.iter().map(|s| (s.range(), text.to_owned())).collect();
+            let carets = sorted.iter().map(|s| Sel::caret(map_pos(&edits, s.range().end) + text.len())).collect();
+            Out { edits, sels: carets }
+        })
+    });
+    let Some(out) = out else { return false };
+    state.update(cx, |s, cx| apply(s, out, w, cx));
+    true
+}
+
+pub fn paste_entry(view: &mut DocView, index: usize, w: &mut Window, cx: &mut Context<DocView>) {
+    if view.read_only {
+        return;
+    }
+    if let Some(clip) = cx.default_global::<ClipHistory>().0.get(index).cloned() {
+        paste_text(view, &clip.text, clip.linewise, true, w, cx);
+        cx.default_global::<ClipHistory>().record(clip.text.clone(), clip.linewise);
+        cx.write_to_clipboard(ClipboardItem::new_string(clip.text));
+    }
+}
+
+fn remember_selection(view: &DocView, cx: &mut Context<DocView>) {
+    let s = view.state.read(cx);
+    let text = s.text().to_string();
+    let joined = selections(s).iter().filter(|s| !s.empty()).map(|s| &text[s.range()]).collect::<Vec<_>>().join("\n");
+    cx.default_global::<ClipHistory>().record(joined, false);
+}
+
 pub fn splice(t: &str, edits: &[(Range<usize>, String)]) -> String {
     let mut v: Vec<_> = edits.iter().collect();
     v.sort_by_key(|e| e.0.start);
@@ -867,6 +1149,30 @@ impl DocView {
     }
 }
 
+/// cmd-C / cmd-X: the copied text goes into the history; without a selection the caret lines are copied (and cut) whole.
+fn clip_line(view: &mut DocView, cut: bool, w: &mut Window, cx: &mut Context<DocView>) {
+    if !view.focused(w, cx) {
+        return;
+    }
+    let (text, sels) = {
+        let s = view.state.read(cx);
+        (s.text().to_string(), selections(s))
+    };
+    let Some(copied) = copy_lines(&text, &sels) else {
+        remember_selection(view, cx);
+        return;
+    };
+    if !smart(view, |s| s.editor.smart_keys.copy_line_when_no_selection) {
+        return;
+    }
+    cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+    cx.default_global::<ClipHistory>().record(copied, true);
+    if cut {
+        edit(view, w, cx, |t, s, _| delete_lines(t, s));
+    }
+    cx.stop_propagation();
+}
+
 /// The handlers of the editing commands, on the view that holds the editor.
 pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
     root.capture_action(cx.listener(|this, _: &gpui_kit::base::input::Backspace, w, cx| {
@@ -879,6 +1185,40 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
         if this.state.read(cx).text().len() != before {
             cx.stop_propagation();
         }
+    }))
+    .capture_action(cx.listener(|this, _: &Copy, w, cx| clip_line(this, false, w, cx)))
+    .capture_action(cx.listener(|this, _: &Cut, w, cx| clip_line(this, true, w, cx)))
+    .capture_action(cx.listener(|this, _: &Paste, w, cx| {
+        if !this.focused(w, cx) || this.read_only {
+            return;
+        }
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
+        let linewise = cx.default_global::<ClipHistory>().linewise(&text);
+        if paste_text(this, &text, linewise, false, w, cx) {
+            cx.stop_propagation();
+        }
+    }))
+    .on_action(cx.listener(|this, _: &JoinLines, w, cx| edit(this, w, cx, |t, s, _| join_lines(t, s))))
+    .on_action(cx.listener(|this, _: &ToggleCase, w, cx| edit(this, w, cx, |t, s, _| toggle_case(t, s))))
+    .on_action(cx.listener(|this, _: &StartNewLine, w, cx| {
+        if this.state.read(cx).is_context_menu_open(cx) {
+            w.dispatch_action(Enter { secondary: false, shift: true }.boxed_clone(), cx);
+            return;
+        }
+        edit(this, w, cx, |t, s, _| Some(start_new_line(t, s)))
+    }))
+    .on_action(cx.listener(|this, _: &PasteFromHistory, _, cx| {
+        if this.read_only {
+            return;
+        }
+        if cx.default_global::<ClipHistory>().0.is_empty() {
+            return this.say(Level::Info, "The clipboard history is empty".into(), cx);
+        }
+        let s = this.state.read(cx);
+        let at = s.cursor();
+        let b = s.range_to_bounds(&(at..at)).unwrap_or_default();
+        this.menu = Some(crate::ctxmenu::Menu::History(point(b.origin.x, b.origin.y + b.size.height)));
+        cx.notify();
     }))
     .on_action(cx.listener(|this, _: &DuplicateLine, w, cx| edit(this, w, cx, |t, s, _| Some(duplicate(t, s)))))
         .on_action(cx.listener(|this, _: &DeleteLine, w, cx| edit(this, w, cx, |t, s, _| delete_lines(t, s))))
@@ -1248,5 +1588,75 @@ mod tests {
         assert_eq!(all_occurrences(t, caret(1)), vec![0..3, 8..11, 19..22]);
         assert_eq!(all_occurrences(t, Sel { anchor: 0, head: 3 }).len(), 3);
         assert_eq!(line_end_carets("ab\ncde\nf", Sel { anchor: 0, head: 5 }), vec![2, 6]);
+    }
+
+    #[test]
+    fn join_lines_strips_the_next_indent_and_keeps_one_space() {
+        let t = "a  \n    b\nc";
+        let o = join_lines(t, &[caret(1)]).unwrap();
+        assert_eq!(run(t, &o), "a b\nc");
+        assert_eq!(o.sels, [caret(1)]);
+        let o = join_lines(t, &[Sel { anchor: 0, head: 11 }]).unwrap();
+        assert_eq!(run(t, &o), "a b c");
+        assert_eq!(run("f(\n  x\n)", &join_lines("f(\n  x\n)", &[Sel { anchor: 0, head: 8 }]).unwrap()), "f(x)");
+        assert!(join_lines("last", &[caret(2)]).is_none());
+    }
+
+    #[test]
+    fn toggle_case_goes_lower_when_any_upper_else_upper() {
+        let o = toggle_case("ab cd", &[caret(1)]).unwrap();
+        assert_eq!(run("ab cd", &o), "AB cd");
+        assert_eq!(o.sels, [Sel { anchor: 0, head: 2 }]);
+        let o = toggle_case("AB cd", &[Sel { anchor: 0, head: 5 }]).unwrap();
+        assert_eq!(run("AB cd", &o), "ab cd");
+        assert!(toggle_case("a  b", &[caret(2)]).is_none());
+    }
+
+    #[test]
+    fn start_new_line_keeps_the_line_indent_from_any_column() {
+        let o = start_new_line("  ab\ncd", &[caret(3)]);
+        assert_eq!(run("  ab\ncd", &o), "  ab\n  \ncd");
+        assert_eq!(o.sels, [caret(7)]);
+    }
+
+    #[test]
+    fn copy_line_and_line_paste() {
+        assert_eq!(copy_lines("ab\ncd", &[caret(4)]).as_deref(), Some("cd\n"));
+        assert_eq!(copy_lines("ab\ncd\n", &[caret(0), caret(1), caret(4)]).as_deref(), Some("ab\ncd\n"));
+        assert!(copy_lines("ab", &[Sel { anchor: 0, head: 1 }]).is_none());
+        let o = paste_above("ab\ncd", &[caret(4)], "x\n");
+        assert_eq!(run("ab\ncd", &o), "ab\nx\ncd");
+        assert_eq!(o.sels, [caret(6)]);
+    }
+
+    #[test]
+    fn pasted_block_takes_the_caret_line_indent() {
+        let indent = crate::indent::Indent { tab_size: 4, insert_spaces: true, indent_size: None };
+        let t = "fn f() {\n    \n}";
+        let o = reindent_paste(t, &caret(13), "      if x {\n          y\n      }", &indent).unwrap();
+        assert_eq!(run(t, &o), "fn f() {\n    if x {\n        y\n    }\n}");
+        let o = reindent_paste(t, &caret(13), "if x {\n        y\n    }", &indent).unwrap();
+        assert_eq!(run(t, &o), "fn f() {\n    if x {\n            y\n        }\n}");
+        assert_eq!(indent_pasted("a\n    b\n    c", 0, false, 4, 4), "a\nb\nc");
+        assert_eq!(indent_pasted("    a\n      b", 2, false, 4, 4), "a\n    b");
+        assert!(reindent_paste(t, &caret(13), "one line", &indent).is_none());
+    }
+
+    #[test]
+    fn clipboard_history_dedupes_caps_and_tracks_the_latest_line_copy() {
+        let mut h = ClipHistory::default();
+        h.record("a".into(), false);
+        h.record("b\n".into(), true);
+        h.record("a".into(), false);
+        h.record(String::new(), false);
+        assert_eq!(h.0.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["a", "b\n"]);
+        assert!(!h.linewise("a"));
+        h.record("b\n".into(), true);
+        assert!(h.linewise("b\n"));
+        for i in 0..40 {
+            h.record(format!("x{i}"), false);
+        }
+        assert_eq!(h.0.len(), MAX_CLIPS);
+        assert_eq!(clip_label("\n  first  \nsecond"), "first  (3 lines)");
     }
 }
