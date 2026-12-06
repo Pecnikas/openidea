@@ -245,6 +245,18 @@ pub fn hover(conv: &Conv, path: &Path, h: lsp::Hover) -> Option<Hover> {
 
 // ---------------------------------------------------------------- completion
 
+/// kotlin-lsp sends no `kind` for Java members: a synthetic property reads ` (from getX()/setX())`, a method `(args)`.
+fn kind_from_label_detail(detail: Option<&str>) -> Option<CompletionKind> {
+    let d = detail?;
+    if d.starts_with(" (from ") {
+        Some(CompletionKind::Property)
+    } else if d.starts_with('(') {
+        Some(CompletionKind::Method)
+    } else {
+        None
+    }
+}
+
 /// Applies `CompletionList.itemDefaults` (LSP 3.17) to a raw item.
 pub fn apply_item_defaults(item: &mut Value, defaults: Option<&Value>) {
     let (Some(defaults), Some(obj)) = (defaults.and_then(Value::as_object), item.as_object_mut()) else { return };
@@ -358,6 +370,9 @@ pub fn overlay_completion(conv: &Conv, path: &Path, out: &mut CompletionItem, it
     }
     if let Some(k) = kind.and_then(completion_kind) {
         out.kind = Some(k);
+    }
+    if out.kind.is_none() {
+        out.kind = kind_from_label_detail(out.label_detail.as_deref());
     }
     if let Some(d) = docs.and_then(documentation) {
         out.documentation = Some(d);
@@ -1313,6 +1328,19 @@ mod tests {
             },
         ]);
         assert_eq!(document_symbols(&conv, Path::new(jdt), flat).len(), 1);
+    }
+
+    #[test]
+    fn kotlin_lsp_java_members_without_kind_get_one_from_the_label_detail() {
+        let conv = Conv::utf16();
+        let kind = |v: Value| completion_item(&conv, Path::new("/a.kt"), serde_json::from_value(v).unwrap(), ServerId(1)).kind;
+        let ld = |d: &str| json!({ "label": "x", "labelDetails": { "detail": d, "description": "Int" } });
+        assert_eq!(kind(ld(" (from getYear()/setYear())")), Some(CompletionKind::Property));
+        assert_eq!(kind(ld("(`when`: Date!)")), Some(CompletionKind::Method));
+        assert_eq!(kind(ld(" for T in kotlin")), None);
+        let mut with_kind = ld("(a: Int)");
+        with_kind["kind"] = json!(3);
+        assert_eq!(kind(with_kind), Some(CompletionKind::Function));
     }
 
     #[test]

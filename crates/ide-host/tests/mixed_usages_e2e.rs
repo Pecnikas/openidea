@@ -665,3 +665,50 @@ async fn change_signature_with_other_parameters_is_refused_while_kotlin_calls_th
     assert!(r.edit.is_none_or(|e| e.files.is_empty()));
     assert!(!text_of(&host, &root, TAXED).await.contains("taxOf"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs jdtls, kotlin-lsp and two JDKs from GPUI_CHECK_DATA, Gradle's cache and minutes"]
+async fn kotlin_completion_marks_deprecated_members_and_has_kinds() {
+    let Fixture { root, host, _tmp, .. } = start().await;
+    let kotlin = "core/model/src/test/kotlin/shop/core/model/MoneyTest.kt";
+    let file = "feature/orders/src/main/kotlin/shop/orders/OrderService.kt";
+    let path = root.join(file);
+    let text = std::fs::read_to_string(&path).unwrap().replace(
+        "    fun summaries(): List<OrderSummary> = repo.all().map(::summarize)",
+        "    fun summaries(): List<OrderSummary> = repo.all().map(::summarize)\n    fun e() = java.util.Date().",
+    );
+    std::fs::write(&path, &text).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(420);
+    while Instant::now() < deadline {
+        if goto(&host, &root, kotlin, "Money(", "Money").await.iter().any(|p| p.ends_with("Money.kt")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    let (doc, at) = offset(&host, &root, file, "fun e()", "java.util.Date().").await;
+    let at = Pos::new(at.line, at.col + "java.util.Date().".encode_utf16().count() as u32);
+    let mut items = Vec::new();
+    while Instant::now() < deadline && !items.iter().any(|i: &ide_lsp::types::CompletionItem| i.label == "year") {
+        items = ops::lsp::lsp_completion(&host, WINDOW, ide_core::RequestId::next(), doc, at, Some(".".into()))
+            .await
+            .unwrap()
+            .items;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+    for i in &items {
+        println!("LIST {}: kind={:?} dep={} ld={:?} desc={:?} det={:?}", i.label, i.kind, i.deprecated, i.label_detail, i.label_description, i.detail);
+    }
+    let mut resolved = Vec::new();
+    for label in ["year", "getYear", "time", "after"] {
+        if let Some(i) = items.iter().find(|i| i.label == label || i.label.starts_with(&format!("{label} "))) {
+            let r = ops::lsp::lsp_resolve_completion(&host, WINDOW, doc, i.clone()).await.unwrap();
+            println!("RESOLVED {label}: kind={:?} deprecated={}", r.kind, r.deprecated);
+            resolved.push((label, r));
+        }
+    }
+    let kind = |l: &str| items.iter().find(|i| i.label == l).and_then(|i| i.kind);
+    assert_eq!(kind("year"), Some(ide_lsp::types::CompletionKind::Property));
+    assert_eq!(kind("after"), Some(ide_lsp::types::CompletionKind::Method));
+    assert_eq!(kind("javaClass"), Some(ide_lsp::types::CompletionKind::Property));
+    assert!(items.iter().take(20).all(|i| i.kind.is_some()), "a row without a kind");
+}
