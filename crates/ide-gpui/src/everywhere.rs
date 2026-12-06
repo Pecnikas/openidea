@@ -700,27 +700,29 @@ impl Everywhere {
             }
             Sec::Endpoints => {
                 let want = limit + 1;
-                let call = move |cx: &App| backend.call_trusted(cx, move |host, w| async move {
-                    let root = host.project(&w)?.root.clone();
-                    let found = ops::routes::routes_search(&host, &w, query, want).await?;
-                    Ok(found
-                        .into_iter()
-                        .map(|e| {
-                            let path = e.path.to_path_buf();
-                            let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().into_owned();
-                            let label = format!("{} {}", e.method, e.url);
-                            Entry {
-                                marks: Vec::new(),
-                                icon: crate::icons::file_icon_name(&rel),
-                                detail: format!("{}.{} {rel}", e.controller, e.method_name),
-                                label,
-                                path,
-                                pos: Some(Pos::new(e.line, e.col)),
-                                action: None,
-                            }
-                        })
-                        .collect::<Vec<_>>())
-                });
+                let call = move |cx: &App| {
+                    backend.call_trusted(cx, move |host, w| async move {
+                        let root = host.project(&w)?.root.clone();
+                        let found = ops::routes::routes_search(&host, &w, query, want).await?;
+                        Ok(found
+                            .into_iter()
+                            .map(|e| {
+                                let path = e.path.to_path_buf();
+                                let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().into_owned();
+                                let label = format!("{} {}", e.method, e.url);
+                                Entry {
+                                    marks: Vec::new(),
+                                    icon: crate::icons::file_icon_name(&rel),
+                                    detail: format!("{}.{} {rel}", e.controller, e.method_name),
+                                    label,
+                                    path,
+                                    pos: Some(Pos::new(e.line, e.col)),
+                                    action: None,
+                                }
+                            })
+                            .collect::<Vec<_>>())
+                    })
+                };
                 self.tasks[i] = Some(cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(ENDPOINTS_DELAY).await;
                     let Ok(call) = cx.update(|_, cx| call(cx)) else { return };
