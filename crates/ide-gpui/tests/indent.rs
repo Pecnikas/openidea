@@ -121,6 +121,23 @@ fn home_from_the_end_of_an_indented_line_goes_to_the_first_non_blank_first(cx: &
 }
 
 #[gpui_kit::test]
+fn home_in_a_java_file_from_the_end_of_a_deeply_indented_line(cx: &mut TestAppContext) {
+    let text = "class A {\n    void f() {\n        int x = 1;\n    }\n}\n";
+    let mut rig = rig_with(cx, &[("A.java", text.as_bytes())]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let view = open(&mut rig, "A.java", 1);
+    let end = text.find("1;").unwrap() + 2;
+    let start = text.find("        int").unwrap();
+    caret_at(&mut rig, &view, end);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        press(&mut rig, "home");
+        seen.push(view.read_with(&rig.cx, |v, cx| v.state.read(cx).cursor()));
+    }
+    assert_eq!(seen, [start + 8, start, start + 8]);
+}
+
+#[gpui_kit::test]
 fn a_closing_brace_typed_on_a_blank_line_dedents(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("a.rs", b"fn a() {\n    if x {\n        y();\n        ")]);
     rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
