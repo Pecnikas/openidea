@@ -30,10 +30,13 @@ fn zoom_changes_the_row_height_of_open_editors(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_settings_change_moves_soft_wrap_of_open_editors(cx: &mut TestAppContext) {
-    let mut rig = rig_with(cx, &[("a.md", b"# t\n")]);
+    let long = format!("{}\n", "word ".repeat(400));
+    let mut rig = rig_with(cx, &[("a.md", long.as_bytes())]);
     let view = open(&mut rig, "a.md", 1);
     let state = view.read_with(&rig.cx, |v, _| v.state.clone());
-    assert!(rig.cx.update(|_, cx| ide_gpui::viewopts::shown(&state, cx))[0]);
+    rig.cx.run_until_parked();
+    let rows = |rig: &mut Rig| state.read_with(&rig.cx, |s, _| s.display_map().wrap_row_count());
+    assert!(rows(&mut rig) > 2, "{}", rows(&mut rig));
     let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
     rig.cx.update(|_, cx| {
         backend
@@ -50,5 +53,8 @@ fn a_settings_change_moves_soft_wrap_of_open_editors(cx: &mut TestAppContext) {
             .detach()
     });
     let s = state.clone();
-    rig.until("wrap off", |cx| !cx.update(|_, cx| ide_gpui::viewopts::shown(&s, cx))[0]);
+    rig.until("wrap off", |cx| {
+        cx.update(|window, _| window.refresh());
+        s.read_with(cx, |s, _| s.display_map().wrap_row_count() <= 2)
+    });
 }

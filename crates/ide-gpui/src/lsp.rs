@@ -807,6 +807,8 @@ impl CompletionProvider for Provider {
             })
         });
         let parens = self.parens();
+        let docs_on =
+            ide_host::ops::project::settings_get(&self.backend.host, &self.backend.window).editor.completion.show_documentation;
         let extras_cell = self.extras.clone();
         let listed_cell = self.listed.clone();
         let (view, config) = (self.view.clone(), self.backend.dirs.config.clone());
@@ -844,7 +846,11 @@ impl CompletionProvider for Provider {
                 .items
                 .iter()
                 .enumerate()
-                .map(|(n, i)| lsp_types::CompletionItem { documentation: None, ..lsp_item(i, &text, offset, n, parens) })
+                .map(|(n, i)| {
+                    let item = lsp_item(i, &text, offset, n, parens);
+                    // Docs the server sent inline have nothing to resolve; they wait for the setting.
+                    if docs_on && i.data.is_none() { item } else { lsp_types::CompletionItem { documentation: None, ..item } }
+                })
                 .collect();
             *extras_cell.0.borrow_mut() = extras;
             *listed_cell.borrow_mut() = Listed { text: Some(text), offset, items: list.items };

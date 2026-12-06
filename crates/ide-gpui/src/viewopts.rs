@@ -130,6 +130,14 @@ pub fn soft_wrap(settings: &Settings, path: &Path) -> bool {
     settings.editor.soft_wrap && matches_patterns(if files.is_empty() { "*" } else { files }, &name)
 }
 
+/// Whether a settings file (TOML, nested or dotted keys) sets `vcs.git.inlineBlame` itself.
+fn sets_inline_blame(text: &str) -> bool {
+    text.parse::<toml::Table>()
+        .ok()
+        .and_then(|t| t.get("vcs")?.get("git")?.get("inlineBlame").map(toml::Value::is_bool))
+        .unwrap_or(false)
+}
+
 impl Workspace {
     pub fn zoom_editors(&mut self, step: i32, cx: &mut Context<Self>) {
         ZOOM.set(stepped(ZOOM.get(), step));
@@ -175,7 +183,7 @@ impl Workspace {
             .project(window)
             .ok()
             .and_then(|p| std::fs::read_to_string(p.settings.file(Project)?).ok())
-            .is_some_and(|t| t.contains("inlineBlame") || t.contains("inline_blame"));
+            .is_some_and(|t| sets_inline_blame(&t));
         let scope = if in_project { Project } else { Global };
         self.backend()
             .call(cx, move |host, w| async move {
@@ -199,6 +207,14 @@ mod tests {
         assert!(!matches_patterns(files, "md"));
         assert!(matches_patterns("a?c.*,x", "abc.rs"));
         assert!(!matches_patterns("", "a.md"));
+    }
+
+    #[test]
+    fn inline_blame_is_found_by_its_exact_key() {
+        assert!(sets_inline_blame("[vcs.git]\ninlineBlame = false\n"));
+        assert!(sets_inline_blame("vcs.git.inlineBlame = true\n"));
+        assert!(!sets_inline_blame("[vcs.git]\ninlineBlameClickable = true\n"));
+        assert!(!sets_inline_blame("not toml ["));
     }
 
     #[test]
