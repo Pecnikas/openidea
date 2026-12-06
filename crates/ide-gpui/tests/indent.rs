@@ -115,3 +115,13 @@ fn a_closing_brace_typed_on_a_blank_line_dedents(cx: &mut TestAppContext) {
     let got = view.read_with(&rig.cx, |v, cx| v.text(cx));
     assert_eq!(got, "fn a() {\n    if x {\n        y();\n    }");
 }
+
+#[gpui_kit::test]
+fn backspace_in_the_indent_goes_back_one_level(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"fn a() {\n        ")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let view = open(&mut rig, "a.rs", 1);
+    caret_at_end(&mut rig, &view);
+    press(&mut rig, "backspace");
+    assert_eq!(view.read_with(&rig.cx, |v, cx| v.text(cx)), "fn a() {\n    ");
+}

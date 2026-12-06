@@ -148,6 +148,23 @@ pub fn delete_lines(t: &str, sels: &[Sel]) -> Option<Out> {
     (!edits.is_empty()).then_some(Out { edits, sels: carets })
 }
 
+/// Backspace inside the leading spaces of a line goes back to the previous indent stop, as in the web editor.
+pub fn unindent_back(t: &str, sels: &[Sel], width: usize) -> Option<Out> {
+    let (mut edits, mut carets, mut removed) = (Vec::new(), Vec::new(), 0usize);
+    for s in sels {
+        let at = s.head;
+        let before = &t[line_start(t, at)..at];
+        if s.anchor != at || before.len() < 2 || !before.bytes().all(|b| b == b' ') {
+            return None;
+        }
+        let cut = (before.len() - 1) % width + 1;
+        edits.push((at - cut..at, String::new()));
+        carets.push(Sel::caret(at - cut - removed));
+        removed += cut;
+    }
+    (!edits.is_empty()).then_some(Out { edits, sels: carets })
+}
+
 /// alt-shift-Up/Down: swaps the lines of each selection with the line above or below; the selection moves along.
 pub fn move_lines(t: &str, sels: &[Sel], up: bool) -> Option<Out> {
     let spans = spans(t, sels);
@@ -852,7 +869,18 @@ impl DocView {
 
 /// The handlers of the editing commands, on the view that holds the editor.
 pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
-    root.on_action(cx.listener(|this, _: &DuplicateLine, w, cx| edit(this, w, cx, |t, s, _| Some(duplicate(t, s)))))
+    root.capture_action(cx.listener(|this, _: &gpui_kit::base::input::Backspace, w, cx| {
+        if !this.focused(w, cx) || this.read_only {
+            return;
+        }
+        let width = this.indent.width();
+        let before = this.state.read(cx).text().len();
+        edit(this, w, cx, |t, s, _| unindent_back(t, s, width));
+        if this.state.read(cx).text().len() != before {
+            cx.stop_propagation();
+        }
+    }))
+    .on_action(cx.listener(|this, _: &DuplicateLine, w, cx| edit(this, w, cx, |t, s, _| Some(duplicate(t, s)))))
         .on_action(cx.listener(|this, _: &DeleteLine, w, cx| edit(this, w, cx, |t, s, _| delete_lines(t, s))))
         .on_action(cx.listener(|this, _: &MoveLineUp, w, cx| edit(this, w, cx, |t, s, _| move_lines(t, s, true))))
         .on_action(cx.listener(|this, _: &MoveLineDown, w, cx| edit(this, w, cx, |t, s, _| move_lines(t, s, false))))
@@ -1042,6 +1070,18 @@ pub fn file_structure(ws: &mut Workspace, window: &mut Window, cx: &mut Context<
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn backspace_in_leading_spaces_goes_to_the_previous_stop() {
+        let t = "a\n      x";
+        let o = unindent_back(t, &[caret(8)], 4).unwrap();
+        assert_eq!(run(t, &o), "a\n    x");
+        assert_eq!(o.sels, [caret(6)]);
+        let o = unindent_back("a\n    x", &[caret(6)], 4).unwrap();
+        assert_eq!(run("a\n    x", &o), "a\nx");
+        assert!(unindent_back("a\n x", &[caret(3)], 4).is_none());
+        assert!(unindent_back("a  x", &[caret(4)], 4).is_none());
+    }
 
     fn run(t: &str, out: &Out) -> String {
         splice(t, &out.edits)
