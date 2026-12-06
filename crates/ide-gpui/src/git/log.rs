@@ -1,6 +1,8 @@
 //! The Git tool window at the bottom, as the web log: branches tree, commit list with its graph, filter bar,
 //! details of the selected commit, and the diff of the shown commit or file.
 
+use super::ChecksSender;
+use super::checks;
 use super::graph::{self, RefKind};
 use super::revtree::RevisionBrowser;
 use super::{Git, GitEvent, LogFilter, RepoState, date, day_range, range_label};
@@ -114,6 +116,7 @@ pub enum Col {
     Date,
     Hash,
     Signature,
+    Checks,
 }
 
 impl Col {
@@ -123,6 +126,7 @@ impl Col {
             Col::Date => "Date",
             Col::Hash => "Hash",
             Col::Signature => "Signature",
+            Col::Checks => "GitHub Commit Checks",
         }
     }
 
@@ -132,6 +136,7 @@ impl Col {
             Col::Date => "git-resize-date",
             Col::Hash => "git-resize-hash",
             Col::Signature => "git-resize-signature",
+            Col::Checks => "git-resize-checks",
         }
     }
 
@@ -141,6 +146,7 @@ impl Col {
             Col::Date => 140.,
             Col::Hash => 72.,
             Col::Signature => 100.,
+            Col::Checks => 44.,
         }
     }
 }
@@ -191,6 +197,14 @@ pub struct LogPanel {
     show_hash: bool,
     signature_width: f32,
     show_signature: bool,
+    checks_width: f32,
+    show_checks: bool,
+    /// Check state per commit, asked for the rows on screen; dropped with the log it was read for.
+    checks: checks::Cache,
+    checks_remotes: Option<Vec<ide_vcs::Remote>>,
+    checks_timer: Option<Task<()>>,
+    checks_epoch: u64,
+    checks_sender: Option<ChecksSender>,
     /// Verification code per commit, asked for the rows on screen; dropped with the log it was read for.
     signatures: std::collections::HashMap<String, String>,
     signatures_asked: HashSet<String>,
@@ -288,10 +302,17 @@ impl LogPanel {
             show_hash: false,
             signature_width: 100.,
             show_signature: false,
+            checks_width: 44.,
+            show_checks: false,
+            checks: Default::default(),
+            checks_remotes: None,
+            checks_timer: None,
+            checks_epoch: 0,
+            checks_sender: None,
             signatures: Default::default(),
             signatures_asked: HashSet::new(),
             signatures_epoch: 0,
-            order: vec![Col::Author, Col::Date, Col::Hash, Col::Signature],
+            order: vec![Col::Author, Col::Date, Col::Hash, Col::Signature, Col::Checks],
             resize: None,
             debounce: None,
             users_asked: false,
@@ -624,6 +645,7 @@ impl LogPanel {
         let chips = self.chips(&c.refs, remotes, cx);
         let (id, id_right) = (c.id.clone(), c.id.clone());
         let signature = self.signatures.get(&c.id).cloned();
+        let check = self.checks.check(&c.id);
         let (summary, author, when, short) = (c.summary.clone(), c.author.clone(), date(c.time_ms), c.short_id.clone());
         Some(
             div()
@@ -662,6 +684,18 @@ impl LogPanel {
                         ),
                 )
                 .children(self.shown().into_iter().map(|col| {
+                    if col == Col::Checks {
+                        let cell = div().w(px(self.width(col))).flex_none().flex().items_center();
+                        return match check {
+                            Some(check) => cell
+                                .id(("git-check", i))
+                                .debug_selector(move || format!("git-check-{i}-{}", check.name()))
+                                .child(icons::icon(check.icon(), metrics::ICON, cx))
+                                .tooltip(theme::tooltip(check.label().to_owned()))
+                                .into_any_element(),
+                            None => cell.into_any_element(),
+                        };
+                    }
                     if col == Col::Signature {
                         let code = signature.as_deref().filter(|c| *c != "N");
                         let cell = div().w(px(self.width(col))).flex_none().flex().items_center();
@@ -687,7 +721,7 @@ impl LogPanel {
                         Col::Author => (author.clone(), p.fg),
                         Col::Date => (when.clone(), p.fg_muted),
                         Col::Hash => (short.clone(), p.fg_muted),
-                        Col::Signature => unreachable!(),
+                        Col::Signature | Col::Checks => unreachable!(),
                     };
                     div().w(px(self.width(col))).flex_none().truncate().text_color(color).child(text).into_any_element()
                 }))
@@ -747,12 +781,102 @@ impl LogPanel {
         .detach();
     }
 
+    /// Replaces `gh api` as the way the checks are read.
+    pub fn set_checks_sender(&mut self, sender: ChecksSender) {
+        self.checks_sender = Some(sender);
+    }
+
+    /// Queues the checks of the commits in `range` that have no fresh answer (rows on screen only).
+    fn ask_checks(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        if !self.show_checks {
+            return;
+        }
+        let (epoch, ids) = {
+            let g = self.git.read(cx);
+            (g.graph_epoch, range.filter_map(|i| g.log.get(i)).map(|c| c.id.clone()).collect::<Vec<_>>())
+        };
+        if self.checks_epoch != epoch {
+            self.checks.clear();
+            self.checks_remotes = None;
+            self.checks_epoch = epoch;
+        }
+        self.checks.want(ids, std::time::Instant::now());
+        self.pump_checks(cx);
+    }
+
+    /// Sends the queue after a 40 ms pause, so rows scrolled in together share a request.
+    fn pump_checks(&mut self, cx: &mut Context<Self>) {
+        if self.checks_timer.is_some() || !self.checks.has_work() {
+            return;
+        }
+        self.checks_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(40)).await;
+            this.update(cx, |this, cx| {
+                this.checks_timer = None;
+                this.send_checks(cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn send_checks(&mut self, cx: &mut Context<Self>) {
+        let Some(ids) = self.checks.next_batch() else { return };
+        let (epoch, sender, cached) = (self.checks_epoch, self.checks_sender.clone(), self.checks_remotes.clone());
+        let ask = ids.clone();
+        let task = self.git.read(cx).backend.call_trusted(cx, move |host, w| async move {
+            let remotes = match cached {
+                Some(remotes) => remotes,
+                None => vcs::vcs_remotes(&host, &w, None).await.unwrap_or_default(),
+            };
+            let wanted: Vec<&String> = ask.iter().collect();
+            let found = match sender {
+                Some(send) => checks::fetch(&remotes, &wanted, &*send),
+                None => {
+                    let handle = tokio::runtime::Handle::current();
+                    let send = |body: String| {
+                        let request = ide_github::GhApiRequest {
+                            method: "POST".into(),
+                            endpoint: "graphql".into(),
+                            body: Some(body),
+                            paginate: false,
+                            host: None,
+                        };
+                        handle.block_on(ide_host::ops::github::gh_api(&host, &w, None, request))
+                    };
+                    tokio::task::block_in_place(|| checks::fetch(&remotes, &wanted, &send))
+                }
+            };
+            Ok((remotes, found))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.checks_epoch == epoch {
+                    let n = ids.len();
+                    let (remotes, found) = match result {
+                        Ok((remotes, found)) => (Some(remotes), found),
+                        Err(_) => (None, vec![None; n]),
+                    };
+                    this.checks_remotes = remotes.or(this.checks_remotes.take());
+                    this.checks.finish(ids, found, std::time::Instant::now());
+                } else {
+                    this.checks.release();
+                }
+                this.pump_checks(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn width(&self, col: Col) -> f32 {
         match col {
             Col::Author => self.author_width,
             Col::Date => self.date_width,
             Col::Hash => self.hash_width,
             Col::Signature => self.signature_width,
+            Col::Checks => self.checks_width,
         }
     }
 
@@ -762,6 +886,7 @@ impl LogPanel {
             Col::Date => self.date_width = width,
             Col::Hash => self.hash_width = width,
             Col::Signature => self.signature_width = width,
+            Col::Checks => self.checks_width = width,
         }
     }
 
@@ -771,6 +896,7 @@ impl LogPanel {
             Col::Date => self.show_date,
             Col::Hash => self.show_hash,
             Col::Signature => self.show_signature,
+            Col::Checks => self.show_checks,
         }
     }
 
@@ -779,7 +905,7 @@ impl LogPanel {
     }
 
     pub fn width_of(&self, title: &str) -> Option<f32> {
-        [Col::Author, Col::Date, Col::Hash, Col::Signature]
+        [Col::Author, Col::Date, Col::Hash, Col::Signature, Col::Checks]
             .into_iter()
             .find(|c| c.title() == title)
             .map(|c| self.width(c))
@@ -1102,6 +1228,7 @@ impl LogPanel {
             1 => self.show_date = !self.show_date,
             3 => self.show_hash = !self.show_hash,
             4 => self.show_signature = !self.show_signature,
+            5 => self.show_checks = !self.show_checks,
             _ => self.set_cherry(!self.cherry_on, cx),
         }
         cx.notify();
@@ -1117,6 +1244,7 @@ impl LogPanel {
                 Col::Date => self.show_date = false,
                 Col::Hash => self.show_hash = false,
                 Col::Signature => self.show_signature = false,
+                Col::Checks => self.show_checks = false,
             },
         }
         cx.notify();
@@ -1223,6 +1351,7 @@ impl LogPanel {
                 let remotes: HashSet<String> =
                     this.git.read(cx).branches.iter().filter(|b| b.remote).map(|b| b.name.clone()).collect();
                 this.ask_signatures(range.clone(), cx);
+                this.ask_checks(range.clone(), cx);
                 range.filter_map(|i| this.commit_row(i, graph_width, &remotes, cx)).collect()
             }),
         )
@@ -1606,6 +1735,7 @@ impl LogPanel {
                     Row::item(1, "Date").active(self.show_date),
                     Row::item(3, "Hash").active(self.show_hash),
                     Row::item(4, "Signature").active(self.show_signature),
+                    Row::item(5, "GitHub Commit Checks").active(self.show_checks),
                     Row::Sep,
                     Row::item(2, "Not Cherry-Picked Commits").active(self.cherry_on),
                 ];

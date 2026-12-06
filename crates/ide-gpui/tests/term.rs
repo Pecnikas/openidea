@@ -400,7 +400,7 @@ fn tabs_rename_reorder_and_offer_shells(cx: &mut TestAppContext) {
     assert_eq!(title(&rig, 1).as_deref(), Some("one"));
     assert_eq!(panel.read_with(&rig.cx, |p, _| p.terminal_id(1)), id0);
 
-    panel.update(&mut rig.cx, |p, cx| p.open_shell_menu(Default::default(), cx));
+    panel.update(&mut rig.cx, |p, cx| p.open_shell_menu(Default::default(), 0, cx));
     let p = panel.clone();
     rig.until("the shell list", |cx| p.read_with(cx, |p, _| !p.shells().is_empty()));
 }
@@ -426,4 +426,166 @@ fn right_click_on_a_tab_offers_rename_session(cx: &mut TestAppContext) {
     rig.cx.simulate_keystrokes("enter");
     rig.cx.run_until_parked();
     assert_eq!(panel.read_with(&rig.cx, |p, _| p.tab_title(0).map(str::to_owned)).as_deref(), Some("build"));
+}
+
+fn shown_panel(rig: &mut Rig) -> Entity<TermPanel> {
+    rig.trust();
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Terminal, cx)));
+    let panel = rig.ws.read_with(&rig.cx, |w, _| w.terminal().clone());
+    let p = panel.clone();
+    rig.until("a tab", |cx| p.read_with(cx, |p, _| p.terminal_id(0).is_some()));
+    panel
+}
+
+fn settle(rig: &mut Rig) {
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+}
+
+#[gpui_kit::test]
+fn split_right_makes_a_second_group_and_a_dragged_tab_keeps_its_shell(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let panel = shown_panel(&mut rig);
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.new_tab(None, window, cx)));
+    let p = panel.clone();
+    rig.until("the second shell", |cx| p.read_with(cx, |p, _| p.terminal_id(1).is_some()));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.group_count()), 1);
+
+    settle(&mut rig);
+    let at = rig.cx.debug_bounds("term-tab-1").expect("the tab").center();
+    rig.cx.simulate_mouse_down(at, gpui_kit::MouseButton::Right, gpui_kit::Modifiers::none());
+    rig.cx.simulate_mouse_up(at, gpui_kit::MouseButton::Right, gpui_kit::Modifiers::none());
+    rig.cx.run_until_parked();
+    let row = rig.cx.debug_bounds("term-tab-menu-4").expect("Split Right").center();
+    rig.cx.simulate_click(row, gpui_kit::Modifiers::none());
+    let p = panel.clone();
+    rig.until("the split shell", |cx| p.read_with(cx, |p, _| p.tab_count() == 3 && p.terminal_id(2).is_some()));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.group_count()), 2);
+    let groups = panel.read_with(&rig.cx, |p, _| (0..3).map(|i| p.tab_group(i).unwrap()).collect::<Vec<_>>());
+    assert_eq!(groups[0], groups[1]);
+    assert_ne!(groups[1], groups[2]);
+
+    let moved = panel.read_with(&rig.cx, |p, _| p.terminal_id(1));
+    settle(&mut rig);
+    let from = rig.cx.debug_bounds("term-tab-1").expect("tab 1").center();
+    let strips = ["term-strip-0", "term-strip-1", "term-strip-2", "term-strip-3"];
+    let strip = rig.cx.debug_bounds(strips[groups[2] as usize]).expect("the other strip");
+    let to = gpui_kit::point(strip.right() - gpui_kit::px(10.), strip.center().y);
+    rig.cx.simulate_mouse_down(from, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::none());
+    for step in 1..=8 {
+        let f = step as f32 / 8.;
+        let at = gpui_kit::point(from.x + (to.x - from.x) * f, from.y + (to.y - from.y) * f);
+        rig.cx.simulate_mouse_move(at, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::none());
+    }
+    rig.cx.simulate_mouse_up(to, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::none());
+    rig.cx.run_until_parked();
+    let (n, g, ids) = panel.read_with(&rig.cx, |p, _| {
+        let at = (0..3).find(|i| p.terminal_id(*i) == moved).unwrap();
+        (p.group_tabs(p.tab_group(at).unwrap()).len(), p.tab_group(at).unwrap(), p.group_count())
+    });
+    assert_eq!((n, ids), (2, 2), "the dragged tab joined the other group, which now has two tabs");
+    assert_ne!(g, groups[0], "the dragged tab left its group");
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.group_tabs(groups[0]).len()), 1, "the source keeps its other tab");
+}
+
+#[gpui_kit::test]
+fn a_moved_tab_keeps_its_pty_and_an_emptied_group_goes_away(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let panel = panel(&mut rig);
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.new_tab(Some("/bin/sh".into()), window, cx)));
+    let p = panel.clone();
+    rig.until("the second shell", |cx| p.read_with(cx, |p, _| p.terminal_id(1).is_some()));
+    let (first, second) = panel.read_with(&rig.cx, |p, _| (p.terminal_id(0), p.terminal_id(1)));
+    let g0 = panel.read_with(&rig.cx, |p, _| p.tab_group(0).unwrap());
+
+    panel.update(&mut rig.cx, |p, cx| p.move_to_new_group(1, g0, true, false, cx));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.group_count()), 2);
+    assert_eq!(panel.read_with(&rig.cx, |p, _| (p.terminal_id(0), p.terminal_id(1))), (first, second), "same shells");
+    let g1 = panel.read_with(&rig.cx, |p, _| p.tab_group(1).unwrap());
+    assert_ne!(g0, g1);
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.active_tab()), 1);
+
+    panel.update(&mut rig.cx, |p, cx| p.move_to_group(1, g0, None, cx));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.group_count()), 1, "the emptied group is gone");
+    assert_eq!(panel.read_with(&rig.cx, |p, _| (p.terminal_id(0), p.terminal_id(1))), (first, second));
+
+    panel.update(&mut rig.cx, |p, cx| p.move_to_new_group(1, g0, false, true, cx));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.group_count()), 2);
+    panel.update(&mut rig.cx, |p, cx| p.close_tab(1, cx));
+    assert_eq!(panel.read_with(&rig.cx, |p, _| (p.group_count(), p.tab_count(), p.active_tab())), (1, 1, 0));
+}
+
+#[gpui_kit::test]
+fn the_chevron_of_a_group_opens_its_shell_in_that_group_and_a_body_drop_on_its_own_group_does_nothing(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = rig(cx);
+    let panel = shown_panel(&mut rig);
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.new_tab(None, window, cx)));
+    let p = panel.clone();
+    rig.until("the second shell", |cx| p.read_with(cx, |p, _| p.terminal_id(1).is_some()));
+    let g0 = panel.read_with(&rig.cx, |p, _| p.tab_group(0).unwrap());
+    panel.update(&mut rig.cx, |p, cx| p.move_to_new_group(1, g0, true, false, cx));
+    let g1 = panel.read_with(&rig.cx, |p, _| p.tab_group(1).unwrap());
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.active_tab()), 1, "the active tab is in the new group");
+
+    panel.update(&mut rig.cx, |p, cx| p.open_shell_menu(Default::default(), g0, cx));
+    let p = panel.clone();
+    rig.until("the shell list", |cx| p.read_with(cx, |p, _| !p.shells().is_empty()));
+    settle(&mut rig);
+    let row = rig.cx.debug_bounds("term-shell-0").expect("a shell").center();
+    rig.cx.simulate_click(row, gpui_kit::Modifiers::none());
+    let p = panel.clone();
+    rig.until("the third shell", |cx| p.read_with(cx, |p, _| p.tab_count() == 3 && p.terminal_id(2).is_some()));
+    assert_eq!(
+        panel.read_with(&rig.cx, |p, _| p.tab_group(2)),
+        Some(g0),
+        "the shell opened in the group of the chevron"
+    );
+
+    let order = panel.read_with(&rig.cx, |p, _| (0..3).map(|i| p.terminal_id(i)).collect::<Vec<_>>());
+    let in_g0 = panel.read_with(&rig.cx, |p, _| p.group_tabs(g0));
+    assert_eq!(in_g0.len(), 2);
+    settle(&mut rig);
+    let from = rig.cx.debug_bounds("term-tab-0").expect("tab 0").center();
+    let bodies = ["term-body-0", "term-body-1", "term-body-2", "term-body-3"];
+    let body = rig.cx.debug_bounds(bodies[g0 as usize]).expect("the body").center();
+    rig.cx.simulate_mouse_down(from, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::none());
+    for step in 1..=8 {
+        let f = step as f32 / 8.;
+        let at = gpui_kit::point(from.x + (body.x - from.x) * f, from.y + (body.y - from.y) * f);
+        rig.cx.simulate_mouse_move(at, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::none());
+    }
+    rig.cx.simulate_mouse_up(body, gpui_kit::MouseButton::Left, gpui_kit::Modifiers::none());
+    rig.cx.run_until_parked();
+    assert_eq!(panel.read_with(&rig.cx, |p, _| (0..3).map(|i| p.terminal_id(i)).collect::<Vec<_>>()), order);
+}
+
+#[gpui_kit::test]
+fn closing_the_last_group_activates_the_group_before_it(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let panel = panel(&mut rig);
+    for _ in 0..2 {
+        rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.new_tab(Some("/bin/sh".into()), window, cx)));
+    }
+    let p = panel.clone();
+    rig.until("three shells", |cx| p.read_with(cx, |p, _| p.terminal_id(2).is_some()));
+    let g0 = panel.read_with(&rig.cx, |p, _| p.tab_group(0).unwrap());
+    panel.update(&mut rig.cx, |p, cx| {
+        p.move_to_new_group(1, g0, true, false, cx);
+        let g1 = p.tab_group(2).unwrap();
+        p.move_to_new_group(1, g1, true, false, cx);
+    });
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.group_count()), 3);
+    let middle = panel.read_with(&rig.cx, |p, _| (0..3).find(|i| p.tab_group(*i) == p.tab_group(2)).unwrap());
+    let last = panel.read_with(&rig.cx, |p, _| p.active_tab());
+    panel.update(&mut rig.cx, |p, cx| p.close_tab(last, cx));
+    let now = panel.read_with(&rig.cx, |p, _| p.active_tab());
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.group_count()), 2);
+    assert_ne!(
+        panel.read_with(&rig.cx, |p, _| p.tab_group(now)),
+        Some(g0),
+        "the neighbour before, not the first group"
+    );
+    let _ = middle;
 }

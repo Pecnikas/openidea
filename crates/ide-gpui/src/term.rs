@@ -29,6 +29,7 @@ use ide_core::{IdeEvent, TerminalId};
 use ide_host::ops::{self, Channel};
 use ide_terminal::TerminalOptions;
 use std::cell::{Cell as StdCell, RefCell};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -1054,10 +1055,108 @@ struct Tab_ {
     title: String,
     custom: Option<String>,
     exit: Option<Option<i32>>,
+    group: u32,
+}
+
+/// The tab groups the tool window is split into: a group, or groups side by side (`horizontal`) or stacked.
+#[derive(Clone, Debug, PartialEq)]
+enum Layout {
+    Group(u32),
+    Split { horizontal: bool, children: Vec<Layout> },
+}
+
+impl Layout {
+    fn groups(&self, out: &mut Vec<u32>) {
+        match self {
+            Layout::Group(g) => out.push(*g),
+            Layout::Split { children, .. } => children.iter().for_each(|c| c.groups(out)),
+        }
+    }
+
+    /// Puts `new` beside `anchor`, joining the split it is in when that runs the same way.
+    fn split(&mut self, anchor: u32, new: u32, horizontal: bool, before: bool) -> bool {
+        match self {
+            Layout::Group(g) => {
+                if *g != anchor {
+                    return false;
+                }
+                let children = if before {
+                    vec![Layout::Group(new), Layout::Group(anchor)]
+                } else {
+                    vec![Layout::Group(anchor), Layout::Group(new)]
+                };
+                *self = Layout::Split { horizontal, children };
+                true
+            }
+            Layout::Split { horizontal: h, children } => {
+                if *h == horizontal {
+                    if let Some(i) = children.iter().position(|c| *c == Layout::Group(anchor)) {
+                        children.insert(if before { i } else { i + 1 }, Layout::Group(new));
+                        return true;
+                    }
+                }
+                children.iter_mut().any(|c| c.split(anchor, new, horizontal, before))
+            }
+        }
+    }
+
+    fn remove(&mut self, group: u32) {
+        if let Layout::Split { children, .. } = self {
+            children.retain(|c| *c != Layout::Group(group));
+            children.iter_mut().for_each(|c| c.remove(group));
+            if let Layout::Split { horizontal, children } = self {
+                *children = std::mem::take(children)
+                    .into_iter()
+                    .flat_map(|c| match c {
+                        Layout::Split { horizontal: h, children: inner } if h == *horizontal => inner,
+                        c => vec![c],
+                    })
+                    .collect();
+            }
+        }
+        if let Layout::Split { children, .. } = self {
+            if children.len() == 1 {
+                let only = children.pop().unwrap();
+                *self = only;
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Edge {
+    fn horizontal(self) -> bool {
+        matches!(self, Edge::Left | Edge::Right)
+    }
+
+    fn before(self) -> bool {
+        matches!(self, Edge::Left | Edge::Top)
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Edge::Left => "left",
+            Edge::Right => "right",
+            Edge::Top => "top",
+            Edge::Bottom => "bottom",
+        }
+    }
 }
 
 #[derive(Clone)]
 struct DraggedTerm(usize, String);
+
+/// The index of the tab being dragged, set when the drag starts.
+struct DragFrom(usize);
+
+impl Global for DragFrom {}
 
 impl Render for DraggedTerm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1085,13 +1184,19 @@ pub struct TermPanel {
     backend: Backend,
     tabs: Vec<Tab_>,
     active: usize,
+    layout: Layout,
+    /// The serial of the selected tab of each group.
+    selected: HashMap<u32, usize>,
+    group_seq: u32,
+    /// The group the next new tab opens in, set by a split.
+    next_group: Option<u32>,
     root: Option<PathBuf>,
     count: usize,
     early: Vec<(TerminalId, Option<i32>)>,
     window: Rc<StdCell<Option<AnyWindowHandle>>>,
-    rename: Option<(usize, Entity<input::InputState>, Subscription)>,
+    rename: Option<(usize, Entity<input::InputState>, Subscription, Point<Pixels>)>,
     shells: Vec<String>,
-    shell_menu: Option<Point<Pixels>>,
+    shell_menu: Option<(Point<Pixels>, u32)>,
     tab_menu: Option<(usize, Point<Pixels>)>,
     _events: Subscription,
 }
@@ -1108,6 +1213,10 @@ impl TermPanel {
             backend,
             tabs: Vec::new(),
             active: 0,
+            layout: Layout::Group(0),
+            selected: HashMap::new(),
+            group_seq: 0,
+            next_group: None,
             root: None,
             count: 0,
             early: Vec::new(),
@@ -1161,12 +1270,12 @@ impl TermPanel {
             s.focus(window, cx);
             s.select_all(window, cx)
         });
-        self.rename = Some((tab, state, sub));
+        self.rename = Some((tab, state, sub, window.mouse_position()));
         cx.notify();
     }
 
     fn end_rename(&mut self, apply: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((tab, state, _)) = self.rename.take() else { return };
+        let Some((tab, state, ..)) = self.rename.take() else { return };
         if apply {
             let name = state.read(cx).value().to_string();
             self.rename_tab(tab, &name, cx);
@@ -1177,15 +1286,158 @@ impl TermPanel {
         cx.notify();
     }
 
+    fn groups(&self) -> Vec<u32> {
+        let mut out = Vec::new();
+        self.layout.groups(&mut out);
+        out
+    }
+
+    pub fn group_count(&self) -> usize {
+        self.groups().len()
+    }
+
+    pub fn tab_group(&self, tab: usize) -> Option<u32> {
+        self.tabs.get(tab).map(|t| t.group)
+    }
+
+    /// The indices of the tabs of `group`, in strip order.
+    pub fn group_tabs(&self, group: u32) -> Vec<usize> {
+        (0..self.tabs.len()).filter(|i| self.tabs[*i].group == group).collect()
+    }
+
+    fn select(&mut self, index: usize) {
+        if let Some(t) = self.tabs.get(index) {
+            self.selected.insert(t.group, t.serial);
+            self.active = index;
+        }
+    }
+
+    fn active_group(&self) -> u32 {
+        self.tabs.get(self.active).map(|t| t.group).unwrap_or_else(|| self.groups()[0])
+    }
+
+    /// `group` lost the tab `serial` that was at strip position `pos`: it selects a neighbour or, left empty, leaves the split.
+    fn left_group(&mut self, group: u32, serial: usize, pos: usize) {
+        let rest = self.group_tabs(group);
+        if rest.is_empty() {
+            self.selected.remove(&group);
+            if self.groups().len() > 1 {
+                self.layout.remove(group);
+            }
+        } else if self.selected.get(&group) == Some(&serial) {
+            self.selected.insert(group, self.tabs[rest[pos.min(rest.len() - 1)]].serial);
+        }
+    }
+
+    /// Makes the selected tab of `group` the active one, so the next new tab opens there.
+    fn activate_group(&mut self, group: u32) {
+        if let Some(i) = self.selected.get(&group).and_then(|s| self.tabs.iter().position(|t| t.serial == *s)) {
+            self.active = i;
+        }
+    }
+
+    /// Makes the selected tab of the group beside `group` (or of `group`) the active one.
+    fn activate_near(&mut self, group: u32, before: &[u32]) {
+        let at = before.iter().position(|g| *g == group).unwrap_or(0);
+        let order = std::iter::once(group)
+            .chain(before[..at].iter().rev().copied())
+            .chain(before[(at + 1).min(before.len())..].iter().copied());
+        for g in order {
+            if let Some(i) = self.selected.get(&g).and_then(|s| self.tabs.iter().position(|t| t.serial == *s)) {
+                self.active = i;
+                return;
+            }
+        }
+        self.active = 0;
+    }
+
     pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
         if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
             return;
+        }
+        if self.tabs[from].group != self.tabs[to].group {
+            return self.move_to_group(from, self.tabs[to].group, Some(to), cx);
         }
         let active_serial = self.tabs.get(self.active).map(|t| t.serial);
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);
         self.active = self.tabs.iter().position(|t| Some(t.serial) == active_serial).unwrap_or(0);
         cx.notify();
+    }
+
+    /// Moves tab `from` to `group`, before the tab `before` or at the end of the strip; its shell keeps running.
+    pub fn move_to_group(&mut self, from: usize, group: u32, before: Option<usize>, cx: &mut Context<Self>) {
+        if from >= self.tabs.len() || !self.groups().contains(&group) {
+            return;
+        }
+        let pos = self.group_tabs(self.tabs[from].group).iter().position(|i| *i == from).unwrap_or(0);
+        let mut tab = self.tabs.remove(from);
+        let (src, serial) = (tab.group, tab.serial);
+        tab.group = group;
+        let at = match before {
+            Some(b) => (if from < b { b - 1 } else { b }).min(self.tabs.len()),
+            None => self.tabs.iter().rposition(|t| t.group == group).map_or(self.tabs.len(), |i| i + 1),
+        };
+        self.tabs.insert(at, tab);
+        self.select(at);
+        if src != group {
+            self.left_group(src, serial, pos);
+        }
+        cx.notify();
+    }
+
+    /// Moves tab `from` into a new group beside `anchor`; its shell keeps running.
+    pub fn move_to_new_group(
+        &mut self,
+        from: usize,
+        anchor: u32,
+        horizontal: bool,
+        before: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(from) else { return };
+        if !self.groups().contains(&anchor) || (tab.group == anchor && self.group_tabs(anchor).len() < 2) {
+            return;
+        }
+        let pos = self.group_tabs(tab.group).iter().position(|i| *i == from).unwrap_or(0);
+        self.group_seq += 1;
+        let group = self.group_seq;
+        if !self.layout.split(anchor, group, horizontal, before) {
+            return;
+        }
+        let mut tab = self.tabs.remove(from);
+        let (src, serial) = (tab.group, tab.serial);
+        tab.group = group;
+        self.tabs.push(tab);
+        self.select(self.tabs.len() - 1);
+        self.left_group(src, serial, pos);
+        cx.notify();
+    }
+
+    /// Split Right / Split Down: a new tab in a new group beside the group of `tab`; `carry` moves `tab` there instead.
+    pub fn split_tab(
+        &mut self,
+        tab: usize,
+        horizontal: bool,
+        carry: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(anchor) = self.tab_group(tab) else { return };
+        if carry {
+            return self.move_to_new_group(tab, anchor, horizontal, false, cx);
+        }
+        self.group_seq += 1;
+        let group = self.group_seq;
+        if !self.layout.split(anchor, group, horizontal, false) {
+            return;
+        }
+        self.next_group = Some(group);
+        self.new_tab(None, window, cx);
+        self.next_group = None;
+        if self.group_tabs(group).is_empty() {
+            self.layout.remove(group);
+        }
     }
 
     /// Opens the menu of installed shells at `at`; the list is read once.
@@ -1200,13 +1452,15 @@ impl TermPanel {
             0 => self.begin_rename(tab, window, cx),
             1 => self.close_tab(tab, cx),
             2 => (0..self.tabs.len()).rev().for_each(|i| self.close_tab(i, cx)),
-            _ => (0..self.tabs.len()).rev().filter(|i| *i != tab).for_each(|i| self.close_tab(i, cx)),
+            3 => (0..self.tabs.len()).rev().filter(|i| *i != tab).for_each(|i| self.close_tab(i, cx)),
+            4 | 5 => self.split_tab(tab, command == 4, false, window, cx),
+            _ => self.split_tab(tab, command == 6, true, window, cx),
         }
         cx.notify();
     }
 
-    pub fn open_shell_menu(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.shell_menu = Some(at);
+    pub fn open_shell_menu(&mut self, at: Point<Pixels>, group: u32, cx: &mut Context<Self>) {
+        self.shell_menu = Some((at, group));
         if self.shells.is_empty() {
             let found = cx.background_spawn(async { ops::term::term_available_shells() });
             cx.spawn(async move |this, cx| {
@@ -1261,6 +1515,7 @@ impl TermPanel {
             return;
         };
         let root = dir.unwrap_or(root);
+        let group = self.next_group.take().unwrap_or_else(|| self.active_group());
         self.count += 1;
         let title = format!("Terminal {}", self.count);
         let id = Rc::new(StdCell::new(None::<TerminalId>));
@@ -1321,8 +1576,9 @@ impl TermPanel {
             title,
             custom: None,
             exit: None,
+            group,
         });
-        self.active = self.tabs.len() - 1;
+        self.select(self.tabs.len() - 1);
         cx.spawn(async move |this, cx| {
             let result = spawned.await;
             this.update(cx, |this, cx| match result {
@@ -1359,9 +1615,18 @@ impl TermPanel {
         if index >= self.tabs.len() {
             return;
         }
+        let pos = self.group_tabs(self.tabs[index].group).iter().position(|i| *i == index).unwrap_or(0);
+        let active_serial = self.tabs.get(self.active).map(|t| t.serial);
+        let groups_before = self.groups();
         let tab = self.tabs.remove(index);
         if let Some(id) = tab.id.get() {
             self.backend.call(cx, move |host, _| async move { ops::term::term_kill(&host, id) }).detach();
+        }
+        self.left_group(tab.group, tab.serial, pos);
+        if active_serial == Some(tab.serial) {
+            self.activate_near(tab.group, &groups_before);
+        } else {
+            self.active = self.tabs.iter().position(|t| Some(t.serial) == active_serial).unwrap_or(0);
         }
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
         cx.notify();
@@ -1382,14 +1647,39 @@ impl TermPanel {
     }
 }
 
-impl Render for TermPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.window.set(Some(window.window_handle()));
-        self.sync_project(window, cx);
+impl TermPanel {
+    fn layout_view(&self, layout: &Layout, cx: &mut Context<Self>) -> AnyElement {
+        match layout {
+            Layout::Group(g) => self.group_view(*g, cx),
+            Layout::Split { horizontal, children } => {
+                let theme = cx.theme();
+                let border = theme.border;
+                div()
+                    .size_full()
+                    .flex()
+                    .when(*horizontal, |d| d.flex_row())
+                    .when(!*horizontal, |d| d.flex_col())
+                    .children(children.iter().enumerate().map(|(i, c)| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .when(i > 0 && *horizontal, |d| d.border_l_1().border_color(border))
+                            .when(i > 0 && !*horizontal, |d| d.border_t_1().border_color(border))
+                            .child(self.layout_view(c, cx))
+                    }))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn group_view(&self, g: u32, cx: &mut Context<Self>) -> AnyElement {
         let p = *theme::palette(cx);
         let theme = cx.theme();
-        let tabs = self.tabs.iter().enumerate().map(|(i, tab)| {
+        let first = self.groups().first() == Some(&g);
+        let tabs = self.tabs.iter().enumerate().filter(|(_, t)| t.group == g).map(|(i, tab)| {
             let dead = tab.exit.is_some();
+            let selected = self.selected.get(&g) == Some(&tab.serial);
             let name = tab.custom.clone().unwrap_or_else(|| tab.title.clone());
             let ghost = DraggedTerm(i, name.clone());
             div()
@@ -1404,10 +1694,13 @@ impl Render for TermPanel {
                 .gap(px(4.))
                 .rounded(metrics::TAB_RADIUS)
                 .cursor_pointer()
-                .when(i == self.active, |d| d.bg(p.tab_selected))
-                .when(i != self.active, |d| d.hover(|d| d.bg(p.tab_hover)))
+                .when(selected, |d| d.bg(p.tab_selected))
+                .when(!selected, |d| d.hover(|d| d.bg(p.tab_hover)))
                 .when(dead, |d| d.italic().text_color(p.fg_muted))
-                .on_drag(ghost, |d, _, _, cx| cx.new(|_| d.clone()))
+                .on_drag(ghost, |d, _, _, cx| {
+                    cx.set_global(DragFrom(d.0));
+                    cx.new(|_| d.clone())
+                })
                 .on_drop(cx.listener(move |this, d: &DraggedTerm, _, cx| this.move_tab(d.0, i, cx)))
                 .child(icons::icon("toolwindow-terminal", px(14.), cx))
                 .child(name)
@@ -1436,22 +1729,130 @@ impl Render for TermPanel {
                         this.begin_rename(i, window, cx);
                         return;
                     }
-                    this.active = i;
+                    this.select(i);
                     if let Some(view) = this.active_view() {
                         window.focus(&view.focus_handle(cx), cx);
                     }
                     cx.notify();
                 }))
         });
-        let rename = self.rename.as_ref().map(|(_, state, _)| {
+        let view =
+            self.selected.get(&g).and_then(|s| self.tabs.iter().find(|t| t.serial == *s)).map(|t| t.view.clone());
+        let own_single = cx.try_global::<DragFrom>().is_some_and(|f| self.tab_group(f.0) == Some(g))
+            && self.group_tabs(g).len() == 1;
+        let dragging = cx.has_active_drag() && !own_single;
+        let edge = |e: Edge, cx: &mut Context<Self>| {
+            let (horizontal, before) = (e.horizontal(), e.before());
+            let name = e.name();
             div()
+                .id(format!("term-edge-{g}-{name}"))
+                .debug_selector(move || format!("term-edge-{g}-{name}"))
                 .absolute()
-                .top(px(28.))
-                .left(px(8.))
-                .w(px(220.))
-                .child(ctxpop::frame(vec![input::Input::new(state).small().into_any_element()], cx))
+                .when(matches!(e, Edge::Left | Edge::Right), |d| d.top_0().bottom_0().w(relative(0.25)))
+                .when(matches!(e, Edge::Top | Edge::Bottom), |d| {
+                    d.left(relative(0.25)).right(relative(0.25)).h(relative(0.25))
+                })
+                .when(matches!(e, Edge::Left), |d| d.left_0())
+                .when(matches!(e, Edge::Right), |d| d.right_0())
+                .when(matches!(e, Edge::Top), |d| d.top_0())
+                .when(matches!(e, Edge::Bottom), |d| d.bottom_0())
+                .drag_over::<DraggedTerm>(|d, _, _, cx| d.bg(theme::palette(cx).hover))
+                .on_drop(cx.listener(move |this, d: &DraggedTerm, _, cx| {
+                    this.move_to_new_group(d.0, g, horizontal, before, cx)
+                }))
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(("term-strip", g as usize))
+                    .debug_selector(move || format!("term-strip-{g}"))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .on_drop(cx.listener(move |this, d: &DraggedTerm, _, cx| this.move_to_group(d.0, g, None, cx)))
+                    .children(tabs)
+                    .child(
+                        div()
+                            .id(("term-new", g as usize))
+                            .debug_selector(move || if first { "term-new".into() } else { format!("term-new-{g}") })
+                            .size(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(metrics::CONTROL_RADIUS)
+                            .cursor_pointer()
+                            .hover(|d| d.bg(p.toolbar_hover))
+                            .child(icons::icon("plus", metrics::ICON, cx))
+                            .tooltip(theme::tooltip("New Tab".to_owned()))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.activate_group(g);
+                                this.new_tab(None, window, cx)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id(("term-shells", g as usize))
+                            .debug_selector(
+                                move || if first { "term-shells".into() } else { format!("term-shells-{g}") },
+                            )
+                            .size(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(metrics::CONTROL_RADIUS)
+                            .cursor_pointer()
+                            .hover(|d| d.bg(p.toolbar_hover))
+                            .child(icons::icon("chevron-down", metrics::ICON, cx))
+                            .tooltip(theme::tooltip("New Predefined Session".to_owned()))
+                            .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                                let at = e.position();
+                                this.open_shell_menu(point(at.x, at.y + px(12.)), g, cx)
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .id(("term-body", g as usize))
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .p_1()
+                    .debug_selector(move || format!("term-body-{g}"))
+                    .on_drop(cx.listener(move |this, d: &DraggedTerm, _, cx| {
+                        if this.tab_group(d.0) != Some(g) {
+                            this.move_to_group(d.0, g, None, cx)
+                        }
+                    }))
+                    .when_some(view, |d, view| d.child(view))
+                    .when(dragging, |d| {
+                        d.child(edge(Edge::Top, cx))
+                            .child(edge(Edge::Bottom, cx))
+                            .child(edge(Edge::Left, cx))
+                            .child(edge(Edge::Right, cx))
+                    }),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for TermPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.window.set(Some(window.window_handle()));
+        self.sync_project(window, cx);
+        let rename = self.rename.as_ref().map(|(_, state, _, at)| {
+            deferred(anchored().position(*at).snap_to_window_with_margin(px(8.)).child(
+                div().w(px(220.)).child(ctxpop::frame(vec![input::Input::new(state).small().into_any_element()], cx)),
+            ))
+            .with_priority(2)
         });
-        let shell_menu = self.shell_menu.map(|at| {
+        let shell_menu = self.shell_menu.map(|(at, group)| {
             let mut rows: Vec<ctxpop::Row> =
                 shell_labels(&self.shells).into_iter().enumerate().map(|(i, l)| ctxpop::Row::item(i, l)).collect();
             if rows.is_empty() {
@@ -1468,6 +1869,7 @@ impl Render for TermPanel {
                         this.update(cx, |this, cx| {
                             this.shell_menu = None;
                             if let Some(shell) = this.shells.get(id).cloned() {
+                                this.activate_group(group);
                                 this.new_tab(Some(shell), window, cx);
                             }
                             cx.notify();
@@ -1488,12 +1890,18 @@ impl Render for TermPanel {
             .into_any_element()
         });
         let tab_menu = self.tab_menu.map(|(tab, at)| {
+            let carry = self.tabs.get(tab).is_some_and(|t| self.group_tabs(t.group).len() > 1);
             let rows = vec![
                 ctxpop::Row::item(0, "Rename Session\u{2026}"),
                 ctxpop::Row::Sep,
                 ctxpop::Row::item(1, "Close Tab"),
                 ctxpop::Row::item(2, "Close All Tabs"),
                 ctxpop::Row::item(3, "Close Other Tabs").when(self.tabs.len() > 1),
+                ctxpop::Row::Sep,
+                ctxpop::Row::item(4, "Split Right"),
+                ctxpop::Row::item(6, "Split and Move Right").when(carry),
+                ctxpop::Row::item(5, "Split Down"),
+                ctxpop::Row::item(7, "Split and Move Down").when(carry),
             ];
             let (pick, close) = (cx.entity().downgrade(), cx.entity().downgrade());
             ctxpop::menu(
@@ -1521,55 +1929,49 @@ impl Render for TermPanel {
         div()
             .size_full()
             .relative()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .children(tabs)
-                    .child(
-                        div()
-                            .id("term-new")
-                            .debug_selector(|| "term-new".into())
-                            .size(px(22.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(metrics::CONTROL_RADIUS)
-                            .cursor_pointer()
-                            .hover(|d| d.bg(p.toolbar_hover))
-                            .child(icons::icon("plus", metrics::ICON, cx))
-                            .tooltip(theme::tooltip("New Tab".to_owned()))
-                            .on_click(cx.listener(|this, _, window, cx| this.new_tab(None, window, cx))),
-                    )
-                    .child(
-                        div()
-                            .id("term-shells")
-                            .debug_selector(|| "term-shells".into())
-                            .size(px(22.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(metrics::CONTROL_RADIUS)
-                            .cursor_pointer()
-                            .hover(|d| d.bg(p.toolbar_hover))
-                            .child(icons::icon("chevron-down", metrics::ICON, cx))
-                            .tooltip(theme::tooltip("New Predefined Session".to_owned()))
-                            .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
-                                let at = e.position();
-                                this.open_shell_menu(point(at.x, at.y + px(12.)), cx)
-                            })),
-                    ),
-            )
+            .child(self.layout_view(&self.layout, cx))
             .children(rename)
             .children(shell_menu)
             .children(tab_menu)
-            .child(div().flex_1().min_h_0().p_1().when_some(self.active_view().cloned(), |d, view| d.child(view)))
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::Layout;
+
+    #[test]
+    fn splits_join_a_split_that_runs_the_same_way_and_collapse_when_emptied() {
+        let mut l = Layout::Group(0);
+        assert!(l.split(0, 1, true, false));
+        assert!(l.split(1, 2, true, false));
+        assert!(l.split(0, 3, false, true));
+        let mut all = Vec::new();
+        l.groups(&mut all);
+        assert_eq!(all, [3, 0, 1, 2]);
+        l.remove(3);
+        assert_eq!(
+            l,
+            Layout::Split { horizontal: true, children: vec![Layout::Group(0), Layout::Group(1), Layout::Group(2)] }
+        );
+        l.remove(1);
+        l.remove(2);
+        assert_eq!(l, Layout::Group(0));
+    }
+}
+
+#[cfg(test)]
+mod layout_merge_tests {
+    use super::Layout;
+
+    #[test]
+    fn a_branch_that_collapses_joins_a_parent_running_the_same_way() {
+        let mut l = Layout::Group(0);
+        l.split(0, 1, true, false);
+        l.split(1, 2, false, false);
+        l.split(2, 3, true, false);
+        l.remove(1);
+        l.remove(2);
+        assert_eq!(l, Layout::Split { horizontal: true, children: vec![Layout::Group(0), Layout::Group(3)] });
     }
 }
