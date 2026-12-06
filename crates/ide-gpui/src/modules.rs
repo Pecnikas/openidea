@@ -76,6 +76,108 @@ pub fn module_dirs(root: &Path, build: Option<&ide_build::BuildModel>, attached:
     outside_roots(root, dirs)
 }
 
+/// The registry packages `(name, version)` of a `Cargo.lock`; path and git packages have no `source = "registry+..."`.
+pub fn cargo_lock_packages(lock: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for block in lock.split("[[package]]").skip(1) {
+        let value = |key: &str| {
+            block.lines().find_map(|l| l.strip_prefix(key)?.trim_start().strip_prefix('=')).map(|v| v.trim().trim_matches('"').to_owned())
+        };
+        if let (Some(name), Some(version), Some(source)) = (value("name"), value("version"), value("source"))
+            && source.starts_with("registry+")
+        {
+            found.push((name, version));
+        }
+    }
+    found
+}
+
+/// The unpacked sources of `packages` under `registry/src/*` of a cargo home, those that exist.
+pub fn registry_sources(cargo_home: &Path, packages: &[(String, String)]) -> Vec<PathBuf> {
+    let Ok(registries) = std::fs::read_dir(cargo_home.join("registry/src")) else { return Vec::new() };
+    let registries: Vec<PathBuf> = registries.flatten().map(|e| e.path()).collect();
+    let mut dirs: Vec<PathBuf> = packages
+        .iter()
+        .flat_map(|(name, version)| registries.iter().map(move |r| r.join(format!("{name}-{version}"))))
+        .filter(|d| d.is_dir())
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+/// The standard library sources of the installed Rust toolchains (`rust-src` component).
+pub fn rust_std_sources(rustup_home: &Path) -> Vec<PathBuf> {
+    let Ok(toolchains) = std::fs::read_dir(rustup_home.join("toolchains")) else { return Vec::new() };
+    let mut dirs: Vec<PathBuf> =
+        toolchains.flatten().map(|t| t.path().join("lib/rustlib/src/rust/library")).filter(|d| d.is_dir()).collect();
+    dirs.sort();
+    dirs
+}
+
+/// The module folders of a `go.sum` inside the module cache; capitals are escaped as `!` and the lower letter.
+pub fn go_module_dirs(mod_cache: &Path, go_sum: &str) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = go_sum
+        .lines()
+        .filter_map(|l| {
+            let mut parts = l.split_whitespace();
+            let (module, version) = (parts.next()?, parts.next()?.trim_end_matches("/go.mod"));
+            let escaped: String = module.chars().flat_map(|c| if c.is_ascii_uppercase() { vec!['!', c.to_ascii_lowercase()] } else { vec![c] }).collect();
+            Some(mod_cache.join(format!("{escaped}@{version}")))
+        })
+        .filter(|d| d.is_dir())
+        .collect();
+    dirs.sort();
+    dirs.dedup();
+    dirs
+}
+
+/// The jars of Maven and Gradle dependencies in their caches, those that exist.
+pub fn dependency_jars(deps: &[ide_build::DependencyCoordinate], maven_repo: &Path, gradle_home: &Path) -> Vec<PathBuf> {
+    let mut jars = Vec::new();
+    for d in deps {
+        let jar = format!("{}-{}.jar", d.artifact_id, d.version);
+        if d.gradle {
+            let versions = gradle_home.join("caches/modules-2/files-2.1").join(&d.group_id).join(&d.artifact_id).join(&d.version);
+            let Ok(hashes) = std::fs::read_dir(versions) else { continue };
+            jars.extend(hashes.flatten().map(|h| h.path().join(&jar)).filter(|j| j.is_file()));
+        } else {
+            let at = d.group_id.split('.').fold(maven_repo.to_path_buf(), |p, g| p.join(g)).join(&d.artifact_id).join(&d.version).join(&jar);
+            if at.is_file() {
+                jars.push(at);
+            }
+        }
+    }
+    jars.sort();
+    jars.dedup();
+    jars
+}
+
+fn env_dir(var: &str, fallback: &str) -> Option<PathBuf> {
+    std::env::var_os(var).map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(fallback)))
+}
+
+/// The library roots of `root`: crate sources of its `Cargo.lock`, the Rust std sources, Go modules of its `go.sum`, Gradle and Maven jars.
+pub fn library_roots(root: &Path, build: Option<&ide_build::BuildModel>) -> Vec<PathBuf> {
+    let mut libs = Vec::new();
+    if let (Ok(lock), Some(home)) = (std::fs::read_to_string(root.join("Cargo.lock")), env_dir("CARGO_HOME", ".cargo")) {
+        libs.extend(registry_sources(&home, &cargo_lock_packages(&lock)));
+        libs.extend(env_dir("RUSTUP_HOME", ".rustup").iter().flat_map(|h| rust_std_sources(h)));
+    }
+    if let Ok(sum) = std::fs::read_to_string(root.join("go.sum")) {
+        let cache = std::env::var_os("GOMODCACHE")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("GOPATH").map(|p| PathBuf::from(p).join("pkg/mod")))
+            .or_else(|| dirs::home_dir().map(|h| h.join("go/pkg/mod")));
+        libs.extend(cache.iter().flat_map(|c| go_module_dirs(c, &sum)));
+    }
+    if let Some(build) = build {
+        let deps = ide_build::dependency_coordinates(root, build);
+        let maven = ide_build::maven::local_repository_for(&[]);
+        libs.extend(dependency_jars(&deps, maven.as_deref().unwrap_or(Path::new("")), &env_dir("GRADLE_USER_HOME", ".gradle").unwrap_or_default()));
+    }
+    libs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,5 +212,32 @@ mod tests {
             root.clone(),
         ];
         assert_eq!(outside_roots(&root, dirs), [base.join("lib")]);
+    }
+
+    #[test]
+    fn library_roots_come_from_the_lock_files_and_the_caches() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let lock = "[[package]]\nname = \"serde\"\nversion = \"1.0.1\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n[[package]]\nname = \"mine\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"gone\"\nversion = \"2.0.0\"\nsource = \"registry+x\"\n";
+        assert_eq!(cargo_lock_packages(lock), [("serde".to_owned(), "1.0.1".to_owned()), ("gone".to_owned(), "2.0.0".to_owned())]);
+        std::fs::create_dir_all(base.join("cargo/registry/src/idx-1/serde-1.0.1")).unwrap();
+        assert_eq!(registry_sources(&base.join("cargo"), &cargo_lock_packages(lock)), [base.join("cargo/registry/src/idx-1/serde-1.0.1")]);
+
+        std::fs::create_dir_all(base.join("rustup/toolchains/stable/lib/rustlib/src/rust/library")).unwrap();
+        assert_eq!(rust_std_sources(&base.join("rustup")).len(), 1);
+
+        std::fs::create_dir_all(base.join("mod/github.com/!burnt!sushi/toml@v1.0.0")).unwrap();
+        let sum = "github.com/BurntSushi/toml v1.0.0 h1:x=\ngithub.com/BurntSushi/toml v1.0.0/go.mod h1:y=\ngithub.com/none/x v1.0.0 h1:z=\n";
+        assert_eq!(go_module_dirs(&base.join("mod"), sum), [base.join("mod/github.com/!burnt!sushi/toml@v1.0.0")]);
+
+        let dep = |gradle| ide_build::DependencyCoordinate { gradle, group_id: "org.acme".into(), artifact_id: "lib".into(), version: "1.0".into() };
+        std::fs::create_dir_all(base.join("m2/org/acme/lib/1.0")).unwrap();
+        std::fs::write(base.join("m2/org/acme/lib/1.0/lib-1.0.jar"), "").unwrap();
+        std::fs::create_dir_all(base.join("gr/caches/modules-2/files-2.1/org.acme/lib/1.0/abc")).unwrap();
+        std::fs::write(base.join("gr/caches/modules-2/files-2.1/org.acme/lib/1.0/abc/lib-1.0.jar"), "").unwrap();
+        assert_eq!(
+            dependency_jars(&[dep(false), dep(true)], &base.join("m2"), &base.join("gr")),
+            [base.join("gr/caches/modules-2/files-2.1/org.acme/lib/1.0/abc/lib-1.0.jar"), base.join("m2/org/acme/lib/1.0/lib-1.0.jar")]
+        );
     }
 }

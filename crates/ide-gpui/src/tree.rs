@@ -92,6 +92,7 @@ mod cmd {
     pub const GIT_HISTORY: usize = 37;
     pub const BOOKMARK: usize = 40;
     pub const COMPACT: usize = 41;
+    pub const PREVIEW_TAB: usize = 42;
     pub const LOCAL_HISTORY: usize = 38;
     pub const PUT_LABEL: usize = 39;
     pub const NEW_PACKAGE: usize = 100;
@@ -112,6 +113,7 @@ struct Options {
     show_hidden: bool,
     show_excluded: bool,
     single_click_open: bool,
+    preview_tab: bool,
     show_root_paths: bool,
     file_details: bool,
     compact: bool,
@@ -127,6 +129,7 @@ impl Default for Options {
             show_hidden: false,
             show_excluded: true,
             single_click_open: false,
+            preview_tab: true,
             show_root_paths: true,
             file_details: false,
             compact: true,
@@ -262,6 +265,11 @@ struct Extra {
     label: String,
     /// Shows its path beside the name (Show Root Paths).
     module: bool,
+}
+
+/// The path of the virtual External Libraries row.
+fn libraries_node() -> &'static Path {
+    Path::new("External Libraries")
 }
 
 pub(crate) fn status_colour(kind: ChangeKind, p: &theme::Palette) -> Hsla {
@@ -467,6 +475,7 @@ pub struct Tree {
     show_hidden: bool,
     show_excluded: bool,
     single_click_open: bool,
+    preview_tab: bool,
     followed: Option<PathBuf>,
     reveal: Option<PathBuf>,
     clip: Option<(Vec<PathBuf>, bool)>,
@@ -476,6 +485,8 @@ pub struct Tree {
     dirs: HashMap<PathBuf, ChangeKind>,
     roots: Vec<SourceFolder>,
     extras: Vec<Extra>,
+    /// The library roots of the External Libraries node, read when it is first expanded.
+    libs: Option<Vec<PathBuf>>,
     focus: FocusHandle,
     overlay: Entity<Overlay>,
     bookmarks: Option<Entity<crate::bookmarks::Bookmarks>>,
@@ -533,6 +544,7 @@ impl Tree {
             show_hidden: o.show_hidden,
             show_excluded: o.show_excluded,
             single_click_open: o.single_click_open,
+            preview_tab: o.preview_tab,
             followed: None,
             reveal: None,
             clip: None,
@@ -542,6 +554,7 @@ impl Tree {
             dirs: HashMap::new(),
             roots: Vec::new(),
             extras: Vec::new(),
+            libs: None,
             focus: cx.focus_handle(),
             overlay,
             bookmarks: None,
@@ -561,6 +574,7 @@ impl Tree {
         self.root = root.clone();
         self.roots.clear();
         self.extras.clear();
+        self.libs = None;
         if let Some(root) = root {
             self.expanded.insert(root.clone());
             self.load(root, window, cx);
@@ -795,12 +809,50 @@ impl Tree {
         below.to_string_lossy().replace('\\', "/")
     }
 
+    /// The External Libraries node and, open, its library roots.
+    fn push_libraries(&self, rows: &mut Vec<Row>) {
+        let node = libraries_node();
+        rows.push(Row {
+            path: node.to_path_buf(),
+            name: "External Libraries".into(),
+            depth: 0,
+            dir: true,
+            dimmed: false,
+            kind: icons::FolderKind::Plain,
+            new: false,
+            detail: None,
+        });
+        if self.expanded.contains(node) {
+            for lib in self.libs.iter().flatten() {
+                let dir = lib.is_dir();
+                rows.push(Row {
+                    path: lib.clone(),
+                    name: lib.file_name().map_or_else(|| lib.display().to_string(), |n| n.to_string_lossy().into_owned()),
+                    depth: 1,
+                    dir,
+                    dimmed: false,
+                    kind: icons::FolderKind::Plain,
+                    new: false,
+                    detail: None,
+                });
+                if dir && self.expanded.contains(lib) {
+                    self.walk(lib, 2, rows);
+                }
+            }
+        }
+    }
+
     fn rebuild(&mut self) {
         let mut rows = Vec::new();
         if let Some(root) = self.root.as_ref().filter(|r| self.expanded.contains(*r)) {
             self.walk(root, 1, &mut rows);
         }
+        let mut libraries_done = false;
         for extra in &self.extras {
+            if !extra.module && !libraries_done {
+                self.push_libraries(&mut rows);
+                libraries_done = true;
+            }
             rows.push(Row {
                 path: extra.path.clone(),
                 name: extra.label.clone(),
@@ -814,6 +866,9 @@ impl Tree {
             if self.expanded.contains(&extra.path) {
                 self.walk(&extra.path, 1, &mut rows);
             }
+        }
+        if !libraries_done {
+            self.push_libraries(&mut rows);
         }
         self.rows = rows;
         if let Some(path) = self.reveal.clone()
@@ -890,10 +945,33 @@ impl Tree {
         }
     }
 
+    /// The library roots of the project, read off the UI thread.
+    fn load_libs(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        let task = self.backend.call(cx, move |host, w| async move {
+            let build = ops::build::build_model(&host, &w).await.ok();
+            Ok(crate::modules::library_roots(&root, build.as_ref()))
+        });
+        cx.spawn(async move |this, cx| {
+            let libs = task.await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.libs = Some(libs);
+                this.rebuild();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn toggle(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if !self.expanded.remove(&path) {
             self.expanded.insert(path.clone());
-            if self.children.contains_key(&path) {
+            if path == libraries_node() {
+                if self.libs.is_none() {
+                    self.load_libs(cx);
+                }
+            } else if self.children.contains_key(&path) {
                 self.prefetch(&path, window, cx);
             } else {
                 self.load(path, window, cx);
@@ -907,6 +985,9 @@ impl Tree {
         let Some(row) = self.rows.get(index).filter(|r| !r.new) else { return };
         let (path, dir) = (row.path.clone(), row.dir);
         self.select(path.clone(), cx);
+        if path.extension().is_some_and(|e| e == "jar") {
+            return;
+        }
         if dir {
             self.toggle(path, window, cx);
         } else {
@@ -917,7 +998,9 @@ impl Tree {
     fn select_preview(&mut self, index: usize, cx: &mut Context<Self>) {
         let path = self.rows[index].path.clone();
         self.select(path.clone(), cx);
-        cx.emit(TreeEvent::Preview(path));
+        if path.extension().is_none_or(|e| e != "jar") {
+            cx.emit(TreeEvent::Preview(path));
+        }
     }
 
     fn open_selected(&mut self, _: &Open, window: &mut Window, cx: &mut Context<Self>) {
@@ -1275,7 +1358,10 @@ impl Tree {
 
     /// The project root and the extra top-level folders cannot be renamed, moved or deleted from the tree.
     fn is_fixed(&self, path: &Path) -> bool {
-        self.root.as_deref() == Some(path) || self.extras.iter().any(|e| e.path == path)
+        self.root.as_deref() == Some(path)
+            || self.extras.iter().any(|e| e.path == path)
+            || path == libraries_node()
+            || self.libs.iter().flatten().any(|l| path.starts_with(l))
     }
 
     fn selected_item(&self, cx: &mut Context<Self>) -> Option<PathBuf> {
@@ -1526,6 +1612,7 @@ impl Tree {
             MenuRow::item(SHOW_HIDDEN, "Show Hidden Files").hint(mark(self.show_hidden)),
             MenuRow::item(SHOW_EXCLUDED, "Show Excluded Files").hint(mark(self.show_excluded)),
             MenuRow::item(SINGLE_CLICK_OPEN, "Open Files with Single Click").hint(mark(self.single_click_open)),
+            MenuRow::item(PREVIEW_TAB, "Enable Preview Tab").hint(mark(self.preview_tab)),
             MenuRow::item(AUTOSCROLL_TO_SOURCE, "Autoscroll to Source").hint(mark(self.autoscroll_to_source)),
             MenuRow::item(SHOW_ROOT_PATHS, "Show Root Paths").hint(mark(self.show_root_paths)),
             MenuRow::item(FILE_DETAILS, "File Details").hint(mark(self.file_details)),
@@ -1694,6 +1781,7 @@ impl Tree {
             SHOW_HIDDEN => self.show_hidden = !self.show_hidden,
             SHOW_EXCLUDED => self.show_excluded = !self.show_excluded,
             SINGLE_CLICK_OPEN => self.single_click_open = !self.single_click_open,
+            PREVIEW_TAB => self.preview_tab = !self.preview_tab,
             SORT_NAME => self.sort = Sort::Name,
             SORT_TYPE => self.sort = Sort::Type,
             SORT_MODIFIED => self.sort = Sort::Modified,
@@ -1709,7 +1797,7 @@ impl Tree {
                 self.prefetch(&dir, window, cx);
             }
         }
-        if (AUTOSCROLL..=SORT_MODIFIED).contains(&command) || (SHOW_HIDDEN..=FILE_DETAILS).contains(&command) || command == COMPACT {
+        if (AUTOSCROLL..=SORT_MODIFIED).contains(&command) || (SHOW_HIDDEN..=FILE_DETAILS).contains(&command) || matches!(command, COMPACT | PREVIEW_TAB) {
             let options = Options {
                 always_select: self.autoscroll,
                 autoscroll_to_source: self.autoscroll_to_source,
@@ -1718,6 +1806,7 @@ impl Tree {
                 show_hidden: self.show_hidden,
                 show_excluded: self.show_excluded,
                 single_click_open: self.single_click_open,
+                preview_tab: self.preview_tab,
                 show_root_paths: self.show_root_paths,
                 file_details: self.file_details,
                 compact: self.compact,
@@ -2094,7 +2183,7 @@ impl Render for Tree {
                                     this.click_select(i, mods);
                                     cx.notify();
                                 } else if event.click_count() < 2
-                                    && this.single_click_open
+                                    && this.preview_tab
                                     && this.rows.get(i).is_some_and(|r| !r.dir && !r.new)
                                 {
                                     this.select_preview(i, cx);

@@ -149,6 +149,7 @@ fn several_rows_are_selected_and_deleted_together(cx: &mut TestAppContext) {
 fn arrow_keys_and_speed_search_move_the_selection(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     rig.click("tree-row-1");
+    rig.until("the preview", |r| r.ws.read_with(&r.cx, |w, cx| w.editors().read(cx).active().is_some()));
     rig.focus_tree();
     rig.cx.simulate_keystrokes("down");
     assert_eq!(rig.selection(), ["b.txt"]);
@@ -617,12 +618,52 @@ fn a_workspace_member_outside_the_project_and_the_scratches_are_extra_roots(cx: 
     });
     rig.until("the extra roots", |r| {
         let extras = r.tree().read_with(&r.cx, |t, _| t.extra_roots());
-        extras.len() == 2
+        extras.len() == 3
     });
     let extras = rig.tree().read_with(&rig.cx, |t, _| t.extra_roots());
     assert_eq!(extras[0].0, "shared");
     assert!(extras[0].1.as_deref().is_some_and(|p| p.ends_with("/shared")), "the path hint: {:?}", extras[0]);
-    assert_eq!(extras[1], ("Scratches and Consoles".to_owned(), None));
+    assert_eq!(extras[1], ("External Libraries".to_owned(), None));
+    assert_eq!(extras[2], ("Scratches and Consoles".to_owned(), None));
     rig.click(Box::leak(format!("tree-row-{}", rig.visible().len()).into_boxed_str()));
     rig.until("the member opened", |r| r.tree().read_with(&r.cx, |t, _| t.is_loaded(&r.project.parent().unwrap().join("shared"))));
+}
+
+#[gpui_kit::test]
+fn the_external_libraries_node_lists_go_modules_when_opened(cx: &mut TestAppContext) {
+    let cache = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(cache.path().join("example.com/lib@v1.0.0")).unwrap();
+    std::fs::write(cache.path().join("example.com/lib@v1.0.0/lib.go"), "package lib\n").unwrap();
+    // SAFETY: no other test reads GOMODCACHE.
+    unsafe { std::env::set_var("GOMODCACHE", cache.path()) };
+    let mut rig = rig_with(cx, |project| {
+        std::fs::write(project.join("go.sum"), "example.com/lib v1.0.0 h1:x=\nexample.com/lib v1.0.0/go.mod h1:y=\n").unwrap();
+    });
+    rig.until("the libraries node", |r| r.tree().read_with(&r.cx, |t, _| !t.extra_roots().is_empty()));
+    let at = rig.visible().len();
+    let row: &'static str = Box::leak(format!("tree-row-{at}").into_boxed_str());
+    assert_eq!(rig.tree().read_with(&rig.cx, |t, _| t.extra_roots()[0].0.clone()), "External Libraries");
+    rig.click(row);
+    rig.until("the module", |r| r.visible().contains(&"lib@v1.0.0".to_owned()));
+}
+
+#[gpui_kit::test]
+fn a_single_click_opens_a_preview_unless_the_preview_tab_is_off(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let name = rig.visible().iter().position(|n| n == "a.txt").unwrap();
+    let row = ["tree-row-0", "tree-row-1", "tree-row-2", "tree-row-3", "tree-row-4"][name];
+    let preview = |r: &Rig| r.ws.read_with(&r.cx, |w, cx| w.editors().read(cx).preview_path(cx));
+    rig.click(row);
+    rig.until("the preview", |r| preview(r).is_some_and(|p| p.ends_with("a.txt")));
+
+    rig.click("tree-options-button");
+    rig.click("tree-options-42");
+    let data = Dirs::under(rig._dir.path()).data;
+    let kept: serde_json::Value = ide_gpui::session::ui_load(&data, "tree").expect("the options file");
+    assert_eq!(kept["preview_tab"], false);
+    let b = rig.visible().iter().position(|n| n == "b.txt").unwrap();
+    rig.click(["tree-row-0", "tree-row-1", "tree-row-2", "tree-row-3", "tree-row-4"][b]);
+    rig.cx.run_until_parked();
+    assert!(preview(&rig).is_some_and(|p| p.ends_with("a.txt")), "no new preview with the option off");
+    assert!(rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("a.txt"))));
 }

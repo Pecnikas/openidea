@@ -393,3 +393,18 @@ fn a_preview_tab_is_replaced_by_the_next_preview_and_becomes_normal_on_open_or_p
     preview(&mut rig, &all[3]);
     assert_eq!(rig.tabs(), 3, "the pinned tab stayed");
 }
+
+#[gpui_kit::test]
+fn editing_a_preview_tab_makes_it_a_normal_tab(cx: &mut TestAppContext) {
+    let all = names(1);
+    let mut rig = rig(cx, &all);
+    let file = rig.project.join(&all[0]);
+    area(&mut rig, |a, window, cx| a.open_preview(file, window, cx));
+    rig.until("the preview", |r| r.active_name().as_deref() == Some(all[0].as_str()));
+    let shown = |rig: &Rig| rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).preview_path(cx));
+    assert!(shown(&rig).is_some());
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).active().unwrap().clone());
+    rig.cx.update(|_, cx| view.update(cx, |v, cx| v.request_focus(cx)));
+    rig.cx.simulate_input("x");
+    rig.until("the edit", |r| shown(r).is_none());
+}
