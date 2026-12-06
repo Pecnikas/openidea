@@ -715,7 +715,7 @@ pub fn clip_label(text: &str) -> String {
     if n > 1 { format!("{first}  ({n} lines)") } else { first }
 }
 
-fn smart<T>(view: &DocView, f: impl Fn(&ide_core::settings::Settings) -> T) -> T
+pub(crate) fn smart<T>(view: &DocView, f: impl Fn(&ide_core::settings::Settings) -> T) -> T
 where
     T: Clone + Send + Sync + 'static,
 {
@@ -750,7 +750,9 @@ fn paste_text(view: &mut DocView, text: &str, linewise: bool, force: bool, w: &m
         })
     });
     let Some(out) = out else { return false };
+    let ranges = crate::importpaste::inserted(&out.edits);
     state.update(cx, |s, cx| apply(s, out, w, cx));
+    crate::importpaste::note(view, ranges, cx);
     true
 }
 
@@ -1194,8 +1196,13 @@ pub fn attach(root: Div, cx: &mut Context<DocView>) -> Div {
         }
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return };
         let linewise = cx.default_global::<ClipHistory>().linewise(&text);
+        let sels = selections(this.state.read(cx));
         if paste_text(this, &text, linewise, false, w, cx) {
             cx.stop_propagation();
+        } else if let [one] = sels.as_slice() {
+            let text = text.replace("\r\n", "\n");
+            let start = one.range().start;
+            crate::importpaste::note(this, vec![(start..start + text.len(), text)], cx);
         }
     }))
     .on_action(cx.listener(|this, _: &JoinLines, w, cx| edit(this, w, cx, |t, s, _| join_lines(t, s))))

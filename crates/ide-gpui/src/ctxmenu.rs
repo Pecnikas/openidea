@@ -101,6 +101,7 @@ pub enum Menu {
     Gutter(Point<Pixels>, usize),
     Text(Point<Pixels>),
     History(Point<Pixels>),
+    Imports(Point<Pixels>),
 }
 
 pub mod gutter {
@@ -191,6 +192,10 @@ pub fn menu_view(view: &DocView, window: &Window, cx: &mut Context<DocView>) -> 
             let focus = view.state.read(cx).focus_handle(cx);
             (at, rows(entries(selection, view.read_only), window, &focus, &mut actions), "editor-menu")
         }
+        Menu::Imports(at) => {
+            let list = crate::importpaste::titles(view).into_iter().enumerate().map(|(i, t)| Row::item(i, t)).collect();
+            (at, list, "imports-menu")
+        }
         Menu::History(at) => {
             let clips = cx.try_global::<crate::actions::ClipHistory>().map(|h| h.0.clone()).unwrap_or_default();
             let list = clips.iter().enumerate().map(|(i, c)| Row::item(i, crate::actions::clip_label(&c.text))).collect();
@@ -199,6 +204,7 @@ pub fn menu_view(view: &DocView, window: &Window, cx: &mut Context<DocView>) -> 
     };
     let text = matches!(view.menu, Some(Menu::Text(_)));
     let history = matches!(view.menu, Some(Menu::History(_)));
+    let imports = matches!(view.menu, Some(Menu::Imports(_)));
     let gutter_row = match view.menu {
         Some(Menu::Gutter(_, row)) => Some(row),
         _ => None,
@@ -215,6 +221,11 @@ pub fn menu_view(view: &DocView, window: &Window, cx: &mut Context<DocView>) -> 
                 Box::new(move |_, window, cx| {
                     let handle = view.update(cx, |v, cx| {
                         v.menu = None;
+                        if imports {
+                            let n = v.pasted.as_ref().map_or(0, |p| p.found.len());
+                            let chosen = if id >= n { (0..n).collect() } else { vec![id] };
+                            crate::importpaste::apply(v, &chosen, cx);
+                        }
                         if !text && id == gutter::ANNOTATE {
                             v.blame.update(cx, |b, cx| b.toggle_annotate(cx));
                         }

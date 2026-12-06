@@ -133,13 +133,14 @@ pub struct DocView {
     pub library: Option<Library>,
     /// Counts edit events, so an answer to a question asked before an edit can tell the text moved.
     edits: u64,
+    pub(crate) pasted: Option<crate::importpaste::Pasted>,
     pub hier: Option<crate::pullup::Dialog>,
     pub sig: Option<crate::javadlg::SignatureCard>,
     pub iface: Option<crate::javadlg::InterfaceCard>,
     /// The file changed (`Some(false)`) or vanished (`Some(true)`) on disk under unsaved edits.
     pub conflict: Option<bool>,
     sync: DocSync,
-    provider: Option<Rc<Provider>>,
+    pub(crate) provider: Option<Rc<Provider>>,
     /// The tab stops of the snippet just inserted, while the user walks them.
     snippet: Option<Session>,
     /// Whether the completion list was open at the last frame: the kit closes it before the Escape key reaches us.
@@ -340,6 +341,7 @@ impl DocView {
             read_only: info.read_only || info.too_large,
             library: None,
             edits: 0,
+            pasted: None,
             hier: None,
             sig: None,
             iface: None,
@@ -547,6 +549,7 @@ impl DocView {
         self.state.update(cx, |s, _| s.set_corner_inset(inset));
         self.push_diags(cx);
         decor::stripe(self, cx);
+        crate::importpaste::published(self, cx);
     }
 
     fn push_diags(&mut self, cx: &mut Context<Self>) {
