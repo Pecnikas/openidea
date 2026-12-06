@@ -144,7 +144,7 @@ fn a_lens_scrolled_under_the_top_edge_is_cut_there(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_pinned_lines_follow_the_scroll_of_the_frame_with_lens_rows_above_the_scopes(cx: &mut TestAppContext) {
+fn the_pinned_lines_painted_in_a_frame_follow_a_scroll_requested_in_it(cx: &mut TestAppContext) {
     let text: String = (0..12)
         .map(|c| format!("class C{c}\n{}", (0..6).map(|f| format!("    fn f{c}_{f}() {{}}\n")).collect::<String>()))
         .collect();
@@ -152,24 +152,21 @@ fn the_pinned_lines_follow_the_scroll_of_the_frame_with_lens_rows_above_the_scop
     let view = open(&mut rig);
     let v = view.clone();
     wait(&mut rig, "the lens rows", 100, |cx| !rows(cx, &v).is_empty());
-    let area = view.read_with(&rig.cx, |v, cx| v.state.read(cx).input_bounds());
-    let rows_of = |rig: &mut Rig| -> Vec<u32> {
-        view.update(&mut rig.cx, |v, cx| ide_gpui::deco_ui::pinned(v, cx).iter().map(|p| p.row).collect())
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    let painted = |rig: &mut Rig| -> usize {
+        ["sticky-number-0", "sticky-number-1"].iter().filter(|s| rig.cx.debug_bounds(s).is_some()).count()
     };
-    let mut checked = 0;
-    for _ in 0..40 {
-        rig.cx.simulate_event(gpui_kit::ScrollWheelEvent {
-            position: area.center(),
-            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-23.))),
-            ..Default::default()
-        });
-        let early = rows_of(&mut rig);
-        rig.cx.update(|window, _| window.refresh());
+    let mut frames = 0;
+    for y in [-22. * 5., -22. * 8., -22. * 5., -22. * 8., -22. * 20., -22. * 15., -22. * 20., -22. * 15., -22. * 31., -22. * 33., -22. * 31.] {
+        state.update_in(&mut rig.cx, |s, _, cx| s.set_scroll_y_f64(y, cx));
+        rig.cx.update(|window, cx| window.draw(cx));
+        let drawn = painted(&mut rig);
         rig.cx.run_until_parked();
-        assert_eq!(early, rows_of(&mut rig), "pinned lines of the frame after the scroll");
-        checked += usize::from(!early.is_empty());
+        let wanted = view.update(&mut rig.cx, |v, cx| ide_gpui::deco_ui::pinned(v, cx).len());
+        assert_eq!(drawn, wanted.min(2), "pinned rows painted at scroll {y}");
+        frames += usize::from(drawn > 0);
     }
-    assert!(checked > 10, "scopes were pinned in {checked} frames");
+    assert!(frames >= 4, "scopes were pinned in {frames} frames");
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
 

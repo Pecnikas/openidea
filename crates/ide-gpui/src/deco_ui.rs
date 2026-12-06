@@ -140,7 +140,7 @@ pub fn sticky_columns(view: &DocView, cx: &App) -> Option<StickyColumns> {
 fn top_line(s: &gpui_kit::component::input::EditorState) -> Option<usize> {
     let lh = f64::from(f32::from(s.line_height()?));
     let map = s.display_map();
-    let row = ((-s.scroll_y_f64()).max(0.) / lh).floor() as usize;
+    let row = ((-s.target_scroll_y_f64()).max(0.) / lh).floor() as usize;
     Some(map.display_row_to_buffer_line(row.min(map.display_row_count().saturating_sub(1))))
 }
 
