@@ -1645,6 +1645,119 @@ fn the_signature_column_marks_signed_commits_of_the_rows_on_screen(cx: &mut Test
     assert_eq!(panel.read_with(&rig.cx, |p, _| p.columns()), ["Author", "Date", "Signature"]);
 }
 
+fn checks_log(rig: &mut Rig, remote: Option<&str>) -> (Entity<ide_gpui::git::LogPanel>, Entity<Git>) {
+    let (git, dir) = repo(rig);
+    for n in ["b", "c"] {
+        std::fs::write(dir.join(format!("{n}.txt")), "x\n").unwrap();
+        git_cli(&dir, &["add", "."]);
+        git_cli(&dir, &["commit", "-qm", n]);
+    }
+    if let Some(url) = remote {
+        git_cli(&dir, &["remote", "add", "origin", url]);
+    }
+    refresh(rig, &git);
+    let panel = open_log(rig, &git);
+    wait(rig, &git, "the log", |g| g.log.len() == 3);
+    (panel, git)
+}
+
+fn show_checks(rig: &mut Rig, panel: &Entity<ide_gpui::git::LogPanel>, until: &'static str) {
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.pick_view(5, cx)));
+    for _ in 0..50 {
+        rig.cx.run_until_parked();
+        rig.cx.update(|window, _| window.refresh());
+        if rig.cx.debug_bounds(until).is_some() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[gpui_kit::test]
+fn the_github_checks_column_shows_a_state_icon_per_commit_from_a_local_server(cx: &mut TestAppContext) {
+    use std::io::{Read, Write};
+    let mut rig = rig(cx);
+    let (panel, git) = checks_log(&mut rig, Some("https://github.com/acme/widgets.git"));
+    let ids: Vec<String> = git.read_with(&rig.cx, |g, _| g.log.iter().map(|c| c.id.clone()).collect());
+    let states = ["SUCCESS", "FAILURE", "IN_PROGRESS"];
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let known = ids.clone();
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            let mut conn = conn.unwrap();
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 8192];
+            let body = loop {
+                let n = conn.read(&mut buf).unwrap();
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&raw[..at]).to_lowercase();
+                    let len: usize =
+                        head.split("content-length: ").nth(1).unwrap().split("\r\n").next().unwrap().parse().unwrap();
+                    if raw.len() >= at + 4 + len {
+                        break serde_json::from_slice::<serde_json::Value>(&raw[at + 4..at + 4 + len]).unwrap();
+                    }
+                }
+            };
+            let mut repo = serde_json::Map::new();
+            for i in 0.. {
+                let Some(oid) = body["variables"].get(format!("oid{i}")) else { break };
+                let at = known.iter().position(|k| k == oid.as_str().unwrap()).unwrap();
+                repo.insert(format!("c{i}"), serde_json::json!({"statusCheckRollup": {"state": states[at]}}));
+            }
+            let payload = serde_json::json!({"data": {"repository": repo}}).to_string();
+            write!(conn, "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}", payload.len())
+                .unwrap();
+        }
+    });
+    assert!(rig.cx.debug_bounds("git-check-0-success").is_none(), "off by default");
+    panel.update(&mut rig.cx, |p, _| {
+        p.set_checks_sender(std::sync::Arc::new(move |body: String| {
+            let mut conn = std::net::TcpStream::connect(addr).unwrap();
+            write!(conn, "POST /graphql HTTP/1.1\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
+                .unwrap();
+            let mut text = String::new();
+            conn.read_to_string(&mut text).unwrap();
+            Ok(text.split_once("\r\n\r\n").unwrap().1.to_owned())
+        }))
+    });
+    show_checks(&mut rig, &panel, "git-check-2-pending");
+    assert!(rig.cx.debug_bounds("git-check-0-success").is_some());
+    assert!(rig.cx.debug_bounds("git-check-1-failure").is_some());
+    assert!(rig.cx.debug_bounds("git-check-2-pending").is_some());
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.columns()), ["Author", "Date", "GitHub Commit Checks"]);
+    assert_eq!(panel.read_with(&rig.cx, |p, _| p.width_of("GitHub Commit Checks")), Some(44.));
+}
+
+fn checks_stay_empty(cx: &mut TestAppContext, remote: &str, asks: bool) {
+    let mut rig = rig(cx);
+    let (panel, _) = checks_log(&mut rig, Some(remote));
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = calls.clone();
+    panel.update(&mut rig.cx, |p, _| {
+        p.set_checks_sender(std::sync::Arc::new(move |_| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(ide_core::IdeError::unavailable("not logged in"))
+        }))
+    });
+    show_checks(&mut rig, &panel, "never");
+    for name in ["git-check-0-success", "git-check-0-failure", "git-check-0-pending"] {
+        assert!(rig.cx.debug_bounds(name).is_none());
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst) > 0, asks);
+}
+
+#[gpui_kit::test]
+fn the_github_checks_column_stays_empty_without_a_login(cx: &mut TestAppContext) {
+    checks_stay_empty(cx, "https://github.com/acme/widgets.git", true);
+}
+
+#[gpui_kit::test]
+fn the_github_checks_column_does_not_ask_for_a_non_github_remote(cx: &mut TestAppContext) {
+    checks_stay_empty(cx, "https://gitlab.com/acme/widgets.git", false);
+}
+
 #[gpui_kit::test]
 fn checkout_tag_or_revision_detaches_head_and_reports_an_unknown_revision(cx: &mut TestAppContext) {
     let mut rig = rig(cx);

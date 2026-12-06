@@ -5,6 +5,7 @@
 //! only from an explicit call and never force.
 
 mod branchmenu;
+mod checks;
 mod commit;
 mod graph;
 mod log;
@@ -17,6 +18,7 @@ mod stash;
 mod sync;
 
 pub use branchmenu::rows as branch_menu_rows;
+pub use checks::{Check, Sender as ChecksSender};
 pub use commit::{CommitAndPush, CommitPanel, CommitTab, ShowHistory, ToggleAmend, TreeRow, build as build_tree};
 pub use graph::{GraphRow, RefKind, lane_color};
 pub use log::LogPanel;
