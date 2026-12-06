@@ -691,6 +691,53 @@ fn narrowing_keeps_the_text_below_the_cursor_and_a_scrolled_view(cx: &mut TestAp
     assert!(s.view.read_with(&s.cx, |v, _| v.display_offset()) > 0, "the view stays scrolled up");
 }
 
+fn narrow(s: &mut Standalone, cols: u16) {
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.resize(cols, 24, cx)));
+}
+
+#[gpui_kit::test]
+fn narrowing_a_full_screen_keeps_its_bottom_rows(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    let long: String = ('a'..='z').cycle().take(70).collect();
+    let rows: String = (1..24).map(|i| format!("\r\nrow {i}")).collect();
+    s.feed(&format!("{long}{rows}\x1b[1;1H"));
+    narrow(&mut s, 40);
+    let text = s.view.read_with(&s.cx, |v, _| v.text());
+    assert!(text.contains("row 23") && text.contains("row 22"), "the bottom rows survive: {text:?}");
+}
+
+#[gpui_kit::test]
+fn narrowing_a_scrolled_up_view_keeps_it_scrolled(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    let wide: String = ('a'..='z').cycle().take(300).collect();
+    let lines: String = (0..60).map(|_| format!("{wide}\r\n")).collect();
+    s.feed(&lines);
+    s.feed("\x1b[5;1H\x1b[J");
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.scroll_to_end(cx)));
+    s.cx.simulate_event(gpui_kit::ScrollEvent {
+        position: gpui_kit::point(gpui_kit::px(12.), gpui_kit::px(4.)),
+        delta: gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., 5.)),
+        modifiers: Default::default(),
+        touch_phase: gpui_kit::TouchPhase::Moved,
+        source: Default::default(),
+    });
+    assert!(s.view.read_with(&s.cx, |v, _| v.display_offset()) > 0);
+    narrow(&mut s, 40);
+    assert!(s.view.read_with(&s.cx, |v, _| v.display_offset()) > 0, "the view stays scrolled up");
+}
+
+#[gpui_kit::test]
+fn the_cursors_follow_their_text_when_narrowing_gives_the_first_row_back(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    let long: String = ('a'..='z').cycle().take(70).collect();
+    s.feed(&format!("{long}\r\nB\x1b[3;1H\x1b7"));
+    narrow(&mut s, 40);
+    let (cursor, saved, history) = s.view.read_with(&s.cx, |v, _| {
+        (v.grid().cursor.point.line.0, v.grid().saved_cursor.point.line.0, v.history())
+    });
+    assert_eq!((history, cursor, saved), (0, 3, 3), "history, cursor row, DECSC row");
+}
+
 #[gpui_kit::test]
 fn opening_find_on_another_tab_stops_the_tint_of_the_first(cx: &mut TestAppContext) {
     let mut rig = rig(cx);

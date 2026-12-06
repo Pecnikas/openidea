@@ -227,6 +227,11 @@ impl Run {
 
     pub fn toggle_find(&mut self, cx: &mut Context<Self>) {
         self.find_open = !self.find_open;
+        if !self.find_open
+            && let Some((bar, _)) = self.find.take()
+        {
+            bar.update(cx, |b, cx| b.release(cx));
+        }
         cx.notify();
     }
 

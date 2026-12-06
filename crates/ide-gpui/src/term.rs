@@ -18,7 +18,7 @@ use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::{Color, CursorShape, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui_kit::component::ActiveTheme as _;
@@ -355,22 +355,21 @@ impl TermView {
 
     /// Reflowing a narrower grid pushes the head of a wrapped line into the scrollback while blank rows stay below
     /// the cursor; growing and shrinking the height again takes those blank rows instead. The rows below the cursor
-    /// that hold text, a view scrolled up, and the saved cursor stay as they are.
+    /// that hold text and a view scrolled up stay as they are; the cursors follow their text.
+    /// shortcut: with the scrollback full the history size does not grow, so nothing is reclaimed then.
     fn reclaim_blank_rows(&mut self, history_before: usize, cols: usize, rows: usize) {
         let pushed = self.history().saturating_sub(history_before);
         if pushed == 0 || self.display_offset() > 0 {
             return;
         }
         let cursor = self.term.grid().cursor.point.line.0.max(0) as usize;
-        let blank = (cursor + 1..rows).rev().take_while(|r| self.line_text(Line(*r as i32)).trim_end().is_empty()).count();
+        let blank = (cursor + 1..rows).rev().take_while(|r| self.row_is_blank(Line(*r as i32))).count();
         let take = pushed.min(blank);
         if take == 0 {
             return;
         }
-        let saved = self.term.grid().saved_cursor.point.line;
         self.term.resize(Dims { cols, rows: rows + take });
         self.term.resize(Dims { cols, rows });
-        self.term.grid_mut().saved_cursor.point.line = saved;
     }
 
     fn set_grid(&mut self, cols: u16, rows: u16, cell: Size2, bounds: Bounds<Pixels>, cx: &mut App) {
@@ -433,6 +432,15 @@ impl TermView {
         self.follow = true;
         self.term.scroll_display(Scroll::Bottom);
         cx.notify();
+    }
+
+    /// Every cell is a space on the default background with no attribute.
+    fn row_is_blank(&self, line: Line) -> bool {
+        let grid = self.term.grid();
+        (0..self.term.columns()).all(|c| {
+            let cell = &grid[GridPoint::new(line, Column(c))];
+            cell.c == ' ' && cell.flags.is_empty() && cell.bg == Color::Named(NamedColor::Background)
+        })
     }
 
     fn line_text(&self, line: Line) -> String {
