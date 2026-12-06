@@ -273,3 +273,24 @@ fn the_x_of_a_long_balloon_closes_it(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     assert!(overlay.read_with(&rig.cx, |o, _| o.balloons().is_empty()));
 }
+
+#[gpui_kit::test]
+fn an_offer_that_was_taken_loses_its_button_in_the_log(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[]);
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    let ran = std::rc::Rc::new(std::cell::Cell::new(0));
+    let r = ran.clone();
+    let run: std::rc::Rc<dyn Fn(&mut gpui_kit::Window, &mut gpui_kit::App)> =
+        std::rc::Rc::new(move |_, _| r.set(r.get() + 1));
+    rig.cx.update(|_, cx| {
+        overlay.update(cx, |o, cx| {
+            o.offer(ide_gpui::prompt::Level::Info, "gopls is not installed", vec![("Install", run)], cx)
+        })
+    });
+    let id = overlay.read_with(&rig.cx, |o, _| o.log()[0].id);
+    let take = overlay.update(&mut rig.cx, |o, _| o.take_action(id, 0)).expect("the action");
+    rig.cx.update(|window, cx| take(window, cx));
+    assert_eq!(ran.get(), 1);
+    assert!(overlay.read_with(&rig.cx, |o, _| o.log()[0].actions.is_empty()));
+    assert!(overlay.update(&mut rig.cx, |o, _| o.take_action(id, 0)).is_none());
+}

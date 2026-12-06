@@ -257,6 +257,14 @@ impl Overlay {
         }
     }
 
+    /// An offer is taken once: the log entry keeps its text but not the buttons.
+    pub fn take_action(&mut self, id: u64, index: usize) -> Option<Rc<dyn Fn(&mut Window, &mut App)>> {
+        let e = self.log.iter_mut().find(|e| e.id == id)?;
+        let run = e.actions.get(index).map(|a| a.1.clone());
+        e.actions.clear();
+        run
+    }
+
     pub fn hover_balloon(&mut self, id: u64, hover: bool, cx: &mut Context<Self>) {
         if let Some(e) = self.log.iter_mut().find(|e| e.id == id).filter(|e| e.hover != hover) {
             e.hover = hover;
@@ -387,12 +395,13 @@ impl Render for Overlay {
                 Level::Info => (p.feedback_info, p.feedback_info_border),
             };
             let id = e.id;
-            let actions = e.actions.iter().enumerate().map(|(i, (label, run))| {
-                let run = run.clone();
+            let actions = e.actions.iter().enumerate().map(|(i, (label, _))| {
                 Button::new(("balloon-action", i)).small().label(*label).on_click(cx.listener(
                     move |this, _, window, cx| {
                         this.dismiss_balloon(id, cx);
-                        run(window, cx);
+                        if let Some(run) = this.take_action(id, i) {
+                            run(window, cx);
+                        }
                     },
                 ))
             });
@@ -437,12 +446,14 @@ impl Render for Overlay {
         let log = self.log_open.then(|| {
             let rows = self.log.iter().rev().map(|e| {
                 let id = e.id;
-                let actions = e.actions.iter().enumerate().map(|(i, (label, run))| {
-                    let run = run.clone();
-                    Button::new(("log-action", i + id as usize * 100))
-                        .small()
-                        .label(*label)
-                        .on_click(cx.listener(move |_, _, window, cx| run(window, cx)))
+                let actions = e.actions.iter().enumerate().map(|(i, (label, _))| {
+                    Button::new(("log-action", i + id as usize * 100)).small().label(*label).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            if let Some(run) = this.take_action(id, i) {
+                                run(window, cx);
+                            }
+                        },
+                    ))
                 });
                 div()
                     .id(("log-entry", id as usize))
