@@ -102,7 +102,7 @@ struct DraggedTab(usize, String);
 impl Render for DraggedTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
-        div().px(px(8.)).py(px(3.)).rounded(metrics::tab_radius()).bg(p.tab_selected).child(self.1.clone())
+        div().px(px(8.)).py(px(3.)).rounded(metrics::TAB_RADIUS).bg(p.tab_selected).child(self.1.clone())
     }
 }
 
@@ -1190,7 +1190,7 @@ impl Render for Run {
                     .flex_row()
                     .items_center()
                     .gap(px(4.))
-                    .rounded(metrics::tab_radius())
+                    .rounded(metrics::TAB_RADIUS)
                     .cursor_pointer()
                     .when(i == self.active, |d| d.bg(p.tab_selected))
                     .when(i != self.active, |d| d.hover(|d| d.bg(p.tab_hover)))
@@ -1717,7 +1717,7 @@ impl RunBar {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(metrics::tab_radius())
+            .rounded(metrics::toolbar_button_radius())
             .cursor_pointer()
             .hover(|d| d.bg(p.toolbar_hover))
             .child(icons::icon_tinted(icon, metrics::ICON, tint, cx))
@@ -1748,7 +1748,7 @@ impl Render for RunBar {
             .items_center()
             .gap(px(6.))
             .px(px(8.))
-            .rounded(metrics::tab_radius())
+            .rounded(metrics::toolbar_button_radius())
             .cursor_pointer()
             .when(self.menu == Some(Menu::Chooser), |d| d.bg(p.toolbar_hover))
             .hover(|d| d.bg(p.toolbar_hover))
@@ -1833,7 +1833,7 @@ impl Render for RunBar {
                 .items_center()
                 .justify_center()
                 .mx(px(2.))
-                .rounded(metrics::tab_radius())
+                .rounded(metrics::toolbar_button_radius())
                 .bg(p.danger)
                 .cursor_pointer()
                 .child(if stopping {

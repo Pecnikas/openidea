@@ -240,7 +240,7 @@ impl Render for ProjectWidget {
                     .items_center()
                     .gap(px(6.))
                     .px(px(8.))
-                    .rounded(metrics::tab_radius())
+                    .rounded(metrics::toolbar_button_radius())
                     .cursor_pointer()
                     .when(self.open, |d| d.bg(p.toolbar_hover))
                     .hover(|d| d.bg(p.toolbar_hover))

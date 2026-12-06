@@ -100,8 +100,10 @@ pub mod metrics {
     pub const POPUP_RADIUS: Pixels = px(8.);
     /// Corner radius of dialogs.
     pub const DIALOG_RADIUS: Pixels = px(10.);
-    /// Corner radius of tabs and toolbar buttons.
-    pub fn tab_radius() -> Pixels {
+    /// Corner radius of tabs; compact mode keeps it.
+    pub const TAB_RADIUS: Pixels = px(6.);
+    /// Corner radius of toolbar and title bar buttons.
+    pub fn toolbar_button_radius() -> Pixels {
         dense(6., 4.)
     }
     /// Corner radius of controls.
@@ -704,7 +706,8 @@ mod tests {
         COMPACT.set(true);
         assert_eq!((metrics::header(), metrics::row(), metrics::tab()), (px(32.), px(22.), px(24.)));
         assert_eq!((metrics::titlebar(), metrics::statusbar()), (px(32.), px(24.)));
-        assert_eq!((metrics::island_radius(), metrics::tab_radius(), metrics::control_radius()), (px(8.), px(4.), px(3.)));
+        assert_eq!((metrics::island_radius(), metrics::TAB_RADIUS, metrics::control_radius()), (px(8.), px(6.), px(3.)));
+        assert_eq!(metrics::toolbar_button_radius(), px(4.));
         assert_eq!((metrics::toolbar_widget(), metrics::control(), metrics::stripe_button()), (px(26.), px(24.), px(24.)));
         COMPACT.set(false);
         assert!(!Setting::default().compact_mode);

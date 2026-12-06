@@ -219,7 +219,7 @@ impl Render for GitBar {
                     .items_center()
                     .gap(px(6.))
                     .px(px(8.))
-                    .rounded(crate::theme::metrics::tab_radius())
+                    .rounded(crate::theme::metrics::TAB_RADIUS)
                     .cursor_pointer()
                     .when(self.open, |d| d.bg(p.toolbar_hover))
                     .hover(|d| d.bg(p.toolbar_hover))
