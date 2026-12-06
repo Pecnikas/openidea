@@ -816,8 +816,24 @@ impl Workspace {
         self.editors.update(cx, |a, cx| a.open_diff(tab, cx));
     }
 
+    /// Opens `path` as a tab without showing it, so the diff viewer can edit its document.
+    pub fn open_doc_behind(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<EditorArea> {
+        self.editors.update(cx, |a, cx| a.open_behind(path, window, cx));
+        self.editors.clone()
+    }
+
     pub fn show_file_history(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.git(cx).update(cx, |g, cx| g.show_history(&path, cx));
+        self.show_tool(ToolId::Git, cx);
+    }
+
+    pub fn show_selection_history(&mut self, path: PathBuf, lines: (u32, u32), cx: &mut Context<Self>) {
+        self.git(cx).update(cx, |g, cx| g.show_selection_history(&path, lines, cx));
         self.show_tool(ToolId::Git, cx);
     }
 
