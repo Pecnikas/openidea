@@ -651,6 +651,21 @@ fn find_tints_every_visible_match_and_stops_when_the_bar_closes(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
+fn narrowing_the_grid_keeps_the_first_line_whole_at_the_top_when_everything_fits(cx: &mut TestAppContext) {
+    use alacritty_terminal::index::{Column, Line, Point};
+    let mut s = standalone(cx);
+    let long: String = ('a'..='z').cycle().take(70).collect();
+    s.feed(&format!("{long}\r\nsecond\r\n$ "));
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.resize(40, 24, cx)));
+    s.view.read_with(&s.cx, |v, _| {
+        let row = |l: i32| (0..40).map(|c| v.grid()[Point::new(Line(l), Column(c))].c).collect::<String>();
+        assert_eq!(v.history(), 0, "nothing scrolled away");
+        assert_eq!(row(0), &long[..40], "the first row is the head of the first line");
+        assert_eq!(row(1).trim_end(), &long[40..]);
+    });
+}
+
+#[gpui_kit::test]
 fn scroll_to_end_is_latched_until_the_user_scrolls_up(cx: &mut TestAppContext) {
     let mut s = standalone(cx);
     let lines = |from: usize| (from..from + 100).map(|i| format!("line {i}\r\n")).collect::<String>();

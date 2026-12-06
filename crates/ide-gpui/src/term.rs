@@ -346,7 +346,15 @@ impl TermView {
 
     pub fn resize(&mut self, cols: u16, rows: u16, cx: &mut App) {
         if self.size() != (cols, rows) {
+            let before = self.history();
             self.term.resize(Dims { cols: cols as usize, rows: rows as usize });
+            // Reflowing a narrower grid pushes the head of a wrapped line into the scrollback while blank rows stay
+            // below the cursor; growing and shrinking the height again takes those blank rows instead.
+            let pushed = self.history().saturating_sub(before);
+            if pushed > 0 {
+                self.term.resize(Dims { cols: cols as usize, rows: rows as usize + pushed });
+                self.term.resize(Dims { cols: cols as usize, rows: rows as usize });
+            }
             (self.resized)(cols, rows, cx);
         }
     }
