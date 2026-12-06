@@ -830,7 +830,7 @@ fn column_step(view: &mut DocView, d_line: isize, d_col: isize, cx: &mut Context
     state.update(cx, |s, cx| set_selections(s, &list, cx));
 }
 
-fn optimize_imports(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) {
+pub(crate) fn optimize_imports(view: &mut DocView, window: &mut Window, cx: &mut Context<DocView>) {
     view.ask(
         |host, w, _, doc, _| async move {
             let at = ide_core::Pos::new(0, 0);

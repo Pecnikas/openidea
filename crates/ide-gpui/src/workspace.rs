@@ -507,8 +507,8 @@ impl Workspace {
                 IntelEvent::Show(tool) => this.show_tool(*tool, cx),
                 IntelEvent::QuickFixes(path, pos) => {
                     this.open_file(path.clone(), Some(*pos), window, cx);
-                    this.when_synced(path.clone(), window, cx, |window, cx| {
-                        window.dispatch_action(gpui_kit::component::input::ToggleCodeActions.boxed_clone(), cx)
+                    this.when_synced(path.clone(), window, cx, |view, window, cx| {
+                        view.update(cx, |v, cx| v.show_quick_fixes(window, cx))
                     })
                 }
                 IntelEvent::Usages(path, at) => {
@@ -958,19 +958,22 @@ impl Workspace {
     /// Opens `path`, then runs the editor command on it once the host holds its text.
     fn in_file(&mut self, path: PathBuf, command: FileCommand, window: &mut Window, cx: &mut Context<Self>) {
         self.open_file(path.clone(), None, window, cx);
-        self.when_synced(path, window, cx, move |window, cx| match command {
-            FileCommand::Reformat => window.dispatch_action(lsp::FormatDocument.boxed_clone(), cx),
-            FileCommand::OptimizeImports => window.dispatch_action(crate::actions::OptimizeImports.boxed_clone(), cx),
+        self.when_synced(path, window, cx, move |view, window, cx| {
+            view.update(cx, |v, cx| match command {
+                FileCommand::Reformat => v.format_document(window, cx),
+                FileCommand::OptimizeImports => crate::actions::optimize_imports(v, window, cx),
+            })
         })
     }
 
-    /// Focuses the editor of `path` once the host holds its text, then runs `run`.
+    /// Focuses the editor of `path` once the host holds its text, then runs `run` on its view directly: an action
+    /// dispatched in the step that moved the focus goes to the focus of the last drawn frame and is lost.
     fn when_synced(
         &mut self,
         path: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
-        run: impl Fn(&mut Window, &mut App) + 'static,
+        run: impl Fn(&Entity<DocView>, &mut Window, &mut App) + 'static,
     ) {
         cx.spawn_in(window, async move |this, cx| {
             for _ in 0..100 {
@@ -992,7 +995,7 @@ impl Workspace {
                     }
                     let focus = state.read(cx).focus_handle(cx);
                     window.focus(&focus, cx);
-                    run(window, cx);
+                    run(&view, window, cx);
                     true
                 });
                 if done.unwrap_or(true) {

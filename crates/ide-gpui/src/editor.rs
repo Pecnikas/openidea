@@ -1018,7 +1018,7 @@ impl DocView {
         );
     }
 
-    fn format_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn format_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let range = {
             let s = self.state.read(cx);
             let r = s.selected_range();
@@ -1538,6 +1538,28 @@ impl DocView {
             if provider.only.get() == Some(only) {
                 provider.only.set(None);
             }
+        })
+        .detach();
+    }
+
+    /// The list alt-enter shows, without going through the focus: the kit's handler is crate-private.
+    pub(crate) fn show_quick_fixes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.clone();
+        state.update(cx, |s, cx| s.clear_hover_state(cx));
+        let range = state.read(cx).selected_range();
+        let providers = state.read(cx).lsp().code_action_providers.clone();
+        let tasks: Vec<_> =
+            providers.iter().map(|p| (p.id(), p.code_actions(state.clone(), range.clone(), window, cx))).collect();
+        cx.spawn(async move |_, cx| {
+            let mut items = Vec::new();
+            for (provider_id, task) in tasks {
+                let actions = task.await.unwrap_or_default();
+                items.extend(actions.into_iter().map(|action| gpui_kit::component::input::CodeActionItem {
+                    provider_id: provider_id.clone(),
+                    action,
+                }));
+            }
+            state.update(cx, |s, cx| s.present_code_actions(items, cx));
         })
         .detach();
     }

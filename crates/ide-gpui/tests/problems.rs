@@ -162,6 +162,45 @@ fn show_quick_fixes_on_a_problem_lists_the_fixes_of_its_place_and_applies_one(cx
     rig.until("the fix", |cx| view.read_with(cx, |v, cx| v.text(cx)) == "_let value = 1;\n");
 }
 
+fn quick_fixes_of(cx: &mut TestAppContext, open: &[&str]) {
+    let (mut rig, _) = common::rig_fake(cx, &[("a.fk", b"let value = 1;\n"), ("b.fk", b"let other = 2;\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = rig.project().join("a.fk");
+    send(&mut rig, &file, Severity::Warning, 0);
+    let (backend, intel, editors) =
+        rig.ws.read_with(&rig.cx, |w, _| (w.backend().clone(), w.intel().clone(), w.editors().clone()));
+    let panel = rig.cx.update(|_, cx| cx.new(|cx| ProblemsPanel::new(backend, intel, editors, cx)));
+    for (i, name) in open.iter().enumerate() {
+        let path = rig.project().join(name);
+        rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(path, None, window, cx)));
+        let ws = rig.ws.clone();
+        rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == i + 1));
+    }
+    rig.cx.run_until_parked();
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.show_quick_fixes(file.clone(), Pos::new(0, 4), cx)));
+    let ws = rig.ws.clone();
+    // The retry of `when_synced` waits on a timer, which the test clock only fires when it is advanced.
+    rig.until("a.fk active", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        ws.read_with(cx, |w, cx| w.active_editor(cx).is_some_and(|v| v.read(cx).path == file))
+    });
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.until("the list", |cx| state.read_with(cx, |s, _| s.code_action_menu_state().open));
+    rig.cx.simulate_keystrokes("enter");
+    rig.until("the fix", |cx| view.read_with(cx, |v, cx| v.text(cx)) == "_let value = 1;\n");
+}
+
+#[gpui_kit::test]
+fn show_quick_fixes_on_a_problem_in_a_background_tab_lists_and_applies_a_fix(cx: &mut TestAppContext) {
+    quick_fixes_of(cx, &["a.fk", "b.fk"]);
+}
+
+#[gpui_kit::test]
+fn show_quick_fixes_on_a_problem_in_a_file_not_open_yet_lists_and_applies_a_fix(cx: &mut TestAppContext) {
+    quick_fixes_of(cx, &["b.fk"]);
+}
+
 #[gpui_kit::test]
 fn the_selected_problem_follows_its_diagnostic_and_goes_when_it_is_gone(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, &[("a.txt", b"l0\nl1\nl2\nl3\n")]);
