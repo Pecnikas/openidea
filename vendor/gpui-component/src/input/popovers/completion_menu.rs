@@ -573,7 +573,7 @@ impl Render for CompletionMenu {
                             lsp_types::Documentation::MarkupContent(mc) => mc.value,
                         };
                         if vertical_layout {
-                            doc = doc.split("\n").next().unwrap_or_default().to_string();
+                            doc = first_prose_line(&doc);
                         }
 
                         this.child(
@@ -603,9 +603,30 @@ impl Render for CompletionMenu {
     }
 }
 
+/// OpenIDEA: the first line of a documentation outside code fences; a signature block comes first
+/// and its opening fence alone is an empty panel. Only a fenced doc falls back to its first line.
+fn first_prose_line(doc: &str) -> String {
+    let mut fenced = false;
+    for line in doc.lines() {
+        if line.trim_start().starts_with("```") {
+            fenced = !fenced;
+        } else if !fenced && !line.trim().is_empty() {
+            return line.to_string();
+        }
+    }
+    doc.lines().next().unwrap_or_default().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_short_documentation_skips_the_signature_block() {
+        assert_eq!(first_prose_line("```\nfunc()\n```\n\nScan scans.\nMore."), "Scan scans.");
+        assert_eq!(first_prose_line("```\nfunc()\n```"), "```");
+        assert_eq!(first_prose_line("plain\ntext"), "plain");
+    }
 
     #[test]
     fn highlight_ranges_are_ordered_and_do_not_overlap() {

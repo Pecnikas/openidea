@@ -14,6 +14,9 @@ actions!(
         IncreaseFontSize,
         DecreaseFontSize,
         ResetFontSize,
+        ZoomIdeIn,
+        ZoomIdeOut,
+        ZoomIdeReset,
         ToggleSoftWrap,
         ToggleWhitespaces,
         ToggleInlineBlame
@@ -44,9 +47,21 @@ pub fn stepped(current: i32, step: i32) -> i32 {
     if step == 0 { 0 } else { (current + step).clamp(MIN_ZOOM, MAX_ZOOM) }
 }
 
-/// Code font size with the zoom applied; UI thread only.
+/// The IDE zoom steps of the web (`ZOOM_STEPS` in `appearanceRuntime.ts`), in percent.
+const IDE_ZOOM_STEPS: [u32; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
+
+/// The IDE zoom after one step up (`direction` > 0) or down; 0 resets.
+pub fn next_ide_zoom(current: u32, direction: i32) -> u32 {
+    match direction {
+        0 => 100,
+        d if d > 0 => IDE_ZOOM_STEPS.iter().copied().find(|&z| z > current).unwrap_or(current),
+        _ => IDE_ZOOM_STEPS.iter().rev().copied().find(|&z| z < current).unwrap_or(current),
+    }
+}
+
+/// Code font size with the editor zoom and the IDE zoom applied; UI thread only.
 pub fn code_size() -> Pixels {
-    metrics::FS_CODE + px(ZOOM.get() as f32)
+    ((metrics::FS_CODE + px(ZOOM.get() as f32)) * (crate::theme::zoom() as f32 / 100.)).round()
 }
 
 /// Rows grow with the font, rounded to whole pixels.
@@ -139,6 +154,21 @@ fn sets_inline_blame(text: &str) -> bool {
 }
 
 impl Workspace {
+    /// View › Appearance › Zoom IDE: stores `appearance.zoom` as the web does.
+    pub fn zoom_ide(&mut self, direction: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let mut setting = cx.global::<crate::theme::Setting>().clone();
+        setting.zoom = next_ide_zoom(setting.zoom, direction);
+        let zoom = setting.zoom.to_string();
+        crate::theme::set_setting(setting, window.appearance() == gpui_kit::WindowAppearance::Dark, cx);
+        self.backend()
+            .call(cx, move |host, w| async move {
+                use ide_workspace::SettingsScope::Global;
+                ide_host::ops::project::settings_set(&host, &w, Global, "appearance.zoom".into(), zoom).map(drop)
+            })
+            .detach();
+        cx.refresh_windows();
+    }
+
     pub fn zoom_editors(&mut self, step: i32, cx: &mut Context<Self>) {
         ZOOM.set(stepped(ZOOM.get(), step));
         cx.refresh_windows();
@@ -197,6 +227,16 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ide_zoom_walks_the_web_steps_and_stops_at_the_ends() {
+        assert_eq!(next_ide_zoom(100, 1), 110);
+        assert_eq!(next_ide_zoom(100, -1), 90);
+        assert_eq!(next_ide_zoom(300, 1), 300);
+        assert_eq!(next_ide_zoom(50, -1), 50);
+        assert_eq!(next_ide_zoom(120, 1), 125);
+        assert_eq!(next_ide_zoom(175, 0), 100);
+    }
 
     #[test]
     fn default_patterns_wrap_prose_only() {

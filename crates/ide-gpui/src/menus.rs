@@ -199,6 +199,9 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     on!(true, crate::viewopts::IncreaseFontSize, |this, _, cx| this.zoom_editors(1, cx));
     on!(true, crate::viewopts::DecreaseFontSize, |this, _, cx| this.zoom_editors(-1, cx));
     on!(true, crate::viewopts::ResetFontSize, |this, _, cx| this.zoom_editors(0, cx));
+    on!(true, crate::viewopts::ZoomIdeIn, |this, window, cx| this.zoom_ide(1, window, cx));
+    on!(true, crate::viewopts::ZoomIdeOut, |this, window, cx| this.zoom_ide(-1, window, cx));
+    on!(true, crate::viewopts::ZoomIdeReset, |this, window, cx| this.zoom_ide(0, window, cx));
     on!(editing, crate::viewopts::ToggleSoftWrap, |this, window, cx| this.toggle_soft_wrap(window, cx));
     on!(editing, crate::viewopts::ToggleWhitespaces, |this, window, cx| this.toggle_whitespaces(window, cx));
     on!(in_repo, crate::viewopts::ToggleInlineBlame, |this, _, cx| this.toggle_inline_blame(cx));
@@ -228,6 +231,10 @@ fn tools() -> Vec<MenuItem> {
         MenuItem::action("Increase Font Size", crate::viewopts::IncreaseFontSize),
         MenuItem::action("Decrease Font Size", crate::viewopts::DecreaseFontSize),
         MenuItem::action("Reset Font Size", crate::viewopts::ResetFontSize),
+        MenuItem::separator(),
+        MenuItem::action("Zoom IDE In", crate::viewopts::ZoomIdeIn),
+        MenuItem::action("Zoom IDE Out", crate::viewopts::ZoomIdeOut),
+        MenuItem::action("Reset IDE Zoom", crate::viewopts::ZoomIdeReset),
     ]
 }
 

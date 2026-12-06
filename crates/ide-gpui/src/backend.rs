@@ -153,6 +153,44 @@ pub struct Backend {
     tx: UnboundedSender<Tagged>,
 }
 
+type FileStamp = Option<(std::time::SystemTime, u64)>;
+
+fn stamp(path: Option<&std::path::Path>) -> FileStamp {
+    let meta = std::fs::metadata(path?).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// A hand edit of a `settings.toml` (the app's or the project's) reaches the window as `SettingsChanged`;
+/// polled, as no file watch covers the config folder or a gitignored `.openidea/`.
+async fn watch_settings(core: Arc<Core>, label: Arc<str>, tx: UnboundedSender<Tagged>) {
+    let stamps = |project: Option<&Arc<ide_host::Project>>| {
+        (
+            stamp(core.host.global_settings.file(ide_workspace::SettingsScope::Global)),
+            stamp(project.and_then(|p| p.settings.file(ide_workspace::SettingsScope::Project))),
+        )
+    };
+    let mut seen = stamps(core.host.project(&label).ok().as_ref());
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if !core.labels.lock().is_ok_and(|l| l.contains(&label)) {
+            return;
+        }
+        let project = core.host.project(&label).ok();
+        let now = stamps(project.as_ref());
+        if now == seen {
+            continue;
+        }
+        seen = now;
+        core.host.global_settings.reload();
+        if let Some(p) = &project {
+            let effective = p.settings.reload();
+            p.documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&effective, Some(&p.root)));
+        }
+        tx.unbounded_send((label.clone(), BackendEvent::Ide(IdeEvent::SettingsChanged { key: "settings.toml".into() })))
+            .ok();
+    }
+}
+
 impl Backend {
     /// Builds the host and installs the shared part. No plugin host is attached.
     /// The folder of the sessions and the other data of the app.
@@ -256,6 +294,7 @@ impl Backend {
         if let Ok(mut labels) = core.labels.lock() {
             labels.insert(label.clone());
         }
+        core.runtime.spawn(watch_settings(core.clone(), label.clone(), tx.clone()));
         Backend { host: core.host.clone(), recent, dirs, window: label, events, core, store, tx }
     }
 

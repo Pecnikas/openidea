@@ -35,6 +35,12 @@ pub fn gutter_style(p: &Palette) -> GutterStyle {
 
 thread_local! {
     static COMPACT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ZOOM: std::cell::Cell<u32> = const { std::cell::Cell::new(100) };
+}
+
+/// The IDE zoom in percent (`appearance.zoom`); read by the UI thread only.
+pub fn zoom() -> u32 {
+    ZOOM.get()
 }
 
 /// Whether compact mode (`appearance.compactMode`) is on; read by the UI thread only.
@@ -350,6 +356,8 @@ pub struct Setting {
     /// Theme used while the OS is dark.
     pub preferred_dark: String,
     pub compact_mode: bool,
+    /// `appearance.zoom` in percent.
+    pub zoom: u32,
     /// `appearance.showMainToolbar`.
     pub show_main_toolbar: bool,
     /// `appearance.mainToolbar`; unset is the default toolbar.
@@ -370,6 +378,7 @@ impl From<&AppearanceSettings> for Setting {
             preferred_light: a.preferred_light_theme.clone(),
             preferred_dark: a.preferred_dark_theme.clone(),
             compact_mode: a.compact_mode,
+            zoom: a.zoom,
             show_main_toolbar: a.show_main_toolbar,
             main_toolbar: a.main_toolbar.clone(),
         }
@@ -598,6 +607,8 @@ fn install(dark: bool, cx: &mut App) {
         theme.light_theme = light;
         theme.dark_theme = night;
         theme.apply_config(&current);
+        // gpui-component text sized in rems follows the zoom; the px constants of the app do not.
+        theme.font_size = theme.font_size * (ZOOM.get() as f32 / 100.);
     });
 }
 
@@ -610,6 +621,7 @@ pub fn init(cx: &mut App) {
     let setting = saved(cx);
     let dark = setting.is_dark(cx.window_appearance() == gpui_kit::WindowAppearance::Dark);
     COMPACT.set(setting.compact_mode);
+    ZOOM.set(setting.zoom);
     cx.set_global(setting);
     install(dark, cx);
     Theme::update(cx, |theme| theme.cursor_blink = crate::gfx::caret_policy(crate::gfx::config()));
@@ -624,6 +636,7 @@ fn saved(cx: &App) -> Setting {
 pub fn set_setting(setting: Setting, system_dark: bool, cx: &mut App) {
     let dark = setting.is_dark(system_dark);
     COMPACT.set(setting.compact_mode);
+    ZOOM.set(setting.zoom);
     cx.set_global(setting);
     install(dark, cx);
 }

@@ -33,3 +33,19 @@ fn cmd_t_pulls_in_the_workspace_and_opens_a_tab_in_a_terminal(cx: &mut TestAppCo
     assert!(bound(cx, "cmd-t", &["Workspace", "Terminal"]).is_some_and(|n| n.ends_with("NewTab")));
     assert!(bound(cx, "cmd-f", &["Workspace", "Terminal"]).is_some_and(|n| n.ends_with("Find")));
 }
+
+#[gpui_kit::test]
+fn shifted_punctuation_and_the_ide_zoom_match_what_macos_delivers(cx: &mut TestAppContext) {
+    for (key, action) in [
+        ("ctrl->", "IncreaseFontSize"),
+        ("ctrl-<", "DecreaseFontSize"),
+        ("ctrl-alt-=", "ZoomIdeIn"),
+        ("ctrl-alt--", "ZoomIdeOut"),
+        ("ctrl-alt-0", "ZoomIdeReset"),
+        ("cmd-}", "NextTab"),
+        ("cmd-{", "PrevTab"),
+    ] {
+        assert!(bound(cx, key, &["Workspace"]).is_some_and(|n| n.ends_with(action)), "{key}");
+    }
+    assert!(bound(cx, "ctrl-?", &["Workspace", "Input mode=editor"]).is_some_and(|n| n.ends_with("CommentBlock")));
+}

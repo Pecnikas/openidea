@@ -78,6 +78,8 @@ pub fn bind(cx: &mut App) {
         // editor.nextTab / prevTab
         KeyBinding::new("cmd-shift-]", NextTab, ws),
         KeyBinding::new("cmd-shift-[", PrevTab, ws),
+        KeyBinding::new("cmd-}", NextTab, ws),
+        KeyBinding::new("cmd-{", PrevTab, ws),
         KeyBinding::new("ctrl-right", NextTab, ws),
         KeyBinding::new("ctrl-left", PrevTab, ws),
         // editor.splitRight, nextSplitter, prevSplitter
@@ -86,8 +88,13 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("alt-shift-tab", PrevSplitter, ws),
         // navigate.fileStructure
         KeyBinding::new("cmd-f12", FileStructure, ws),
-        KeyBinding::new("ctrl-shift-.", crate::viewopts::IncreaseFontSize, ws),
-        KeyBinding::new("ctrl-shift-,", crate::viewopts::DecreaseFontSize, ws),
+        // macOS delivers a shifted punctuation key as the character it types, without the shift modifier.
+        KeyBinding::new("ctrl->", crate::viewopts::IncreaseFontSize, ws),
+        KeyBinding::new("ctrl-<", crate::viewopts::DecreaseFontSize, ws),
+        // view.zoomIn, view.zoomOut, view.resetZoom
+        KeyBinding::new("ctrl-alt-=", crate::viewopts::ZoomIdeIn, ws),
+        KeyBinding::new("ctrl-alt--", crate::viewopts::ZoomIdeOut, ws),
+        KeyBinding::new("ctrl-alt-0", crate::viewopts::ZoomIdeReset, ws),
         // find.inFile (kit), find.replaceInFile, find.next / previous, find.inPath, find.usages
         KeyBinding::new("cmd-f", FindInFile, ed),
         KeyBinding::new("cmd-r", ReplaceInFile, ed),
@@ -116,6 +123,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-/", CommentLine, ed),
         KeyBinding::new("cmd-alt-/", CommentBlock, ed),
         KeyBinding::new("ctrl-shift-/", CommentBlock, ed),
+        KeyBinding::new("ctrl-?", CommentBlock, ed),
         // code.extendSelection / shrinkSelection
         KeyBinding::new("alt-up", ExtendSelection, ed),
         KeyBinding::new("alt-down", ShrinkSelection, ed),
