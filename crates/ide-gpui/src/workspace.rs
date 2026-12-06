@@ -1985,7 +1985,7 @@ impl Workspace {
             .cursor_pointer()
             .hover(|d| d.bg(p.toolbar_hover))
             .child(icons::icon(icon, metrics::ICON, cx))
-            .tooltip(theme::tooltip(tip))
+            .when(id != "title-gear" || self.gear.is_none(), |d| d.tooltip(theme::tooltip(tip)))
     }
 
     pub fn todo(&self) -> Entity<crate::todo::TodoPanel> {

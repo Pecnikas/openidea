@@ -431,5 +431,7 @@ fn the_empty_editor_keeps_its_first_hints_in_a_short_window(cx: &mut TestAppCont
     rig.cx.run_until_parked();
     let first = rig.bounds("empty-hint-0");
     let height = rig.cx.update(|window, _| window.bounds().size.height);
+    let area = rig.bounds("empty-editor");
     assert!(first.bottom() <= height, "the first hint {first:?} fits in {height:?}");
+    assert!(first.top() >= area.top() && first.bottom() <= area.bottom(), "the first hint {first:?} is inside {area:?}");
 }
