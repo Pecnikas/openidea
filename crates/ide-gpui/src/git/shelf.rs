@@ -48,6 +48,9 @@ impl Git {
         }
         self.after_saving(
             move |this, cx| {
+                if this.busy.is_some() {
+                    return;
+                }
                 let task = this
                     .backend
                     .call_trusted(cx, move |host, w| async move { vcs::vcs_shelve(&host, &w, name, files).await });
@@ -63,6 +66,9 @@ impl Git {
         }
         self.after_saving(
             move |this, cx| {
+                if this.busy.is_some() {
+                    return;
+                }
                 let task = this.backend.call_trusted(cx, move |host, w| async move {
                     vcs::vcs_unshelve(&host, &w, id, remove, None).await
                 });

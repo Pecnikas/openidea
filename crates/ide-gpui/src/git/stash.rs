@@ -42,8 +42,14 @@ impl Git {
         untracked: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.busy.is_some() {
+            return;
+        }
         self.after_saving(
             move |this, cx| {
+                if this.busy.is_some() {
+                    return;
+                }
                 let task = this.backend.call_trusted(cx, move |host, w| async move {
                     vcs::vcs_stash_push(&host, &w, None, message, untracked, keep_index, None).await
                 });
@@ -59,6 +65,9 @@ impl Git {
         }
         self.after_saving(
             move |this, cx| {
+                if this.busy.is_some() {
+                    return;
+                }
                 let task = this.backend.call_trusted(cx, move |host, w| async move {
                     vcs::vcs_stash_apply(&host, &w, None, stash, pop, false, None).await
                 });
@@ -87,6 +96,9 @@ impl Git {
     }
 
     fn drop_stash(&mut self, stash: Stash, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
         let task = self
             .backend
             .call_trusted(cx, move |host, w| async move { vcs::vcs_stash_drop(&host, &w, None, stash).await });
