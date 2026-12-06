@@ -128,7 +128,20 @@ fn view_compact_mode_shrinks_the_tool_window_header_live(cx: &mut TestAppContext
     rig.cx.update(|window, cx| window.dispatch_action(Box::new(ide_gpui::menus::ToggleCompactMode), cx));
     rig.cx.run_until_parked();
     assert!(ide_gpui::theme::compact());
+    let checked = || {
+        menus().iter().find(|m| m.name == "View").unwrap().items.iter().any(
+            |i| matches!(i, MenuItem::Action { name, checked: true, .. } if name == "Compact Mode"),
+        )
+    };
+    assert!(checked(), "the menu item is checked");
+    rig.until("the stored setting", |cx| {
+        cx.update(|_, cx| ide_gpui::backend::Backend::appearance(cx).is_some_and(|a| a.compact_mode))
+    });
     assert!(header_bottom(&mut rig) < before, "the header got lower");
     rig.cx.update(|window, cx| window.dispatch_action(Box::new(ide_gpui::menus::ToggleCompactMode), cx));
     assert!(!ide_gpui::theme::compact());
+    assert!(!checked(), "the check mark follows");
+    rig.until("the stored setting", |cx| {
+        cx.update(|_, cx| ide_gpui::backend::Backend::appearance(cx).is_some_and(|a| !a.compact_mode))
+    });
 }

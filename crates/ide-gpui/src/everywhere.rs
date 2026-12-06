@@ -930,7 +930,7 @@ impl Everywhere {
             .debug_selector(|| "se-filter-popup".to_owned())
             .occlude()
             .absolute()
-            .top(px(40.))
+            .top(metrics::titlebar())
             .right(px(8.))
             .w(px(240.))
             .max_h(px(360.))

@@ -88,7 +88,7 @@ pub fn popup_frame(id: &'static str, up: bool, width: Pixels, cx: &App) -> State
         .id(id)
         .key_context("TitlePopup")
         .absolute()
-        .when(up, |d| d.bottom(px(30.)).right_0())
+        .when(up, |d| d.bottom(metrics::statusbar()).right_0())
         .when(!up, |d| d.top(metrics::TOOLBAR_WIDGET).left_0())
         .w(width)
         .max_h(px(360.))

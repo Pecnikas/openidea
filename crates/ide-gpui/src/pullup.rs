@@ -272,7 +272,7 @@ impl DocView {
                 .debug_selector(|| "hier-dialog".to_owned())
                 .occlude()
                 .absolute()
-                .top(px(40.))
+                .top(metrics::titlebar())
                 .left_0()
                 .right_0()
                 .mx_auto()

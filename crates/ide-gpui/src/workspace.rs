@@ -1130,6 +1130,10 @@ impl Workspace {
         let on = setting.compact_mode.to_string();
         theme::set_setting(setting, window.appearance() == WindowAppearance::Dark, cx);
         cx.set_menus(crate::menus::menus());
+        for view in self.editors.read(cx).tabs().to_vec() {
+            let state = view.read(cx).state.clone();
+            state.update(cx, |s, _| crate::hints::Hints::set_density(s));
+        }
         self.backend
             .call(cx, move |host, w| async move {
                 use ide_host::ops::project::settings_set;
@@ -2005,8 +2009,8 @@ impl Render for Workspace {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .mx(metrics::ISLAND_GAP)
-                    .mb(metrics::ISLAND_GAP)
+                    .mx(metrics::island_gap())
+                    .mb(metrics::island_gap())
                     .px_3()
                     .py_1()
                     .rounded(metrics::ISLAND_RADIUS)
@@ -2284,28 +2288,28 @@ impl Render for Workspace {
         let right_strip = (!right_buttons.is_empty()).then(|| {
             div()
                 .flex_none()
-                .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::ISLAND_GAP)
+                .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::island_gap())
                 .flex()
                 .flex_col()
                 .pr(metrics::STRIPE_PAD)
-                .pl(metrics::ISLAND_GAP)
+                .pl(metrics::island_gap())
                 .pt(px(5.))
                 .child(strip(right_buttons))
         });
-        let right = self.right.map(|t| div().size_full().pl(metrics::ISLAND_GAP / 2.).child(self.island(t, cx)));
+        let right = self.right.map(|t| div().size_full().pl(metrics::island_gap() / 2.).child(self.island(t, cx)));
         let left_strip = div()
             .flex_none()
-            .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::ISLAND_GAP)
+            .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::island_gap())
             .flex()
             .flex_col()
             .justify_between()
             .pl(metrics::STRIPE_PAD)
-            .pr(metrics::ISLAND_GAP)
+            .pr(metrics::island_gap())
             .pt(px(5.))
-            .pb(metrics::ISLAND_GAP)
+            .pb(metrics::island_gap())
             .child(strip(top))
             .child(strip(low));
-        let half = metrics::ISLAND_GAP / 2.;
+        let half = metrics::island_gap() / 2.;
         let editors = div().size_full().pl(half).pb(half).child(
             div()
                 .size_full()
@@ -2375,7 +2379,7 @@ impl Render for Workspace {
                     .flex()
                     .flex_row()
                     .child(left_strip)
-                    .child(div().flex_1().min_w_0().pr(metrics::ISLAND_GAP).children(maximized).when(
+                    .child(div().flex_1().min_w_0().pr(metrics::island_gap()).children(maximized).when(
                         self.maximized.is_none(),
                         |d| {
                             d.child(

@@ -83,7 +83,9 @@ pub mod metrics {
     /// Text fields and buttons.
     pub const CONTROL: Pixels = px(28.);
     /// Gap between the islands.
-    pub const ISLAND_GAP: Pixels = px(6.);
+    pub fn island_gap() -> Pixels {
+        dense(6., 4.)
+    }
     /// Corner radius of the islands.
     pub const ISLAND_RADIUS: Pixels = px(10.);
     /// Corner radius of popups and menus.
