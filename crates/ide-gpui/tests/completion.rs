@@ -119,3 +119,34 @@ fn an_item_its_server_inserts_runs_its_command_and_the_edit_arrives(cx: &mut Tes
         "the caret is inside the parentheses of a call with arguments"
     );
 }
+
+#[gpui_kit::test]
+fn backspace_inside_the_typed_word_keeps_the_menu_open_and_leaving_it_closes_it(cx: &mut TestAppContext) {
+    let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
+    let file = rig.project().join("a.fk");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", move |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| s.focus(window, cx));
+
+    let wait = |rig: &mut common::Rig, what: &str, query: &'static str| {
+        let s = state.clone();
+        rig.until(what, move |cx| {
+            cx.executor().advance_clock(Duration::from_millis(30));
+            s.read_with(cx, |s, _| s.completion_menu_state().open && s.completion_menu_state().query == query)
+        });
+    };
+    rig.cx.simulate_keystrokes(".");
+    wait(&mut rig, "the menu", ".");
+    rig.cx.simulate_keystrokes("a l");
+    wait(&mut rig, "the menu for .al", ".al");
+    rig.cx.simulate_keystrokes("backspace");
+    wait(&mut rig, "the menu for .a after backspace", ".a");
+    rig.cx.simulate_keystrokes("backspace");
+    wait(&mut rig, "the menu for . after backspace", ".");
+    rig.cx.simulate_keystrokes("backspace");
+    rig.cx.run_until_parked();
+    assert!(!state.read_with(&rig.cx, |s, _| s.completion_menu_state().open), "the dot is gone");
+}

@@ -487,6 +487,15 @@ fn word_start(text: &Rope, offset: usize) -> usize {
     offset - len
 }
 
+/// Items the server lists twice (same label, details, kind and edit) show once, as the web's `withoutDuplicates`.
+fn without_duplicates(items: &mut Vec<CompletionItem>) {
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|i| {
+        let key = (i.server, &i.label, &i.label_detail, &i.label_description, &i.detail, i.kind, &i.insert_text);
+        seen.insert(format!("{key:?}{:?}", i.additional_edits))
+    });
+}
+
 /// What the web filters on: a `filterText` that is not the label plus an insertion tail (`String(${0})`).
 fn filter_label<'a>(label: &'a str, filter: Option<&'a str>) -> &'a str {
     match filter {
@@ -569,7 +578,8 @@ pub fn highlight(typed: &str, item: &lsp_types::CompletionItem) -> Vec<Range<usi
     if name != item.label {
         return Vec::new();
     }
-    let Some(m) = crate::fuzzy::fuzzy(typed, name) else { return Vec::new() };
+    let word = typed.trim_start_matches(|c: char| !(c.is_alphanumeric() || c == '_'));
+    let Some(m) = crate::fuzzy::fuzzy(word, name) else { return Vec::new() };
     let at: Vec<usize> = name.char_indices().map(|(i, _)| i).chain([name.len()]).collect();
     m.ranges.into_iter().map(|r| at[r.start]..at[r.end]).collect()
 }
@@ -676,6 +686,16 @@ fn insertion(item: &CompletionItem, text: &Rope, offset: usize, parens: bool) ->
     (range, snippet)
 }
 
+/// A row the server sent without a kind still gets an icon: a function when its detail has a signature, else a variable.
+fn fallback_kind(item: &CompletionItem) -> lsp_types::CompletionItemKind {
+    let call = item.label_detail.as_deref().into_iter().chain(item.detail.as_deref()).any(|d| d.contains('('));
+    if call {
+        lsp_types::CompletionItemKind::FUNCTION
+    } else {
+        lsp_types::CompletionItemKind::VARIABLE
+    }
+}
+
 fn lsp_item(
     item: &CompletionItem,
     text: &Rope,
@@ -695,7 +715,7 @@ fn lsp_item(
         detail: item.detail.clone(),
         filter_text: item.filter_text.clone(),
         sort_text: item.sort_text.clone(),
-        kind: item.kind.map(completion_kind),
+        kind: Some(item.kind.map_or_else(|| fallback_kind(item), completion_kind)),
         documentation: documentation(item),
         data: Some(index.into()),
         deprecated: item.deprecated.then_some(true),
@@ -792,6 +812,7 @@ impl CompletionProvider for Provider {
             let own: std::collections::HashSet<&str> = rows.iter().map(|r| r.label.as_str()).collect();
             list.items
                 .retain(|i| i.kind != Some(ide_lsp::types::CompletionKind::Snippet) || !own.contains(i.label.as_str()));
+            without_duplicates(&mut list.items);
             let typed = text.slice(word_start(&text, offset)..offset).to_string();
             let mut all: Vec<(i32, String, CompletionItem)> =
                 std::mem::take(&mut list.items).into_iter().map(|i| (0, typed.clone(), i)).collect();
@@ -1298,6 +1319,63 @@ mod tests {
         assert_eq!(text(super::with_diagnostics(Some(md.clone()), &["bad".into()])), "bad\n\n---\n\nfn f()");
         assert_eq!(text(super::with_diagnostics(None, &["bad".into(), "worse".into()])), "bad\n\nworse");
         assert!(super::with_diagnostics(None, &[]).is_none());
+    }
+
+    fn bare(label: &str) -> ide_lsp::types::CompletionItem {
+        ide_lsp::types::CompletionItem {
+            label: label.into(),
+            label_detail: None,
+            label_description: None,
+            detail: None,
+            kind: None,
+            documentation: None,
+            sort_text: None,
+            filter_text: None,
+            preselect: false,
+            deprecated: false,
+            insert_text: label.into(),
+            is_snippet: false,
+            replace_range: None,
+            replace_range_tab: None,
+            additional_edits: Vec::new(),
+            commit_characters: Vec::new(),
+            command: None,
+            data: None,
+            server: ide_core::ServerId(0),
+        }
+    }
+
+    #[test]
+    fn matched_letters_are_found_behind_the_trigger_dot() {
+        let item = |label: &str| lsp_types::CompletionItem { label: label.into(), ..Default::default() };
+        assert_eq!(super::highlight(".ti", &item("time")), vec![0..2]);
+        assert_eq!(super::highlight(".ti", &item("timezoneOffset")), vec![0..2]);
+        assert_eq!(super::highlight(".gY", &item("getYear")), vec![0..1, 3..4]);
+        assert!(super::highlight(".", &item("time")).is_empty());
+    }
+
+    #[test]
+    fn a_row_without_a_kind_gets_a_function_or_variable_icon() {
+        let mut call = bare("rangeTo");
+        call.label_detail = Some("(that: Date)".into());
+        let mut plain = bare("x");
+        plain.detail = Some("ClosedRange<Date>".into());
+        assert_eq!(super::lsp_item(&call, &Rope::from("a."), 2, 0, true).kind, Some(lsp_types::CompletionItemKind::FUNCTION));
+        assert_eq!(super::lsp_item(&plain, &Rope::from("a."), 2, 0, true).kind, Some(lsp_types::CompletionItemKind::VARIABLE));
+        let mut kinded = bare("k");
+        kinded.kind = Some(ide_lsp::types::CompletionKind::Class);
+        assert_eq!(super::lsp_item(&kinded, &Rope::from("a."), 2, 0, true).kind, Some(lsp_types::CompletionItemKind::CLASS));
+    }
+
+    #[test]
+    fn identical_items_are_listed_once() {
+        let mut one = bare("takeIf");
+        one.detail = Some("(predicate: (T) -> Boolean): T?".into());
+        let mut other = one.clone();
+        other.detail = None;
+        let mut items = vec![one.clone(), one.clone(), other];
+        super::without_duplicates(&mut items);
+        assert_eq!(items.len(), 2);
     }
 
     #[test]
