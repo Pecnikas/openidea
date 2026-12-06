@@ -2536,6 +2536,26 @@ pub enum AreaEvent {
 
 impl EventEmitter<AreaEvent> for EditorArea {}
 
+/// A tab dragged by its title: the ghost under the pointer.
+#[derive(Clone)]
+struct DraggedDocTab {
+    view: Entity<DocView>,
+    from: usize,
+    name: String,
+}
+
+impl Render for DraggedDocTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = *theme::palette(cx);
+        div().px(px(8.)).py(px(3.)).rounded(metrics::TAB_RADIUS).bg(p.tab_selected).child(self.name.clone())
+    }
+}
+
+/// The tab being dragged, so that its own slot shows empty.
+struct DragFrom(EntityId);
+
+impl Global for DragFrom {}
+
 /// One tab strip with its tabs. A document open in two groups is the same [`DocView`] in both.
 struct Group {
     id: usize,
@@ -2642,6 +2662,10 @@ pub struct EditorArea {
     focus_mirror: bool,
     /// Pinned tabs sit first in their group and keep to it when other tabs are closed.
     pinned: std::collections::HashSet<EntityId>,
+    /// The preview tab: the next preview open replaces it; an edit, a double click or a pin makes it a normal tab.
+    preview: Option<EntityId>,
+    /// The file a preview open waits for until its tab is there.
+    want_preview: Option<PathBuf>,
     /// Paths of the documents closed last, newest at the end.
     closed: Vec<PathBuf>,
 }
@@ -2713,6 +2737,8 @@ impl EditorArea {
             mirror_wait: Default::default(),
             focus_mirror: false,
             pinned: Default::default(),
+            preview: None,
+            want_preview: None,
             closed: Vec::new(),
         }
     }
@@ -3114,7 +3140,33 @@ impl EditorArea {
         }
     }
 
+    /// Opens `path` as the preview tab, in place of the one the last preview open made; a file that is open stays as it is.
+    pub fn open_preview(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs.iter().any(|t| t.read(cx).path == path) {
+            self.want_preview = Some(path.clone());
+        }
+        let group = self.focus;
+        self.open_in(path, None, group, true, false, window, cx);
+    }
+
+    pub fn preview_path(&self, cx: &App) -> Option<PathBuf> {
+        let id = self.preview?;
+        self.tabs.iter().find(|t| t.entity_id() == id).map(|t| t.read(cx).path.clone())
+    }
+
+    fn make_preview(&mut self, view: &Entity<DocView>, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.preview.replace(view.entity_id()).filter(|id| *id != view.entity_id());
+        if let Some(old) = self.tabs.iter().find(|t| Some(t.entity_id()) == old).cloned()
+            && !old.read(cx).is_dirty()
+        {
+            self.remove(&old, window, cx);
+        }
+    }
+
     pub fn open(&mut self, path: PathBuf, pos: Option<Pos>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview_path(cx).as_ref() == Some(&path) {
+            self.preview = None;
+        }
         let group = self.focus;
         self.open_in(path, pos, group, true, false, window, cx);
     }
@@ -3182,13 +3234,22 @@ impl EditorArea {
                                     }
                                 });
                                 cx.subscribe_in(&view, window, Self::on_doc_event).detach();
-                                cx.observe(&view, |_, _, cx| cx.notify()).detach();
+                                cx.observe(&view, |this, view, cx| {
+                                    if this.preview == Some(view.entity_id()) && view.read(cx).is_dirty() {
+                                        this.preview = None;
+                                    }
+                                    cx.notify()
+                                })
+                                .detach();
                                 this.tabs.push(view.clone());
                                 view
                             }
                         };
                         this.apply_recovered(&view, window, cx);
                         this.place(&view, gid, activate, cx);
+                        if this.want_preview.take_if(|p| *p == path).is_some() {
+                            this.make_preview(&view, window, cx);
+                        }
                         if let Some(pos) = pos {
                             this.goto_in(&view, gid, pos, window, cx);
                         }
@@ -3468,6 +3529,7 @@ impl EditorArea {
         gone.update(cx, |v, _| v.recovery_discard());
         let doc = gone.read(cx).doc;
         self.pinned.remove(&gone.entity_id());
+        self.preview = self.preview.filter(|id| *id != gone.entity_id());
         self.closed.push(gone.read(cx).path.clone());
         self.closed.drain(..self.closed.len().saturating_sub(20));
         self.close_when_clean.retain(|v| v != view);
@@ -3500,6 +3562,77 @@ impl EditorArea {
     pub fn save_all_then(&mut self, then: impl FnOnce(&mut Window, &mut App) + 'static, cx: &mut Context<Self>) {
         self.when_clean = Some(Box::new(then));
         self.save_all(cx);
+    }
+
+    pub fn group_ids(&self) -> Vec<usize> {
+        self.layout.leaves()
+    }
+
+    /// Moves the tab at `index` of group `from` into group `to` at slot `at` (in the slots before the move);
+    /// within a group it is a reorder. Pinned tabs stay in front of the others.
+    pub fn move_tab(&mut self, from: usize, index: usize, to: usize, at: usize, cx: &mut Context<Self>) {
+        let (Some(fi), Some(ti)) = (self.at(from), self.at(to)) else { return };
+        let Some(view) = self.groups[fi].tabs.get(index).cloned() else { return };
+        let pins = self.groups[ti].tabs.iter().filter(|t| self.pinned.contains(&t.entity_id())).count();
+        let pinned = self.pinned.contains(&view.entity_id());
+        let g = &mut self.groups[ti];
+        let active = g.tabs.get(g.active).cloned().filter(|a| *a != view).unwrap_or_else(|| view.clone());
+        let mut at = at.min(g.tabs.len());
+        if from == to {
+            at -= usize::from(index < at);
+            g.tabs.remove(index);
+        } else if let Some(i) = g.tabs.iter().position(|t| *t == view) {
+            g.tabs.remove(i);
+            at -= usize::from(i < at);
+        }
+        let pins = pins - usize::from(pinned && from == to);
+        let at = if pinned { at.min(pins) } else { at.max(pins) }.min(g.tabs.len());
+        g.tabs.insert(at, view.clone());
+        g.active = g.tabs.iter().position(|t| *t == active).unwrap_or(0);
+        if from != to {
+            self.detach(&view, from);
+        }
+        self.focus_tab(to, &view, cx);
+        self.changed(cx);
+    }
+
+    fn drop_tab(&mut self, d: &DraggedDocTab, to: usize, at: usize, cx: &mut Context<Self>) {
+        if let Some(i) = self.at(d.from).and_then(|g| self.groups[g].tabs.iter().position(|t| *t == d.view)) {
+            self.move_tab(d.from, i, to, at, cx);
+        }
+    }
+
+    fn drop_split(&mut self, d: &DraggedDocTab, anchor: usize, dir: Dir, before: bool, cx: &mut Context<Self>) {
+        if let Some(i) = self.at(d.from).and_then(|g| self.groups[g].tabs.iter().position(|t| *t == d.view)) {
+            self.split_tab(d.from, i, anchor, dir, before, cx);
+        }
+    }
+
+    /// Moves the tab at `index` of group `from` into a new group on the `before` or after side of group `anchor`.
+    pub fn split_tab(
+        &mut self,
+        from: usize,
+        index: usize,
+        anchor: usize,
+        dir: Dir,
+        before: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(view) = self.at(from).and_then(|i| self.groups[i].tabs.get(index).cloned()) else { return };
+        let id = self.next_group;
+        if (from == anchor && self.groups[self.at(from).unwrap()].tabs.len() < 2)
+            || !self.layout.split_side(anchor, dir, id, before)
+        {
+            return;
+        }
+        self.next_group += 1;
+        let mut group = Group::new(id);
+        group.tabs.push(view.clone());
+        self.groups.push(group);
+        self.detach(&view, from);
+        self.maximized = false;
+        self.focus_tab(id, &view, cx);
+        self.changed(cx);
     }
 
     pub fn group_count(&self) -> usize {
@@ -3755,6 +3888,7 @@ impl EditorArea {
     /// Pins or unpins `view`; a pinned tab moves in front of the unpinned ones of its group.
     fn toggle_pin(&mut self, gid: usize, view: &Entity<DocView>) {
         let id = view.entity_id();
+        self.preview = self.preview.filter(|p| *p != id);
         if !self.pinned.remove(&id) {
             self.pinned.insert(id);
             let Some(gi) = self.at(gid) else { return };
@@ -3971,8 +4105,20 @@ impl EditorArea {
         let key = if gi == 0 { format!("{i}") } else { format!("{gi}-{i}") };
         let (tab_key, close_key) = (format!("tab-{key}"), format!("tab-close-{key}"));
         let group = SharedString::from(format!("tab-{gid}-{i}"));
+        let preview = self.preview == Some(view.entity_id());
+        let ghost = DraggedDocTab { view: view.clone(), from: gid, name: name.clone() };
+        let lifted = cx.has_active_drag() && cx.try_global::<DragFrom>().is_some_and(|f| f.0 == view.entity_id());
+        let line = group.clone();
+        let promote = view.clone();
         div()
             .id(("tab", gid * 10_000 + i))
+            .relative()
+            .when(lifted, |d| d.invisible())
+            .on_drag(ghost, |d, _, _, cx| {
+                cx.set_global(DragFrom(d.view.entity_id()));
+                cx.new(|_| d.clone())
+            })
+            .on_drop(cx.listener(move |this, d: &DraggedDocTab, _, cx| this.drop_tab(d, gid, i, cx)))
             .debug_selector(move || tab_key.clone())
             .group(group.clone())
             .flex()
@@ -3992,6 +4138,9 @@ impl EditorArea {
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.focus = gid;
+                if event.click_count() >= 2 && this.preview == Some(promote.entity_id()) {
+                    this.preview = None;
+                }
                 if event.modifiers().alt {
                     if let Some(keep) = this.at(gid).and_then(|g| this.groups[g].tabs.get(i).cloned()) {
                         this.close_others(&keep, window, cx);
@@ -4017,7 +4166,17 @@ impl EditorArea {
                     .truncate()
                     .when_some(status, |d, kind| d.text_color(crate::tree::status_colour(kind, &p)))
                     .when(errors, |d| d.underline().text_decoration_wavy().text_decoration_color(p.wave_error))
+                    .when(preview, |d| d.italic())
                     .child(name),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(-3.))
+                    .top_0()
+                    .bottom_0()
+                    .w(px(2.))
+                    .group_drag_over::<DraggedDocTab>(line, |d| d.bg(p.tab_selected_border)),
             )
             .child(
                 div()
@@ -4177,6 +4336,40 @@ impl EditorArea {
                     },
                 )))
         });
+        let lone = self.groups[gi].tabs.len() < 2;
+        let dragging = cx.has_active_drag()
+            && cx
+                .try_global::<DragFrom>()
+                .is_some_and(|f| !lone || self.groups[gi].tabs.iter().all(|t| t.entity_id() != f.0));
+        let edges: Vec<_> = dragging
+            .then(|| {
+                [
+                    ("left", Dir::Row, true),
+                    ("right", Dir::Row, false),
+                    ("top", Dir::Column, true),
+                    ("bottom", Dir::Column, false),
+                ]
+                .into_iter()
+                .map(|(name, dir, before)| {
+                    let row = dir == Dir::Row;
+                    div()
+                        .id(format!("tab-edge-{id}-{name}"))
+                        .debug_selector(move || format!("tab-edge-{id}-{name}"))
+                        .absolute()
+                        .when(row, |d| d.top_0().bottom_0().w(relative(0.25)))
+                        .when(!row, |d| d.left(relative(0.25)).right(relative(0.25)).h(relative(0.25)))
+                        .when(name == "left", |d| d.left_0())
+                        .when(name == "right", |d| d.right_0())
+                        .when(name == "top", |d| d.top_0())
+                        .when(name == "bottom", |d| d.bottom_0())
+                        .drag_over::<DraggedDocTab>(move |d, _, _, _| d.bg(p.hover))
+                        .on_drop(
+                            cx.listener(move |this, d: &DraggedDocTab, _, cx| this.drop_split(d, id, dir, before, cx)),
+                        )
+                })
+                .collect()
+            })
+            .unwrap_or_default();
         let diff_body = self.groups[gi].diff.clone().filter(|_| self.groups[gi].diff_front);
         let body = match views.get(self.groups[gi].active) {
             _ if diff_body.is_some() => div().size_full().child(diff_body.unwrap()).into_any_element(),
@@ -4269,6 +4462,9 @@ impl EditorArea {
                             .gap(px(4.))
                             .overflow_x_scroll()
                             .track_scroll(&self.groups[gi].scroll)
+                            .on_drop(
+                                cx.listener(move |this, d: &DraggedDocTab, _, cx| this.drop_tab(d, id, usize::MAX, cx)),
+                            )
                             .children(tabs),
                     )
                     .children(more)
@@ -4278,6 +4474,9 @@ impl EditorArea {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .relative()
+                    .on_drop(cx.listener(move |this, d: &DraggedDocTab, _, cx| this.drop_tab(d, id, usize::MAX, cx)))
+                    .children(edges)
                     .capture_any_mouse_down(cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                         if this.focus != id {
                             this.focus = id;

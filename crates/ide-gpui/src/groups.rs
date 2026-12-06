@@ -32,9 +32,16 @@ impl Node {
 
     /// Puts `new` after group `at`, in a split of direction `dir`.
     pub fn split(&mut self, at: usize, dir: Dir, new: usize) -> bool {
+        self.split_side(at, dir, new, false)
+    }
+
+    /// Like [`Node::split`]; `before` puts `new` in front of `at`.
+    pub fn split_side(&mut self, at: usize, dir: Dir, new: usize, before: bool) -> bool {
         match self {
             Node::Leaf(id) if *id == at => {
-                *self = Node::Split(dir, vec![Node::Leaf(at), Node::Leaf(new)]);
+                let kids =
+                    if before { vec![Node::Leaf(new), Node::Leaf(at)] } else { vec![Node::Leaf(at), Node::Leaf(new)] };
+                *self = Node::Split(dir, kids);
                 true
             }
             Node::Leaf(_) => false,
@@ -42,10 +49,10 @@ impl Node {
                 if *d == dir
                     && let Some(i) = kids.iter().position(|k| *k == Node::Leaf(at))
                 {
-                    kids.insert(i + 1, Node::Leaf(new));
+                    kids.insert(i + usize::from(!before), Node::Leaf(new));
                     return true;
                 }
-                kids.iter_mut().any(|k| k.split(at, dir, new))
+                kids.iter_mut().any(|k| k.split_side(at, dir, new, before))
             }
         }
     }
