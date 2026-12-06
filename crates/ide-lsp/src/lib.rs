@@ -171,8 +171,6 @@ struct DocState {
     notebook: Option<PathBuf>,
     /// When the servers last got new text (open or change): diagnostics published before are stale.
     changed: std::time::Instant,
-    /// Whether the servers got a change: what they pushed for the text they held is not the file's on closing.
-    edited: bool,
     flutter_outline: Option<FlutterOutline>,
     /// The Dart server's closing labels for the current text; dropped on the next change.
     closing_labels: Option<ClosingLabels>,
@@ -1465,7 +1463,6 @@ impl LspManager {
             compose_detected,
             notebook: None,
             changed: std::time::Instant::now(),
-            edited: false,
             flutter_outline: None,
             closing_labels: None,
         };
@@ -1516,7 +1513,6 @@ impl LspManager {
         let Some(d) = docs.get_mut(&doc) else { return };
         d.version = version as i32;
         d.changed = std::time::Instant::now();
-        d.edited = true;
         d.closing_labels = None;
 
         // Servers that have this document open on their current instance.
@@ -1661,8 +1657,9 @@ impl LspManager {
             self.close_razor_document(d.uri.as_str(), &servers);
         }
         for a in &d.servers {
-            // A server need not report the closed text again: the problems of the text it held are dropped.
-            let pushed = d.edited.then(|| a.server.clear_pushed(&d.path)).flatten();
+            // A server that never answered the last text need not report the closed one: what it pushed is dropped.
+            let unanswered = a.server.last_published(&d.path) < Some(d.changed);
+            let pushed = unanswered.then(|| a.server.clear_pushed(&d.path)).flatten();
             if let Some(shown) = pushed {
                 let enc = a.server.running().map(|r| r.caps.read().encoding).unwrap_or_default();
                 self.emit_diagnostics(&a.server, d.path.clone(), shown, enc);

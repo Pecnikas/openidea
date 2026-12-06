@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Rig, rig_with};
+use gpui_kit::component::input::Position;
 use gpui_kit::{AppContext as _, TestAppContext};
 use ide_core::{Diagnostic, IdeEvent, Pos, Range, Severity};
 use ide_gpui::backend::BackendEvent;
@@ -282,4 +283,69 @@ fn a_problem_row_of_an_older_text_does_not_list_fixes_at_its_old_place(cx: &mut 
     });
     assert!(!state.read_with(&rig.cx, |s, _| s.code_action_menu_state().open));
     assert_eq!(view.read_with(&rig.cx, |v, cx| v.text(cx)), "// moved\nlet value = 1;\n");
+    let notice = rig.ws.read_with(&rig.cx, |w, cx| w.overlay().read(cx).notice().map(|n| n.1.clone()));
+    assert_eq!(notice.as_deref(), Some("The problem is out of date: the file changed since it was reported"));
+}
+
+/// Edits `a.fk` (row 0 holds the problem, row 1 is another line) with `edit`, then asks for the fixes of the row at row 0.
+/// The server stays silent about the edit unless it types `Unresolved`.
+fn fixes_after(cx: &mut TestAppContext, edit: impl FnOnce(&mut ide_gpui::editor::DocView, &mut gpui_kit::Window, &mut gpui_kit::Context<ide_gpui::editor::DocView>), row: u32) -> bool {
+    let (mut rig, _) = common::rig_fake(cx, &[("a.fk", b"let value = 1;\nlet other = 2;\n"), ("b.fk", b"let b = 1;\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let (file, other) = (rig.project().join("a.fk"), rig.project().join("b.fk"));
+    send(&mut rig, &file, Severity::Warning, 0);
+    send(&mut rig, &other, Severity::Warning, 0);
+    let (backend, intel, editors) =
+        rig.ws.read_with(&rig.cx, |w, _| (w.backend().clone(), w.intel().clone(), w.editors().clone()));
+    let panel = rig.cx.update(|_, cx| cx.new(|cx| ProblemsPanel::new(backend, intel, editors, cx)));
+    for (i, path) in [&other, &file].into_iter().enumerate() {
+        rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(path.clone(), None, window, cx)));
+        let ws = rig.ws.clone();
+        rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == i + 1));
+    }
+    rig.cx.run_until_parked();
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    rig.cx.update(|window, cx| view.update(cx, |v, cx| edit(v, window, cx)));
+    rig.cx.run_until_parked();
+    let intel = rig.ws.read_with(&rig.cx, |w, _| w.intel().clone());
+    if view.read_with(&rig.cx, |v, cx| v.text(cx)).contains("Unresolved") {
+        rig.until("the server's answer", |cx| intel.read_with(cx, |i, _| i.diagnostics_for(&file).len() == 2));
+    }
+    let target = if row == 9 { other.clone() } else { file.clone() };
+    let at = Pos::new(if row == 9 { 0 } else { row }, 4);
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.show_quick_fixes(target.clone(), at, cx)));
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    let ws = rig.ws.clone();
+    let mut opened = false;
+    rig.until("the answer", |cx| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(50));
+        let active = ws.read_with(cx, |w, cx| w.active_editor(cx).map(|v| v.read(cx).state.clone()));
+        opened = active.is_some_and(|s| s.read_with(cx, |s, _| s.code_action_menu_state().open));
+        opened || std::time::Instant::now() >= end
+    });
+    opened
+}
+
+fn type_at(row: usize, text: &'static str) -> impl FnOnce(&mut ide_gpui::editor::DocView, &mut gpui_kit::Window, &mut gpui_kit::Context<ide_gpui::editor::DocView>) {
+    move |v, window, cx| {
+        v.state.update(cx, |s, cx| {
+            s.set_cursor_position(Position::new(row as u32, 0), window, cx);
+            s.insert(text.to_owned(), window, cx);
+        })
+    }
+}
+
+#[gpui_kit::test]
+fn show_quick_fixes_still_lists_fixes_after_a_keystroke_on_a_line_below_the_problem(cx: &mut TestAppContext) {
+    assert!(fixes_after(cx, type_at(1, "x"), 0));
+}
+
+#[gpui_kit::test]
+fn show_quick_fixes_lists_fixes_of_a_problem_the_server_reported_after_the_keystroke(cx: &mut TestAppContext) {
+    assert!(fixes_after(cx, type_at(1, "Unresolved "), 1));
+}
+
+#[gpui_kit::test]
+fn show_quick_fixes_lists_fixes_of_another_file_while_this_one_is_edited(cx: &mut TestAppContext) {
+    assert!(fixes_after(cx, type_at(0, "// edited\n"), 9));
 }

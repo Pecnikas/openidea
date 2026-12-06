@@ -522,9 +522,10 @@ impl Workspace {
                 IntelEvent::Show(tool) => this.show_tool(*tool, cx),
                 IntelEvent::QuickFixes(path, pos) => {
                     this.open_file(path.clone(), Some(*pos), window, cx);
-                    this.when_synced(path.clone(), window, cx, |view, window, cx| {
+                    let line = pos.line;
+                    this.when_synced(path.clone(), window, cx, move |view, window, cx| {
                         view.update(cx, |v, cx| {
-                            if v.diagnostics_current(cx) {
+                            if v.diagnostic_current(line) {
                                 v.show_quick_fixes(window, cx)
                             } else {
                                 v.say(Level::Info, "The problem is out of date: the file changed since it was reported".into(), cx)

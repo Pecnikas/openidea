@@ -2824,6 +2824,45 @@ async fn checking_a_document_saves_it_and_waits_for_fresh_diagnostics() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn closing_drops_the_problems_of_a_text_the_server_never_answered_only() {
+    let h = harness(&[("mock", incremental_caps())]);
+    let (doc, path) = h.open("a.mk", "let unused = 1;\n");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    let s = h.launcher.state("mock");
+    let diag = json!({ "range": {"start":{"line":0,"character":4},"end":{"line":0,"character":10}}, "severity": 2, "message": "unused" });
+    let publish = |version: Option<u32>| {
+        s.peer()
+            .notify("textDocument/publishDiagnostics", json!({ "uri": uri_of(&path), "version": version, "diagnostics": [diag] }))
+            .unwrap()
+    };
+    let last = |h: &Harness| {
+        h.events.lock().iter().rev().find_map(|e| match e {
+            IdeEvent::Diagnostics { path: p, items, .. } if *p == path => Some(items.len()),
+            _ => None,
+        })
+    };
+    publish(None);
+    eventually(|| last(&h) == Some(1)).await;
+    h.mgr.did_change(doc, 2, &[change(rng(0, 0, 0, 0), "// x\n")], &|| "// x\nlet unused = 1;\n".to_owned());
+    h.mgr.did_close(doc);
+    eventually(|| last(&h) == Some(0)).await;
+
+    let (doc, _) = h.open("a.mk", "let unused = 1;\n");
+    publish(None);
+    eventually(|| last(&h) == Some(1)).await;
+    h.mgr.did_change(doc, 2, &[change(rng(0, 0, 0, 0), "// x\n")], &|| "// x\nlet unused = 1;\n".to_owned());
+    h.events.lock().clear();
+    publish(Some(2));
+    eventually(|| last(&h) == Some(1)).await;
+    h.mgr.did_close(doc);
+    assert_eq!(last(&h), Some(1), "what the server answered for the last text stays");
+    h.events.lock().clear();
+    publish(Some(2));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(last(&h), None, "a version-tagged answer for a closed document is dropped");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn checking_a_document_reports_servers_that_cannot_check() {
     let cancel = CancellationToken::new();
     let h = harness(&[("ghost", json!({}))]);

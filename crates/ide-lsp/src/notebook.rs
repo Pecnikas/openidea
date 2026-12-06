@@ -260,7 +260,6 @@ impl LspManager {
                     compose_detected: false,
                     notebook: Some(path.to_owned()),
                     changed: std::time::Instant::now(),
-                    edited: false,
                     flutter_outline: None,
                     closing_labels: None,
                 },

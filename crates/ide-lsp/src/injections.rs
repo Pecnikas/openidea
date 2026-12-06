@@ -51,7 +51,7 @@ pub(super) struct State {
     generation: AtomicU64,
 }
 
-fn reserved(path: &Path) -> bool {
+pub(crate) fn reserved(path: &Path) -> bool {
     path.file_name().is_some_and(|s| {
         let name = s.to_string_lossy();
         name.rsplit_once(MARKER)

@@ -165,8 +165,8 @@ pub struct DocView {
     pub(crate) diags: Vec<Diag>,
     /// The widget's counts of `diags`, set when they are replaced.
     pub(crate) inspections: [usize; 4],
-    /// Hash of the text the diagnostics were last taken for: they describe another text once it differs.
-    diags_text: u64,
+    /// The first row an edit touched since the host last reported: problems at or below it sit where an older text had them.
+    edited_from: Option<usize>,
     pub(crate) grown: Vec<Vec<crate::actions::Sel>>,
     pub(crate) chord: crate::carets::Chord,
     pub(crate) block: Option<crate::carets::Block>,
@@ -384,7 +384,7 @@ impl DocView {
             hints,
             diags: Vec::new(),
             inspections: [0; 4],
-            diags_text: 0,
+            edited_from: None,
             grown: Vec::new(),
             chord: Default::default(),
             block: None,
@@ -564,7 +564,7 @@ impl DocView {
         let items = self.intel.read(cx).diagnostics_for(&self.path);
         // The host analysed the text it held; with edits still on their way the columns can be a few off until it reports again.
         self.diags = lsp::diags_in(self.state.read(cx).text(), &items);
-        self.diags_text = self.text_hash(cx);
+        self.edited_from = None;
         self.inspections = deco_ui::inspection_counts(&self.diags);
         let inset = deco_ui::corner_inset(self.inspections);
         self.state.update(cx, |s, _| s.set_corner_inset(inset));
@@ -573,16 +573,9 @@ impl DocView {
         crate::importpaste::published(self, cx);
     }
 
-    fn text_hash(&self, cx: &App) -> u64 {
-        use std::hash::{Hash as _, Hasher as _};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        self.state.read(cx).text().to_string().hash(&mut hasher);
-        hasher.finish()
-    }
-
-    /// Whether the diagnostics were taken for the text the editor holds now.
-    pub(crate) fn diagnostics_current(&self, cx: &App) -> bool {
-        self.diags_text == self.text_hash(cx)
+    /// Whether a problem the host reported at `line` still sits there: no edit since touched that line or one above it.
+    pub(crate) fn diagnostic_current(&self, line: u32) -> bool {
+        self.edited_from.is_none_or(|row| row > line as usize)
     }
 
     fn push_diags(&mut self, cx: &mut Context<Self>) {
@@ -1467,6 +1460,7 @@ impl DocView {
             self.blame.update(cx, |b, cx| b.edited(row_edit.start.0, row_edit.old_end.0, row_edit.new_end.0, cx));
             breakpoints.update(cx, |b, cx| b.shift(&path, row_edit, cx));
             bookmarks.update(cx, |b, cx| b.shift(&path, row_edit, cx));
+            self.edited_from = Some(self.edited_from.map_or(row_edit.start.0, |row| row.min(row_edit.start.0)));
             let insert = after.slice(edit.start_byte..edit.new_end_byte).to_string();
             for d in &mut self.diags {
                 d.range = lsp::shift(d.range.clone(), edit.start_byte, edit.old_end_byte, edit.new_end_byte);

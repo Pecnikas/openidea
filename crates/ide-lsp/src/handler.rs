@@ -418,8 +418,15 @@ impl ClientHandler {
             return;
         }
         // A late answer for an older version of the text is shown, but isn't fresh (`check_files`).
-        let obsolete =
-            params.version.is_some_and(|v| mgr.docs.lock().values().any(|d| d.path == path && d.version > v));
+        let (open, obsolete) = {
+            let docs = mgr.docs.lock();
+            let open = docs.values().any(|d| d.path == path);
+            (open, params.version.is_some_and(|v| docs.values().any(|d| d.path == path && d.version > v)))
+        };
+        // The answer for a text of a document closed since: the close dropped its problems.
+        if params.version.is_some() && !open && !crate::injections::reserved(&path) {
+            return;
+        }
         let shown = if obsolete {
             self.server.set_obsolete_diagnostics(path.clone(), params.diagnostics)
         } else {
