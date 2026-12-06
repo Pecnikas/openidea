@@ -1,0 +1,236 @@
+//! View options of the editors: soft wrap, whitespace, editor font size and the inline blame switch.
+
+use crate::theme::metrics;
+use crate::workspace::Workspace;
+use gpui_kit::component::input::{EditorState, WrappingIndent};
+use gpui_kit::{App, Context, Entity, EntityId, Global, Pixels, Window, actions, px};
+use std::collections::{HashMap, HashSet};
+use ide_core::settings::Settings;
+use std::path::Path;
+
+actions!(
+    viewopts,
+    [
+        IncreaseFontSize,
+        DecreaseFontSize,
+        ResetFontSize,
+        ToggleSoftWrap,
+        ToggleWhitespaces,
+        ToggleInlineBlame
+    ]
+);
+
+const MIN_ZOOM: i32 = -6;
+const MAX_ZOOM: i32 = 36;
+
+thread_local! {
+    static ZOOM: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
+    static CHECKS: std::cell::Cell<[bool; 3]> = const { std::cell::Cell::new([false; 3]) };
+}
+
+/// Editors whose soft wrap / whitespace the user set from the View menu; settings no longer move them.
+#[derive(Default)]
+struct Touched {
+    wrap: HashSet<EntityId>,
+    whitespace: HashSet<EntityId>,
+    /// What each editor shows now: soft wrap, whitespace.
+    shown: HashMap<EntityId, [bool; 2]>,
+}
+
+impl Global for Touched {}
+
+/// The zoom after `step` more points; 0 resets.
+pub fn stepped(current: i32, step: i32) -> i32 {
+    if step == 0 { 0 } else { (current + step).clamp(MIN_ZOOM, MAX_ZOOM) }
+}
+
+/// Code font size with the zoom applied; UI thread only.
+pub fn code_size() -> Pixels {
+    metrics::FS_CODE + px(ZOOM.get() as f32)
+}
+
+/// Rows grow with the font, rounded to whole pixels.
+pub fn code_line_height() -> Pixels {
+    px((f32::from(metrics::LH_CODE) * f32::from(code_size()) / f32::from(metrics::FS_CODE)).round())
+}
+
+/// Wrapped continuation lines keep the indent of the first line when `editor.general.softWrapIndent` is on.
+pub fn wrap_indent(settings: &Settings) -> WrappingIndent {
+    if settings.editor.general.soft_wrap_indent { WrappingIndent::Same } else { WrappingIndent::None }
+}
+
+/// Settings changed: editors the user did not toggle take wrap and whitespace from them again.
+pub fn reapply(
+    state: &Entity<EditorState>,
+    path: &Path,
+    plain: bool,
+    settings: &Settings,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let id = state.entity_id();
+    let touched = cx.default_global::<Touched>();
+    let (wrap, whitespace) = (touched.wrap.contains(&id), touched.whitespace.contains(&id));
+    let shown = touched.shown.entry(id).or_default();
+    if !wrap {
+        shown[0] = !plain && soft_wrap(settings, path);
+    }
+    if !whitespace {
+        shown[1] = settings.editor.show_whitespace;
+    }
+    let [on_wrap, on_whitespace] = *shown;
+    state.update(cx, |s, cx| {
+        s.set_soft_wrap(on_wrap, window, cx);
+        s.set_show_whitespaces(on_whitespace, window, cx);
+        s.set_wrapping_indent(wrap_indent(settings), window, cx);
+    });
+}
+
+/// Soft wrap and whitespace of the editor, as last applied.
+pub fn shown(state: &Entity<EditorState>, cx: &mut App) -> [bool; 2] {
+    cx.default_global::<Touched>().shown.get(&state.entity_id()).copied().unwrap_or_default()
+}
+
+/// Keeps the View and Git menu check marks in step with the focused editor.
+pub fn sync_menu(checks: [bool; 3], cx: &mut App) {
+    if CHECKS.replace(checks) != checks {
+        cx.set_menus(crate::menus::menus());
+    }
+}
+
+pub fn checks() -> [bool; 3] {
+    CHECKS.get()
+}
+
+/// `*` and `?` match, case does not matter, as the web's file patterns do.
+fn glob(pattern: &[char], name: &[char]) -> bool {
+    match pattern.split_first() {
+        None => name.is_empty(),
+        Some(('*', rest)) => (0..=name.len()).any(|n| glob(rest, &name[n..])),
+        Some((c, rest)) => {
+            name.split_first().is_some_and(|(n, tail)| (*c == '?' || c.eq_ignore_ascii_case(n)) && glob(rest, tail))
+        }
+    }
+}
+
+/// Whether the file name matches one of the `;` or `,` separated patterns.
+pub fn matches_patterns(patterns: &str, name: &str) -> bool {
+    let name: Vec<char> = name.chars().collect();
+    patterns
+        .split([';', ','])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .any(|p| glob(&p.chars().collect::<Vec<_>>(), &name))
+}
+
+/// Soft wrap of a new editor: `editor.softWrap` and the file patterns, as the web does.
+pub fn soft_wrap(settings: &Settings, path: &Path) -> bool {
+    let files = &settings.editor.general.soft_wrap_files;
+    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    settings.editor.soft_wrap && matches_patterns(if files.is_empty() { "*" } else { files }, &name)
+}
+
+/// Whether a settings file (TOML, nested or dotted keys) sets `vcs.git.inlineBlame` itself.
+fn sets_inline_blame(text: &str) -> bool {
+    text.parse::<toml::Table>()
+        .ok()
+        .and_then(|t| t.get("vcs")?.get("git")?.get("inlineBlame").map(toml::Value::is_bool))
+        .unwrap_or(false)
+}
+
+impl Workspace {
+    pub fn zoom_editors(&mut self, step: i32, cx: &mut Context<Self>) {
+        ZOOM.set(stepped(ZOOM.get(), step));
+        cx.refresh_windows();
+    }
+
+    pub fn toggle_soft_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_editor(cx) {
+            let state = view.read(cx).state.clone();
+            let touched = cx.default_global::<Touched>();
+            touched.wrap.insert(state.entity_id());
+            let on = {
+                let shown = touched.shown.entry(state.entity_id()).or_default();
+                shown[0] = !shown[0];
+                shown[0]
+            };
+            state.update(cx, |s, cx| s.set_soft_wrap(on, window, cx));
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_whitespaces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_editor(cx) {
+            let state = view.read(cx).state.clone();
+            let touched = cx.default_global::<Touched>();
+            touched.whitespace.insert(state.entity_id());
+            let on = {
+                let shown = touched.shown.entry(state.entity_id()).or_default();
+                shown[1] = !shown[1];
+                shown[1]
+            };
+            state.update(cx, |s, cx| s.set_show_whitespaces(on, window, cx));
+            cx.notify();
+        }
+    }
+
+    /// Flips the effective `vcs.git.inlineBlame` in the layer that sets it (the project's, else the user's); editors follow the settings event.
+    pub fn toggle_inline_blame(&mut self, cx: &mut Context<Self>) {
+        use ide_workspace::SettingsScope::{Global, Project};
+        let (host, window) = (&self.backend().host, &self.backend().window);
+        let on = !ide_host::ops::project::settings_get(host, window).vcs.git.inline_blame;
+        let in_project = host
+            .project(window)
+            .ok()
+            .and_then(|p| std::fs::read_to_string(p.settings.file(Project)?).ok())
+            .is_some_and(|t| sets_inline_blame(&t));
+        let scope = if in_project { Project } else { Global };
+        self.backend()
+            .call(cx, move |host, w| async move {
+                ide_host::ops::project::settings_set(&host, &w, scope, "vcs.git.inlineBlame".into(), on.to_string())
+                    .map(drop)
+            })
+            .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_patterns_wrap_prose_only() {
+        let files = "*.md; *.txt; *.rst; *.adoc";
+        assert!(matches_patterns(files, "README.md"));
+        assert!(matches_patterns(files, "notes.TXT"));
+        assert!(!matches_patterns(files, "main.rs"));
+        assert!(!matches_patterns(files, "md"));
+        assert!(matches_patterns("a?c.*,x", "abc.rs"));
+        assert!(!matches_patterns("", "a.md"));
+    }
+
+    #[test]
+    fn inline_blame_is_found_by_its_exact_key() {
+        assert!(sets_inline_blame("[vcs.git]\ninlineBlame = false\n"));
+        assert!(sets_inline_blame("vcs.git.inlineBlame = true\n"));
+        assert!(!sets_inline_blame("[vcs.git]\ninlineBlameClickable = true\n"));
+        assert!(!sets_inline_blame("not toml ["));
+    }
+
+    #[test]
+    fn zoom_is_clamped_and_resets() {
+        assert_eq!(stepped(0, 1), 1);
+        assert_eq!(stepped(MAX_ZOOM, 1), MAX_ZOOM);
+        assert_eq!(stepped(MIN_ZOOM, -1), MIN_ZOOM);
+        assert_eq!(stepped(5, 0), 0);
+    }
+
+    #[test]
+    fn soft_wrap_follows_settings_and_name() {
+        let mut s = Settings::default();
+        assert!(!soft_wrap(&s, Path::new("/p/a.rs")));
+        assert!(soft_wrap(&s, Path::new("/p/a.md")));
+        s.editor.soft_wrap = false;
+        assert!(!soft_wrap(&s, Path::new("/p/a.md")));
+    }
+}

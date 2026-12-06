@@ -232,6 +232,8 @@ pub enum FolderKind {
     Test,
     /// Resources root.
     Resources,
+    /// Test resources root.
+    TestResources,
     /// Excluded from the project.
     Excluded,
     /// Library folder.
@@ -242,6 +244,8 @@ pub enum FolderKind {
     Package,
     /// Generated sources.
     Generated,
+    /// Generated test sources.
+    GeneratedTest,
 }
 
 /// Draws the icon of a folder of that kind.
@@ -252,11 +256,13 @@ pub fn folder_icon(kind: FolderKind, size: Pixels, cx: &App) -> AnyElement {
             FolderKind::Source => "folder-source",
             FolderKind::Test => "folder-test",
             FolderKind::Resources => "folder-resources",
+            FolderKind::TestResources => "folder-test-resources",
             FolderKind::Excluded => "folder-excluded",
             FolderKind::Library => "folder-library",
             FolderKind::Module => "module",
             FolderKind::Package => "package",
             FolderKind::Generated => "folder-generated-source",
+            FolderKind::GeneratedTest => "folder-generated-test",
         },
         size,
         cx,

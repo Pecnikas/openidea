@@ -6,6 +6,7 @@
 //! no wiring of its own. Starting needs a trusted project; a failed start shows the host's message.
 
 use crate::backend::{Backend, BackendEvent};
+use crate::bpdialog::BreakpointsDialog;
 use crate::breakpoints::{Breakpoints, Verified};
 use crate::ctxpop::{self, Row};
 use crate::dbgdata::{self, Frame, Saved};
@@ -22,7 +23,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState, LineDecoration, LineDecorationProvider};
-use gpui_kit::component::{Disableable as _, Selectable as _, Sizable as _, WindowExt as _};
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::{DebugSessionId, IdeError, IdeEvent, IdeResult, Pos};
@@ -265,6 +266,10 @@ pub struct Debugger {
     breakpoints: Entity<Breakpoints>,
     intel: Entity<Intel>,
     sessions: Vec<Session>,
+    /// Exception filter choices (filter id to enabled), sent whole: the host replaces its map.
+    exception_choices: BTreeMap<String, bool>,
+    exception_error: Option<String>,
+    exception_task: Option<Task<()>>,
     /// Sessions that ended, newest last: a late result or output of one must not bring it back.
     ended: Vec<DebugSessionId>,
     late: Option<Session>,
@@ -352,6 +357,9 @@ impl Debugger {
             breakpoints,
             intel,
             sessions: Vec::new(),
+            exception_choices: BTreeMap::new(),
+            exception_error: None,
+            exception_task: None,
             ended: Vec::new(),
             late: None,
             active: None,
@@ -409,6 +417,40 @@ impl Debugger {
 
     pub fn is_live(&self) -> bool {
         !self.sessions.is_empty()
+    }
+
+    pub fn exception_choices(&self) -> &BTreeMap<String, bool> {
+        &self.exception_choices
+    }
+
+    pub fn exception_error(&self) -> Option<&str> {
+        self.exception_error.as_deref()
+    }
+
+    /// Records one filter choice and sends every choice to the host; sends follow each other in order.
+    pub fn set_exception_choice(&mut self, filter: &str, on: bool, cx: &mut Context<Self>) {
+        self.exception_choices.insert(filter.to_owned(), on);
+        let choices = self.exception_choices.clone();
+        let before = self.exception_task.take();
+        self.exception_task = Some(cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let Ok(task) = this.update(cx, |this, cx| {
+                this.backend.call_trusted(cx, move |host, _| async move {
+                    ops::debug::debug_set_exception_breakpoints(&host, choices).await
+                })
+            }) else {
+                return;
+            };
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.exception_error = result.err().map(|e| e.message);
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     pub fn sessions(&self) -> Vec<(DebugSessionId, String)> {
@@ -1040,51 +1082,82 @@ impl Debugger {
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<DebugSessionId> = self.sessions.iter().map(|s| s.id).collect();
         for id in ids {
-            // An adapter may never report `terminated` (kotlin-lsp's): a session the host no longer lists is over.
-            let gone = self.backend.call(cx, move |host, w| async move {
-                let stopped = ops::debug::debug_stop(&host, id).await;
-                let listed = ops::debug::debug_sessions(&host, &w)?.iter().any(|s| s.id == id);
-                match stopped {
-                    Err(e) if listed => Err(e),
-                    _ => Ok(!listed),
-                }
-            });
-            // An adapter that never answers must not leave the window stuck: after a while the session is dropped here.
-            let wait = self.backend.call(cx, |_, _| async {
-                tokio::time::sleep(STOP_GRACE).await;
-                Ok(())
-            });
-            cx.spawn(async move |this, cx| {
-                match gone.await {
-                    Ok(true) => {
-                        this.update(cx, |this, cx| {
-                            this.end(id, cx);
-                            cx.notify();
-                        })
-                        .ok();
-                        return;
-                    }
-                    Ok(false) => {}
-                    Err(e) => {
-                        this.update(cx, |this, cx| this.fail(e.message, cx)).ok();
-                    }
-                }
-                if wait.await.is_ok() {
+            self.stop_session(id, cx);
+        }
+    }
+
+    /// The close button of a session tab: stops the session when its program still runs, then drops it.
+    pub fn close_session(&mut self, id: DebugSessionId, cx: &mut Context<Self>) {
+        match self.sessions.iter().find(|s| s.id == id) {
+            Some(s) if s.exit.is_some() => {
+                // An adapter may never report `terminated` (kotlin-lsp's): the host still lists the session.
+                let stopped = self.backend.call(cx, move |host, _| async move { ops::debug::debug_stop(&host, id).await });
+                cx.spawn(async move |_, _| {
+                    stopped.await.ok();
+                })
+                .detach();
+                self.end(id, cx);
+                cx.notify();
+            }
+            Some(_) => self.stop_session(id, cx),
+            None => {}
+        }
+    }
+
+    /// The icon of a session tab: running, paused at a stop, or ended (its program exited).
+    pub fn session_icon(&self, id: DebugSessionId) -> &'static str {
+        match self.sessions.iter().find(|s| s.id == id) {
+            Some(s) if s.exit.is_some() => "stop",
+            Some(s) if s.running => "thread-running",
+            _ => "thread-suspended",
+        }
+    }
+
+    fn stop_session(&mut self, id: DebugSessionId, cx: &mut Context<Self>) {
+        // An adapter may never report `terminated` (kotlin-lsp's): a session the host no longer lists is over.
+        let gone = self.backend.call(cx, move |host, w| async move {
+            let stopped = ops::debug::debug_stop(&host, id).await;
+            let listed = ops::debug::debug_sessions(&host, &w)?.iter().any(|s| s.id == id);
+            match stopped {
+                Err(e) if listed => Err(e),
+                _ => Ok(!listed),
+            }
+        });
+        // An adapter that never answers must not leave the window stuck: after a while the session is dropped here.
+        let wait = self.backend.call(cx, |_, _| async {
+            tokio::time::sleep(STOP_GRACE).await;
+            Ok(())
+        });
+        cx.spawn(async move |this, cx| {
+            match gone.await {
+                Ok(true) => {
                     this.update(cx, |this, cx| {
-                        if this.sessions.iter().any(|s| s.id == id) {
-                            this.session_mut(id).say(
-                                Kind::Err,
-                                "The adapter did not confirm the stop; the program may still be running.\n",
-                            );
-                            this.end(id, cx);
-                            cx.notify();
-                        }
+                        this.end(id, cx);
+                        cx.notify();
                     })
                     .ok();
+                    return;
                 }
-            })
-            .detach();
-        }
+                Ok(false) => {}
+                Err(e) => {
+                    this.update(cx, |this, cx| this.fail(e.message, cx)).ok();
+                }
+            }
+            if wait.await.is_ok() {
+                this.update(cx, |this, cx| {
+                    if this.sessions.iter().any(|s| s.id == id) {
+                        this.session_mut(id).say(
+                            Kind::Err,
+                            "The adapter did not confirm the stop; the program may still be running.\n",
+                        );
+                        this.end(id, cx);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     pub fn run_to_cursor(&mut self, cx: &mut Context<Self>) {
@@ -1659,7 +1732,13 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
     on!(stopped && editor, RunToCursor, |d, cx| d.run_to_cursor(cx));
     on!(live, ReloadChangedClasses, |d, cx| d.reload_changed_classes(cx));
     on!(rerunnable, RerunDebug, |d, cx| d.rerun(cx));
-    on!(true, ViewBreakpoints, |d, cx| d.show_tab(DebugTab::Breakpoints, cx));
+    root = root.on_action(cx.listener({
+        let debugger = debugger.clone();
+        move |_, _: &ViewBreakpoints, window, cx| {
+            let debugger = debugger.clone();
+            window.defer(cx, move |window, cx| open_breakpoints(debugger, window, cx));
+        }
+    }));
     if stopped {
         let debugger = debugger.clone();
         root = root.on_action(cx.listener(move |_, _: &EvaluateDialog, window, cx| {
@@ -1690,6 +1769,32 @@ fn hot_swap_message(changed: usize, errors: &[String]) -> (Level, String) {
         1 => (Level::Info, "1 class reloaded".into()),
         n => (Level::Info, format!("{n} classes reloaded")),
     }
+}
+
+/// Cmd-Shift-F8: the breakpoints by type and the exception filters of the live sessions.
+pub fn open_breakpoints(debugger: Entity<Debugger>, window: &mut Window, cx: &mut App) {
+    let (backend, breakpoints, intel) = {
+        let d = debugger.read(cx);
+        (d.backend.clone(), d.breakpoints.clone(), d.intel.clone())
+    };
+    let owner = debugger.clone();
+    let body = cx.new(|cx| {
+        BreakpointsDialog::new(
+            owner,
+            backend,
+            breakpoints.clone(),
+            intel,
+            move |path, line, window, cx| {
+                window.close_dialog(cx);
+                let breakpoints = breakpoints.clone();
+                window.defer(cx, move |window, cx| edit_breakpoint(breakpoints, path, line, window, cx));
+            },
+            cx,
+        )
+    });
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog.title("Breakpoints").w(px(560.)).on_ok(|_, _, _| true).child(body.clone())
+    });
 }
 
 /// Alt-F8: an expression field with history and completion, and the result as a tree.
@@ -2223,14 +2328,43 @@ impl Render for DebugPanel {
             )
             .child(sep())
             .children(tabs.into_iter().flatten())
-            .children(sessions.iter().filter(|_| sessions.len() > 1).map(|(id, name)| {
-                let (debugger, id) = (self.debugger.clone(), *id);
-                Button::new(("dbg-session", id.0 as usize))
-                    .ghost()
-                    .small()
-                    .selected(active == Some(id))
-                    .label(name.clone())
-                    .on_click(cx.listener(move |_, _, _, cx| debugger.update(cx, |d, cx| d.select_session(id, cx))))
+            .children(sessions.iter().map(|(id, name)| {
+                let id = *id;
+                let icon = self.debugger.read(cx).session_icon(id);
+                let (select, close) = (self.debugger.clone(), self.debugger.clone());
+                div()
+                    .id(("dbg-session", id.0 as usize))
+                    .debug_selector(move || format!("dbg-session-{}", id.0))
+                    .flex_none()
+                    .h(px(22.))
+                    .px(px(6.))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.))
+                    .rounded(theme::metrics::TAB_RADIUS)
+                    .cursor_pointer()
+                    .when(active == Some(id), |d| d.bg(p.tab_selected))
+                    .when(active != Some(id), |d| d.hover(|d| d.bg(p.tab_hover)))
+                    .child(icons::icon(icon, px(14.), cx))
+                    .child(name.clone())
+                    .child(
+                        div()
+                            .id(("dbg-session-close", id.0 as usize))
+                            .debug_selector(move || format!("dbg-session-close-{}", id.0))
+                            .size(px(16.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme::metrics::control_radius())
+                            .hover(|d| d.bg(p.toolbar_hover))
+                            .child(icons::icon("close", px(12.), cx))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                close.update(cx, |d, cx| d.close_session(id, cx))
+                            }),
+                    )
+                    .on_click(move |_, _, cx| select.update(cx, |d, cx| d.select_session(id, cx)))
             }))
             .child(div().flex_1().truncate().pl_2().text_sm().text_color(theme.muted_foreground).child(status));
         let notice = message.map(|m| {

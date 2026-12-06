@@ -14,6 +14,7 @@ import time
 
 docs = {}
 asked = {}
+published = set()
 log = open(os.environ["FAKE_LS_LOG"], "a", buffering=1) if os.environ.get("FAKE_LS_LOG") else None
 
 
@@ -39,6 +40,18 @@ def send(msg):
 
 def reply(req, result):
     send({"jsonrpc": "2.0", "id": req["id"], "result": result})
+
+
+def publish(uri):
+    out = []
+    for n, line in enumerate(docs.get(uri, "").split("\n")):
+        for m in re.finditer(r"Unresolved\w*", line):
+            out.append({"range": {"start": {"line": n, "character": m.start()}, "end": {"line": n, "character": m.end()}},
+                        "severity": 1, "code": "E0425", "source": "fake",
+                        "message": "cannot find value `%s` in this scope" % m.group(0)})
+    if out or uri in published:
+        published.add(uri)
+        send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"uri": uri, "diagnostics": out}})
 
 
 def lines_of(uri):
@@ -123,10 +136,12 @@ def handle(req):
     elif method == "textDocument/didOpen":
         d = params["textDocument"]
         docs[d["uri"]] = d["text"]
+        publish(d["uri"])
     elif method == "textDocument/didChange":
         uri = params["textDocument"]["uri"]
         for change in params["contentChanges"]:
             docs[uri] = apply(docs[uri], change)
+        publish(uri)
     elif method == "textDocument/inlayHint":
         reply(req, inlay(params["textDocument"]["uri"]))
     elif method == "textDocument/semanticTokens/full":
@@ -165,6 +180,13 @@ def handle(req):
             {"range": {"start": {"line": row, "character": 0}, "end": {"line": row, "character": 3}}, "newText": "LET"}])
     elif method == "textDocument/codeAction":
         uri = params["textDocument"]["uri"]
+        bad = [d for d in params.get("context", {}).get("diagnostics", []) if d.get("code") == "E0425"]
+        if bad:
+            name = re.search(r"`(\w+)`", bad[0]["message"]).group(1)
+            at0 = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}
+            reply(req, [{"title": "Import `lib::%s`" % name, "kind": "quickfix", "diagnostics": bad[:1],
+                         "edit": {"changes": {uri: [{"range": at0, "newText": "use lib::%s;\n" % name}]}}}])
+            return
         at = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}
         if "source.organizeImports" in params.get("context", {}).get("only", []):
             reply(req, [{"title": "Organize imports", "kind": "source.organizeImports",
@@ -195,6 +217,10 @@ def handle(req):
             reply(req, {"isIncomplete": False, "items": [
                 {"label": "imp", "kind": 3, "insertTextFormat": 2, "sortText": "1", "data": "imp",
                  "insertText": "imp(${1:arg})"}]})
+        elif before.endswith("q"):
+            reply(req, {"isIncomplete": False, "items": [
+                {"label": "inl", "filterText": "q", "kind": 3, "sortText": "1",
+                 "documentation": {"kind": "markdown", "value": "inline docs"}}]})
         elif before.endswith("m"):
             reply(req, {"isIncomplete": False, "items": [
                 {"label": "имя1", "filterText": "m1", "kind": 6, "sortText": "1"},
