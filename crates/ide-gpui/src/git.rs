@@ -317,7 +317,7 @@ impl Git {
             let branches = vcs::vcs_branches(&host, &w, None).await?;
             let lists = vcs::vcs_changelists_load(&host, &w).await.unwrap_or_else(|_| ChangelistState::initial());
             let stashes = vcs::vcs_stashes(&host, &w, None).await.unwrap_or_default();
-            let shelves = vcs::vcs_shelves(&host, &w).await.unwrap_or_default();
+            let shelves = vcs::vcs_shelves(&host, &w).await;
             Ok((status, info, branches, lists, stashes, shelves))
         });
         cx.spawn(async move |this, cx| {
@@ -329,7 +329,11 @@ impl Git {
                         this.repo = RepoState::Repo;
                         this.revision += 1;
                         (this.changes, this.info, this.branches) = (changes, Some(info), branches);
-                        (this.stashes, this.shelves) = (stashes, shelves);
+                        this.stashes = stashes;
+                        match shelves {
+                            Ok(shelves) => this.shelves = shelves,
+                            Err(e) => this.fail(e.message, cx),
+                        }
                         this.branches_version += 1;
                         if edits == this.lists_edits {
                             this.lists = lists;

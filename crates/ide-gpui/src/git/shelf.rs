@@ -13,9 +13,9 @@ use ide_vcs::{ChangedFile, ShelvedChangeList};
 use std::path::PathBuf;
 
 impl Git {
-    pub fn ask_shelve(&self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn ask_shelve(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         if files.is_empty() {
-            return;
+            return self.fail("Check the changes to shelve".into(), cx);
         }
         let git = cx.entity();
         let prompt = Prompt {
@@ -43,6 +43,9 @@ impl Git {
     }
 
     pub fn shelve(&mut self, name: String, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
         self.after_saving(
             move |this, cx| {
                 let task = this
@@ -55,16 +58,24 @@ impl Git {
     }
 
     pub fn unshelve(&mut self, id: String, remove: bool, cx: &mut Context<Self>) {
-        let task = self
-            .backend
-            .call_trusted(cx, move |host, w| async move { vcs::vcs_unshelve(&host, &w, id, remove, None).await });
-        self.exec("Unshelving\u{2026}", task, cx, |this, outcome, cx| {
-            if outcome.conflicts.is_empty() {
-                this.done("Changes unshelved".into(), cx)
-            } else {
-                this.fail("Unshelved with conflicts".into(), cx)
-            }
-        });
+        if self.busy.is_some() {
+            return;
+        }
+        self.after_saving(
+            move |this, cx| {
+                let task = this.backend.call_trusted(cx, move |host, w| async move {
+                    vcs::vcs_unshelve(&host, &w, id, remove, None).await
+                });
+                this.exec("Unshelving\u{2026}", task, cx, |this, outcome, cx| {
+                    if outcome.conflicts.is_empty() {
+                        this.done("Changes unshelved".into(), cx)
+                    } else {
+                        this.fail("Unshelved with conflicts".into(), cx)
+                    }
+                });
+            },
+            cx,
+        );
     }
 
     fn shelf_diff(&self, id: String, cx: &App) -> Task<ide_core::IdeResult<Vec<ide_vcs::shelf::ShelfDiffFile>>> {
@@ -92,6 +103,9 @@ impl Git {
     }
 
     fn rename_shelf(&mut self, id: String, name: String, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
         let task = self
             .backend
             .call_trusted(cx, move |host, w| async move { vcs::vcs_shelf_rename(&host, &w, id, name).await });
@@ -114,6 +128,9 @@ impl Git {
     }
 
     fn delete_shelf(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
         let task = self
             .backend
             .call_trusted(cx, move |host, w| async move { vcs::vcs_shelf_delete(&host, &w, id, None).await });
@@ -150,19 +167,26 @@ impl ShelfPanel {
     }
 
     fn open_diff(&mut self, file: &ChangedFile, cx: &mut Context<Self>) {
-        let (Some(root), Some(shelf)) = (self.git.read(cx).root().map(|r| r.to_path_buf()), self.current(cx)) else {
+        let Some(shelf) = self.current(cx) else { return };
+        let git = self.git.read(cx);
+        let Some(root) = shelf.repo.clone().map(|r| r.into_path_buf()).or_else(|| git.root().map(|r| r.to_path_buf()))
+        else {
             return;
         };
         let rel = file.path.clone();
-        let task = self.git.read(cx).shelf_diff(shelf.id, cx);
+        let task = git.shelf_diff(shelf.id, cx);
         cx.spawn(async move |this, cx| {
-            let Some(found) = task.await.ok().and_then(|files| files.into_iter().find(|f| f.path == rel)) else {
-                return;
-            };
+            let result = task.await;
             this.update(cx, |this, cx| {
-                let path = root.join(&rel);
+                let found = match result {
+                    Ok(files) => files.into_iter().find(|f| f.path == rel),
+                    Err(e) => return this.git.update(cx, |g, cx| g.fail(e.message, cx)),
+                };
+                let Some(found) = found.filter(|f| f.before.is_some() || f.after.is_some()) else {
+                    return this.git.update(cx, |g, cx| g.fail(format!("No text diff for {rel}"), cx));
+                };
                 let (before, after) = (found.before.unwrap_or_default(), found.after.unwrap_or_default());
-                this.workspace.update(cx, |w, cx| w.open_shelf_diff(path, before, after, cx)).ok();
+                this.workspace.update(cx, |w, cx| w.open_shelf_diff(root.join(&rel), before, after, cx)).ok();
             })
             .ok();
         })
