@@ -463,7 +463,7 @@ fn a_click_outside_closes_quick_open(cx: &mut TestAppContext) {
     rig.cx.simulate_keystrokes("cmd-shift-o");
     let quick = rig.ws.read_with(&rig.cx, |w, _| w.quick().clone());
     assert!(quick.read_with(&rig.cx, |q, _| q.is_open()));
-    rig.cx.simulate_click(gpui_kit::point(gpui_kit::px(900.), gpui_kit::px(500.)), gpui_kit::Modifiers::none());
+    rig.cx.simulate_click(gpui_kit::point(gpui_kit::px(900.), gpui_kit::px(650.)), gpui_kit::Modifiers::none());
     assert!(!quick.read_with(&rig.cx, |q, _| q.is_open()));
 }
 
