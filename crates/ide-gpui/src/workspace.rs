@@ -494,6 +494,12 @@ impl Workspace {
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| match event {
                 IntelEvent::Open(path, pos) => this.open_file(path.clone(), *pos, window, cx),
                 IntelEvent::Show(tool) => this.show_tool(*tool, cx),
+                IntelEvent::QuickFixes(path, pos) => {
+                    this.open_file(path.clone(), Some(*pos), window, cx);
+                    this.when_synced(path.clone(), window, cx, |window, cx| {
+                        window.dispatch_action(gpui_kit::component::input::ToggleCodeActions.boxed_clone(), cx)
+                    })
+                }
                 IntelEvent::Usages(path, at) => {
                     let view = this.editors.read(cx).tabs().iter().find(|t| t.read(cx).path == *path).cloned();
                     match view {
@@ -941,6 +947,20 @@ impl Workspace {
     /// Opens `path`, then runs the editor command on it once the host holds its text.
     fn in_file(&mut self, path: PathBuf, command: FileCommand, window: &mut Window, cx: &mut Context<Self>) {
         self.open_file(path.clone(), None, window, cx);
+        self.when_synced(path, window, cx, move |window, cx| match command {
+            FileCommand::Reformat => window.dispatch_action(lsp::FormatDocument.boxed_clone(), cx),
+            FileCommand::OptimizeImports => window.dispatch_action(crate::actions::OptimizeImports.boxed_clone(), cx),
+        })
+    }
+
+    /// Focuses the editor of `path` once the host holds its text, then runs `run`.
+    fn when_synced(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
         cx.spawn_in(window, async move |this, cx| {
             for _ in 0..100 {
                 let done = this.update_in(cx, |this, window, cx| {
@@ -955,12 +975,7 @@ impl Workspace {
                     }
                     let focus = state.read(cx).focus_handle(cx);
                     window.focus(&focus, cx);
-                    match command {
-                        FileCommand::Reformat => window.dispatch_action(lsp::FormatDocument.boxed_clone(), cx),
-                        FileCommand::OptimizeImports => {
-                            window.dispatch_action(crate::actions::OptimizeImports.boxed_clone(), cx)
-                        }
-                    }
+                    run(window, cx);
                     true
                 });
                 if done.unwrap_or(true) {

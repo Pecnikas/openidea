@@ -1042,6 +1042,8 @@ pub enum IntelEvent {
     ),
     /// Asks the editor of the file to list the usages at the place again.
     Usages(PathBuf, Pos),
+    /// Opens the file at the place and lists its code actions, as alt-enter does.
+    QuickFixes(PathBuf, Pos),
     Changed,
     /// A language server became ready: answers asked while it started may have been empty.
     Ready,
@@ -1177,6 +1179,10 @@ impl Intel {
 
     pub fn open(&mut self, path: PathBuf, pos: Option<Pos>, cx: &mut Context<Self>) {
         cx.emit(IntelEvent::Open(path, pos));
+    }
+
+    pub fn quick_fixes(&mut self, path: PathBuf, at: Pos, cx: &mut Context<Self>) {
+        cx.emit(IntelEvent::QuickFixes(path, at));
     }
 
     pub fn rerun_usages(&mut self, path: PathBuf, at: Pos, cx: &mut Context<Self>) {

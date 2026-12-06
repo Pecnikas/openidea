@@ -39,6 +39,8 @@ pub fn in_file_count(all: &[(PathBuf, Vec<Diagnostic>)], file: &Path) -> usize {
         .count()
 }
 
+actions!(problems, [ShowQuickFixes]);
+
 const OPTION_SORT: usize = 0;
 const OPTION_SEVERITY: usize = 1;
 const OPTION_NAME: usize = 2;
@@ -149,6 +151,8 @@ pub struct ProblemsPanel {
     collapsed: HashSet<PathBuf>,
     selected: Option<(PathBuf, Pos)>,
     menu: Option<Point<Pixels>>,
+    row_menu: Option<(PathBuf, Pos, Point<Pixels>)>,
+    focus: FocusHandle,
     preview: Option<Preview>,
     task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -173,6 +177,8 @@ impl ProblemsPanel {
             collapsed: HashSet::new(),
             selected: None,
             menu: None,
+            row_menu: None,
+            focus: cx.focus_handle(),
             preview: None,
             task: None,
             _subscriptions: subscriptions,
@@ -225,6 +231,13 @@ impl ProblemsPanel {
     pub fn arranged(&self, cx: &App) -> Vec<FileProblems> {
         let active = self.editors.read(cx).active().map(|v| v.read(cx).path.clone());
         arrange(distinct(self.intel.read(cx).files()), self.tab, active.as_deref(), &self.options)
+    }
+
+    /// Opens the file at the problem and lists the code actions there, as alt-enter does in the editor.
+    pub fn show_quick_fixes(&mut self, path: PathBuf, pos: Pos, cx: &mut Context<Self>) {
+        self.selected = Some((path.clone(), pos));
+        self.intel.update(cx, |i, cx| i.quick_fixes(path, pos, cx));
+        cx.notify();
     }
 
     pub fn select(&mut self, path: PathBuf, pos: Pos, cx: &mut Context<Self>) {
@@ -416,6 +429,31 @@ impl Render for ProblemsPanel {
             )
             .into_any_element()
         });
+        let row_menu = self.row_menu.clone().map(|(path, pos, at)| {
+            let (pick, close) = (cx.entity(), cx.entity());
+            ctxpop::menu(
+                "problem-menu",
+                at,
+                &[ctxpop::Row::item(0, "Show Quick Fixes").hint("\u{2325}\u{21a9}")],
+                move |_| {
+                    let (panel, path) = (pick.clone(), path.clone());
+                    Box::new(move |_, _, cx| {
+                        panel.update(cx, |this, cx| {
+                            this.row_menu = None;
+                            this.show_quick_fixes(path.clone(), pos, cx)
+                        })
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |this, cx| {
+                        this.row_menu = None;
+                        cx.notify()
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
         let mut rows = Vec::new();
         let mut drawn = 0;
         for (n, (path, items)) in files.into_iter().enumerate() {
@@ -455,7 +493,10 @@ impl Render for ProblemsPanel {
                     _ => muted,
                 };
                 let open = |pos: Pos, target: PathBuf| {
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.select(target.clone(), pos, cx))
+                    cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        window.focus(&this.focus, cx);
+                        this.select(target.clone(), pos, cx)
+                    })
                 };
                 rows.push(
                     div()
@@ -476,6 +517,14 @@ impl Render for ProblemsPanel {
                             d.range.start.col + 1
                         )))
                         .on_click(open(d.range.start, path.clone()))
+                        .on_mouse_down(MouseButton::Right, {
+                            let (target, pos) = (path.clone(), d.range.start);
+                            cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                                this.selected = Some((target.clone(), pos));
+                                this.row_menu = Some((target.clone(), pos, e.position));
+                                cx.notify();
+                            })
+                        })
                         .into_any_element(),
                 );
                 for (k, note) in notes.into_iter().enumerate() {
@@ -521,6 +570,13 @@ impl Render for ProblemsPanel {
         });
         div()
             .id("problems")
+            .key_context("ProblemsPanel")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &ShowQuickFixes, _, cx| {
+                if let Some((path, pos)) = this.selected.clone() {
+                    this.show_quick_fixes(path, pos, cx);
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -535,6 +591,7 @@ impl Render for ProblemsPanel {
             )
             .children(preview)
             .children(menu)
+            .children(row_menu)
     }
 }
 

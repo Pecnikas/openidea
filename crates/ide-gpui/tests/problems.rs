@@ -140,3 +140,24 @@ fn gradle_kotlin_scripts_have_no_project_errors(cx: &mut TestAppContext) {
     let files = intel.read_with(&rig.cx, |i, _| i.files().into_iter().map(|(f, _)| f).collect::<Vec<_>>());
     assert_eq!(files, vec![a]);
 }
+
+#[gpui_kit::test]
+fn show_quick_fixes_on_a_problem_lists_the_fixes_of_its_place_and_applies_one(cx: &mut TestAppContext) {
+    let (mut rig, _) = common::rig_fake(cx, &[("a.fk", b"let value = 1;\n")]);
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    let file = rig.project().join("a.fk");
+    send(&mut rig, &file, Severity::Warning, 0);
+    let (backend, intel, editors) =
+        rig.ws.read_with(&rig.cx, |w, _| (w.backend().clone(), w.intel().clone(), w.editors().clone()));
+    let panel = rig.cx.update(|_, cx| cx.new(|cx| ProblemsPanel::new(backend, intel, editors, cx)));
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file.clone(), None, window, cx)));
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    rig.cx.run_until_parked();
+    rig.cx.update(|_, cx| panel.update(cx, |p, cx| p.show_quick_fixes(file.clone(), Pos::new(0, 4), cx)));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.until("the list", |cx| state.read_with(cx, |s, _| s.code_action_menu_state().open));
+    rig.cx.simulate_keystrokes("enter");
+    rig.until("the fix", |cx| view.read_with(cx, |v, cx| v.text(cx)) == "_let value = 1;\n");
+}
