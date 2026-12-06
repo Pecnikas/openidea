@@ -395,6 +395,20 @@ fn a_preview_tab_is_replaced_by_the_next_preview_and_becomes_normal_on_open_or_p
 }
 
 #[gpui_kit::test]
+fn a_normal_open_right_after_a_preview_open_of_a_file_not_yet_loaded_stays_a_normal_tab(cx: &mut TestAppContext) {
+    let all = names(2);
+    let mut rig = rig(cx, &all);
+    let file = rig.project.join(&all[0]);
+    area(&mut rig, |a, window, cx| {
+        a.open_preview(file.clone(), window, cx);
+        a.open(file, None, window, cx);
+    });
+    rig.until("the tab", |r| r.tabs() == 1);
+    rig.cx.run_until_parked();
+    assert!(rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).preview_path(cx)).is_none());
+}
+
+#[gpui_kit::test]
 fn editing_a_preview_tab_makes_it_a_normal_tab(cx: &mut TestAppContext) {
     let all = names(1);
     let mut rig = rig(cx, &all);

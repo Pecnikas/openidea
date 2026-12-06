@@ -107,6 +107,8 @@ fn rig_with(cx: &mut TestAppContext, layout: impl FnOnce(&std::path::Path)) -> R
     });
     let mut rig = Rig { ws, cx: VisualTestContext::from_window(handle, cx), project, _dir: dir };
     rig.until("the listing", |r| r.visible().iter().any(|n| n == "bee.txt"));
+    let base: Vec<String> = rig.visible().into_iter().filter(|n| ["sub", "a.txt", "b.txt", "bee.txt"].contains(&n.as_str())).collect();
+    assert_eq!(base, ["sub", "a.txt", "b.txt", "bee.txt"]);
     rig
 }
 
@@ -576,6 +578,44 @@ fn single_child_folders_show_as_one_row_that_opens_and_closes_as_one(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn a_new_item_in_an_opened_chain_row_draws_its_name_editor_and_turning_compact_off_keeps_the_chain_open(
+    cx: &mut TestAppContext,
+) {
+    let mut rig = rig_with(cx, compact_layout);
+    rig.until("the source chain", |r| r.visible().contains(&"src/main/kotlin".to_owned()));
+    let row = rig.visible().iter().position(|n| n == "src/main/kotlin").unwrap();
+    rig.click(Box::leak(format!("tree-row-{row}").into_boxed_str()));
+    rig.until("the package chain", |r| r.visible().contains(&"com.acme.orders".to_owned()));
+    let row = rig.visible().iter().position(|n| n == "com.acme.orders").unwrap();
+    rig.click(Box::leak(format!("tree-row-{row}").into_boxed_str()));
+    rig.until("the chain open", |r| r.visible().contains(&"Order.kt".to_owned()));
+
+    let kotlin = ide_gpui::newfile::TEMPLATES.iter().position(|t| t.name == "Kotlin Class/File").unwrap();
+    let tree = rig.tree();
+    rig.cx.update(|window, cx| tree.update(cx, |t, cx| t.new_from_template(kotlin, 0, window, cx)));
+    rig.cx.run_until_parked();
+    rig.bounds("tree-inline");
+    assert!(rig.visible().contains(&"Order.kt".to_owned()), "the folders stay open: {:?}", rig.visible());
+
+    rig.cx.simulate_keystrokes("escape");
+    rig.cx.update(|window, cx| tree.update(cx, |t, cx| t.run_command(41, window, cx)));
+    rig.cx.run_until_parked();
+    assert!(rig.visible().contains(&"orders".to_owned()), "the plain folders stay open: {:?}", rig.visible());
+    assert!(rig.visible().contains(&"Order.kt".to_owned()));
+}
+
+#[gpui_kit::test]
+fn a_single_click_opens_a_normal_tab_when_files_open_with_a_single_click(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.click("tree-options-button");
+    rig.click("tree-options-29");
+    let a = rig.visible().iter().position(|n| n == "a.txt").unwrap();
+    rig.click(["tree-row-0", "tree-row-1", "tree-row-2", "tree-row-3", "tree-row-4"][a]);
+    rig.until("the tab", |r| r.ws.read_with(&r.cx, |w, cx| w.editors().read(cx).active().is_some_and(|v| v.read(cx).path.ends_with("a.txt"))));
+    assert!(rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).preview_path(cx)).is_none());
+}
+
+#[gpui_kit::test]
 fn a_file_inside_a_compacted_chain_is_revealed_and_selected(cx: &mut TestAppContext) {
     let mut rig = rig_with(cx, compact_layout);
     rig.until("the chain", |r| r.visible().contains(&"pkg/a/b".to_owned()));
@@ -634,17 +674,24 @@ fn the_external_libraries_node_lists_go_modules_when_opened(cx: &mut TestAppCont
     let cache = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(cache.path().join("example.com/lib@v1.0.0")).unwrap();
     std::fs::write(cache.path().join("example.com/lib@v1.0.0/lib.go"), "package lib\n").unwrap();
-    // SAFETY: no other test reads GOMODCACHE.
-    unsafe { std::env::set_var("GOMODCACHE", cache.path()) };
     let mut rig = rig_with(cx, |project| {
         std::fs::write(project.join("go.sum"), "example.com/lib v1.0.0 h1:x=\nexample.com/lib v1.0.0/go.mod h1:y=\n").unwrap();
     });
+    let go_mod_cache = Some(cache.path().to_path_buf());
+    rig.tree().update(&mut rig.cx, |t, _| t.set_caches(ide_gpui::modules::Caches { go_mod_cache, ..Default::default() }));
     rig.until("the libraries node", |r| r.tree().read_with(&r.cx, |t, _| !t.extra_roots().is_empty()));
     let at = rig.visible().len();
     let row: &'static str = Box::leak(format!("tree-row-{at}").into_boxed_str());
     assert_eq!(rig.tree().read_with(&rig.cx, |t, _| t.extra_roots()[0].0.clone()), "External Libraries");
     rig.click(row);
     rig.until("the module", |r| r.visible().contains(&"lib@v1.0.0".to_owned()));
+
+    let module = rig.visible().iter().position(|n| n == "lib@v1.0.0").unwrap();
+    rig.click(Box::leak(format!("tree-row-{module}").into_boxed_str()));
+    let tree = rig.tree();
+    rig.cx.update(|window, cx| tree.update(cx, |t, cx| t.new_from_template(0, 0, window, cx)));
+    rig.cx.run_until_parked();
+    assert!(rig.tree().read_with(&rig.cx, |t, _| t.inline_input()).is_none(), "no name editor in a library");
 }
 
 #[gpui_kit::test]

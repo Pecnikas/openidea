@@ -486,7 +486,9 @@ pub struct Tree {
     roots: Vec<SourceFolder>,
     extras: Vec<Extra>,
     /// The library roots of the External Libraries node, read when it is first expanded.
-    libs: Option<Vec<PathBuf>>,
+    /// The library roots with whether each is a folder (a jar is not).
+    libs: Option<Vec<(PathBuf, bool)>>,
+    caches: crate::modules::Caches,
     focus: FocusHandle,
     overlay: Entity<Overlay>,
     bookmarks: Option<Entity<crate::bookmarks::Bookmarks>>,
@@ -555,6 +557,7 @@ impl Tree {
             roots: Vec::new(),
             extras: Vec::new(),
             libs: None,
+            caches: crate::modules::Caches::from_env(),
             focus: cx.focus_handle(),
             overlay,
             bookmarks: None,
@@ -590,6 +593,11 @@ impl Tree {
         let root = self.root.as_deref()?;
         let name = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
         Some((name, tilde(root)))
+    }
+
+    /// Reads the library roots from `caches` instead of the environment.
+    pub fn set_caches(&mut self, caches: crate::modules::Caches) {
+        self.caches = caches;
     }
 
     /// The extra top-level rows: module roots outside the project (with their path) and the scratches.
@@ -670,23 +678,33 @@ impl Tree {
     }
 
     fn load(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let task = self.backend.call(cx, {
-            let dir = dir.clone();
-            move |host, w| async move { ops::fs::fs_read_dir(&host, &w, dir).await }
-        });
+        self.load_all(vec![dir], window, cx);
+    }
+
+    /// Reads the folders together and rebuilds the rows once.
+    fn load_all(&mut self, dirs: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let tasks: Vec<_> = dirs
+            .iter()
+            .map(|dir| {
+                let dir = dir.clone();
+                self.backend.call(cx, move |host, w| async move { ops::fs::fs_read_dir(&host, &w, dir).await })
+            })
+            .collect();
         cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
+            let results = futures::future::join_all(tasks).await;
             this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok(entries) => {
-                        this.children.insert(dir.clone(), entries);
-                        this.prefetch(&dir, window, cx);
-                    }
-                    Err(e) => {
-                        let message = format!("Cannot read {}: {}", dir.display(), e.message);
-                        this.overlay.update(cx, |o, cx| o.notify(Level::Error, message, cx));
-                        this.children.remove(&dir);
-                        this.expanded.remove(&dir);
+                for (dir, result) in dirs.into_iter().zip(results) {
+                    match result {
+                        Ok(entries) => {
+                            this.children.insert(dir.clone(), entries);
+                            this.prefetch(&dir, window, cx);
+                        }
+                        Err(e) => {
+                            let message = format!("Cannot read {}: {}", dir.display(), e.message);
+                            this.overlay.update(cx, |o, cx| o.notify(Level::Error, message, cx));
+                            this.children.remove(&dir);
+                            this.expanded.remove(&dir);
+                        }
                     }
                 }
                 this.rebuild();
@@ -727,18 +745,24 @@ impl Tree {
     /// The module folders outside the project and the scratches folder, listed after the project's own rows.
     fn load_extras(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
+        let started = root.clone();
         let task = self.backend.call(cx, move |host, w| async move {
             let build = ops::build::build_model(&host, &w).await.ok();
             let attached = ops::project::project_workspace_members(&host, &w)
                 .map(|members| members.into_iter().map(|m| m.root.into_path_buf()).collect())
                 .unwrap_or_default();
-            let modules = crate::modules::module_dirs(&root, build.as_ref(), attached);
+            let modules = tokio::task::spawn_blocking(move || crate::modules::module_dirs(&root, build.as_ref(), attached))
+                .await
+                .unwrap_or_default();
             let scratches = ops::fs::fs_scratches_dir(&host).ok().map(|d| d.into_path_buf());
             Ok((modules, scratches))
         });
         cx.spawn(async move |this, cx| {
             if let Ok((modules, scratches)) = task.await {
                 this.update(cx, |this, cx| {
+                    if this.root.as_ref() != Some(&started) {
+                        return;
+                    }
                     let name = |p: &Path| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
                     this.extras = modules
                         .into_iter()
@@ -798,8 +822,8 @@ impl Tree {
                 .map(|e| e.path.to_path_buf())
                 .collect()
         };
-        for dir in next {
-            self.load(dir, window, cx);
+        if !next.is_empty() {
+            self.load_all(next, window, cx);
         }
     }
 
@@ -823,8 +847,8 @@ impl Tree {
             detail: None,
         });
         if self.expanded.contains(node) {
-            for lib in self.libs.iter().flatten() {
-                let dir = lib.is_dir();
+            for (lib, dir) in self.libs.iter().flatten() {
+                let dir = *dir;
                 rows.push(Row {
                     path: lib.clone(),
                     name: lib.file_name().map_or_else(|| lib.display().to_string(), |n| n.to_string_lossy().into_owned()),
@@ -948,13 +972,26 @@ impl Tree {
     /// The library roots of the project, read off the UI thread.
     fn load_libs(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
+        let started = root.clone();
+        let caches = self.caches.clone();
         let task = self.backend.call(cx, move |host, w| async move {
             let build = ops::build::build_model(&host, &w).await.ok();
-            Ok(crate::modules::library_roots(&root, build.as_ref()))
+            Ok(tokio::task::spawn_blocking(move || {
+                let libs = crate::modules::library_roots(&root, build.as_ref(), &caches);
+                libs.into_iter().map(|l| {
+                    let dir = l.is_dir();
+                    (l, dir)
+                }).collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default())
         });
         cx.spawn(async move |this, cx| {
             let libs = task.await.unwrap_or_default();
             this.update(cx, |this, cx| {
+                if this.root.as_ref() != Some(&started) {
+                    return;
+                }
                 this.libs = Some(libs);
                 this.rebuild();
                 cx.notify();
@@ -964,9 +1001,19 @@ impl Tree {
         .detach();
     }
 
+    /// Opens `dir` and the loaded folders above it that a compacted chain row folds into it.
+    fn open_chain(&mut self, dir: &Path) {
+        self.expanded.insert(dir.to_path_buf());
+        for up in dir.ancestors().skip(1).take_while(|a| self.children.contains_key(*a)) {
+            if !self.expanded.insert(up.to_path_buf()) {
+                break;
+            }
+        }
+    }
+
     fn toggle(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if !self.expanded.remove(&path) {
-            self.expanded.insert(path.clone());
+            self.open_chain(&path);
             if path == libraries_node() {
                 if self.libs.is_none() {
                     self.load_libs(cx);
@@ -1202,6 +1249,9 @@ impl Tree {
         cx: &mut Context<Self>,
     ) {
         let Some(dir) = self.target_dir().or_else(|| self.root.clone()) else { return };
+        if self.deny_write(&dir, cx) {
+            return;
+        }
         let input = cx.new(|cx| InputState::new(window, cx));
         let subscription = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => {
@@ -1223,7 +1273,7 @@ impl Tree {
             }
             _ => {}
         });
-        self.expanded.insert(dir.clone());
+        self.open_chain(&dir);
         if !self.children.contains_key(&dir) {
             self.load(dir.clone(), window, cx);
         }
@@ -1278,7 +1328,7 @@ impl Tree {
             }
         });
         self.after(task, dir.clone(), window, cx, move |this, window, cx| {
-            this.expanded.insert(dir.clone());
+            this.open_chain(&dir);
             this.select(path.clone(), cx);
             this.load(dir, window, cx);
             if !folder {
@@ -1328,7 +1378,7 @@ impl Tree {
             }
         });
         self.after(task, dir.clone(), window, cx, move |this, window, cx| {
-            this.expanded.insert(dir.clone());
+            this.open_chain(&dir);
             this.load(dir, window, cx);
             cx.emit(TreeEvent::Open(path));
         });
@@ -1361,7 +1411,16 @@ impl Tree {
         self.root.as_deref() == Some(path)
             || self.extras.iter().any(|e| e.path == path)
             || path == libraries_node()
-            || self.libs.iter().flatten().any(|l| path.starts_with(l))
+            || self.libs.iter().flatten().any(|(l, _)| path.starts_with(l))
+    }
+
+    /// The External Libraries node and the library folders are not written to.
+    fn deny_write(&self, dir: &Path, cx: &mut Context<Self>) -> bool {
+        let denied = dir == libraries_node() || self.libs.iter().flatten().any(|(l, _)| dir.starts_with(l));
+        if denied {
+            self.overlay.update(cx, |o, cx| o.notify(Level::Error, "External libraries are read-only", cx));
+        }
+        denied
     }
 
     fn selected_item(&self, cx: &mut Context<Self>) -> Option<PathBuf> {
@@ -1687,7 +1746,14 @@ impl Tree {
             }
             NEW_PACKAGE => self.new_package(PackageKind::Jvm, window, cx),
             NEW_PY_PACKAGE => self.new_package(PackageKind::Python, window, cx),
-            CUT | COPY => self.clip = Some((paths, command == CUT)),
+            CUT | COPY => {
+                let cut = command == CUT;
+                let paths: Vec<PathBuf> =
+                    paths.into_iter().filter(|p| if cut { !self.is_fixed(p) } else { p != libraries_node() }).collect();
+                if !paths.is_empty() {
+                    self.clip = Some((paths, cut));
+                }
+            }
             PASTE => self.paste(window, cx),
             P_ABS => cx.write_to_clipboard(joined(paths.iter().map(|p| p.display().to_string()).collect())),
             P_NAME => cx.write_to_clipboard(joined(
@@ -1905,6 +1971,9 @@ impl Tree {
     /// A drop of tree rows on a folder: the Move dialog (Copy with alt) opens for them, as for Cut and Paste.
     fn drop_on(&mut self, dir: Option<PathBuf>, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dir) = dir else { return };
+        if self.deny_write(&dir, cx) {
+            return;
+        }
         let paths: Vec<PathBuf> =
             paths.into_iter().filter(|p| !self.is_fixed(p) && p.parent() != Some(dir.as_path())).collect();
         if !paths.is_empty() {
@@ -1920,6 +1989,10 @@ impl Tree {
     }
 
     fn transfer(&mut self, paths: Vec<PathBuf>, dir: PathBuf, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.deny_write(&dir, cx) {
+            return;
+        }
+        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| !cut || !self.is_fixed(p)).collect();
         if cut && paths.iter().any(|p| self.blocked_by_unsaved(p, cx)) {
             return;
         }
@@ -2184,6 +2257,7 @@ impl Render for Tree {
                                     cx.notify();
                                 } else if event.click_count() < 2
                                     && this.preview_tab
+                                    && !this.single_click_open
                                     && this.rows.get(i).is_some_and(|r| !r.dir && !r.new)
                                 {
                                     this.select_preview(i, cx);

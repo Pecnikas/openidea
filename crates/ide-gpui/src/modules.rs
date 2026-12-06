@@ -31,7 +31,8 @@ pub fn outside_roots(root: &Path, dirs: Vec<PathBuf>) -> Vec<PathBuf> {
 pub fn cargo_members(manifest: &str) -> Vec<String> {
     let Some(table) = manifest.split("[workspace]").nth(1) else { return Vec::new() };
     let table = table.split("\n[").next().unwrap_or(table);
-    let Some(list) = table.split("members").nth(1).and_then(|r| r.split_once('[')).and_then(|(_, r)| r.split_once(']')) else {
+    let start = table.match_indices("members").find(|(i, _)| !table[..*i].ends_with(|c: char| c == '-' || c.is_alphanumeric() || c == '_'));
+    let Some(list) = start.and_then(|(i, _)| table[i..].split_once('[')).and_then(|(_, r)| r.split_once(']')) else {
         return Vec::new();
     };
     list.0.split('"').skip(1).step_by(2).filter(|m| !m.contains(['*', '?'])).map(str::to_owned).collect()
@@ -105,11 +106,18 @@ pub fn registry_sources(cargo_home: &Path, packages: &[(String, String)]) -> Vec
     dirs
 }
 
-/// The standard library sources of the installed Rust toolchains (`rust-src` component).
+/// The standard library sources (`rust-src` component) of the default toolchain of `settings.toml`, else of every installed one.
 pub fn rust_std_sources(rustup_home: &Path) -> Vec<PathBuf> {
+    let default = std::fs::read_to_string(rustup_home.join("settings.toml")).ok().and_then(|s| {
+        s.lines().find_map(|l| l.strip_prefix("default_toolchain")?.trim_start().strip_prefix('=').map(|v| v.trim().trim_matches('"').to_owned()))
+    });
     let Ok(toolchains) = std::fs::read_dir(rustup_home.join("toolchains")) else { return Vec::new() };
-    let mut dirs: Vec<PathBuf> =
-        toolchains.flatten().map(|t| t.path().join("lib/rustlib/src/rust/library")).filter(|d| d.is_dir()).collect();
+    let mut dirs: Vec<PathBuf> = toolchains
+        .flatten()
+        .filter(|t| default.as_deref().is_none_or(|d| t.file_name().to_string_lossy() == d))
+        .map(|t| t.path().join("lib/rustlib/src/rust/library"))
+        .filter(|d| d.is_dir())
+        .collect();
     dirs.sort();
     dirs
 }
@@ -156,24 +164,43 @@ fn env_dir(var: &str, fallback: &str) -> Option<PathBuf> {
     std::env::var_os(var).map(PathBuf::from).or_else(|| dirs::home_dir().map(|h| h.join(fallback)))
 }
 
+/// The cache folders the library roots are read from.
+#[derive(Clone, Default)]
+pub struct Caches {
+    pub cargo_home: Option<PathBuf>,
+    pub rustup_home: Option<PathBuf>,
+    pub go_mod_cache: Option<PathBuf>,
+    pub gradle_home: Option<PathBuf>,
+}
+
+impl Caches {
+    pub fn from_env() -> Self {
+        Self {
+            cargo_home: env_dir("CARGO_HOME", ".cargo"),
+            rustup_home: env_dir("RUSTUP_HOME", ".rustup"),
+            go_mod_cache: std::env::var_os("GOMODCACHE")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("GOPATH").map(|p| PathBuf::from(p).join("pkg/mod")))
+                .or_else(|| dirs::home_dir().map(|h| h.join("go/pkg/mod"))),
+            gradle_home: env_dir("GRADLE_USER_HOME", ".gradle"),
+        }
+    }
+}
+
 /// The library roots of `root`: crate sources of its `Cargo.lock`, the Rust std sources, Go modules of its `go.sum`, Gradle and Maven jars.
-pub fn library_roots(root: &Path, build: Option<&ide_build::BuildModel>) -> Vec<PathBuf> {
+pub fn library_roots(root: &Path, build: Option<&ide_build::BuildModel>, caches: &Caches) -> Vec<PathBuf> {
     let mut libs = Vec::new();
-    if let (Ok(lock), Some(home)) = (std::fs::read_to_string(root.join("Cargo.lock")), env_dir("CARGO_HOME", ".cargo")) {
-        libs.extend(registry_sources(&home, &cargo_lock_packages(&lock)));
-        libs.extend(env_dir("RUSTUP_HOME", ".rustup").iter().flat_map(|h| rust_std_sources(h)));
+    if let (Ok(lock), Some(home)) = (std::fs::read_to_string(root.join("Cargo.lock")), &caches.cargo_home) {
+        libs.extend(registry_sources(home, &cargo_lock_packages(&lock)));
+        libs.extend(caches.rustup_home.iter().flat_map(|h| rust_std_sources(h)));
     }
     if let Ok(sum) = std::fs::read_to_string(root.join("go.sum")) {
-        let cache = std::env::var_os("GOMODCACHE")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("GOPATH").map(|p| PathBuf::from(p).join("pkg/mod")))
-            .or_else(|| dirs::home_dir().map(|h| h.join("go/pkg/mod")));
-        libs.extend(cache.iter().flat_map(|c| go_module_dirs(c, &sum)));
+        libs.extend(caches.go_mod_cache.iter().flat_map(|c| go_module_dirs(c, &sum)));
     }
     if let Some(build) = build {
         let deps = ide_build::dependency_coordinates(root, build);
         let maven = ide_build::maven::local_repository_for(&[]);
-        libs.extend(dependency_jars(&deps, maven.as_deref().unwrap_or(Path::new("")), &env_dir("GRADLE_USER_HOME", ".gradle").unwrap_or_default()));
+        libs.extend(dependency_jars(&deps, maven.as_deref().unwrap_or(Path::new("")), &caches.gradle_home.clone().unwrap_or_default()));
     }
     libs
 }
@@ -187,6 +214,7 @@ mod tests {
     fn cargo_members_are_the_quoted_names_without_globs() {
         let toml = "[package]\nname=\"x\"\n[workspace]\nresolver = \"2\"\nmembers = [\n  \"app\", # the app\n  \"../shared\",\n  \"crates/*\",\n]\n[dependencies]\nmembers = [\"no\"]\n";
         assert_eq!(cargo_members(toml), ["app", "../shared"]);
+        assert_eq!(cargo_members("[workspace]\ndefault-members = [\"x\"]\nmembers = [\"a\"]\n"), ["a"]);
         assert!(cargo_members("[package]\nname = \"x\"\n").is_empty());
     }
 
@@ -225,6 +253,10 @@ mod tests {
 
         std::fs::create_dir_all(base.join("rustup/toolchains/stable/lib/rustlib/src/rust/library")).unwrap();
         assert_eq!(rust_std_sources(&base.join("rustup")).len(), 1);
+        std::fs::create_dir_all(base.join("rustup/toolchains/nightly/lib/rustlib/src/rust/library")).unwrap();
+        assert_eq!(rust_std_sources(&base.join("rustup")).len(), 2);
+        std::fs::write(base.join("rustup/settings.toml"), "default_toolchain = \"stable\"\n").unwrap();
+        assert_eq!(rust_std_sources(&base.join("rustup")), [base.join("rustup/toolchains/stable/lib/rustlib/src/rust/library")]);
 
         std::fs::create_dir_all(base.join("mod/github.com/!burnt!sushi/toml@v1.0.0")).unwrap();
         let sum = "github.com/BurntSushi/toml v1.0.0 h1:x=\ngithub.com/BurntSushi/toml v1.0.0/go.mod h1:y=\ngithub.com/none/x v1.0.0 h1:z=\n";
