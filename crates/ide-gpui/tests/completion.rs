@@ -120,8 +120,7 @@ fn an_item_its_server_inserts_runs_its_command_and_the_edit_arrives(cx: &mut Tes
     );
 }
 
-#[gpui_kit::test]
-fn backspace_inside_the_typed_word_keeps_the_menu_open_and_leaving_it_closes_it(cx: &mut TestAppContext) {
+fn typing_rig(cx: &mut TestAppContext) -> (common::Rig, gpui_kit::Entity<gpui_kit::component::input::EditorState>) {
     let (mut rig, _) = rig_fake(cx, &[("a.fk", b"")]);
     let file = rig.project().join("a.fk");
     rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx)));
@@ -130,23 +129,69 @@ fn backspace_inside_the_typed_word_keeps_the_menu_open_and_leaving_it_closes_it(
     let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
     let state = view.read_with(&rig.cx, |v, _| v.state.clone());
     state.update_in(&mut rig.cx, |s, window, cx| s.focus(window, cx));
+    (rig, state)
+}
 
-    let wait = |rig: &mut common::Rig, what: &str, query: &'static str| {
-        let s = state.clone();
-        rig.until(what, move |cx| {
-            cx.executor().advance_clock(Duration::from_millis(30));
-            s.read_with(cx, |s, _| s.completion_menu_state().open && s.completion_menu_state().query == query)
-        });
-    };
+fn menu_for(rig: &mut common::Rig, state: &gpui_kit::Entity<gpui_kit::component::input::EditorState>, query: &'static str) {
+    let s = state.clone();
+    rig.until(query, move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        s.read_with(cx, |s, _| s.completion_menu_state().open && s.completion_menu_state().query == query)
+    });
+}
+
+fn stays_closed(rig: &mut common::Rig, state: &gpui_kit::Entity<gpui_kit::component::input::EditorState>) {
+    for _ in 0..5 {
+        rig.cx.executor().advance_clock(Duration::from_millis(30));
+        rig.cx.run_until_parked();
+    }
+    assert!(!state.read_with(&rig.cx, |s, _| s.completion_menu_state().open));
+}
+
+#[gpui_kit::test]
+fn backspace_inside_the_typed_word_keeps_the_menu_open_and_leaving_it_closes_it(cx: &mut TestAppContext) {
+    let (mut rig, state) = typing_rig(cx);
     rig.cx.simulate_keystrokes(".");
-    wait(&mut rig, "the menu", ".");
+    menu_for(&mut rig, &state, ".");
     rig.cx.simulate_keystrokes("a l");
-    wait(&mut rig, "the menu for .al", ".al");
+    menu_for(&mut rig, &state, ".al");
     rig.cx.simulate_keystrokes("backspace");
-    wait(&mut rig, "the menu for .a after backspace", ".a");
+    menu_for(&mut rig, &state, ".a");
     rig.cx.simulate_keystrokes("backspace");
-    wait(&mut rig, "the menu for . after backspace", ".");
+    menu_for(&mut rig, &state, ".");
     rig.cx.simulate_keystrokes("backspace");
-    rig.cx.run_until_parked();
-    assert!(!state.read_with(&rig.cx, |s, _| s.completion_menu_state().open), "the dot is gone");
+    stays_closed(&mut rig, &state);
+}
+
+#[gpui_kit::test]
+fn two_backspaces_before_the_reply_keep_the_session(cx: &mut TestAppContext) {
+    let (mut rig, state) = typing_rig(cx);
+    rig.cx.simulate_keystrokes(". a l p");
+    menu_for(&mut rig, &state, ".alp");
+    rig.cx.simulate_keystrokes("backspace backspace");
+    menu_for(&mut rig, &state, ".a");
+}
+
+#[gpui_kit::test]
+fn backspace_after_an_empty_reply_asks_again(cx: &mut TestAppContext) {
+    let (mut rig, state) = typing_rig(cx);
+    rig.cx.simulate_keystrokes(". a");
+    menu_for(&mut rig, &state, ".a");
+    rig.cx.simulate_keystrokes("q");
+    stays_closed(&mut rig, &state);
+    rig.cx.simulate_keystrokes("backspace");
+    menu_for(&mut rig, &state, ".a");
+}
+
+#[gpui_kit::test]
+fn backspace_after_escape_or_a_caret_move_stays_closed(cx: &mut TestAppContext) {
+    let (mut rig, state) = typing_rig(cx);
+    rig.cx.simulate_keystrokes(". a l p");
+    menu_for(&mut rig, &state, ".alp");
+    rig.cx.simulate_keystrokes("escape backspace");
+    stays_closed(&mut rig, &state);
+    rig.cx.simulate_keystrokes("p");
+    menu_for(&mut rig, &state, ".alp");
+    rig.cx.simulate_keystrokes("left backspace");
+    stays_closed(&mut rig, &state);
 }

@@ -561,6 +561,10 @@ fn template_item(row: &crate::templates::Row, text: &Rope, offset: usize) -> Com
 /// Whether the caret at `offset` is outside strings and comments, as the web's `inCommentOrString` tells: the byte
 /// after the caret is not inside one, nor the byte before unless that is the closing quote of a string.
 pub fn in_code(state: &gpui_kit::component::input::EditorState, offset: usize) -> bool {
+    // The request may be older than the text: a held backspace shortens it before the answer is built.
+    if offset > state.text().len() {
+        return true;
+    }
     let Some(prev) = state.text().chars_at(offset).reversed().next() else { return true };
     let before = state.in_string_or_comment(offset - prev.len_utf8());
     !(before && (state.in_string_or_comment(offset) || !matches!(prev, '"' | '\'' | '`')))
@@ -578,7 +582,7 @@ pub fn highlight(typed: &str, item: &lsp_types::CompletionItem) -> Vec<Range<usi
     if name != item.label {
         return Vec::new();
     }
-    let word = typed.trim_start_matches(|c: char| !(c.is_alphanumeric() || c == '_'));
+    let word = typed.rsplit(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or(typed);
     let Some(m) = crate::fuzzy::fuzzy(word, name) else { return Vec::new() };
     let at: Vec<usize> = name.char_indices().map(|(i, _)| i).chain([name.len()]).collect();
     m.ranges.into_iter().map(|r| at[r.start]..at[r.end]).collect()
@@ -786,7 +790,8 @@ impl CompletionProvider for Provider {
         let character = trigger
             .trigger_character
             .filter(|_| trigger.trigger_kind == lsp_types::CompletionTriggerKind::TRIGGER_CHARACTER)
-            .filter(|t| t.chars().count() == 1 && !t.chars().all(char::is_alphanumeric));
+            .and_then(|t| t.chars().last().map(String::from))
+            .filter(|t| !t.chars().all(|c| c.is_alphanumeric() || c == '_'));
         let only_templates = self.templates_only.get();
         let ask = (!only_templates).then(|| {
             self.ask(&self.completion, text.len(), cx, move |host, w, id, doc| async move {
@@ -1349,6 +1354,7 @@ mod tests {
     fn matched_letters_are_found_behind_the_trigger_dot() {
         let item = |label: &str| lsp_types::CompletionItem { label: label.into(), ..Default::default() };
         assert_eq!(super::highlight(".ti", &item("time")), vec![0..2]);
+        assert_eq!(super::highlight("date.ti", &item("time")), vec![0..2]);
         assert_eq!(super::highlight(".ti", &item("timezoneOffset")), vec![0..2]);
         assert_eq!(super::highlight(".gY", &item("getYear")), vec![0..1, 3..4]);
         assert!(super::highlight(".", &item("time")).is_empty());

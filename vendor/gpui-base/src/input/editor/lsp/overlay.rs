@@ -13,8 +13,8 @@ pub struct CompletionMenuState {
     /// OpenIDEA: the row the menu has selected and whether the user moved it with the keys.
     pub selected: usize,
     pub focused: bool,
-    /// OpenIDEA: the menu was open when the last hide came (an edit hides it before the trigger runs).
-    pub(super) was_open: bool,
+    /// OpenIDEA: a menu was asked for and nothing but an edit has hidden it since; deleting inside the word asks again.
+    pub(super) session: bool,
     revision: u64,
 }
 

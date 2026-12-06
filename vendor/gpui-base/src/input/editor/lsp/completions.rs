@@ -289,9 +289,9 @@ impl InputBaseState<EditorMode> {
             return;
         };
 
-        // OpenIDEA: a deletion inside the typed word keeps an open menu and filters it again.
+        // OpenIDEA: a deletion inside the typed word keeps the session and filters again.
         let reopen = new_text.is_empty()
-            && self.extras.context_menu_content.completion.was_open
+            && self.extras.context_menu_content.completion.session
             && self
                 .extras
                 .context_menu_content
@@ -299,6 +299,7 @@ impl InputBaseState<EditorMode> {
                 .trigger_start_offset
                 .is_some_and(|latched| latched < new_offset);
         if !reopen && !provider.is_completion_trigger(start, new_text, cx) {
+            self.extras.context_menu_content.completion.session = false;
             return;
         }
 
@@ -425,6 +426,7 @@ impl InputBaseState<EditorMode> {
             .context_menu_content
             .completion
             .trigger_start_offset = Some(start_offset);
+        self.extras.context_menu_content.completion.session = true;
         self.extras
             .context_menu_content
             .completion
@@ -470,7 +472,7 @@ impl InputBaseState<EditorMode> {
 
     pub(crate) fn hide_context_menu(&mut self, cx: &mut Context<Self>) {
         let menu = &mut self.extras.context_menu_content.completion;
-        menu.was_open = menu.open;
+        menu.session &= self.keep_completion_session;
         self.extras.context_menu_content.completion.open = false;
         self.extras.context_menu_content.code_action.open = false;
         self.extras.context_menu_task = Task::ready(Ok(()));

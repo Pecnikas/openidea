@@ -649,6 +649,8 @@ pub struct InputBaseState<M: InputModeKind> {
     _pending_update: bool,
     /// A flag to indicate if we should ignore the next completion event.
     pub(super) silent_replace_text: bool,
+    /// OpenIDEA: the hide of the menu belongs to an edit, which keeps its completion session.
+    pub(super) keep_completion_session: bool,
     /// A flag to indicate if we should emit InputEvents.
     pub(super) emit_events: bool,
 
@@ -1146,6 +1148,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             accepted_data: None,
             overlay_action_handler: None,
             silent_replace_text: false,
+            keep_completion_session: false,
             emit_events: true,
             _subscriptions,
             _pending_update: false,
@@ -4886,7 +4889,9 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         // Every edit invalidates provider responses for the previous document,
         // including deletion and indentation which do not trigger completion.
+        self.keep_completion_session = true;
         M::hide_context_menu(self, cx);
+        self.keep_completion_session = false;
         M::clear_inline_completion(self, cx);
 
         // Sort descending by start so applying front-of-vec first edits the
