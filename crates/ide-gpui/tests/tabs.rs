@@ -422,3 +422,18 @@ fn editing_a_preview_tab_makes_it_a_normal_tab(cx: &mut TestAppContext) {
     rig.cx.simulate_input("x");
     rig.until("the edit", |r| shown(r).is_none());
 }
+
+#[gpui_kit::test]
+fn a_file_deleted_on_disk_closes_its_unmodified_tab(cx: &mut TestAppContext) {
+    let all = names(2);
+    let mut rig = rig(cx, &all);
+    rig.open(&all[0]);
+    rig.open(&all[1]);
+    let gone = rig.project.join(&all[0]);
+    std::fs::remove_file(&gone).unwrap();
+    let events = rig.ws.read_with(&rig.cx, |w, _| w.backend().events.clone());
+    let event = ide_core::IdeEvent::FsChanged { created: vec![], modified: vec![], removed: vec![gone.into()], ignore_rules: vec![] };
+    rig.cx.update(|_, cx| events.update(cx, |_, cx| cx.emit(ide_gpui::backend::BackendEvent::Ide(event))));
+    rig.until("the tab of the deleted file closed", |r| r.tabs() == 1);
+    assert_eq!(rig.active_name().as_deref(), Some(all[1].as_str()));
+}

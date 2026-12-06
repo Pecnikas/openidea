@@ -458,7 +458,13 @@ impl Workspace {
                 WelcomeEvent::Browse => this.browse(window, cx),
                 WelcomeEvent::Open(path) => this.open_project(path.clone(), None, window, cx),
             }),
-            cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, _, cx| {
+            cx.subscribe_in(&backend.events.clone(), window, |this, _, event: &BackendEvent, window, cx| {
+                if let BackendEvent::Ide(IdeEvent::FsChanged { removed, .. }) = event {
+                    // The web closes the unmodified tabs of removed files; a path that is back (an atomic save) keeps its tab.
+                    for gone in removed.iter().filter(|p| !p.exists()) {
+                        this.editors.update(cx, |a, cx| a.forget_under(gone, window, cx));
+                    }
+                }
                 this.on_backend(event, cx)
             }),
             cx.observe_in(&editors, window, |this, editors, window, cx| {
@@ -1860,6 +1866,7 @@ impl Workspace {
 
     fn header(&self, tool: ToolId, cx: &mut Context<Self>) -> Div {
         let p = *theme::palette(cx);
+        let menu_open = self.tree.read(cx).options_open() || self.options_menu.is_some();
         let button = |id: SharedString, icon: &'static str, tip: &'static str, cx: &App| {
             div()
                 .id(id.clone())
@@ -1872,7 +1879,7 @@ impl Workspace {
                 .cursor_pointer()
                 .hover(|d| d.bg(p.toolbar_hover))
                 .child(icons::icon(icon, metrics::ICON, cx))
-                .tooltip(theme::tooltip(tip))
+                .when(!menu_open, |d| d.tooltip(theme::tooltip(tip)))
         };
         let project = tool == ToolId::Project;
         let (tree, autoscroll) = (self.tree.clone(), self.tree.read(cx).autoscroll());

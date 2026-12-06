@@ -122,6 +122,26 @@ pub fn rust_std_sources(rustup_home: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+/// The std sources inside a toolchain sysroot, when the `rust-src` component is installed there.
+pub fn std_library_in(sysroot: &Path) -> Option<PathBuf> {
+    Some(sysroot.join("lib/rustlib/src/rust/library")).filter(|d| d.is_dir())
+}
+
+/// The std sources of the toolchain `rustc` resolves to in `root` (the project's `rust-toolchain`, PATH and env), else of the rustup settings.
+fn rust_std_for_project(root: &Path, rustup_home: Option<&Path>) -> Vec<PathBuf> {
+    let sysroot = std::process::Command::new("rustc")
+        .args(["--print", "sysroot"])
+        .current_dir(root)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8(o.stdout).ok());
+    match sysroot.and_then(|s| std_library_in(Path::new(s.trim()))) {
+        Some(dir) => vec![dir],
+        None => rustup_home.map(rust_std_sources).unwrap_or_default(),
+    }
+}
+
 /// The module folders of a `go.sum` inside the module cache; capitals are escaped as `!` and the lower letter.
 pub fn go_module_dirs(mod_cache: &Path, go_sum: &str) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = go_sum
@@ -192,7 +212,9 @@ pub fn library_roots(root: &Path, build: Option<&ide_build::BuildModel>, caches:
     let mut libs = Vec::new();
     if let (Ok(lock), Some(home)) = (std::fs::read_to_string(root.join("Cargo.lock")), &caches.cargo_home) {
         libs.extend(registry_sources(home, &cargo_lock_packages(&lock)));
-        libs.extend(caches.rustup_home.iter().flat_map(|h| rust_std_sources(h)));
+    }
+    if root.join("Cargo.toml").is_file() || root.join("Cargo.lock").is_file() {
+        libs.extend(rust_std_for_project(root, caches.rustup_home.as_deref()));
     }
     if let Ok(sum) = std::fs::read_to_string(root.join("go.sum")) {
         libs.extend(caches.go_mod_cache.iter().flat_map(|c| go_module_dirs(c, &sum)));
@@ -251,7 +273,9 @@ mod tests {
         std::fs::create_dir_all(base.join("cargo/registry/src/idx-1/serde-1.0.1")).unwrap();
         assert_eq!(registry_sources(&base.join("cargo"), &cargo_lock_packages(lock)), [base.join("cargo/registry/src/idx-1/serde-1.0.1")]);
 
+        assert_eq!(std_library_in(&base.join("rustup/toolchains/stable")), None);
         std::fs::create_dir_all(base.join("rustup/toolchains/stable/lib/rustlib/src/rust/library")).unwrap();
+        assert_eq!(std_library_in(&base.join("rustup/toolchains/stable")), Some(base.join("rustup/toolchains/stable/lib/rustlib/src/rust/library")));
         assert_eq!(rust_std_sources(&base.join("rustup")).len(), 1);
         std::fs::create_dir_all(base.join("rustup/toolchains/nightly/lib/rustlib/src/rust/library")).unwrap();
         assert_eq!(rust_std_sources(&base.join("rustup")).len(), 2);

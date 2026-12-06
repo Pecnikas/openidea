@@ -1745,7 +1745,7 @@ impl TermPanel {
                 .cursor_pointer()
                 .when(selected, |d| d.bg(p.tab_selected))
                 .when(!selected, |d| d.hover(|d| d.bg(p.tab_hover)))
-                .when(dead, |d| d.italic().text_color(p.fg_muted))
+                .when(dead, |d| d.font_family(theme::UI_ITALIC_FONT).italic().text_color(p.fg_muted))
                 .on_drag(ghost, |d, _, _, cx| {
                     cx.set_global(DragFrom(d.0));
                     cx.new(|_| d.clone())

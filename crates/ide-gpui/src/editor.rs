@@ -4360,7 +4360,7 @@ impl EditorArea {
                     .truncate()
                     .when_some(status, |d, kind| d.text_color(crate::tree::status_colour(kind, &p)))
                     .when(errors, |d| d.underline().text_decoration_wavy().text_decoration_color(p.wave_error))
-                    .when(preview, |d| d.italic())
+                    .when(preview, |d| d.font_family(theme::UI_ITALIC_FONT).italic())
                     .child(name),
             )
             .child(
