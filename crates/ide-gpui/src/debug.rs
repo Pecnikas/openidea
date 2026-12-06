@@ -397,6 +397,12 @@ impl Debugger {
         self.missing.as_ref()
     }
 
+    #[doc(hidden)]
+    pub fn end_session_for_test(&mut self, name: &str, config: &str, cx: &mut Context<Self>) {
+        self.finished = Some(Finished { name: name.into(), config: Some(config.into()), code: Some(0), console: Vec::new() });
+        cx.notify();
+    }
+
     pub fn finished(&self) -> Option<&Finished> {
         self.finished.as_ref()
     }

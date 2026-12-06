@@ -942,3 +942,49 @@ fn a_late_output_of_an_ended_session_does_not_bring_it_back(cx: &mut TestAppCont
     }
     assert!(!dbg.read_with(&rig.cx, |d, _| d.is_live()));
 }
+
+#[gpui_kit::test]
+fn a_click_in_the_debug_window_moves_the_key_focus_into_it(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    open(&mut rig, &file);
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    state.update_in(&mut rig.cx, |s, window, cx| s.focus(window, cx));
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Debug, cx)));
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.run_until_parked();
+    let in_panel = |rig: &mut Rig| {
+        rig.cx.update(|window, _| window.context_stack().iter().any(|c| c.contains("DebugPanel")))
+    };
+    assert!(!in_panel(&mut rig));
+    for id in ["dbg-tab-console", "dbg-tab-threads"] {
+        let tab = rig.cx.debug_bounds(id).expect("a tab").center();
+        rig.cx.simulate_click(tab, Modifiers::default());
+        rig.cx.run_until_parked();
+        assert!(in_panel(&mut rig), "after a click on {id}");
+    }
+}
+
+#[gpui_kit::test]
+fn cmd_r_with_the_key_focus_in_the_debug_window_runs_the_session_again(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let file = write_project(&rig);
+    open(&mut rig, &file);
+    select(&mut rig, config(&["run", "--target-dir", "target"]));
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.end_session_for_test("dbgtest", "test:cargo", cx)));
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.show_tool(ide_gpui::workspace::ToolId::Debug, cx)));
+    rig.cx.update(|_, cx| ide_gpui::keymap::bind(cx));
+    rig.cx.run_until_parked();
+    let tab = rig.cx.debug_bounds("dbg-tab-console").expect("the Console tab").center();
+    rig.cx.simulate_click(tab, Modifiers::default());
+    rig.cx.run_until_parked();
+    rig.cx.simulate_keystrokes("cmd-r");
+    let d = dbg.clone();
+    rig.until("a start or its refusal", |cx| {
+        d.read_with(cx, |d, _| d.finished().is_none() || d.message().is_some() || d.missing().is_some())
+    });
+}
