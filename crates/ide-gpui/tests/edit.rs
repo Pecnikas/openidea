@@ -415,3 +415,27 @@ fn several_edits_undone_to_the_saved_text_clear_the_modified_mark(cx: &mut TestA
     assert_eq!(text(&rig), src);
     rig.until("clean after undo", |r| !dirty(r));
 }
+
+#[gpui_kit::test]
+fn a_breakpoint_and_an_earlier_save_do_not_keep_the_mark_after_undo(cx: &mut TestAppContext) {
+    let src = "package a\n\nfunc f() {\n\tt.Run(\n\t\t1)\n}\n";
+    let mut rig = rig_with(cx, &files(&[("a.go", src)]));
+    open(&mut rig, "a.go");
+    let v = view(&rig);
+    let dirty = |cx: &TestAppContext| v.read_with(cx, |v, _| v.is_dirty());
+    let file = rig.project().join("a.go");
+    let breakpoints = rig.ws.read_with(&rig.cx, |w, _| w.breakpoints().clone());
+    rig.cx.update(|_, cx| breakpoints.update(cx, |b, cx| b.toggle(&file, 3, cx)));
+    select(&mut rig, 0..0);
+    press(&mut rig, "x cmd-s");
+    let on_disk = file.clone();
+    rig.until("the save", move |_| std::fs::read_to_string(&on_disk).is_ok_and(|t| t.starts_with("xpackage")));
+    rig.until("clean after save", |r| !dirty(r));
+    let saved = text(&rig);
+    select(&mut rig, 24..24);
+    press(&mut rig, "ctrl-shift-j");
+    rig.until("the join", |r| dirty(r));
+    press(&mut rig, "cmd-z");
+    assert_eq!(text(&rig), saved);
+    rig.until("clean after undo", |r| !dirty(r));
+}
