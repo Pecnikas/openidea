@@ -239,11 +239,14 @@ impl DocView {
         let plain = info.too_large || info.large;
         let language = info.language.0.clone();
         let language_id = language.clone();
+        let settings = ide_host::ops::project::settings_get(&backend.host, &backend.window);
         let state = cx.new(|cx| {
             let mut state = EditorState::new(window, cx)
                 .line_number(true)
                 .gutter_order(theme::GUTTER_ORDER)
                 .folding(!plain)
+                .soft_wrap(crate::viewopts::soft_wrap(&settings, &info.path))
+                .show_whitespaces(settings.editor.show_whitespace)
                 .searchable(false)
                 .default_value(info.text.clone());
             if !plain {
@@ -251,7 +254,6 @@ impl DocView {
             }
             state
         });
-        let settings = ide_host::ops::project::settings_get(&backend.host, &backend.window);
         let features = theme::code_features(settings.editor.ligatures);
         let known = crate::indent::convention(&backend.host, &language);
         let indent = crate::indent::effective(
@@ -345,6 +347,8 @@ impl DocView {
             iface: None,
             note: if info.too_large {
                 Some("The file is too large: editing and code insight are disabled.")
+            } else if info.large {
+                Some("The file is large: code insight is disabled.")
             } else if info.read_only {
                 Some(if info.text.is_empty() {
                     "This file appears to be binary and is shown read-only."
@@ -2445,7 +2449,8 @@ impl Render for DocView {
                             Editor::new(&self.state)
                                 .h(relative(1.))
                                 .bordered(false)
-                                .line_height(metrics::LH_CODE)
+                                .text_size(crate::viewopts::code_size(cx))
+                                .line_height(crate::viewopts::code_line_height(cx))
                                 .gutter_style(theme::gutter_style(theme::palette(cx))),
                         )
                         .child(lens::paint(self, cx))

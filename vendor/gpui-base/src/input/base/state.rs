@@ -1709,6 +1709,14 @@ impl<M: InputModeKind> InputBaseState<M> {
         self
     }
 
+    pub fn is_showing_whitespaces(&self) -> bool {
+        self.show_whitespaces
+    }
+
+    pub fn is_soft_wrap(&self) -> bool {
+        self.soft_wrap
+    }
+
     /// Update whether to show whitespace characters.
     pub fn set_show_whitespaces(&mut self, show: bool, _: &mut Window, cx: &mut Context<Self>) {
         self.show_whitespaces = show;

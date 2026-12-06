@@ -184,6 +184,12 @@ pub fn attach(mut root: Div, ws: &Workspace, cx: &Context<Workspace>) -> Div {
         }
     });
     on!(true, RecentChanges, |this, window, cx| this.show_recent_changes(window, cx));
+    on!(true, crate::viewopts::IncreaseFontSize, |this, _, cx| this.zoom_editors(1, cx));
+    on!(true, crate::viewopts::DecreaseFontSize, |this, _, cx| this.zoom_editors(-1, cx));
+    on!(true, crate::viewopts::ResetFontSize, |this, _, cx| this.zoom_editors(0, cx));
+    on!(editing, crate::viewopts::ToggleSoftWrap, |this, window, cx| this.toggle_soft_wrap(window, cx));
+    on!(editing, crate::viewopts::ToggleWhitespaces, |this, window, cx| this.toggle_whitespaces(window, cx));
+    on!(in_repo, crate::viewopts::ToggleInlineBlame, |this, _, cx| this.toggle_inline_blame(cx));
     on!(true, ToggleCompactMode, |this, window, cx| this.toggle_compact_mode(window, cx));
     on!(true, LocalHistoryPutLabel, |this, window, cx| this.put_label(window, cx));
     on!(in_repo, GitBranches, |this, _, cx| this.git_bar().update(cx, |b, cx| b.toggle(cx)));
@@ -203,6 +209,12 @@ fn tools() -> Vec<MenuItem> {
         MenuItem::action("Debug", ViewDebug),
         MenuItem::separator(),
         MenuItem::action("Compact Mode", ToggleCompactMode).checked(crate::theme::compact()),
+        MenuItem::separator(),
+        MenuItem::action("Soft-Wrap", crate::viewopts::ToggleSoftWrap),
+        MenuItem::action("Show Whitespaces", crate::viewopts::ToggleWhitespaces),
+        MenuItem::action("Increase Font Size", crate::viewopts::IncreaseFontSize),
+        MenuItem::action("Decrease Font Size", crate::viewopts::DecreaseFontSize),
+        MenuItem::action("Reset Font Size", crate::viewopts::ResetFontSize),
     ]
 }
 
@@ -326,6 +338,7 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Commit\u{2026}", GitCommit),
                 MenuItem::action("Commit and Push", GitCommitAndPush),
                 MenuItem::action("Show History", GitShowHistory),
+                MenuItem::action("Show Inline Blame", crate::viewopts::ToggleInlineBlame),
                 MenuItem::action("Show Local History", LocalHistoryShow),
                 MenuItem::action("Recent Changes", RecentChanges),
                 MenuItem::action("Local History: Put Label\u{2026}", LocalHistoryPutLabel),
