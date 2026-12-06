@@ -5341,6 +5341,8 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             && self.active_selection().is_empty()
         {
             if let Some(target) = self.skip_over_target(new_text) {
+                // OpenIDEA: the caret leaves the word the lookup was opened for.
+                M::hide_context_menu(self, cx);
                 self.set_cursor_to(target);
                 self.update_preferred_column();
                 cx.notify();
