@@ -265,6 +265,8 @@ pub struct Debugger {
     breakpoints: Entity<Breakpoints>,
     intel: Entity<Intel>,
     sessions: Vec<Session>,
+    /// Every configuration a session was started from: one made on the fly (a gutter test) is in no saved list.
+    launched: std::collections::HashMap<String, ide_run::RunConfig>,
     /// Sessions that ended, newest last: a late result or output of one must not bring it back.
     ended: Vec<DebugSessionId>,
     late: Option<Session>,
@@ -362,6 +364,7 @@ impl Debugger {
             store,
             key: None,
             starting: false,
+            launched: Default::default(),
             tab_request: None,
             eval: None,
             menu: None,
@@ -1232,11 +1235,12 @@ impl Debugger {
     /// Starts the session's own configuration again; the old session of it stops first.
     pub fn rerun(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.rerunnable() else { return };
-        let config = self.workspace.as_ref().and_then(|w| {
+        let saved = self.workspace.as_ref().and_then(|w| {
             w.read_with(cx, |w, cx| w.run_bar().read(cx).run().read(cx).configs().iter().find(|c| c.id == id).cloned())
                 .ok()
                 .flatten()
         });
+        let config = saved.or_else(|| self.launched.get(&id).cloned());
         if config.is_some() {
             self.start_with(config, cx);
         }
@@ -1338,6 +1342,7 @@ impl Debugger {
         let Some(config) = config.or_else(|| run.read(cx).selected_config().cloned()) else {
             return self.fail("No run configuration selected.".into(), cx);
         };
+        self.launched.insert(config.id.clone(), config.clone());
         if config.debug_adapter.is_none() && crate::jvmagent::debuggable(&config) {
             return self.start_agent(config, root, run, cx);
         }
