@@ -266,6 +266,11 @@ where
         self.rows_cache.entries_sizes.iter().map(|s| s.height).max().filter(|h| *h > px(0.))
     }
 
+    /// OpenIDEA: the measured width of a row, once the list has been laid out.
+    pub fn row_width(&self) -> Option<Pixels> {
+        self.rows_cache.entries_sizes.iter().map(|s| s.width).max().filter(|w| *w > px(0.))
+    }
+
     pub fn scroll_to_item(
         &mut self,
         ix: IndexPath,

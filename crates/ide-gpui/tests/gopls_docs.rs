@@ -1,5 +1,5 @@
 //! The docs panel of a real gopls completion list follows `editor.completion.showDocumentation`.
-//! Needs the gopls binary of the check data folder, so it runs on request: `-- --ignored`.
+//! Runs on request (`-- --ignored`) with `OPENIDEA_GOPLS_BIN` set to the folder of the gopls binary; without it the tests return.
 
 mod common;
 
@@ -8,9 +8,9 @@ use gpui_kit::TestAppContext;
 use gpui_kit::component::input::Position;
 use std::time::{Duration, Instant};
 
-const GOPLS_BIN: &str = "/private/tmp/gpui-check/data/tools/gopls/bin";
 
-fn docs_after_down(cx: &mut TestAppContext, setting: bool) -> Vec<String> {
+fn docs_after_down(cx: &mut TestAppContext, setting: bool) -> Option<Vec<Option<String>>> {
+    let gopls = std::env::var("OPENIDEA_GOPLS_BIN").ok().filter(|d| std::path::Path::new(d).join("gopls").exists())?;
     let mut rig = rig_prepared(cx, &[], false, |project| {
         std::fs::write(project.join("go.mod"), "module demo\n\ngo 1.21\n").unwrap();
         std::fs::write(project.join("main.go"), "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.\n}\n").unwrap();
@@ -19,7 +19,7 @@ fn docs_after_down(cx: &mut TestAppContext, setting: bool) -> Vec<String> {
         std::fs::write(config.join("settings.toml"), format!("[editor.completion]\nshowDocumentation = {setting}\n")).unwrap();
         let path = std::env::var_os("PATH").unwrap_or_default();
         // SAFETY: the only test of this binary, and nothing else reads PATH before the project opens.
-        unsafe { std::env::set_var("PATH", format!("{GOPLS_BIN}:{}", path.to_string_lossy())) };
+        unsafe { std::env::set_var("PATH", format!("{gopls}:{}", path.to_string_lossy())) };
     });
     rig.trust();
     let backend = rig.ws.read_with(&rig.cx, |w, _| w.backend().clone());
@@ -79,17 +79,43 @@ fn docs_after_down(cx: &mut TestAppContext, setting: bool) -> Vec<String> {
             rig.cx.executor().advance_clock(Duration::from_millis(100));
             rig.cx.run_until_parked();
         }
-        let docs = state.read_with(&rig.cx, |s, _| {
-            s.completion_menu_state().items.iter().map(|i| format!("{:?}", i.documentation)).collect::<Vec<_>>()
+        // What the panel renders: the documentation of the selected row.
+        let doc = state.read_with(&rig.cx, |s, _| {
+            let menu = s.completion_menu_state();
+            menu.items.get(menu.selected).and_then(|i| i.documentation.clone()).map(|d| match d {
+                lsp_types::Documentation::String(t) => t,
+                lsp_types::Documentation::MarkupContent(m) => m.value,
+            })
         });
-        seen.extend(docs);
+        seen.push(doc);
     }
-    seen
+    Some(seen)
+}
+
+/// Whether a line outside the code fences reads as prose.
+fn has_prose(doc: &str) -> bool {
+    let mut fenced = false;
+    doc.lines().any(|l| {
+        if l.trim_start().starts_with("```") {
+            fenced = !fenced;
+            false
+        } else {
+            !fenced && !l.trim().is_empty()
+        }
+    })
 }
 
 #[gpui_kit::test]
-#[ignore = "needs the gopls of the check data folder"]
+#[ignore = "needs OPENIDEA_GOPLS_BIN"]
 fn gopls_docs_show_when_the_setting_is_on(cx: &mut TestAppContext) {
-    let seen = docs_after_down(cx, true);
-    assert!(seen.iter().any(|d| d.contains("scans text read")), "{seen:#?}");
+    let Some(seen) = docs_after_down(cx, true) else { return };
+    assert!(seen.iter().all(|d| d.as_ref().is_some_and(|d| !d.trim().is_empty())), "{seen:#?}");
+    assert!(seen.iter().flatten().any(|d| has_prose(d)), "{seen:#?}");
+}
+
+#[gpui_kit::test]
+#[ignore = "needs OPENIDEA_GOPLS_BIN"]
+fn gopls_docs_stay_hidden_when_the_setting_is_off(cx: &mut TestAppContext) {
+    let Some(seen) = docs_after_down(cx, false) else { return };
+    assert!(seen.iter().all(Option::is_none), "{seen:#?}");
 }

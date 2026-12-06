@@ -1336,6 +1336,15 @@ impl Workspace {
 
     fn on_backend(&mut self, event: &BackendEvent, cx: &mut Context<Self>) {
         match event {
+            BackendEvent::Ide(IdeEvent::SettingsChanged { .. }) => {
+                if let Some(a) = Backend::appearance(cx) {
+                    let setting = theme::Setting::from(&a);
+                    if setting != *cx.global::<theme::Setting>() {
+                        theme::set_setting(setting, cx.window_appearance() == WindowAppearance::Dark, cx);
+                        cx.refresh_windows();
+                    }
+                }
+            }
             BackendEvent::Ide(IdeEvent::ProjectTrustChanged { root, trusted }) => {
                 if let Some(p) = self.project.as_mut().filter(|p| p.root == **root) {
                     p.trusted = *trusted;

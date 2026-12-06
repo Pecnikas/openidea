@@ -180,14 +180,47 @@ async fn watch_settings(core: Arc<Core>, label: Arc<str>, tx: UnboundedSender<Ta
         if now == seen {
             continue;
         }
+        let changed = (now.0 != seen.0, now.1 != seen.1);
         seen = now;
+        let files = [
+            (changed.0, core.host.global_settings.file(ide_workspace::SettingsScope::Global)),
+            (changed.1, project.as_ref().and_then(|p| p.settings.file(ide_workspace::SettingsScope::Project))),
+        ];
+        // A half-saved or mistyped file keeps the settings in force until the next save.
+        if let Some(bad) = files.iter().filter(|(c, _)| *c).filter_map(|(_, f)| *f).find(|f| !parses(f)) {
+            tracing::warn!("{} is empty or invalid, keeping the previous settings", bad.display());
+            continue;
+        }
+        let before = project.as_ref().map_or_else(|| core.host.global_settings.effective(), |p| p.settings.effective());
         core.host.global_settings.reload();
-        if let Some(p) = &project {
-            let effective = p.settings.reload();
-            p.documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&effective, Some(&p.root)));
+        let after = match &project {
+            Some(p) => {
+                let effective = p.settings.reload();
+                p.documents.set_file_defaults(ide_workspace::FileDefaults::from_settings(&effective, Some(&p.root)));
+                effective
+            }
+            None => core.host.global_settings.effective(),
+        };
+        if after == before {
+            continue;
+        }
+        if let Some(p) = project {
+            let documents = p.clone();
+            tokio::task::spawn_blocking(move || documents.documents.reload_properties());
+        }
+        for key in ["mcpServer", "agents", "terminal", "languages.typescript.watchProblems"] {
+            ide_host::ops::project::apply_setting(&core.host, &label, key);
         }
         tx.unbounded_send((label.clone(), BackendEvent::Ide(IdeEvent::SettingsChanged { key: "settings.toml".into() })))
             .ok();
+    }
+}
+
+/// A settings file that is missing is fine (defaults); an empty or unparsable one is not.
+fn parses(file: &std::path::Path) -> bool {
+    match std::fs::read_to_string(file) {
+        Ok(text) => !text.trim().is_empty() && text.parse::<toml::Table>().is_ok(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
     }
 }
 
