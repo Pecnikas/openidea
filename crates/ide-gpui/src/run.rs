@@ -1147,6 +1147,7 @@ impl Run {
             let bar = cx.new(|cx| FindBar::new(view, window, cx));
             let sub = cx.subscribe(&bar, |this, _, _: &Closed, cx| {
                 this.find_open = false;
+                this.find = None;
                 cx.notify();
             });
             self.find = Some((bar, sub));
