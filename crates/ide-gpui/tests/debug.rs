@@ -988,3 +988,67 @@ fn cmd_r_with_the_key_focus_in_the_debug_window_runs_the_session_again(cx: &mut 
         d.read_with(cx, |d, _| d.finished().is_none() || d.message().is_some() || d.missing().is_some())
     });
 }
+
+fn tool_present(name: &str) -> bool {
+    ide_dap::adapter::resolve_binary(name, Path::new("/")).is_some() || which(name)
+}
+
+fn which(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+        || Path::new("/opt/homebrew/bin").join(name).is_file()
+}
+
+#[gpui_kit::test]
+fn a_gutter_test_session_that_ended_is_rerun_from_the_kept_configuration(cx: &mut TestAppContext) {
+    // The app's own tools folder, where the installed delve lives on a developer machine.
+    let tools = "/private/tmp/gpui-check/data/tools/delve/bin";
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let extra = [PathBuf::from(tools), PathBuf::from("/opt/homebrew/bin")];
+    // SAFETY: set before the rig starts; no other test of this binary reads PATH while it runs concurrently.
+    unsafe { std::env::set_var("PATH", std::env::join_paths(extra.into_iter().chain(std::env::split_paths(&path))).unwrap()) };
+    if !tool_present("dlv") || !tool_present("go") {
+        println!("SKIPPED: needs delve and go");
+        return;
+    }
+    let mut rig = rig(cx);
+    rig.trust();
+    let dir = rig.project().canonicalize().unwrap();
+    std::fs::write(dir.join("go.mod"), "module sumtest\n\ngo 1.21\n").unwrap();
+    std::fs::write(dir.join("sum.go"), "package sumtest\n\nfunc Sum(a, b int) int {\n\treturn a + b\n}\n").unwrap();
+    let test = dir.join("sum_test.go");
+    std::fs::write(
+        &test,
+        "package sumtest\n\nimport \"testing\"\n\nfunc TestSum(t *testing.T) {\n\tgot := Sum(1, 2)\n\tif got != 3 {\n\t\tt.Fatal(got)\n\t}\n}\n",
+    )
+    .unwrap();
+    open(&mut rig, &test);
+    let bps = breakpoints(&mut rig);
+    rig.cx.update(|_, cx| bps.update(cx, |b, cx| b.toggle(&test, 5, cx)));
+    let mut config = config(&["test", ".", "-run", "^TestSum$"]);
+    (config.id, config.kind, config.command, config.debug_adapter) =
+        ("gutter:TestSum".into(), "go".into(), "go".into(), Some("delve".into()));
+    config.is_test = true;
+    let dbg = debugger(&mut rig);
+    // Not saved in the run list: what a gutter test makes on the fly.
+    rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.start_with(Some(config), cx)));
+    let d = dbg.clone();
+    rig.until("the first stop", |cx| d.read_with(cx, |d, _| d.is_stopped() || d.message().is_some()));
+    let refused = dbg.read_with(&rig.cx, |d, _| d.message().map(str::to_owned));
+    if refused.is_none() {
+        rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+        let d = dbg.clone();
+        rig.until("the session to end", |cx| d.read_with(cx, |d, _| !d.is_live()));
+        assert!(dbg.read_with(&rig.cx, |d, _| d.can_rerun()));
+        rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.rerun(cx)));
+        let d = dbg.clone();
+        rig.until("the stop after the rerun", |cx| d.read_with(cx, |d, _| d.is_stopped() || d.message().is_some()));
+        assert!(dbg.read_with(&rig.cx, |d, _| d.is_stopped()), "the rerun did not stop at the breakpoint");
+        rig.cx.update(|_, cx| dbg.update(cx, |d, cx| d.stop(cx)));
+        let d = dbg.clone();
+        rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live()));
+    }
+    for name in ["dlv", "sumtest.test", "go"] {
+        std::process::Command::new("pkill").args(["-f", &format!("{}.*sumtest", name)]).status().ok();
+    }
+    assert!(refused.is_none(), "debugging refused: {refused:?}");
+}
