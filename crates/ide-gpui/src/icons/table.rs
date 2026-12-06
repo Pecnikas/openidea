@@ -205,6 +205,8 @@ pub static NAMES: &[(&str, &str)] = &[
     ("show-execution-point", "expui/run/showCurrentFrame"),
     ("show-ignored", "expui/run/showIgnored"),
     ("show-passed", "expui/run/showPassed"),
+    ("show-read-access", "expui/actions/showReadAccess"),
+    ("show-write-access", "expui/actions/showWriteAccess"),
     ("soft-wrap", "expui/general/softWrap"),
     ("split", "expui/general/splitVertically"),
     ("step-into", "expui/run/stepInto"),

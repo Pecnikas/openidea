@@ -647,8 +647,13 @@ impl DocView {
                     return this.say(Level::Info, format!("No references to {word}"), cx);
                 }
                 let locations = found.locations.iter().map(|l| (l.path.to_path_buf(), l.range)).collect();
+                let access = found
+                    .locations
+                    .iter()
+                    .map(|l| found.classified.iter().find(|c| c.location == *l).and_then(|c| c.access.clone()))
+                    .collect();
                 intel.update(cx, |i, cx| {
-                    i.references_from(format!("References to {word}"), locations, Some(origin), cx)
+                    i.references_classified(format!("References to {word}"), locations, Some(origin), access, cx)
                 });
             },
             window,

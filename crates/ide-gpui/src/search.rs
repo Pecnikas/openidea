@@ -12,6 +12,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::{IdeResult, Pos, RequestId};
 use ide_host::ops::{self, Channel, search::SearchEvent};
+use ide_lsp::types::ReferenceAccess;
 use ide_search::{ProjectFileSet, ReplaceEvent, ReplaceTarget, SearchContext, SearchQuery, SearchScope};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,7 @@ pub struct Hit {
     /// UTF-16 column ranges in `text`.
     pub ranges: Vec<(u32, u32)>,
     pub offset: u32,
+    pub access: Option<ReferenceAccess>,
 }
 
 pub struct Group {
@@ -174,6 +176,8 @@ pub struct SearchPanel {
     title: Option<String>,
     origin: Option<(PathBuf, Pos)>,
     excluded: HashSet<(usize, usize)>,
+    /// Show read, show write accesses (the usages window's two buttons).
+    access: (bool, bool),
     tabs: Vec<Tab>,
     live: usize,
     popup: bool,
@@ -240,12 +244,13 @@ impl SearchPanel {
                 }
             }),
             cx.subscribe_in(&intel, window, |this, _, event: &IntelEvent, window, cx| match event {
-                IntelEvent::References(title, locations, origin) if !this.popup => {
-                    this.show_references(title.clone(), locations.clone(), origin.clone(), window, cx)
+                IntelEvent::References(title, locations, origin, access) if !this.popup => {
+                    this.show_references(title.clone(), locations.clone(), origin.clone(), access.clone(), window, cx)
                 }
                 _ => {}
             }),
         ];
+        let access = crate::session::ui_load(&backend.dirs.data, "usages-access").unwrap_or((true, true));
         Self {
             intel,
             overlay,
@@ -269,6 +274,7 @@ impl SearchPanel {
             title: None,
             origin: None,
             excluded: HashSet::new(),
+            access: access,
             tabs: Vec::new(),
             live: 0,
             popup: false,
@@ -377,6 +383,20 @@ impl SearchPanel {
 
     pub fn preview_lines(&self) -> Vec<String> {
         self.preview.as_ref().map(|p| p.lines.clone()).unwrap_or_default()
+    }
+
+    /// The hits the usages window lists now, as (file, line).
+    pub fn listed_hits(&self) -> Vec<(String, u32)> {
+        self.rows
+            .iter()
+            .filter_map(|r| {
+                if let Row::Hit(g, h) = r {
+                    Some((self.groups[*g].rel.clone(), self.groups[*g].hits[*h].line))
+                } else {
+                    None
+                }
+            })
+            .collect()
     }
 
     pub fn excluded_count(&self) -> usize {
@@ -676,7 +696,7 @@ impl SearchPanel {
                 let hits: Vec<Hit> = file
                     .matches
                     .into_iter()
-                    .map(|m| Hit { line: m.line, text: m.text, ranges: m.ranges, offset: m.text_offset })
+                    .map(|m| Hit { line: m.line, text: m.text, ranges: m.ranges, offset: m.text_offset, access: None })
                     .collect();
                 self.matches += hits.iter().map(|h| h.ranges.len().max(1) as u32).sum::<u32>();
                 self.push_group(Group { path: file.path.to_path_buf(), rel: file.rel_path, hits });
@@ -696,10 +716,44 @@ impl SearchPanel {
     }
 
     fn push_group(&mut self, group: Group) {
-        let g = self.groups.len();
-        self.rows.push(Row::Head(g));
-        self.rows.extend((0..group.hits.len()).map(|h| Row::Hit(g, h)));
         self.groups.push(group);
+        self.rows.extend(self.group_rows(self.groups.len() - 1));
+    }
+
+    /// Whether the read / write buttons of the usages window leave `hit` in the list (unclassified usages always stay).
+    fn shown(&self, hit: &Hit) -> bool {
+        match hit.access {
+            Some(ReferenceAccess::Read) => self.access.0,
+            Some(ReferenceAccess::Write) => self.access.1,
+            _ => true,
+        }
+    }
+
+    fn group_rows(&self, g: usize) -> Vec<Row> {
+        let hits: Vec<_> = (0..self.groups[g].hits.len()).filter(|&h| self.shown(&self.groups[g].hits[h])).collect();
+        let head = (!hits.is_empty()).then_some(Row::Head(g));
+        head.into_iter().chain(hits.into_iter().map(|h| Row::Hit(g, h))).collect()
+    }
+
+    pub fn toggle_access(&mut self, write: bool, cx: &mut Context<Self>) {
+        if write {
+            self.access.1 = !self.access.1
+        } else {
+            self.access.0 = !self.access.0
+        }
+        if !self.access.0 && !self.access.1 {
+            if write { self.access.0 = true } else { self.access.1 = true }
+        }
+        crate::session::ui_store(&self.backend.dirs.data, "usages-access", &self.access);
+        self.rows = (0..self.groups.len()).flat_map(|g| self.group_rows(g)).collect();
+        self.matches = self.rows.iter().filter(|r| matches!(r, Row::Hit(..))).count() as u32;
+        self.selected = self.rows.iter().position(|r| matches!(r, Row::Hit(..))).unwrap_or(0);
+        self.load_preview(cx);
+        cx.notify();
+    }
+
+    pub fn shown_rows(&self) -> usize {
+        self.rows.iter().filter(|r| matches!(r, Row::Hit(..))).count()
     }
 
     fn show_references(
@@ -707,6 +761,7 @@ impl SearchPanel {
         title: String,
         locations: Vec<(PathBuf, ide_core::Range)>,
         origin: Option<(PathBuf, Pos)>,
+        access: Vec<Option<ReferenceAccess>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -718,13 +773,15 @@ impl SearchPanel {
         self.reset();
         self.origin = origin;
         let root = self.backend.host.project(&self.backend.window).map(|p| p.root.clone()).unwrap_or_default();
+        let locations = locations.into_iter().enumerate().map(|(i, (p, r))| (p, r, access.get(i).cloned().flatten()));
+        let locations: Vec<_> = locations.collect();
         let read = cx.background_spawn(async move { references_in(&root, locations) });
         self.title = Some(title);
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let groups = read.await;
             this.update(cx, |this, cx| {
-                this.matches = groups.iter().map(|g| g.hits.len() as u32).sum();
                 groups.into_iter().for_each(|g| this.push_group(g));
+                this.matches = this.shown_rows() as u32;
                 this.selected = 1;
                 this.load_preview(cx);
                 cx.notify();
@@ -971,11 +1028,14 @@ impl SearchPanel {
 }
 
 /// The text of each reference's line, grouped by file.
-fn references_in(root: &std::path::Path, mut locations: Vec<(PathBuf, ide_core::Range)>) -> Vec<Group> {
+fn references_in(
+    root: &std::path::Path,
+    mut locations: Vec<(PathBuf, ide_core::Range, Option<ReferenceAccess>)>,
+) -> Vec<Group> {
     locations.sort_by(|a, b| (&a.0, a.1.start).cmp(&(&b.0, b.1.start)));
     let mut groups: Vec<Group> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
-    for (path, range) in locations {
+    for (path, range, access) in locations {
         if groups.last().is_none_or(|g| g.path != path) {
             lines = std::fs::read_to_string(&path).unwrap_or_default().lines().map(str::to_owned).collect();
             let rel = path.strip_prefix(root).unwrap_or(&path).display().to_string();
@@ -984,7 +1044,7 @@ fn references_in(root: &std::path::Path, mut locations: Vec<(PathBuf, ide_core::
         let text: String =
             lines.get(range.start.line as usize).cloned().unwrap_or_default().chars().take(300).collect();
         let end = if range.end.line == range.start.line { range.end.col } else { text.encode_utf16().count() as u32 };
-        let hit = Hit { line: range.start.line, text, ranges: vec![(range.start.col, end)], offset: 0 };
+        let hit = Hit { line: range.start.line, text, ranges: vec![(range.start.col, end)], offset: 0, access };
         groups.last_mut().expect("a group was just pushed").hits.push(hit);
     }
     groups
@@ -999,6 +1059,26 @@ impl SearchPanel {
                 this.intel.update(cx, |i, cx| i.rerun_usages(path.clone(), at, cx));
             }))
         });
+        let classified = self.groups.iter().flat_map(|g| &g.hits).any(|h| {
+            matches!(h.access, Some(ReferenceAccess::Read | ReferenceAccess::Write | ReferenceAccess::ReadWrite))
+        });
+        let access = classified.then(|| {
+            [
+                ("show-read-access", "Show read accesses", false, self.access.0),
+                ("show-write-access", "Show write accesses", true, self.access.1),
+            ]
+            .map(|(icon, tip, write, on)| {
+                div().debug_selector(move || icon.to_owned()).child(
+                    Button::new(icon)
+                        .ghost()
+                        .small()
+                        .selected(on)
+                        .tooltip(tip)
+                        .child(crate::icons::icon(icon, crate::theme::metrics::ICON, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_access(write, cx))),
+                )
+            })
+        });
         div()
             .debug_selector(|| "usages-header".to_owned())
             .flex()
@@ -1010,7 +1090,7 @@ impl SearchPanel {
             .border_b_1()
             .border_color(border)
             .child(div().font_weight(FontWeight::SEMIBOLD).child(self.title.clone().unwrap_or_default()))
-            .children(rerun)
+            .child(div().flex().flex_row().gap_1().children(access.into_iter().flatten()).children(rerun))
     }
 
     fn controls(&mut self, cx: &mut Context<Self>) -> Div {

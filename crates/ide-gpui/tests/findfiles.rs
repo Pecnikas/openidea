@@ -242,3 +242,32 @@ fn the_find_window_keeps_its_list_above_the_preview(cx: &mut TestAppContext) {
     let preview = rig.cx.debug_bounds("search-preview").expect("the preview is drawn");
     assert!(head.size.height > gpui_kit::px(0.) && head.bottom() <= preview.top(), "{head:?} {preview:?}");
 }
+
+#[gpui_kit::test]
+fn the_usages_window_filters_read_and_write_accesses(cx: &mut TestAppContext) {
+    use ide_core::{Pos, Range};
+    use ide_lsp::types::ReferenceAccess::{Read, Write};
+    let mut rig = rig_with(cx, &[("a.txt", b"x = 1\nuse(x)\nplain x\n")]);
+    let main = rig.ws.read_with(&rig.cx, |w, _| w.search_panel().clone());
+    let intel = rig.ws.read_with(&rig.cx, |w, _| w.intel().clone());
+    let at = |line| Range::new(Pos::new(line, 0), Pos::new(line, 1));
+    let places = (0..3).map(|l| (rig.project().join("a.txt"), at(l))).collect();
+    rig.cx.update(|_, cx| {
+        intel.update(cx, |i, cx| {
+            i.references_classified("Usages of x".into(), places, None, vec![Some(Write), Some(Read), None], cx)
+        })
+    });
+    let p = main.clone();
+    rig.until("the usages", move |cx| p.read_with(cx, |p, _| p.listed_hits().len() == 3));
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+    let read = rig.cx.debug_bounds("show-read-access").expect("the read button").center();
+    rig.cx.simulate_click(read, gpui_kit::Modifiers::none());
+    rig.cx.run_until_parked();
+    let lines = |rig: &Rig| main.read_with(&rig.cx, |p, _| p.listed_hits().iter().map(|h| h.1).collect::<Vec<_>>());
+    assert_eq!(lines(&rig), [0, 2], "read accesses are hidden, the unclassified one stays");
+    let write = rig.cx.debug_bounds("show-write-access").expect("the write button").center();
+    rig.cx.simulate_click(write, gpui_kit::Modifiers::none());
+    rig.cx.run_until_parked();
+    assert_eq!(lines(&rig), [1, 2], "the last button cannot be turned off: read comes back");
+}

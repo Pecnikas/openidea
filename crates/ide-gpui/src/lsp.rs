@@ -999,7 +999,13 @@ pub enum IntelEvent {
     PickItems(String, Vec<crate::quick::Item>),
     Diagnostics(PathBuf),
     /// Where a symbol is used: shown in the Search window.
-    References(String, Vec<(PathBuf, ide_core::Range)>, Option<(PathBuf, Pos)>),
+    /// Title, places, the caret they were asked from, and the access of each place when the server classified them.
+    References(
+        String,
+        Vec<(PathBuf, ide_core::Range)>,
+        Option<(PathBuf, Pos)>,
+        Vec<Option<ide_lsp::types::ReferenceAccess>>,
+    ),
     /// Asks the editor of the file to list the usages at the place again.
     Usages(PathBuf, Pos),
     Changed,
@@ -1159,7 +1165,19 @@ impl Intel {
         origin: Option<(PathBuf, Pos)>,
         cx: &mut Context<Self>,
     ) {
-        cx.emit(IntelEvent::References(title, locations, origin));
+        self.references_classified(title, locations, origin, Vec::new(), cx)
+    }
+
+    /// As `references_from`, with the read or write access of each place (empty when there is none).
+    pub fn references_classified(
+        &mut self,
+        title: String,
+        locations: Vec<(PathBuf, ide_core::Range)>,
+        origin: Option<(PathBuf, Pos)>,
+        access: Vec<Option<ide_lsp::types::ReferenceAccess>>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.emit(IntelEvent::References(title, locations, origin, access));
         cx.emit(IntelEvent::Show(ToolId::Search));
     }
 
