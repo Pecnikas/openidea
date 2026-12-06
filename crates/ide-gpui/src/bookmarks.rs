@@ -1,14 +1,15 @@
-//! The Bookmarks tool window and the bookmark keys, as `search/bookmarks`: line bookmarks of one default list,
-//! each with an optional digit mnemonic (unique), kept per project in the data folder.
+//! The Bookmarks tool window and the bookmark keys, as `search/bookmarks`: line bookmarks in named lists (one is the
+//! default), each with an optional digit mnemonic (unique), kept per project in the data folder.
 
 use crate::editor::EditorArea;
-use crate::prompt::{Choice, Overlay, Prompt};
+use crate::prompt::{Choice, Level, Overlay, Prompt};
 use crate::theme::{self, metrics};
 use crate::{ctxpop, icons};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use ide_core::Pos;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -55,7 +56,33 @@ pub struct Bookmark {
     pub mnemonic: Option<char>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Id of its list; empty until the store puts it in the default list.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub list: String,
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BookmarkList {
+    pub id: String,
+    pub name: String,
+}
+
+/// A bookmark of the tool window: by place in the line bookmarks or in the file and folder bookmarks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mark {
+    Line(usize),
+    Path(usize),
+}
+
+const DEFAULT_LIST: &str = "default";
+
+/// Ids of the rows of the bookmark menu and the list menu; the lists of "Move to Another List" count from `MOVE_TO`.
+const MOVE_TO: usize = 100;
+const MOVE_TO_NEW: usize = 99;
+const LIST_NEW: usize = 0;
+const LIST_RENAME: usize = 1;
+const LIST_DEFAULT: usize = 2;
+const LIST_DELETE: usize = 3;
 
 /// A bookmarked file or folder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -69,6 +96,13 @@ struct Stored {
     items: Vec<Bookmark>,
     #[serde(default)]
     paths: Vec<PathBookmark>,
+    #[serde(default)]
+    lists: Vec<BookmarkList>,
+    #[serde(default)]
+    default_list: String,
+    /// The list of a file or folder bookmark that is not in the default list.
+    #[serde(default)]
+    path_lists: BTreeMap<PathBuf, String>,
 }
 
 impl Bookmark {
@@ -95,7 +129,7 @@ pub fn toggle(mut list: Vec<Bookmark>, path: &Path, line: u32, text: &str) -> Ve
             list
         }
         None => {
-            list.push(Bookmark { path: path.to_owned(), line, text: clip(text), mnemonic: None, description: None });
+            list.push(Bookmark { path: path.to_owned(), line, text: clip(text), mnemonic: None, description: None, list: String::new() });
             sorted(list)
         }
     }
@@ -118,9 +152,14 @@ pub fn toggle_mnemonic(mut list: Vec<Bookmark>, path: &Path, line: u32, text: &s
             text: clip(text),
             mnemonic: Some(mnemonic),
             description: None,
+            list: String::new(),
         }),
     }
     sorted(list)
+}
+
+fn known_in(lists: &[BookmarkList], id: &str) -> bool {
+    lists.iter().any(|l| l.id == id)
 }
 
 fn file(data: &Path, root: &Path) -> PathBuf {
@@ -141,6 +180,9 @@ pub struct Bookmarks {
     root: Option<PathBuf>,
     items: Vec<Bookmark>,
     paths: Vec<PathBookmark>,
+    lists: Vec<BookmarkList>,
+    default_list: String,
+    path_lists: BTreeMap<PathBuf, String>,
     dirty: bool,
     pending: Option<Task<()>>,
 }
@@ -157,7 +199,39 @@ impl Drop for Bookmarks {
 
 impl Bookmarks {
     pub fn new(data: PathBuf) -> Self {
-        Self { data, root: None, items: Vec::new(), paths: Vec::new(), dirty: false, pending: None }
+        let mut store = Self {
+            data,
+            root: None,
+            items: Vec::new(),
+            paths: Vec::new(),
+            lists: Vec::new(),
+            default_list: String::new(),
+            path_lists: BTreeMap::new(),
+            dirty: false,
+            pending: None,
+        };
+        store.settle();
+        store
+    }
+
+    /// Keeps the lists whole: at least one, a default among them, and every bookmark in a list that exists.
+    fn settle(&mut self) {
+        if self.lists.is_empty() {
+            let name = self.root.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+            self.lists.push(BookmarkList { id: DEFAULT_LIST.into(), name: name.unwrap_or_else(|| "Bookmarks".into()) });
+        }
+        if !self.lists.iter().any(|l| l.id == self.default_list) {
+            self.default_list = self.lists[0].id.clone();
+        }
+        let fallback = self.default_list.clone();
+        for b in &mut self.items {
+            if !known_in(&self.lists, &b.list) {
+                b.list = fallback.clone();
+            }
+        }
+        let paths = &self.paths;
+        let lists = &self.lists;
+        self.path_lists.retain(|p, l| paths.iter().any(|b| &b.path == p) && known_in(lists, l));
     }
 
     pub fn set_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -167,7 +241,9 @@ impl Bookmarks {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         (self.items, self.paths) = (stored.items, stored.paths);
+        (self.lists, self.default_list, self.path_lists) = (stored.lists, stored.default_list, stored.path_lists);
         self.root = root;
+        self.settle();
         cx.notify();
     }
 
@@ -179,6 +255,89 @@ impl Bookmarks {
         &self.paths
     }
 
+    pub fn lists(&self) -> &[BookmarkList] {
+        &self.lists
+    }
+
+    pub fn default_list(&self) -> &str {
+        &self.default_list
+    }
+
+    /// The id of the list `mark` is in.
+    pub fn list_of(&self, mark: Mark) -> &str {
+        match mark {
+            Mark::Line(i) => self.items.get(i).map_or(&self.default_list, |b| &b.list),
+            Mark::Path(i) => {
+                self.paths.get(i).and_then(|b| self.path_lists.get(&b.path)).unwrap_or(&self.default_list)
+            }
+        }
+    }
+
+    /// The name to use for a new list or for `own` renamed, or why it cannot be.
+    pub fn check_name(&self, name: &str, own: Option<&str>) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Name cannot be empty".into());
+        }
+        match self.lists.iter().find(|l| l.name == name && Some(l.id.as_str()) != own) {
+            Some(_) => Err(format!("A list named '{name}' already exists")),
+            None => Ok(name.to_owned()),
+        }
+    }
+
+    pub fn new_list(&mut self, name: &str, cx: &mut Context<Self>) -> Result<String, String> {
+        let name = self.check_name(name, None)?;
+        let id = (self.lists.len() + 1..)
+            .map(|n| format!("list{n}"))
+            .find(|id| !known_in(&self.lists, id))
+            .unwrap_or_default();
+        self.lists.push(BookmarkList { id: id.clone(), name });
+        self.save(cx);
+        Ok(id)
+    }
+
+    pub fn rename_list(&mut self, id: &str, name: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let name = self.check_name(name, Some(id))?;
+        if let Some(l) = self.lists.iter_mut().find(|l| l.id == id) {
+            l.name = name;
+            self.save(cx);
+        }
+        Ok(())
+    }
+
+    pub fn set_default_list(&mut self, id: &str, cx: &mut Context<Self>) {
+        if known_in(&self.lists, id) && self.default_list != id {
+            self.default_list = id.to_owned();
+            self.save(cx);
+        }
+    }
+
+    /// Deletes the list with its bookmarks; the last list is replaced by an empty default one.
+    pub fn delete_list(&mut self, id: &str, cx: &mut Context<Self>) {
+        let doomed: Vec<PathBuf> = (0..self.paths.len())
+            .filter(|&i| self.list_of(Mark::Path(i)) == id)
+            .map(|i| self.paths[i].path.clone())
+            .collect();
+        self.items.retain(|b| b.list != id);
+        self.paths.retain(|b| !doomed.contains(&b.path));
+        self.lists.retain(|l| l.id != id);
+        self.settle();
+        self.save(cx);
+    }
+
+    pub fn move_to_list(&mut self, mark: Mark, to: &str, cx: &mut Context<Self>) {
+        if !known_in(&self.lists, to) || self.list_of(mark) == to {
+            return;
+        }
+        match mark {
+            Mark::Line(i) => self.items[i].list = to.to_owned(),
+            Mark::Path(i) => {
+                self.path_lists.insert(self.paths[i].path.clone(), to.to_owned());
+            }
+        }
+        self.settle();
+        self.save(cx);
+    }
     /// The 0-based rows of `path` that carry a bookmark.
     pub fn lines_in(&self, path: &Path) -> Vec<u32> {
         self.items.iter().filter(|b| b.path == path).map(|b| b.line).collect()
@@ -191,7 +350,13 @@ impl Bookmarks {
     /// What `save` has to write: the file and its bytes.
     fn snapshot(&mut self) -> Option<(PathBuf, Vec<u8>)> {
         let root = self.root.as_ref().filter(|_| std::mem::take(&mut self.dirty))?;
-        let stored = Stored { items: self.items.clone(), paths: self.paths.clone() };
+        let stored = Stored {
+            items: self.items.clone(),
+            paths: self.paths.clone(),
+            lists: self.lists.clone(),
+            default_list: self.default_list.clone(),
+            path_lists: self.path_lists.clone(),
+        };
         Some((file(&self.data, root), serde_json::to_vec(&stored).unwrap_or_default()))
     }
 
@@ -211,6 +376,7 @@ impl Bookmarks {
             Some(m) => toggle_mnemonic(items, path, line, text, m),
             None => toggle(items, path, line, text),
         };
+        self.settle();
         self.save(cx);
     }
 
@@ -222,6 +388,7 @@ impl Bookmarks {
             let new: Vec<PathBookmark> = targets.iter().filter(|t| !self.has_path(&t.path)).cloned().collect();
             self.paths.extend(new);
         }
+        self.settle();
         self.save(cx);
     }
 
@@ -242,6 +409,7 @@ impl Bookmarks {
     pub fn remove_path(&mut self, i: usize, cx: &mut Context<Self>) {
         if i < self.paths.len() {
             self.paths.remove(i);
+            self.settle();
             self.save(cx);
         }
     }
@@ -249,6 +417,7 @@ impl Bookmarks {
     pub fn remove_all(&mut self, cx: &mut Context<Self>) {
         self.items.clear();
         self.paths.clear();
+        self.settle();
         self.save(cx);
     }
 
@@ -275,6 +444,9 @@ pub struct BookmarksPanel {
     focus: FocusHandle,
     selected: Option<usize>,
     menu: Option<(usize, Point<Pixels>)>,
+    list_menu: Option<(String, Point<Pixels>)>,
+    selected_list: Option<String>,
+    folded: std::collections::HashSet<String>,
     _observe: Subscription,
 }
 
@@ -289,7 +461,13 @@ impl BookmarksPanel {
             this.selected = None;
             cx.notify();
         });
-        Self { editors, store, overlay, focus: cx.focus_handle(), selected: None, menu: None, _observe: observe }
+        Self { editors, store, overlay, focus: cx.focus_handle(), selected: None,
+            menu: None,
+            list_menu: None,
+            selected_list: None,
+            folded: Default::default(),
+            _observe: observe,
+        }
     }
 
     /// The caret line of the active editor, with its text.
@@ -369,6 +547,9 @@ impl BookmarksPanel {
     }
 
     fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (None, Some(id)) = (self.selected, self.selected_list.clone()) {
+            return self.ask_rename_list(id, window, cx);
+        }
         let (n, items) = {
             let s = self.store.read(cx);
             (s.paths.len(), s.items.clone())
@@ -393,6 +574,81 @@ impl BookmarksPanel {
             return;
         }
         self.editors.update(cx, |e, cx| e.open(path, at, window, cx));
+    }
+
+    fn mark_of(&self, i: usize, cx: &App) -> Mark {
+        let n = self.store.read(cx).paths.len();
+        i.checked_sub(n).map_or(Mark::Path(i), Mark::Line)
+    }
+
+    /// Asks for a list name; `then` gets the id of the new list.
+    pub fn ask_new_list(
+        &mut self,
+        then: impl Fn(&str, &mut App) + Clone + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (store, overlay) = (self.store.clone(), self.overlay.clone());
+        let prompt = Prompt {
+            title: "New Bookmark List".into(),
+            body: "Name of the list".into(),
+            input: Some(String::new()),
+            choices: vec![
+                Choice::new("Create", move |value, _, cx| {
+                    let made = store.update(cx, |s, cx| s.new_list(&value.unwrap_or_default(), cx));
+                    match made {
+                        Ok(id) => then(&id, cx),
+                        Err(e) => overlay.update(cx, |o, cx| o.notify(Level::Warning, e, cx)),
+                    }
+                })
+                .primary(),
+                Choice::cancel(),
+            ],
+        };
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
+    }
+
+    pub fn ask_rename_list(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(list) = self.store.read(cx).lists.iter().find(|l| l.id == id).cloned() else { return };
+        let (store, overlay) = (self.store.clone(), self.overlay.clone());
+        let prompt = Prompt {
+            title: "Rename Bookmark List".into(),
+            body: "New name of the list".into(),
+            input: Some(list.name),
+            choices: vec![
+                Choice::new("Rename", move |value, _, cx| {
+                    let done = store.update(cx, |s, cx| s.rename_list(&id, &value.unwrap_or_default(), cx));
+                    if let Err(e) = done {
+                        overlay.update(cx, |o, cx| o.notify(Level::Warning, e, cx));
+                    }
+                })
+                .primary(),
+                Choice::cancel(),
+            ],
+        };
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
+    }
+
+    pub fn ask_delete_list(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.store.clone();
+        let count = {
+            let s = store.read(cx);
+            (0..s.items.len()).filter(|&i| s.list_of(Mark::Line(i)) == id).count()
+                + (0..s.paths.len()).filter(|&i| s.list_of(Mark::Path(i)) == id).count()
+        };
+        if count == 0 {
+            return store.update(cx, |s, cx| s.delete_list(&id, cx));
+        }
+        let prompt = Prompt {
+            title: "Delete Bookmark List".into(),
+            body: format!("Delete the list with its {count} bookmarks?"),
+            input: None,
+            choices: vec![
+                Choice::new("Delete", move |_, _, cx| store.update(cx, |s, cx| s.delete_list(&id, cx))).danger(),
+                Choice::cancel(),
+            ],
+        };
+        self.overlay.update(cx, |o, cx| o.ask(prompt, window, cx));
     }
 
     pub fn goto_mnemonic(&mut self, mnemonic: char, window: &mut Window, cx: &mut Context<Self>) {
@@ -435,7 +691,7 @@ impl Render for BookmarksPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
         let store = self.store.read(cx);
-        if store.items.is_empty() && store.paths.is_empty() {
+        if store.items.is_empty() && store.paths.is_empty() && store.lists.len() == 1 {
             return div()
                 .id("bookmarks-empty")
                 .p(px(12.))
@@ -444,6 +700,10 @@ impl Render for BookmarksPanel {
                 .into_any_element();
         }
         let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let lists_of: Vec<&str> = (0..store.paths.len())
+            .map(|i| store.list_of(Mark::Path(i)))
+            .chain((0..store.items.len()).map(|k| store.list_of(Mark::Line(k))))
+            .collect();
         let rows: Vec<AnyElement> = store
             .paths
             .iter()
@@ -489,6 +749,7 @@ impl Render for BookmarksPanel {
                     .child(div().flex_none().text_color(p.fg_muted).text_size(metrics::FS_SMALL).child(note))
                     .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                         this.selected = Some(i);
+                        this.selected_list = None;
                         if e.click_count() >= 2 {
                             this.open(i, window, cx);
                         } else {
@@ -508,6 +769,67 @@ impl Render for BookmarksPanel {
             })
             .collect();
         let count = store.items.len() + store.paths.len();
+        let mut rows: Vec<Option<AnyElement>> = rows.into_iter().map(Some).collect();
+        let mut grouped: Vec<AnyElement> = Vec::new();
+        for (li, list) in store.lists.iter().enumerate() {
+            let mine: Vec<usize> = (0..rows.len()).filter(|&i| lists_of[i] == list.id).collect();
+            let folded = self.folded.contains(&list.id);
+            let (id, picked) = (list.id.clone(), self.selected_list.as_deref() == Some(list.id.as_str()));
+            let (toggle_id, menu_id) = (id.clone(), id.clone());
+            grouped.push(
+                div()
+                    .id(("bookmark-list-head", li))
+                    .debug_selector(move || format!("bookmark-list-{li}"))
+                    .w_full()
+                    .h(metrics::row())
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .rounded(metrics::CONTROL_RADIUS)
+                    .cursor_pointer()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(picked, |d| d.bg(p.selected))
+                    .when(!picked, |d| d.hover(|d| d.bg(p.hover)))
+                    .child(if folded { "\u{25b8}" } else { "\u{25be}" })
+                    .child(div().flex_1().min_w_0().truncate().child(format!("{} ({})", list.name, mine.len())))
+                    .when(list.id == store.default_list, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(p.fg_muted)
+                                .text_size(metrics::FS_SMALL)
+                                .child("default"),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.selected = None;
+                        this.selected_list = Some(toggle_id.clone());
+                        window.focus(&this.focus, cx);
+                        if !this.folded.remove(&toggle_id) {
+                            this.folded.insert(toggle_id.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                            this.selected = None;
+                            this.selected_list = Some(menu_id.clone());
+                            this.list_menu = Some((menu_id.clone(), e.position));
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+            );
+            if !folded {
+                grouped.extend(mine.into_iter().filter_map(|i| rows[i].take()));
+            }
+        }
+        let rows = grouped;
         let menu = self.menu.map(|(i, at)| {
             let (pick, close) = (cx.entity(), cx.entity());
             let line = i >= self.store.read(cx).paths.len();
@@ -515,6 +837,19 @@ impl Render for BookmarksPanel {
             if line {
                 rows.push(ctxpop::Row::item(2, "Rename\u{2026}").hint("F2"));
             }
+            let at_list = self.store.read(cx).list_of(self.mark_of(i, cx)).to_owned();
+            let mut lists: Vec<ctxpop::Row> = self
+                .store
+                .read(cx)
+                .lists
+                .iter()
+                .enumerate()
+                .map(|(n, l)| ctxpop::Row::item(MOVE_TO + n, l.name.clone()).when(l.id != at_list))
+                .collect();
+            lists.push(ctxpop::Row::Sep);
+            lists.push(ctxpop::Row::item(MOVE_TO_NEW, "New List\u{2026}"));
+            rows.push(ctxpop::Row::Sub { label: "Move to Another List".into(), rows: lists });
+            rows.push(ctxpop::Row::Sep);
             rows.push(ctxpop::Row::item(1, "Delete Bookmark"));
             ctxpop::menu(
                 "bookmark-menu",
@@ -525,10 +860,25 @@ impl Render for BookmarksPanel {
                     Box::new(move |_, window, cx| {
                         panel.update(cx, |this, cx| {
                             this.menu = None;
+                            let mark = this.mark_of(i, cx);
                             match id {
                                 0 => this.open(i, window, cx),
                                 2 => this.rename_selected(window, cx),
-                                _ => this.remove(i, cx),
+                                1 => this.remove(i, cx),
+                                MOVE_TO_NEW => {
+                                    let store = this.store.clone();
+                                    this.ask_new_list(
+                                        move |to, cx| store.update(cx, |s, cx| s.move_to_list(mark, to, cx)),
+                                        window,
+                                        cx,
+                                    )
+                                }
+                                n => {
+                                    let to = this.store.read(cx).lists.get(n - MOVE_TO).map(|l| l.id.clone());
+                                    if let Some(to) = to {
+                                        this.store.update(cx, |s, cx| s.move_to_list(mark, &to, cx));
+                                    }
+                                }
                             }
                         })
                     })
@@ -536,6 +886,44 @@ impl Render for BookmarksPanel {
                 move |_, cx| {
                     close.update(cx, |this, cx| {
                         this.menu = None;
+                        cx.notify()
+                    })
+                },
+                cx,
+            )
+            .into_any_element()
+        });
+        let list_menu = self.list_menu.clone().map(|(id, at)| {
+            let (pick, close) = (cx.entity(), cx.entity());
+            let default = self.store.read(cx).default_list == id;
+            let rows = vec![
+                ctxpop::Row::item(LIST_NEW, "New List\u{2026}"),
+                ctxpop::Row::item(LIST_RENAME, "Rename List\u{2026}").hint("F2"),
+                ctxpop::Row::item(LIST_DEFAULT, "Make Default").when(!default),
+                ctxpop::Row::Sep,
+                ctxpop::Row::item(LIST_DELETE, "Delete List"),
+            ];
+            ctxpop::menu(
+                "bookmark-list-menu",
+                at,
+                &rows,
+                move |what| {
+                    let (panel, id) = (pick.clone(), id.clone());
+                    Box::new(move |_, window, cx| {
+                        panel.update(cx, |this, cx| {
+                            this.list_menu = None;
+                            match what {
+                                LIST_NEW => this.ask_new_list(|_, _| {}, window, cx),
+                                LIST_RENAME => this.ask_rename_list(id.clone(), window, cx),
+                                LIST_DEFAULT => this.store.update(cx, |s, cx| s.set_default_list(&id, cx)),
+                                _ => this.ask_delete_list(id.clone(), window, cx),
+                            }
+                        })
+                    })
+                },
+                move |_, cx| {
+                    close.update(cx, |this, cx| {
+                        this.list_menu = None;
                         cx.notify()
                     })
                 },
@@ -588,6 +976,7 @@ impl Render for BookmarksPanel {
             )
             .child(div().id("bookmark-list").flex_1().min_h_0().overflow_y_scroll().px(px(4.)).children(rows))
             .children(menu)
+            .children(list_menu)
             .into_any_element()
     }
 }
