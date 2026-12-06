@@ -47,10 +47,11 @@ impl AssetSource for Assets {
     }
 }
 
-const FONTS: [&str; 7] = [
+const FONTS: [&str; 8] = [
     "fonts/Inter-Regular.ttf",
     "fonts/Inter-Medium.ttf",
     "fonts/Inter-SemiBold.ttf",
+    "fonts/InterVariable-Italic.ttf",
     "fonts/JetBrainsMono-Regular.ttf",
     "fonts/JetBrainsMono-Bold.ttf",
     "fonts/JetBrainsMono-Italic.ttf",
@@ -277,6 +278,16 @@ pub fn file_icon(file_name: &str, size: Pixels, cx: &App) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_bundled_font_is_embedded_and_the_ui_italic_family_is_in_the_italic_face() {
+        for f in FONTS {
+            assert!(Embedded::get(f).is_some(), "{f}");
+        }
+        let italic = Embedded::get("fonts/InterVariable-Italic.ttf").unwrap().data;
+        let family = crate::theme::UI_ITALIC_FONT.encode_utf16().flat_map(u16::to_be_bytes).collect::<Vec<u8>>();
+        assert!(italic.windows(family.len()).any(|w| w == family.as_slice()));
+    }
 
     #[test]
     fn names_resolve_like_the_web_version() {

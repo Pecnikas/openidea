@@ -15,6 +15,7 @@ mod mutate;
 mod panel;
 mod revtree;
 mod rewrite;
+mod shelf;
 mod stash;
 mod sync;
 
@@ -27,6 +28,7 @@ pub use log::LogPanel;
 pub use merge::{ConflictsDialog, How};
 pub use panel::GitBar;
 pub use revtree::RevisionBrowser;
+pub use shelf::ShelfPanel;
 pub use stash::StashPanel;
 pub use sync::{Mode as SyncMode, SyncDialog};
 
@@ -42,7 +44,7 @@ use ide_host::ops::vcs::commands::{self as vcs, RemoteOp};
 use ide_host::ops::{self, Channel};
 use ide_vcs::{
     Branch, BranchInfo, ChangeKind, ChangelistState, CheckoutOutcome, Commit, CommitOptions, FileStatus, LineHunk,
-    LogQuery, PushSelection, PushTags, Stash,
+    LogQuery, PushSelection, PushTags, ShelvedChangeList, Stash,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -121,6 +123,9 @@ pub struct Git {
     pub mode: DiffMode,
     pub log: Vec<Commit>,
     pub stashes: Vec<Stash>,
+    pub shelves: Vec<ShelvedChangeList>,
+    /// Why the shelf could not be read at the last refresh; the list then shows the shelves of the one before.
+    pub shelf_error: Option<String>,
     pub log_more: bool,
     pub filter: LogFilter,
     /// The History tabs next to the Log, and the one shown (`None`: the Log).
@@ -201,6 +206,8 @@ impl Git {
             mode: DiffMode::Split,
             log: Vec::new(),
             stashes: Vec::new(),
+            shelves: Vec::new(),
+            shelf_error: None,
             log_more: false,
             filter: LogFilter::default(),
             histories: Vec::new(),
@@ -320,18 +327,23 @@ impl Git {
             let branches = vcs::vcs_branches(&host, &w, None).await?;
             let lists = vcs::vcs_changelists_load(&host, &w).await.unwrap_or_else(|_| ChangelistState::initial());
             let stashes = vcs::vcs_stashes(&host, &w, None).await.unwrap_or_default();
-            Ok((status, info, branches, lists, stashes))
+            let shelves = vcs::vcs_shelves(&host, &w).await;
+            Ok((status, info, branches, lists, stashes, shelves))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 this.refreshing = false;
                 match result {
-                    Ok((changes, info, branches, lists, stashes)) => {
+                    Ok((changes, info, branches, lists, stashes, shelves)) => {
                         this.repo = RepoState::Repo;
                         this.revision += 1;
                         (this.changes, this.info, this.branches) = (changes, Some(info), branches);
                         this.stashes = stashes;
+                        match shelves {
+                            Ok(shelves) => (this.shelves, this.shelf_error) = (shelves, None),
+                            Err(e) => this.shelf_error = Some(e.message),
+                        }
                         this.branches_version += 1;
                         if edits == this.lists_edits {
                             this.lists = lists;
@@ -346,6 +358,7 @@ impl Git {
                         this.repo = RepoState::NotRepo;
                         (this.changes, this.info, this.branches) = (Vec::new(), None, Vec::new());
                         this.stashes.clear();
+                        this.shelves.clear();
                         this.branches_version += 1;
                         (this.diff, this.shown) = (None, None);
                     }

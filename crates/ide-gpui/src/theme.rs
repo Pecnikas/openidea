@@ -12,6 +12,8 @@ use std::rc::Rc;
 
 /// The family the UI text uses.
 pub const UI_FONT: &str = "Inter";
+/// The family of the bundled italic face of Inter (the static Inter files have none, and the text system draws no slant of its own).
+pub const UI_ITALIC_FONT: &str = "Inter Variable";
 /// The family the editor and terminal use.
 pub const CODE_FONT: &str = "JetBrains Mono";
 
