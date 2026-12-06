@@ -422,3 +422,14 @@ fn editing_a_preview_tab_makes_it_a_normal_tab(cx: &mut TestAppContext) {
     rig.cx.simulate_input("x");
     rig.until("the edit", |r| shown(r).is_none());
 }
+
+#[gpui_kit::test]
+fn the_empty_editor_keeps_its_first_hints_in_a_short_window(cx: &mut TestAppContext) {
+    let all = names(1);
+    let mut rig = rig(cx, &all);
+    rig.cx.simulate_resize(gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(330.)));
+    rig.cx.run_until_parked();
+    let first = rig.bounds("empty-hint-0");
+    let height = rig.cx.update(|window, _| window.bounds().size.height);
+    assert!(first.bottom() <= height, "the first hint {first:?} fits in {height:?}");
+}

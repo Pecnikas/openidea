@@ -140,3 +140,21 @@ fn the_theme_submenu_checks_the_current_theme(cx: &mut TestAppContext) {
     assert!(rig.cx.debug_bounds(now).is_some(), "the current theme has a check");
     assert!(rig.cx.debug_bounds(other).is_none());
 }
+
+#[gpui_kit::test]
+fn hovering_a_gear_row_swaps_the_open_submenu(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.cx.run_until_parked();
+    let gear = rig.cx.debug_bounds("title-gear").expect("the gear button");
+    rig.cx.simulate_click(gear.center(), Modifiers::default());
+    rig.cx.run_until_parked();
+    let theme = rig.cx.debug_bounds("gear-menu-sub-0").expect("the Theme row");
+    rig.cx.simulate_mouse_move(theme.center(), None, Modifiers::default());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("gear-menu-0-0").is_some());
+    let toolbar = rig.cx.debug_bounds("gear-menu-sub-1").expect("the toolbar row");
+    rig.cx.simulate_mouse_move(toolbar.center(), None, Modifiers::default());
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("gear-menu-0-0").is_none(), "Theme closed");
+    assert!(rig.cx.debug_bounds("gear-menu-1-10").is_some(), "Customize Main Toolbar opened");
+}
