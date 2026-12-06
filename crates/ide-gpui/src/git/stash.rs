@@ -54,6 +54,9 @@ impl Git {
     }
 
     pub fn apply_stash(&mut self, stash: Stash, pop: bool, cx: &mut Context<Self>) {
+        if self.busy.is_some() {
+            return;
+        }
         self.after_saving(
             move |this, cx| {
                 let task = this.backend.call_trusted(cx, move |host, w| async move {

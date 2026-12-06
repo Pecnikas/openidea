@@ -234,6 +234,9 @@ impl Render for ShelfPanel {
                         cx,
                     ))),
             )
+            .children(
+                self.git.read(cx).shelf_error.clone().map(|e| div().p_2().text_color(p.fg_muted).child(e)),
+            )
             .when(shelves.is_empty(), |d| d.child(div().p_2().text_color(p.fg_muted).child("No shelved changes")))
             .child(div().id("shelf-list").flex_none().max_h(relative(0.5)).overflow_y_scroll().children(
                 shelves.iter().enumerate().map(|(i, s)| {

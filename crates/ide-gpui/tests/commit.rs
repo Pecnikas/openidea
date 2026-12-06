@@ -827,13 +827,16 @@ fn an_untracked_file_is_shelved_and_comes_back(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn unshelve_saves_the_open_buffers_first(cx: &mut TestAppContext) {
+fn unshelve_saves_the_open_buffer_of_the_same_file_first(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     let (git, dir) = repo(&mut rig);
-    std::fs::write(dir.join("a.txt"), "a changed\n").unwrap();
+    let lines = |last: &str| format!("{}{last}\n", (1..12).map(|n| format!("l{n}\n")).collect::<String>());
+    std::fs::write(dir.join("a.txt"), lines("l12")).unwrap();
+    git_cli(&dir, &["commit", "-qam", "lines"]);
+    std::fs::write(dir.join("a.txt"), lines("shelved")).unwrap();
     shelve_now(&mut rig, &git, vec![dir.join("a.txt")]);
     rig.cx.update(|window, cx| {
-        let file = dir.join("b.txt");
+        let file = dir.join("a.txt");
         rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx))
     });
     let ws = rig.ws.clone();
@@ -845,8 +848,9 @@ fn unshelve_saves_the_open_buffers_first(cx: &mut TestAppContext) {
     let id = git.read_with(&rig.cx, |g, _| g.shelves[0].id.clone());
     rig.cx.update(|_, cx| git.update(cx, |g, cx| g.unshelve(id, true, cx)));
     wait(&mut rig, &git, "unshelved", |g| g.shelves.is_empty());
-    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a changed\n");
-    assert!(std::fs::read_to_string(dir.join("b.txt")).unwrap().contains('x'), "the buffer was saved");
+    let text = std::fs::read_to_string(dir.join("a.txt")).unwrap();
+    assert!(text.starts_with("xl1\n"), "the buffer edit was saved: {text:?}");
+    assert!(text.ends_with("shelved\n"), "the shelved change was applied: {text:?}");
 }
 
 #[gpui_kit::test]

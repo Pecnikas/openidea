@@ -122,6 +122,8 @@ pub struct Git {
     pub log: Vec<Commit>,
     pub stashes: Vec<Stash>,
     pub shelves: Vec<ShelvedChangeList>,
+    /// Why the shelf could not be read at the last refresh; the list then shows the shelves of the one before.
+    pub shelf_error: Option<String>,
     pub log_more: bool,
     pub filter: LogFilter,
     /// Branch comparison shown in the log: (the other branch, the current one).
@@ -200,6 +202,7 @@ impl Git {
             log: Vec::new(),
             stashes: Vec::new(),
             shelves: Vec::new(),
+            shelf_error: None,
             log_more: false,
             filter: LogFilter::default(),
             compare: None,
@@ -331,8 +334,8 @@ impl Git {
                         (this.changes, this.info, this.branches) = (changes, Some(info), branches);
                         this.stashes = stashes;
                         match shelves {
-                            Ok(shelves) => this.shelves = shelves,
-                            Err(e) => this.fail(e.message, cx),
+                            Ok(shelves) => (this.shelves, this.shelf_error) = (shelves, None),
+                            Err(e) => this.shelf_error = Some(e.message),
                         }
                         this.branches_version += 1;
                         if edits == this.lists_edits {
