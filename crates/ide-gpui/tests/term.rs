@@ -639,6 +639,129 @@ fn find_selects_the_match_and_counts_them(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn find_tints_every_visible_match_and_stops_when_the_bar_closes(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    s.feed("alpha\r\nbeta\r\nAlpha two\r\n");
+    let tinted = |s: &Standalone| s.view.read_with(&s.cx, |v, _| v.found_cells().iter().filter(|c| **c).count());
+    assert_eq!(tinted(&s), 0);
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.find("alpha", true, cx)));
+    assert_eq!(tinted(&s), 10, "both matches, not only the selected one");
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.end_find(cx)));
+    assert_eq!(tinted(&s), 0);
+}
+
+#[gpui_kit::test]
+fn narrowing_the_grid_keeps_the_first_line_whole_at_the_top_when_everything_fits(cx: &mut TestAppContext) {
+    use alacritty_terminal::index::{Column, Line, Point};
+    let mut s = standalone(cx);
+    let long: String = ('a'..='z').cycle().take(70).collect();
+    s.feed(&format!("{long}\r\nsecond\r\n$ "));
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.resize(40, 24, cx)));
+    s.view.read_with(&s.cx, |v, _| {
+        let row = |l: i32| (0..40).map(|c| v.grid()[Point::new(Line(l), Column(c))].c).collect::<String>();
+        assert_eq!(v.history(), 0, "nothing scrolled away");
+        assert_eq!(row(0), &long[..40], "the first row is the head of the first line");
+        assert_eq!(row(1).trim_end(), &long[40..]);
+    });
+}
+
+#[gpui_kit::test]
+fn narrowing_keeps_the_text_below_the_cursor_and_a_scrolled_view(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    let long: String = ('a'..='z').cycle().take(70).collect();
+    s.feed(&format!("{long}\r\nB\r\nC\r\nD\x1b[2;1H"));
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.resize(40, 24, cx)));
+    let text = s.view.read_with(&s.cx, |v, _| v.text());
+    assert!(["B", "C", "D"].iter().all(|l| text.contains(l)), "rows below the cursor survive: {text:?}");
+    assert_eq!(s.view.read_with(&s.cx, |v, _| v.history()), 0);
+
+    let mut s = standalone(cx);
+    s.feed(&(0..100).map(|i| format!("line {i}\r\n")).collect::<String>());
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.scroll_to_end(cx)));
+    s.cx.simulate_event(gpui_kit::ScrollEvent {
+        position: gpui_kit::point(gpui_kit::px(12.), gpui_kit::px(4.)),
+        delta: gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., 5.)),
+        modifiers: Default::default(),
+        touch_phase: gpui_kit::TouchPhase::Moved,
+        source: Default::default(),
+    });
+    let offset = s.view.read_with(&s.cx, |v, _| v.display_offset());
+    assert!(offset > 0);
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.resize(60, 24, cx)));
+    assert!(s.view.read_with(&s.cx, |v, _| v.display_offset()) > 0, "the view stays scrolled up");
+}
+
+fn narrow(s: &mut Standalone, cols: u16) {
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.resize(cols, 24, cx)));
+}
+
+#[gpui_kit::test]
+fn narrowing_a_full_screen_keeps_its_bottom_rows(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    let long: String = ('a'..='z').cycle().take(70).collect();
+    let rows: String = (1..24).map(|i| format!("\r\nrow {i}")).collect();
+    s.feed(&format!("{long}{rows}\x1b[1;1H"));
+    narrow(&mut s, 40);
+    let text = s.view.read_with(&s.cx, |v, _| v.text());
+    assert!(text.contains("row 23") && text.contains("row 22"), "the bottom rows survive: {text:?}");
+}
+
+#[gpui_kit::test]
+fn narrowing_a_scrolled_up_view_keeps_it_scrolled(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    let wide: String = ('a'..='z').cycle().take(300).collect();
+    let lines: String = (0..60).map(|_| format!("{wide}\r\n")).collect();
+    s.feed(&lines);
+    s.feed("\x1b[5;1H\x1b[J");
+    s.cx.update(|_, cx| s.view.update(cx, |v, cx| v.scroll_to_end(cx)));
+    s.cx.simulate_event(gpui_kit::ScrollEvent {
+        position: gpui_kit::point(gpui_kit::px(12.), gpui_kit::px(4.)),
+        delta: gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., 5.)),
+        modifiers: Default::default(),
+        touch_phase: gpui_kit::TouchPhase::Moved,
+        source: Default::default(),
+    });
+    assert!(s.view.read_with(&s.cx, |v, _| v.display_offset()) > 0);
+    narrow(&mut s, 40);
+    assert!(s.view.read_with(&s.cx, |v, _| v.display_offset()) > 0, "the view stays scrolled up");
+}
+
+#[gpui_kit::test]
+fn the_cursors_follow_their_text_when_narrowing_gives_the_first_row_back(cx: &mut TestAppContext) {
+    let mut s = standalone(cx);
+    let long: String = ('a'..='z').cycle().take(70).collect();
+    s.feed(&format!("{long}\r\nB\x1b[3;1H\x1b7"));
+    narrow(&mut s, 40);
+    let (cursor, saved, history) = s.view.read_with(&s.cx, |v, _| {
+        (v.grid().cursor.point.line.0, v.grid().saved_cursor.point.line.0, v.history())
+    });
+    assert_eq!((history, cursor, saved), (0, 3, 3), "history, cursor row, DECSC row");
+}
+
+#[gpui_kit::test]
+fn opening_find_on_another_tab_stops_the_tint_of_the_first(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let panel = shown_panel(&mut rig);
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.new_tab(None, window, cx)));
+    let p = panel.clone();
+    rig.until("the second shell", |cx| p.read_with(cx, |p, _| p.terminal_id(1).is_some()));
+    settle(&mut rig);
+    let first = panel.read_with(&rig.cx, |p, _| p.active_view().unwrap().clone());
+    rig.cx.update(|window, cx| {
+        first.update(cx, |v, cx| v.process("alpha beta alpha\r\n", cx));
+        panel.update(cx, |p, cx| p.open_find(window, cx));
+        first.update(cx, |v, cx| v.find("alpha", true, cx));
+    });
+    let tinted = |rig: &Rig| first.read_with(&rig.cx, |v, _| v.found_cells().iter().filter(|c| **c).count());
+    assert_eq!(tinted(&rig), 10);
+    let at = rig.cx.debug_bounds("term-tab-0").expect("the other tab").center();
+    rig.cx.simulate_click(at, gpui_kit::Modifiers::none());
+    rig.cx.update(|window, cx| panel.update(cx, |p, cx| p.open_find(window, cx)));
+    assert_ne!(panel.read_with(&rig.cx, |p, _| p.active_view().unwrap().entity_id()), first.entity_id());
+    assert_eq!(tinted(&rig), 0, "the old tab no longer shows matches");
+}
+
+#[gpui_kit::test]
 fn scroll_to_end_is_latched_until_the_user_scrolls_up(cx: &mut TestAppContext) {
     let mut s = standalone(cx);
     let lines = |from: usize| (from..from + 100).map(|i| format!("line {i}\r\n")).collect::<String>();

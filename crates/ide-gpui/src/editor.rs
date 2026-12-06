@@ -1160,6 +1160,8 @@ impl DocView {
             };
             if handled {
                 cx.stop_propagation();
+                let focus = self.state.read(cx).focus_handle(cx);
+                window.focus(&focus, cx);
                 return;
             }
         }
@@ -2237,6 +2239,9 @@ impl DocView {
 impl Render for DocView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.list_open = self.state.read(cx).completion_menu_state().open;
+        if self.decor.run_menu.is_some() && !self.focused(window, cx) {
+            self.decor.run_menu = None;
+        }
         let theme = cx.theme();
         let bar = self.conflict.map(|deleted| {
             let text = if deleted { "This file was deleted on disk." } else { "This file changed on disk." };
@@ -2479,6 +2484,10 @@ impl Render for DocView {
                 if event.keystroke.key == "escape" {
                     if !this.list_open {
                         this.snippet = None;
+                    }
+                    if this.decor.run_menu.take().is_some() {
+                        cx.stop_propagation();
+                        cx.notify();
                     }
                     if this.hints.close_signature() | this.quick.close_unpinned() {
                         cx.notify();

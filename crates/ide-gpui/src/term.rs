@@ -18,7 +18,7 @@ use alacritty_terminal::index::{Column, Line, Point as GridPoint, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::{Color, CursorShape, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor, Rgb};
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use gpui_kit::component::ActiveTheme as _;
@@ -169,6 +169,8 @@ pub struct TermView {
     viewport_cols: u16,
     /// The latched Scroll to End: new output keeps the view at the bottom until the user scrolls up.
     follow: bool,
+    /// The query of the find bar: every match of it on screen is tinted, the selected one stronger.
+    found: String,
 }
 
 #[derive(Clone, Copy)]
@@ -212,6 +214,7 @@ impl TermView {
             hscroll: 0,
             viewport_cols: 80,
             follow: true,
+            found: String::new(),
         }
     }
 
@@ -343,9 +346,30 @@ impl TermView {
 
     pub fn resize(&mut self, cols: u16, rows: u16, cx: &mut App) {
         if self.size() != (cols, rows) {
+            let before = self.history();
             self.term.resize(Dims { cols: cols as usize, rows: rows as usize });
+            self.reclaim_blank_rows(before, cols as usize, rows as usize);
             (self.resized)(cols, rows, cx);
         }
+    }
+
+    /// Reflowing a narrower grid pushes the head of a wrapped line into the scrollback while blank rows stay below
+    /// the cursor; growing and shrinking the height again takes those blank rows instead. The rows below the cursor
+    /// that hold text and a view scrolled up stay as they are; the cursors follow their text.
+    /// shortcut: with the scrollback full the history size does not grow, so nothing is reclaimed then.
+    fn reclaim_blank_rows(&mut self, history_before: usize, cols: usize, rows: usize) {
+        let pushed = self.history().saturating_sub(history_before);
+        if pushed == 0 || self.display_offset() > 0 {
+            return;
+        }
+        let cursor = self.term.grid().cursor.point.line.0.max(0) as usize;
+        let blank = (cursor + 1..rows).rev().take_while(|r| self.row_is_blank(Line(*r as i32))).count();
+        let take = pushed.min(blank);
+        if take == 0 {
+            return;
+        }
+        self.term.resize(Dims { cols, rows: rows + take });
+        self.term.resize(Dims { cols, rows });
     }
 
     fn set_grid(&mut self, cols: u16, rows: u16, cell: Size2, bounds: Bounds<Pixels>, cx: &mut App) {
@@ -410,6 +434,15 @@ impl TermView {
         cx.notify();
     }
 
+    /// Every cell is a space on the default background with no attribute.
+    fn row_is_blank(&self, line: Line) -> bool {
+        let grid = self.term.grid();
+        (0..self.term.columns()).all(|c| {
+            let cell = &grid[GridPoint::new(line, Column(c))];
+            cell.c == ' ' && cell.flags.is_empty() && cell.bg == Color::Named(NamedColor::Background)
+        })
+    }
+
     fn line_text(&self, line: Line) -> String {
         let grid = self.term.grid();
         (0..self.term.columns()).map(|c| grid[GridPoint::new(line, Column(c))].c).collect()
@@ -430,12 +463,16 @@ impl TermView {
 
     /// Every match of `query` (case-insensitive) in the scrollback, as (line, column) in reading order.
     fn matches(&self, query: &str) -> Vec<(i32, usize)> {
+        self.matches_in(query, self.term.topmost_line().0..=self.term.bottommost_line().0)
+    }
+
+    fn matches_in(&self, query: &str, lines: std::ops::RangeInclusive<i32>) -> Vec<(i32, usize)> {
         let q: Vec<char> = query.to_lowercase().chars().collect();
         if q.is_empty() {
             return Vec::new();
         }
         let mut out = Vec::new();
-        for line in self.term.topmost_line().0..=self.term.bottommost_line().0 {
+        for line in lines {
             let lower: Vec<char> =
                 self.line_text(Line(line)).chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
             out.extend((0..lower.len()).filter(|&c| lower.get(c..c + q.len()) == Some(&q[..])).map(|c| (line, c)));
@@ -456,6 +493,8 @@ impl TermView {
     /// Like [`find`](Self::find), from one pass over the scrollback: the number (1-based, 0 when none) of the
     /// match now selected and the number of matches.
     pub fn find_counted(&mut self, query: &str, forward: bool, cx: &mut Context<Self>) -> (usize, usize) {
+        self.found = query.to_owned();
+        cx.notify();
         let hits = self.matches(query);
         if hits.is_empty() {
             return (0, 0);
@@ -469,7 +508,7 @@ impl TermView {
         };
         let (line, col) = hits[index];
         let mut selection = Selection::new(SelectionType::Simple, GridPoint::new(Line(line), Column(col)), Side::Left);
-        selection.update(GridPoint::new(Line(line), Column(col + query.chars().count() - 1)), Side::Right);
+        selection.update(GridPoint::new(Line(line), Column(col + query.to_lowercase().chars().count() - 1)), Side::Right);
         self.term.selection = Some(selection);
         let visible = self.term.screen_lines() as i32;
         let offset = self.display_offset() as i32;
@@ -479,6 +518,29 @@ impl TermView {
         }
         cx.notify();
         (index + 1, hits.len())
+    }
+
+    /// Which cells of the screen (row by row) lie in a match of the find bar's query; only the visible rows are scanned.
+    pub fn found_cells(&self) -> Vec<bool> {
+        let (columns, screen) = (self.term.columns(), self.term.screen_lines() as i32);
+        let mut hit = vec![false; columns * screen as usize];
+        if self.found.is_empty() {
+            return hit;
+        }
+        let offset = self.display_offset() as i32;
+        let len = self.found.to_lowercase().chars().count();
+        for (line, col) in self.matches_in(&self.found, -offset..=screen - 1 - offset) {
+            let row = (line + offset) as usize;
+            let end = (col + len).min(columns);
+            hit[row * columns + col..row * columns + end].fill(true);
+        }
+        hit
+    }
+
+    /// Stops tinting the matches of the find bar.
+    pub fn end_find(&mut self, cx: &mut Context<Self>) {
+        self.found = String::new();
+        cx.notify();
     }
 
     /// The number (1-based, 0 when none is selected) of the selected match of `query` and the number of matches.
@@ -705,6 +767,7 @@ impl TermView {
         let (cw, ch) = (self.cell.w, self.cell.h);
         let origin = |row: i32, col: usize| bounds.origin + point(cw * col as f32, ch * row as f32);
 
+        let (columns, hit) = (self.term.columns(), self.found_cells());
         let mut backgrounds: Vec<(i32, usize, usize, Hsla)> = Vec::new();
         let mut run = Run::default();
         for indexed in content.display_iter {
@@ -731,13 +794,16 @@ impl TermView {
             }
             let selected = content.selection.is_some_and(|s| s.contains(indexed.point));
             let at_cursor = cursor == Some(indexed.point);
+            let found = hit[row as usize * columns + indexed.point.column.0];
             if selected {
                 bg = selection_bg;
+            } else if found {
+                bg = selection_bg.opacity(0.4);
             }
             if at_cursor && focused && content.cursor.shape == CursorShape::Block {
                 (fg, bg) = (background, foreground);
             }
-            if bg != background || selected || at_cursor {
+            if bg != background || selected || found || at_cursor {
                 let width = if wide { 2 } else { 1 };
                 match backgrounds.last_mut() {
                     Some((r, c, w, color)) if *r == row && *c + *w == col && *color == bg => *w += width,
@@ -1276,6 +1342,9 @@ impl TermPanel {
         if let Some((bar, _)) = self.find.as_ref().filter(|(bar, _)| bar.read(cx).view_id() == view.entity_id()) {
             bar.update(cx, |b, cx| b.focus(window, cx));
         } else {
+            if let Some((old, _)) = self.find.take() {
+                old.update(cx, |b, cx| b.release(cx));
+            }
             let bar = cx.new(|cx| FindBar::new(view, window, cx));
             let sub = cx.subscribe(&bar, |this, _, _: &Closed, cx| {
                 this.find = None;

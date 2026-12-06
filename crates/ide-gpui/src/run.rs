@@ -227,6 +227,11 @@ impl Run {
 
     pub fn toggle_find(&mut self, cx: &mut Context<Self>) {
         self.find_open = !self.find_open;
+        if !self.find_open
+            && let Some((bar, _)) = self.find.take()
+        {
+            bar.update(cx, |b, cx| b.release(cx));
+        }
         cx.notify();
     }
 
@@ -1144,6 +1149,9 @@ impl Run {
     fn find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<FindBar>> {
         let view = self.tabs.get(self.active)?.view.clone();
         if !self.find.as_ref().is_some_and(|(bar, _)| bar.read(cx).view_id() == view.entity_id()) {
+            if let Some((old, _)) = self.find.take() {
+                old.update(cx, |b, cx| b.release(cx));
+            }
             let bar = cx.new(|cx| FindBar::new(view, window, cx));
             let sub = cx.subscribe(&bar, |this, _, _: &Closed, cx| {
                 this.find_open = false;
