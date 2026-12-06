@@ -3986,6 +3986,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.effective_scroll_y_f64()
     }
 
+    /// The vertical scroll offset the next layout applies: a requested scroll that is still pending, else the current one.
+    pub fn target_scroll_y_f64(&self) -> f64 {
+        self.deferred_scroll_y_f64.unwrap_or_else(|| self.effective_scroll_y_f64())
+    }
+
     /// Set vertical scroll offset in `f64` pixels without `f32` quantization.
     pub fn set_scroll_y_f64(&mut self, y: f64, cx: &mut Context<Self>) {
         let x = self

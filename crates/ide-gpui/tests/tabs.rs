@@ -119,6 +119,7 @@ fn the_overflow_list_switches_to_a_hidden_tab(cx: &mut TestAppContext) {
     for n in &all {
         rig.open(n);
     }
+    rig.open(&all[0]);
     rig.click("tabs-more-0");
     rig.click("tabs-menu-103");
     assert_eq!(rig.active_name().as_deref(), Some("file-number-03.txt"));
@@ -166,6 +167,42 @@ fn typing_in_the_tab_list_jumps_to_a_tab_and_enter_opens_it(cx: &mut TestAppCont
     rig.cx.simulate_keystrokes("enter");
     assert_eq!(rig.active_name().as_deref(), Some("zebra.txt"));
     assert!(rig.cx.debug_bounds("tabs-menu-0").is_none(), "Enter closed the list");
+}
+
+#[gpui_kit::test]
+fn the_tab_list_marks_the_open_tab_once_and_keeps_the_typed_match_in_view(cx: &mut TestAppContext) {
+    let mut all = names(40);
+    all.push("zebra.txt".into());
+    let mut rig = rig(cx, &all);
+    for n in &all {
+        rig.open(n);
+    }
+    rig.open(&all[1]);
+    rig.click("tabs-more-0");
+    assert!(rig.cx.debug_bounds("tabs-menu-101-check").is_some(), "the open tab is checked");
+    assert!(rig.cx.debug_bounds("tabs-menu-102-check").is_none(), "only the open tab is checked");
+    rig.cx.simulate_keystrokes("z");
+    let row = rig.bounds("tabs-menu-140");
+    let window = rig.cx.update(|window, _| window.bounds());
+    assert!(row.bottom() <= window.size.height, "the match at {row:?} is scrolled into the window {window:?}");
+}
+
+#[gpui_kit::test]
+fn the_tab_list_opens_with_the_open_tab_in_view_each_time(cx: &mut TestAppContext) {
+    let all = names(40);
+    let mut rig = rig(cx, &all);
+    for n in &all {
+        rig.open(n);
+    }
+    let height = rig.cx.update(|window, _| window.bounds().size.height);
+    for open_tab in [38, 2, 38] {
+        rig.open(&all[open_tab]);
+        rig.click("tabs-more-0");
+        let row = rig.bounds(if open_tab == 2 { "tabs-menu-102" } else { "tabs-menu-138" });
+        assert!(row.top() >= gpui_kit::px(0.) && row.bottom() <= height, "tab {open_tab} at {row:?} is in the window");
+        rig.cx.simulate_keystrokes("escape");
+        rig.cx.run_until_parked();
+    }
 }
 
 #[gpui_kit::test]
