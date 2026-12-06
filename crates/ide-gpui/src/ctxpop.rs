@@ -375,7 +375,7 @@ pub fn menu(
                         window.use_keyed_state(SharedString::from(format!("{root}-keys")), cx, move |window, cx| {
                             if let Some(row) = first_lit {
                                 opening.scroll_to_item(row);
-                                window.refresh();
+                                window.defer(cx, |window, _| window.refresh());
                             }
                             let leave = away.clone();
                             cx.observe_window_activation(window, move |_, window, cx| {

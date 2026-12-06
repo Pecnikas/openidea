@@ -886,7 +886,6 @@ fn render_diff(
                     let state = cx.entity();
                     let sticky = props.sticky_header && props.header_visible;
                     move |bounds, _, cx| {
-                        let entity = state.clone();
                         state.update(cx, |state, cx| {
                             // Runs after the list's prepaint, which drops
                             // every row height when its width changes.
@@ -901,7 +900,8 @@ fn render_diff(
                             };
                             if state.record_paint(bounds.size, painted, sticky) || rehinted {
                                 // A notify during the draw only marks the view; no frame follows.
-                                cx.defer(move |cx| entity.update(cx, |_, cx| cx.notify()));
+                                let id = cx.entity_id();
+                                cx.defer(move |cx| cx.notify(id));
                             }
                         });
                     }

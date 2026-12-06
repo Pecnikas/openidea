@@ -192,7 +192,7 @@ fn a_paint_that_records_a_new_viewport_is_followed_by_a_frame(cx: &mut TestAppCo
     let renders = Rc::new(Cell::new(0));
     let (handle, state) = cx.update(|cx| {
         gpui_kit::init(cx);
-        let state = cx.new(|cx| DiffState::new(files, cx).with_mode(DiffMode::Split).with_context_lines(Some(3)));
+        let state = cx.new(|cx| DiffState::new(Vec::new(), cx).with_mode(DiffMode::Split).with_context_lines(Some(3)));
         let kept = state.clone();
         let renders = renders.clone();
         let (handle, _) =
@@ -200,6 +200,8 @@ fn a_paint_that_records_a_new_viewport_is_followed_by_a_frame(cx: &mut TestAppCo
         (handle, kept)
     });
     let mut cx = VisualTestContext::from_window(handle, cx);
+    cx.run_until_parked();
+    state.update(&mut cx, |s, cx| s.set_files(files, cx));
     cx.run_until_parked();
     let size = cx.update(|window, _| window.bounds().size);
     let before = renders.get();
