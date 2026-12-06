@@ -251,6 +251,14 @@ fn rows(
                 div()
                     .id(group.clone())
                     .on_hover(over(path.clone()))
+                    .on_mouse_up(MouseButton::Left, {
+                        let path = path.clone();
+                        move |_, window, cx| {
+                            cx.set_global(Hold);
+                            cx.set_global(OpenSub(path.clone()));
+                            window.refresh();
+                        }
+                    })
                     .debug_selector({
                         let key = group.to_string();
                         move || key
@@ -340,7 +348,17 @@ pub fn menu(
                 on_press(window, cx)
             }
         })
-        .on_mouse_up_out(MouseButton::Left, move |_, window, cx| close(window, cx))
+        .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
+            // A click on a submenu row keeps the menu: its own handler, which runs after this one, says so.
+            let close = close.clone();
+            window.defer(cx, move |window, cx| {
+                if cx.has_global::<Hold>() {
+                    cx.remove_global::<Hold>();
+                } else {
+                    close(window, cx)
+                }
+            })
+        })
         .child(
             canvas(
                 |_, _, _| (),
@@ -386,6 +404,10 @@ pub fn menu(
 }
 
 struct Guard;
+
+struct Hold;
+
+impl Global for Hold {}
 
 fn collect(list: &[Row], ids: &mut Vec<usize>) {
     for row in list {

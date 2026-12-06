@@ -259,6 +259,29 @@ fn from_template_in_the_new_menu_offers_every_template_even_without_its_build_fi
     assert!(std::fs::read_to_string(rig.project.join("sub/made.rs")).unwrap().contains("pub struct"));
 }
 
+#[gpui_kit::test]
+fn clicking_a_submenu_row_opens_it_and_kotlin_class_creates_a_file(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let name = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let kotlin = ide_gpui::newfile::TEMPLATES.iter().position(|t| t.name == "Kotlin Class/File").unwrap();
+    right_click(&mut rig, "tree-row-0");
+    rig.click("tree-menu-sub-0");
+    let from = (2..40)
+        .rfind(|m| rig.cx.debug_bounds(name(format!("tree-menu-0-sub-{m}"))).is_some())
+        .expect("a click opens the New submenu");
+    rig.click(name(format!("tree-menu-0-sub-{from}")));
+    rig.click(name(format!("tree-menu-0-{from}-sub-{kotlin}")));
+    rig.click(name(format!("tree-menu-0-{from}-{kotlin}-{}", 1000 + kotlin * 16)));
+    for _ in 0..40 {
+        rig.cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    rig.cx.simulate_input("Thing");
+    rig.cx.simulate_keystrokes("enter");
+    rig.until("the new file", |r| r.project.join("sub/Thing.kt").is_file());
+    assert!(std::fs::read_to_string(rig.project.join("sub/Thing.kt")).unwrap().contains("class Thing"));
+}
+
 fn right_click(rig: &mut Rig, selector: &'static str) {
     let at = rig.bounds(selector).center();
     rig.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
