@@ -1696,12 +1696,12 @@ impl Workspace {
         div()
             .id(tool.label())
             .debug_selector(move || format!("stripe-{}", tool.label()))
-            .size(metrics::STRIPE_BUTTON)
+            .size(metrics::stripe_button())
             .flex_none()
             .flex()
             .items_center()
             .justify_center()
-            .rounded(metrics::TAB_RADIUS)
+            .rounded(metrics::tab_radius())
             .cursor_pointer()
             .when(active, |d| d.bg(p.stripe_selected))
             .when(!active, |d| d.hover(|d| d.bg(p.stripe_hover)))
@@ -1745,7 +1745,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(metrics::CONTROL_RADIUS)
+                .rounded(metrics::control_radius())
                 .cursor_pointer()
                 .hover(|d| d.bg(p.toolbar_hover))
                 .child(icons::icon(icon, metrics::ICON, cx))
@@ -1843,7 +1843,7 @@ impl Workspace {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .rounded(metrics::ISLAND_RADIUS)
+            .rounded(metrics::island_radius())
             .bg(p.island)
             .child(self.header(tool, cx))
             .child(div().flex_1().min_h_0().child(self.panel(tool).cached(StyleRefinement::default().size_full())))
@@ -1858,7 +1858,7 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(metrics::TAB_RADIUS)
+            .rounded(metrics::tab_radius())
             .cursor_pointer()
             .hover(|d| d.bg(p.toolbar_hover))
             .child(icons::icon(icon, metrics::ICON, cx))
@@ -2013,7 +2013,7 @@ impl Render for Workspace {
                     .mb(metrics::island_gap())
                     .px_3()
                     .py_1()
-                    .rounded(metrics::ISLAND_RADIUS)
+                    .rounded(metrics::island_radius())
                     .border_1()
                     .border_color(p.feedback_warning_border)
                     .bg(p.feedback_warning)
@@ -2085,7 +2085,7 @@ impl Render for Workspace {
         if !more_tools.is_empty() {
             top.push(
                 self.title_button("stripe-more", "more", "More Tool Windows", cx)
-                    .size(metrics::STRIPE_BUTTON)
+                    .size(metrics::stripe_button())
                     .debug_selector(|| "stripe-more".into())
                     .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                         this.more = Some(e.position());
@@ -2288,7 +2288,7 @@ impl Render for Workspace {
         let right_strip = (!right_buttons.is_empty()).then(|| {
             div()
                 .flex_none()
-                .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::island_gap())
+                .w(metrics::stripe_button() + metrics::STRIPE_PAD + metrics::island_gap())
                 .flex()
                 .flex_col()
                 .pr(metrics::STRIPE_PAD)
@@ -2299,7 +2299,7 @@ impl Render for Workspace {
         let right = self.right.map(|t| div().size_full().pl(metrics::island_gap() / 2.).child(self.island(t, cx)));
         let left_strip = div()
             .flex_none()
-            .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::island_gap())
+            .w(metrics::stripe_button() + metrics::STRIPE_PAD + metrics::island_gap())
             .flex()
             .flex_col()
             .justify_between()
@@ -2314,7 +2314,7 @@ impl Render for Workspace {
             div()
                 .size_full()
                 .overflow_hidden()
-                .rounded(metrics::ISLAND_RADIUS)
+                .rounded(metrics::island_radius())
                 .bg(p.island)
                 .child(self.editors.clone()),
         );

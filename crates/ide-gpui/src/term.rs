@@ -1161,7 +1161,7 @@ impl Global for DragFrom {}
 impl Render for DraggedTerm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = *theme::palette(cx);
-        div().px(px(8.)).py(px(3.)).rounded(metrics::TAB_RADIUS).bg(p.tab_selected).child(self.1.clone())
+        div().px(px(8.)).py(px(3.)).rounded(metrics::tab_radius()).bg(p.tab_selected).child(self.1.clone())
     }
 }
 
@@ -1692,7 +1692,7 @@ impl TermPanel {
                 .flex_row()
                 .items_center()
                 .gap(px(4.))
-                .rounded(metrics::TAB_RADIUS)
+                .rounded(metrics::tab_radius())
                 .cursor_pointer()
                 .when(selected, |d| d.bg(p.tab_selected))
                 .when(!selected, |d| d.hover(|d| d.bg(p.tab_hover)))
@@ -1712,7 +1712,7 @@ impl TermPanel {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(metrics::CONTROL_RADIUS)
+                        .rounded(metrics::control_radius())
                         .hover(|d| d.bg(p.toolbar_hover))
                         .child(icons::icon("close", px(12.), cx))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1786,7 +1786,7 @@ impl TermPanel {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(metrics::CONTROL_RADIUS)
+                            .rounded(metrics::control_radius())
                             .cursor_pointer()
                             .hover(|d| d.bg(p.toolbar_hover))
                             .child(icons::icon("plus", metrics::ICON, cx))
@@ -1806,7 +1806,7 @@ impl TermPanel {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .rounded(metrics::CONTROL_RADIUS)
+                            .rounded(metrics::control_radius())
                             .cursor_pointer()
                             .hover(|d| d.bg(p.toolbar_hover))
                             .child(icons::icon("chevron-down", metrics::ICON, cx))

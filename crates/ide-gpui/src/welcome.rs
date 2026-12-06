@@ -45,7 +45,7 @@ impl Render for Welcome {
                 .flex()
                 .flex_col()
                 .justify_center()
-                .rounded(metrics::TAB_RADIUS)
+                .rounded(metrics::tab_radius())
                 .when(project.missing, |d| d.opacity(0.5))
                 .when(!project.missing, |d| d.cursor_pointer().hover(|d| d.bg(p.hover)))
                 .child(div().font_weight(FontWeight::MEDIUM).text_color(p.fg).child(project.name.clone()))

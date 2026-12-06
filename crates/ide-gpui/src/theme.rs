@@ -57,11 +57,15 @@ pub mod metrics {
     /// Change lane beside the diff viewer (`cm.ts` overview, 12 px).
     pub const OVERVIEW_LANE: Pixels = px(12.);
     /// Dropdown widgets in the title bar.
-    pub const TOOLBAR_WIDGET: Pixels = px(30.);
+    pub fn toolbar_widget() -> Pixels {
+        dense(30., 26.)
+    }
     /// Icon buttons of the title bar.
     pub const TITLEBAR_BUTTON: Pixels = px(30.);
     /// Tool window stripe button.
-    pub const STRIPE_BUTTON: Pixels = px(30.);
+    pub fn stripe_button() -> Pixels {
+        dense(30., 24.)
+    }
     /// Padding around the stripe buttons.
     pub const STRIPE_PAD: Pixels = px(4.);
     /// Tool window and editor tab strip header.
@@ -81,21 +85,29 @@ pub mod metrics {
         dense(30., 24.)
     }
     /// Text fields and buttons.
-    pub const CONTROL: Pixels = px(28.);
+    pub fn control() -> Pixels {
+        dense(28., 24.)
+    }
     /// Gap between the islands.
     pub fn island_gap() -> Pixels {
         dense(6., 4.)
     }
     /// Corner radius of the islands.
-    pub const ISLAND_RADIUS: Pixels = px(10.);
+    pub fn island_radius() -> Pixels {
+        dense(10., 8.)
+    }
     /// Corner radius of popups and menus.
     pub const POPUP_RADIUS: Pixels = px(8.);
     /// Corner radius of dialogs.
     pub const DIALOG_RADIUS: Pixels = px(10.);
     /// Corner radius of tabs and toolbar buttons.
-    pub const TAB_RADIUS: Pixels = px(6.);
+    pub fn tab_radius() -> Pixels {
+        dense(6., 4.)
+    }
     /// Corner radius of controls.
-    pub const CONTROL_RADIUS: Pixels = px(4.);
+    pub fn control_radius() -> Pixels {
+        dense(4., 3.)
+    }
     /// Corner radius of tooltips.
     pub const TOOLTIP_RADIUS: Pixels = px(6.);
     /// Indent per tree level.
@@ -692,6 +704,8 @@ mod tests {
         COMPACT.set(true);
         assert_eq!((metrics::header(), metrics::row(), metrics::tab()), (px(32.), px(22.), px(24.)));
         assert_eq!((metrics::titlebar(), metrics::statusbar()), (px(32.), px(24.)));
+        assert_eq!((metrics::island_radius(), metrics::tab_radius(), metrics::control_radius()), (px(8.), px(4.), px(3.)));
+        assert_eq!((metrics::toolbar_widget(), metrics::control(), metrics::stripe_button()), (px(26.), px(24.), px(24.)));
         COMPACT.set(false);
         assert!(!Setting::default().compact_mode);
     }
