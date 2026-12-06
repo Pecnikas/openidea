@@ -764,11 +764,6 @@ impl Workspace {
     }
 
     pub fn active_editor(&self, cx: &App) -> Option<Entity<DocView>> {
-        if let Some((tab, true)) = self.editors.read(cx).diff_tab()
-            && let Some(doc) = tab.read(cx).doc()
-        {
-            return Some(doc.clone());
-        }
         self.editors.read(cx).active().cloned()
     }
 

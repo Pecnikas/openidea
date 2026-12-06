@@ -2564,11 +2564,13 @@ struct Group {
     /// The diff viewer tab of this group, one at most; `diff_front` tells it is the shown one.
     diff: Option<Entity<DiffTab>>,
     diff_front: bool,
+    /// The second view of the file the diff shows side by side: while the diff is in front it is the active editor.
+    diff_doc: Option<Entity<DocView>>,
 }
 
 impl Group {
     fn new(id: usize) -> Self {
-        Self { id, tabs: Vec::new(), active: 0, scroll: ScrollHandle::new(), diff: None, diff_front: false }
+        Self { id, tabs: Vec::new(), active: 0, scroll: ScrollHandle::new(), diff: None, diff_front: false, diff_doc: None }
     }
 }
 
@@ -2832,6 +2834,9 @@ impl EditorArea {
     /// view when another group shows the same file in its first view.
     pub fn active(&self) -> Option<&Entity<DocView>> {
         let g = self.cur();
+        if g.diff_front && let Some(doc) = &g.diff_doc {
+            return Some(doc);
+        }
         let tab = g.tabs.get(g.active)?;
         Some(self.mirrors.get(&(g.id, tab.entity_id())).unwrap_or(tab))
     }
@@ -2957,10 +2962,18 @@ impl EditorArea {
         cx.notify();
     }
 
+    /// The diff viewer `tab` shows `doc` in an editor of its own (or none any more).
+    pub fn set_diff_doc(&mut self, tab: &Entity<DiffTab>, doc: Option<Entity<DocView>>, cx: &mut Context<Self>) {
+        if let Some(g) = self.groups.iter_mut().find(|g| g.diff.as_ref() == Some(tab)) {
+            g.diff_doc = doc;
+            cx.notify();
+        }
+    }
+
     /// Shows `tab` as the diff tab of the focused group, in place of the one it had.
     pub fn open_diff(&mut self, tab: Entity<DiffTab>, cx: &mut Context<Self>) {
         let g = self.cur_mut();
-        (g.diff, g.diff_front) = (Some(tab), true);
+        (g.diff, g.diff_front, g.diff_doc) = (Some(tab), true, None);
         self.changed(cx);
     }
 
@@ -2980,7 +2993,7 @@ impl EditorArea {
 
     pub fn close_diff(&mut self, gid: usize, cx: &mut Context<Self>) {
         if let Some(gi) = self.at(gid) {
-            (self.groups[gi].diff, self.groups[gi].diff_front) = (None, false);
+            (self.groups[gi].diff, self.groups[gi].diff_front, self.groups[gi].diff_doc) = (None, false, None);
             if self.groups[gi].tabs.is_empty() {
                 self.drop_group(gid);
             }
@@ -3210,6 +3223,8 @@ impl EditorArea {
             self.diff_opened.retain(|t| *t != tab);
             if !tab.read(cx).is_dirty() {
                 self.remove_tab(&tab, cx);
+            } else if !self.groups.iter().any(|g| g.tabs.contains(&tab)) {
+                self.cur_mut().tabs.push(tab);
             }
         }
     }
@@ -3453,7 +3468,7 @@ impl EditorArea {
     }
 
     pub fn save_active(&mut self, cx: &mut Context<Self>) {
-        if let Some(view) = self.active_tab().cloned() {
+        if let Some(view) = self.active().or(self.active_tab()).cloned() {
             view.update(cx, |v, cx| v.save(cx));
         }
     }
@@ -3508,19 +3523,10 @@ impl EditorArea {
             return self.changed(cx);
         }
         if !view.read(cx).is_dirty() {
-            if self.claims.iter().any(|(t, token)| t == view && token.strong_count() > 0) {
-                // A diff viewer still shows this document: the tab leaves the groups, the document stays.
-                for id in self.groups.iter().map(|g| g.id).collect::<Vec<_>>() {
-                    self.detach(view, id);
-                }
-                if !self.diff_opened.contains(view) {
-                    self.diff_opened.push(view.clone());
-                }
-                return self.changed(cx);
-            }
             return self.remove(view, window, cx);
         }
-        if let Some(gi) = self.groups.iter().position(|g| g.tabs.contains(view)) {
+        // A diff viewer that shows the document stays in front: the prompt names the file.
+        if let Some(gi) = self.groups.iter().position(|g| g.tabs.contains(view)).filter(|_| !self.claimed(view)) {
             let (id, at) = (self.groups[gi].id, self.groups[gi].tabs.iter().position(|t| t == view).unwrap_or(0));
             self.focus = id;
             self.activate(at, cx);
@@ -3540,7 +3546,12 @@ impl EditorArea {
                 })
                 .primary(),
                 Choice::new("Don't Save", move |_, window, cx| {
-                    area2.update(cx, |a, cx| a.remove(&drop_view, window, cx))
+                    area2.update(cx, |a, cx| {
+                        if a.claimed(&drop_view) {
+                            drop_view.update(cx, |v, cx| v.reload_from_disk(cx));
+                        }
+                        a.remove(&drop_view, window, cx)
+                    })
                 })
                 .danger(),
                 Choice::cancel(),
@@ -3576,8 +3587,23 @@ impl EditorArea {
         }
     }
 
-    /// Drops the document and its backend document from every group, whatever it holds.
+    fn claimed(&self, view: &Entity<DocView>) -> bool {
+        self.claims.iter().any(|(t, token)| t == view && token.strong_count() > 0)
+    }
+
+    /// Drops the document and its backend document from every group, whatever it holds. A document a diff viewer
+    /// still shows only leaves the groups: the host keeps it open for the viewer, which lets go of it later.
     pub fn remove(&mut self, view: &Entity<DocView>, _: &mut Window, cx: &mut Context<Self>) {
+        if self.claimed(view) {
+            for id in self.groups.iter().map(|g| g.id).collect::<Vec<_>>() {
+                self.detach(view, id);
+            }
+            self.close_when_clean.retain(|v| v != view);
+            if !self.diff_opened.contains(view) {
+                self.diff_opened.push(view.clone());
+            }
+            return self.changed(cx);
+        }
         self.remove_tab(view, cx);
     }
 

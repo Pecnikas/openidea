@@ -323,6 +323,8 @@ pub struct DiffTab {
     debounce: Option<Task<()>>,
     seen_edits: u64,
     last_scroll: (f64, f64),
+    /// The pane the other one was scrolled to follow, and where it was sent.
+    drive: Option<(bool, f64)>,
     hunks: Vec<Hunk>,
     built: u64,
     _subscriptions: Vec<Subscription>,
@@ -414,6 +416,7 @@ impl DiffTab {
             debounce: None,
             seen_edits: 0,
             last_scroll: (0., 0.),
+            drive: None,
             hunks: Vec::new(),
             built: 0,
             _subscriptions: subscriptions,
@@ -468,7 +471,7 @@ impl DiffTab {
     pub fn show_file(&mut self, at: usize, cx: &mut Context<Self>) {
         let Some(file) = self.chain.get(at) else { return };
         (self.at, self.path, self.staging) = (at, file.path.clone(), Staging::All);
-        self.stop_editing();
+        self.stop_editing(cx);
         self.load(cx);
     }
 
@@ -488,7 +491,7 @@ impl DiffTab {
 
     pub fn set_staging(&mut self, staging: Staging, cx: &mut Context<Self>) {
         self.staging = staging;
-        self.stop_editing();
+        self.stop_editing(cx);
         self.load(cx);
     }
 
@@ -519,6 +522,9 @@ impl DiffTab {
 
     pub fn stage_change(&mut self, k: usize, cx: &mut Context<Self>) {
         let (Some(unstage), Some(sides)) = (self.index_change(cx), self.sides.clone()) else { return };
+        if self.loading {
+            return;
+        }
         if let Some(p) = &self.panes {
             let doc = p.right.read(cx);
             if doc.is_dirty() || doc.text(cx) != sides.1 {
@@ -570,7 +576,7 @@ impl DiffTab {
         } else {
             (DiffSide::Modified, mark.new_line)
         };
-        if self.panes.is_some() && self.mode == DiffMode::Split {
+        if self.shown().is_some() {
             self.scroll_to(mark.new_line.saturating_sub(1), cx);
             return;
         }
@@ -611,8 +617,7 @@ impl DiffTab {
                             sides.1 = p.right.read(cx).text(cx);
                             this.base_stale |= this.sides.as_ref().is_some_and(|s| s.0 != sides.0);
                         }
-                        this.sides = Some(sides);
-                        this.rebuild(cx);
+                        this.rebuild_with(None, Some(sides), cx);
                     }
                     Err(e) => {
                         this.loading = false;
@@ -808,14 +813,19 @@ impl DiffTab {
     }
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
-        self.rebuild_with(None, cx);
+        self.rebuild_with(None, None, cx);
     }
 
     /// Diffs the two sides on a background thread; `typed` is a newer text of the right side. A newer call drops
     /// what is still running, and the sides, the marks and the hunks change together when the answer lands.
     /// While the editors are mounted a typed text skips the viewer's own file list, which they do not show.
-    pub(super) fn rebuild_with(&mut self, typed: Option<String>, cx: &mut Context<Self>) {
-        let Some((old, current)) = self.sides.clone() else { return };
+    pub(super) fn rebuild_with(
+        &mut self,
+        typed: Option<String>,
+        loaded: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((old, current)) = loaded.or_else(|| self.sides.clone()) else { return };
         let edit_only = typed.is_some() && self.panes.is_some();
         let new = typed.unwrap_or(current);
         self.built += 1;

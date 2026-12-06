@@ -7,7 +7,7 @@ use crate::editor::{DocView, EditorArea};
 use crate::theme::{self, metrics};
 use gpui_kit::component::input::{
     Editor, EditorState, GutterDecoration, GutterDecorationCollection, RangeDecoration, RangeDecorationCollection,
-    RangeDecorationStyle,
+    RangeDecorationStyle, RopeExt as _,
 };
 use gpui_kit::*;
 use std::ops::Range;
@@ -33,6 +33,29 @@ fn starts(text: &str) -> Vec<usize> {
     v
 }
 
+fn lh() -> f64 {
+    f64::from(f32::from(metrics::LH_CODE))
+}
+
+/// The display row a buffer line starts at: folded lines and wrapped rows above it count.
+fn row_of(state: &EditorState, line: usize) -> usize {
+    let map = state.display_map();
+    if line >= state.text().lines_len() { map.display_row_count() } else { map.buffer_line_to_display_row(line) }
+}
+
+/// The buffer line on the first row on screen at scroll offset `y`, and how far into that row the offset is.
+fn line_at(state: &EditorState, y: f64) -> (usize, f64) {
+    let row = (-y / lh()).max(0.);
+    let map = state.display_map();
+    let last = map.display_row_count().saturating_sub(1);
+    (map.display_row_to_buffer_line((row.floor() as usize).min(last)), row.fract())
+}
+
+/// The scroll offset that puts `line` (and `frac` of its row) at the top.
+fn y_of(state: &EditorState, line: usize, frac: f64) -> f64 {
+    -((row_of(state, line) as f64 + frac) * lh())
+}
+
 fn span(starts: &[usize], lines: &Range<usize>) -> Range<usize> {
     let at = |l: usize| starts[l.min(starts.len() - 1)];
     at(lines.start)..at(lines.end)
@@ -40,7 +63,7 @@ fn span(starts: &[usize], lines: &Range<usize>) -> Range<usize> {
 
 impl DiffTab {
     /// The editors, once they are mounted and the viewer is side by side.
-    fn shown(&self) -> Option<&Panes> {
+    pub(super) fn shown(&self) -> Option<&Panes> {
         self.panes.as_ref().filter(|_| self.mode == gpui_kit::component::diff::DiffMode::Split)
     }
 
@@ -58,7 +81,11 @@ impl DiffTab {
         self.revs.is_none() && self.history.is_none() && self.staging != super::Staging::Staged && self.path.is_file()
     }
 
-    pub(super) fn stop_editing(&mut self) {
+    pub(super) fn stop_editing(&mut self, cx: &mut Context<Self>) {
+        if let Some(editors) = self.editors.clone() {
+            let me = cx.entity();
+            editors.update(cx, |a, cx| a.set_diff_doc(&me, None, cx));
+        }
         self.panes = None;
         self.claim = None;
         self.opening = false;
@@ -129,71 +156,103 @@ impl DiffTab {
             right.read(cx).state.clone().update(cx, |s, cx| s.create_range_decorations_collection(Vec::new(), cx));
         self.seen_edits = right.read(cx).edit_count();
         let subs = vec![
-            cx.observe(&left, |this, _, cx| this.scrolled(true, cx)),
+            cx.observe(&left, |this, _, cx| {
+                if this.scrolled(cx) {
+                    cx.notify();
+                }
+            }),
             cx.observe(&right, |this, _, cx| this.right_changed(cx)),
         ];
+        if let Some(editors) = self.editors.clone() {
+            let (me, doc) = (cx.entity(), right.clone());
+            editors.update(cx, |a, cx| a.set_diff_doc(&me, Some(doc), cx));
+        }
         self.panes = Some(Panes { left, right, left_fill, right_fill, left_gutter, _subs: subs });
         self.last_scroll = (0., 0.);
         self.from_doc(cx);
     }
 
     fn right_changed(&mut self, cx: &mut Context<Self>) {
-        self.scrolled(false, cx);
+        let mut changed = self.scrolled(cx);
         let Some(n) = self.panes.as_ref().map(|p| p.right.read(cx).edit_count()) else { return };
         if n != self.seen_edits {
             self.seen_edits = n;
+            changed = true;
             self.debounce = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(DEBOUNCE).await;
                 this.update(cx, |this, cx| this.from_doc(cx)).ok();
             }));
         }
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
     }
 
     /// Diffs the text the document holds now against the other side; a newer edit drops what is still running.
     pub(super) fn from_doc(&mut self, cx: &mut Context<Self>) {
         let Some(text) = self.panes.as_ref().map(|p| p.right.read(cx).text(cx)) else { return };
-        self.rebuild_with(Some(text), cx);
+        self.rebuild_with(Some(text), None, cx);
     }
 
-    /// One pane moved: the other follows to the line that is level with the first line on screen.
-    fn scrolled(&mut self, from_left: bool, cx: &mut Context<Self>) {
-        let Some(p) = &self.panes else { return };
+    /// A pane scrolled for real (not the cursor blinking, nor the other pane settling on the line we sent it to):
+    /// the other follows to the line that is level with the first line on screen. Says whether a pane moved.
+    fn scrolled(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(p) = &self.panes else { return false };
         let (left, right) = (p.left.clone(), p.right.read(cx).state.clone());
         let (l, r) = (left.read(cx).target_scroll_y_f64(), right.read(cx).target_scroll_y_f64());
-        let lh = f64::from(f32::from(metrics::LH_CODE));
-        let follow = |y: f64, to_old: bool| {
-            let top = (-y / lh).max(0.);
-            -(level(&self.hunks, top.floor() as usize, to_old) as f64 + top.fract()) * lh
-        };
-        if from_left && (l - self.last_scroll.0).abs() > 0.5 {
-            let y = follow(l, false);
-            self.last_scroll = (l, y);
+        let (mut moved_l, mut moved_r) = ((l - self.last_scroll.0).abs() > 0.5, (r - self.last_scroll.1).abs() > 0.5);
+        if let Some((to_left, target)) = self.drive {
+            let (v, last, moved) =
+                if to_left { (l, self.last_scroll.0, moved_l) } else { (r, self.last_scroll.1, moved_r) };
+            if moved {
+                if v >= last.min(target) - 0.5 && v <= last.max(target) + 0.5 {
+                    if to_left {
+                        (self.last_scroll.0, moved_l) = (v, false);
+                    } else {
+                        (self.last_scroll.1, moved_r) = (v, false);
+                    }
+                    if (v - target).abs() <= 0.5 {
+                        self.drive = None;
+                    }
+                } else {
+                    self.drive = None;
+                }
+            }
+        }
+        if moved_l {
+            let (line, frac) = line_at(left.read(cx), l);
+            let y = y_of(right.read(cx), level(&self.hunks, line, false), frac);
+            self.last_scroll.0 = l;
+            self.drive = Some((false, y));
             right.update(cx, |s, cx| s.set_scroll_y_f64(y, cx));
-        } else if !from_left && (r - self.last_scroll.1).abs() > 0.5 {
-            let y = follow(r, true);
-            self.last_scroll = (y, r);
+        } else if moved_r {
+            let (line, frac) = line_at(right.read(cx), r);
+            let y = y_of(left.read(cx), level(&self.hunks, line, true), frac);
+            self.last_scroll.1 = r;
+            self.drive = Some((true, y));
             left.update(cx, |s, cx| s.set_scroll_y_f64(y, cx));
         }
+        moved_l || moved_r
     }
 
     /// Puts `line` of the file (0-based) near the top of both panes.
     pub(super) fn scroll_to(&mut self, line: usize, cx: &mut Context<Self>) -> bool {
         let Some(p) = &self.panes else { return false };
-        let y = -(line.saturating_sub(3) as f64) * f64::from(f32::from(metrics::LH_CODE));
-        p.right.read(cx).state.clone().update(cx, |s, cx| s.set_scroll_y_f64(y, cx));
+        let right = p.right.read(cx).state.clone();
+        let y = y_of(right.read(cx), line.saturating_sub(3), 0.);
+        right.update(cx, |s, cx| s.set_scroll_y_f64(y, cx));
         true
     }
 
-    /// The next or previous hunk after the first line on screen.
+    /// The next or previous hunk from the line three below the first one on screen, where `scroll_to` puts it.
     pub(super) fn jump(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
         let Some(p) = self.shown() else { return false };
-        let lh = f64::from(f32::from(metrics::LH_CODE));
-        let top = (-p.right.read(cx).state.read(cx).target_scroll_y_f64() / lh).max(0.).floor() as usize + 3;
+        let state = p.right.read(cx).state.read(cx);
+        let anchor = line_at(state, state.target_scroll_y_f64()).0 + 3;
         let found = if forward {
-            self.hunks.iter().find(|h| h.new.start > top).or(self.hunks.first())
+            self.hunks.iter().find(|h| h.new.start > anchor).or(self.hunks.first())
         } else {
-            self.hunks.iter().rev().find(|h| h.new.start + 3 < top).or(self.hunks.last())
+            self.hunks.iter().rev().find(|h| h.new.start < anchor).or(self.hunks.last())
         };
         let Some(line) = found.map(|h| h.new.start) else { return true };
         self.scroll_to(line, cx)
@@ -244,14 +303,23 @@ impl DiffTab {
         let p = self.shown()?;
         let pal = *theme::palette(cx);
         let lh = f32::from(metrics::LH_CODE);
-        let (ly, ry) = (p.left.read(cx).scroll_y_f64() as f32, p.right.read(cx).state.read(cx).scroll_y_f64() as f32);
-        let unstage = self.index_change(cx);
+        let (lstate, rstate) = (p.left.read(cx), p.right.read(cx).state.read(cx));
+        let (ly, ry) = (lstate.scroll_y_f64() as f32, rstate.scroll_y_f64() as f32);
+        // Where the right editor starts below the left one: bars above it push its text down.
+        let off = f32::from(rstate.input_bounds().origin.y - lstate.input_bounds().origin.y);
+        let rows: Vec<_> = self
+            .hunks
+            .iter()
+            .map(|h| {
+                let (l, r) = (|n| row_of(lstate, n) as f32 * lh + ly, |n| row_of(rstate, n) as f32 * lh + ry + off);
+                (l(h.old.start), l(h.old.end), r(h.new.start), r(h.new.end))
+            })
+            .collect();
+        let unstage = self.index_change(cx).filter(|_| !self.loading);
         let me = cx.entity().downgrade();
         let mut bands = Vec::new();
         let mut buttons = Vec::new();
-        for (k, h) in self.hunks.iter().enumerate() {
-            let (a0, a1) = (h.old.start as f32 * lh + ly, h.old.end as f32 * lh + ly);
-            let (c0, c1) = (h.new.start as f32 * lh + ry, h.new.end as f32 * lh + ry);
+        for (k, (h, (a0, a1, c0, c1))) in self.hunks.iter().zip(rows).enumerate() {
             let color = if h.old.is_empty() {
                 pal.gutter_added
             } else if h.new.is_empty() {

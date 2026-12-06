@@ -395,7 +395,7 @@ fn the_working_tree_side_is_an_editor_of_the_open_document_and_the_hunks_follow(
     let a_tab = tabs.iter().find(|t| t.read_with(&rig.cx, |t, _| t.path == a)).expect("the file is a tab").clone();
     assert!(a_tab.read_with(&rig.cx, |t, _| t.is_dirty()), "the tab of the file is dirty too");
     assert_eq!(
-        rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).active().unwrap().read(cx).path.clone()),
+        rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).active_tab().unwrap().read(cx).path.clone()),
         dir.join("b.txt")
     );
     hunks_follow(&mut rig, &tab, 2);
@@ -521,4 +521,143 @@ fn a_diff_of_a_commit_has_no_editable_side(cx: &mut TestAppContext) {
     rig.cx.run_until_parked();
     assert!(!tab.read_with(&rig.cx, |t, _| t.editable() || t.doc().is_some()));
     assert!(rig.cx.debug_bounds("diff-editor").is_none());
+}
+
+fn answer(rig: &mut Rig, choice: &'static str) {
+    rig.cx.update(|window, cx| {
+        let overlay = rig.ws.read(cx).overlay().clone();
+        overlay.update(cx, |o, cx| o.choose(choice, window, cx))
+    });
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, _| window.refresh());
+    rig.cx.run_until_parked();
+}
+
+fn file_tab(rig: &Rig, a: &Path) -> Option<Entity<ide_gpui::editor::DocView>> {
+    rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).tabs().iter().find(|t| t.read(cx).path == a).cloned())
+}
+
+fn close_tab(rig: &mut Rig, a: &Path) {
+    let view = file_tab(rig, a).expect("the tab");
+    rig.cx.update(|window, cx| rig.ws.update(cx, |w, cx| w.editors().update(cx, |e, cx| e.close(&view, window, cx))));
+    rig.cx.run_until_parked();
+}
+
+fn tabs_shown(rig: &Rig) -> usize {
+    rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).tab_marks(cx).len())
+}
+
+#[gpui_kit::test]
+fn closing_a_claimed_tab_with_save_keeps_the_document_for_the_diff(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (_git, _dir, a, tab) = editing(&mut rig);
+    type_at_end(&mut rig, &tab, "ADDED\n");
+    close_tab(&mut rig, &a);
+    answer(&mut rig, "Save");
+    rig.until("the file on disk", |_| std::fs::read_to_string(&a).is_ok_and(|t| t.ends_with("ADDED\n")));
+    assert!(file_tab(&rig, &a).is_some(), "the diff still holds the document");
+    let ws = rig.ws.clone();
+    rig.until("the tab out of the group", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tab_marks(cx).len() == 1));
+    type_at_end(&mut rig, &tab, "MORE\n");
+    hunks_follow(&mut rig, &tab, 2);
+    let doc = tab.read_with(&rig.cx, |t, _| t.doc().cloned().unwrap());
+    assert!(doc.read_with(&rig.cx, |d, cx| d.text(cx).ends_with("ADDED\nMORE\n")));
+
+    let gid = rig.ws.read_with(&rig.cx, |w, cx| w.editors().read(cx).focused_id());
+    drop((tab, doc));
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.editors().update(cx, |e, cx| e.close_diff(gid, cx))));
+    let ws = rig.ws.clone();
+    rig.until("the dirty document back in a group", |cx| {
+        ws.read_with(cx, |w, cx| w.editors().read(cx).tab_marks(cx).len() == 2)
+    });
+}
+
+#[gpui_kit::test]
+fn closing_a_claimed_tab_with_dont_save_reloads_the_disk_text(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (_git, _dir, a, tab) = editing(&mut rig);
+    let on_disk = std::fs::read_to_string(&a).unwrap();
+    type_at_end(&mut rig, &tab, "ADDED\n");
+    close_tab(&mut rig, &a);
+    answer(&mut rig, "Don't Save");
+    let doc = tab.read_with(&rig.cx, |t, _| t.doc().cloned().unwrap());
+    rig.until("the text of the disk", |cx| doc.read_with(cx, |d, cx| d.text(cx) == on_disk));
+    assert!(file_tab(&rig, &a).is_some());
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), on_disk);
+    type_at_end(&mut rig, &tab, "AGAIN\n");
+    hunks_follow(&mut rig, &tab, 2);
+}
+
+#[gpui_kit::test]
+fn the_ignore_whitespace_switch_takes_the_stage_buttons_away(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (_git, _dir, _a, tab) = editing(&mut rig);
+    assert!(rig.cx.debug_bounds("diff-stage-0").is_some());
+    click(&mut rig, "diff-ignore-whitespace");
+    rig.until("the switch", |cx| tab.read_with(cx, |t, _| t.ignores_whitespace() && !t.is_loading()));
+    rig.cx.run_until_parked();
+    assert!(rig.cx.debug_bounds("diff-stage-0").is_none());
+}
+
+#[gpui_kit::test]
+fn the_sides_and_the_hunks_always_belong_together(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, _dir, a, tab) = editing(&mut rig);
+    type_at_end(&mut rig, &tab, "ADDED\n");
+    let coherent = |cx: &mut gpui_kit::VisualTestContext| {
+        tab.read_with(cx, |t, _| {
+            let (old, new) = t.sides().expect("sides");
+            assert_eq!(ide_gpui::difftab::hunk_ranges(old, new, false), t.hunks(), "the hunks are of the sides");
+        })
+    };
+    rig.cx.dispatch_action(ide_gpui::workspace::Save);
+    for _ in 0..40 {
+        refresh(&mut rig, &git);
+        coherent(&mut rig.cx);
+        rig.cx.run_until_parked();
+        coherent(&mut rig.cx);
+        rig.cx.executor().advance_clock(std::time::Duration::from_millis(50));
+    }
+    rig.until("the file on disk", |_| std::fs::read_to_string(&a).is_ok_and(|t| t.ends_with("ADDED\n")));
+    hunks_follow(&mut rig, &tab, 2);
+    coherent(&mut rig.cx);
+}
+
+#[gpui_kit::test]
+fn the_strip_follows_folded_imports_and_wrapped_lines(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let mut src = String::new();
+    for i in 0..8 {
+        src.push_str(&format!("use std::collections::Hash{i};\n"));
+    }
+    src.push_str(&format!("\nfn main() {{\n    let long = \"{}\";\n", "x".repeat(900)));
+    for i in 0..20 {
+        src.push_str(&format!("    let v{i} = {i};\n"));
+    }
+    src.push_str("}\n");
+    std::fs::write(dir.join("lib.rs"), &src).unwrap();
+    git_cli(&dir, &["add", "lib.rs"]);
+    git_cli(&dir, &["commit", "-qm", "lib"]);
+    std::fs::write(dir.join("lib.rs"), src.replace("let v10 = 10;", "let v10 = 99;")).unwrap();
+    refresh(&mut rig, &git);
+    wait(&mut rig, &git, "a change", |g| g.unstaged().len() == 1);
+    let path = git.read_with(&rig.cx, |g, _| g.changes[0].path.0.clone());
+    rig.cx.update(|_, cx| rig.ws.update(cx, |w, cx| w.open_diff(path, cx)));
+    let tab = diff_tab(&rig);
+    rig.until("the editors", |cx| tab.read_with(cx, |t, _| t.doc().is_some() && !t.is_loading()));
+    let doc = tab.read_with(&rig.cx, |t, _| t.doc().cloned().unwrap());
+    let state = doc.read_with(&rig.cx, |d, _| d.state.clone());
+    let line = 21;
+    let lh = gpui_kit::px(22.);
+    rig.until("the button level with its row", |cx| {
+        let Some(button) = cx.debug_bounds("diff-stage-0") else { return false };
+        let Some(row) = state.read_with(cx, |s, _| s.row_bounds(line)) else { return false };
+        (button.center().y - row.center().y).abs() < gpui_kit::px(8.)
+    });
+    let (row, input) = state.read_with(&rig.cx, |s, _| (s.row_bounds(line).unwrap(), s.input_bounds()));
+    assert!(
+        (row.origin.y - (input.origin.y + lh * line as f32)).abs() > lh,
+        "the line is not where line times height puts it: {row:?} in {input:?}"
+    );
 }
