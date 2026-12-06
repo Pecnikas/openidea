@@ -6,6 +6,7 @@ pub const PROJECT: &str = "project";
 pub const VCS: &str = "vcs.branch";
 pub const BUILD: &str = "build.project";
 pub const RUN: &str = "run.widget";
+const ACTION: &str = "action:";
 pub const SEARCH: &str = "action:navigate.searchEverywhere";
 
 /// The widgets the title bar has, in their default order: id, menu label, whether the default side is the left.
@@ -29,7 +30,7 @@ pub fn layout(saved: Option<&MainToolbarSettings>) -> MainToolbarSettings {
     let mut out = saved.clone();
     for (id, _, left) in WIDGETS {
         let known = [&saved.left, &saved.center, &saved.right, &saved.hidden].iter().any(|l| l.iter().any(|x| x == id));
-        if !known {
+        if !known && !id.starts_with(ACTION) {
             if left { &mut out.left } else { &mut out.right }.push(id.to_owned());
         }
     }
@@ -48,7 +49,9 @@ pub fn toggle(saved: Option<&MainToolbarSettings>, id: &str) -> MainToolbarSetti
         for list in [&mut l.left, &mut l.center, &mut l.right] {
             list.retain(|x| x != id);
         }
-        l.hidden.push(id.to_owned());
+        if !id.starts_with(ACTION) {
+            l.hidden.push(id.to_owned());
+        }
     } else {
         l.hidden.retain(|x| x != id);
         if left { &mut l.left } else { &mut l.right }.push(id.to_owned());
@@ -80,6 +83,13 @@ mod tests {
     }
 
     #[test]
+    fn hidden_actions_leave_no_trace_and_come_back_on_the_right() {
+        let off = toggle(None, SEARCH);
+        assert!(off.hidden.is_empty() && !shown(&off, SEARCH) && !shown(&layout(Some(&off)), SEARCH));
+        assert_eq!(toggle(Some(&off), SEARCH).right, ids(&[BUILD, RUN, SEARCH]));
+    }
+
+    #[test]
     fn unknown_ids_are_ignored() {
         assert_eq!(toggle(None, "nope"), layout(None));
         let saved = MainToolbarSettings { left: ids(&["nope", PROJECT]), ..Default::default() };
@@ -90,6 +100,6 @@ mod tests {
     fn hidden_widgets_are_not_added_back() {
         let saved = MainToolbarSettings { hidden: ids(&[VCS]), ..Default::default() };
         let l = layout(Some(&saved));
-        assert!(!shown(&l, VCS) && shown(&l, PROJECT) && shown(&l, SEARCH));
+        assert!(!shown(&l, VCS) && shown(&l, PROJECT) && shown(&l, RUN) && !shown(&l, SEARCH));
     }
 }

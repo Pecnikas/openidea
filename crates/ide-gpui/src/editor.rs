@@ -4085,7 +4085,7 @@ impl EditorArea {
                     .id(("diff-tab", id))
                     .debug_selector(move || format!("diff-tab-{id}"))
                     .flex_none()
-                    .h(px(28.))
+                    .h(metrics::tab())
                     .px(px(10.))
                     .flex()
                     .flex_row()

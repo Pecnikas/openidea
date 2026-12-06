@@ -1141,7 +1141,7 @@ impl Workspace {
             .detach();
         self.gear = None;
         self.toolbar_menu = None;
-        cx.notify();
+        cx.refresh_windows();
     }
 
     /// The check items of the toolbar menu (ids `base..`) and "Reset to Default" (id `base + 100`).
@@ -1768,7 +1768,7 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(metrics::TAB_RADIUS)
+            .rounded(metrics::toolbar_button_radius())
             .cursor_pointer()
             .when(active, |d| d.bg(p.stripe_selected))
             .when(!active, |d| d.hover(|d| d.bg(p.stripe_hover)))
@@ -1920,7 +1920,7 @@ impl Workspace {
         let p = theme::palette(cx);
         div()
             .id(id)
-            .size(metrics::TITLEBAR_BUTTON)
+            .size(metrics::titlebar_button())
             .flex_none()
             .flex()
             .items_center()
@@ -2112,6 +2112,7 @@ impl Render for Workspace {
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                        this.gear = None;
                         this.toolbar_menu = Some(e.position);
                         cx.notify();
                     }),

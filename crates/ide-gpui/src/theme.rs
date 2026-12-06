@@ -61,7 +61,9 @@ pub mod metrics {
         dense(30., 26.)
     }
     /// Icon buttons of the title bar.
-    pub const TITLEBAR_BUTTON: Pixels = px(30.);
+    pub fn titlebar_button() -> Pixels {
+        dense(30., 26.)
+    }
     /// Tool window stripe button.
     pub fn stripe_button() -> Pixels {
         dense(30., 24.)
@@ -709,12 +711,14 @@ mod tests {
         use gpui_kit::px;
         assert_eq!((metrics::header(), metrics::row(), metrics::tab()), (px(40.), px(24.), px(28.)));
         assert_eq!((metrics::titlebar(), metrics::statusbar()), (px(40.), px(30.)));
+        assert_eq!(metrics::titlebar_button(), px(30.));
         COMPACT.set(true);
         assert_eq!((metrics::header(), metrics::row(), metrics::tab()), (px(32.), px(22.), px(24.)));
         assert_eq!((metrics::titlebar(), metrics::statusbar()), (px(32.), px(24.)));
         assert_eq!((metrics::island_radius(), metrics::TAB_RADIUS, metrics::control_radius()), (px(8.), px(6.), px(3.)));
         assert_eq!(metrics::toolbar_button_radius(), px(4.));
         assert_eq!((metrics::toolbar_widget(), metrics::control(), metrics::stripe_button()), (px(26.), px(24.), px(24.)));
+        assert_eq!(metrics::titlebar_button(), px(26.));
         COMPACT.set(false);
         assert!(!Setting::default().compact_mode);
     }

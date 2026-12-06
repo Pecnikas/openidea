@@ -1712,7 +1712,7 @@ impl RunBar {
         let p = theme::palette(cx);
         div()
             .id(id)
-            .size(metrics::TITLEBAR_BUTTON)
+            .size(metrics::titlebar_button())
             .flex_none()
             .flex()
             .items_center()
@@ -1780,7 +1780,7 @@ impl Render for RunBar {
         let spinner = |id: &'static str| {
             div()
                 .id(id)
-                .size(metrics::TITLEBAR_BUTTON)
+                .size(metrics::titlebar_button())
                 .flex_none()
                 .flex()
                 .items_center()
@@ -1827,7 +1827,7 @@ impl Render for RunBar {
             div()
                 .id("run-stop-bar")
                 .debug_selector(|| "run-stop-bar".into())
-                .size(metrics::TITLEBAR_BUTTON)
+                .size(metrics::titlebar_button())
                 .flex_none()
                 .flex()
                 .items_center()

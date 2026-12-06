@@ -281,7 +281,7 @@ fn generated_kind(rel: &str, roots: &[SourceFolder]) -> Option<icons::FolderKind
         }
         let path = parts[i + 1..].join("/");
         let under = |d: &str| path == d || path.starts_with(&format!("{d}/"));
-        if under("generated-test-sources") || (under("generated") && path.contains("test")) {
+        if under("generated-test-sources") || (under("generated") && path.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == "test")) {
             return Some(icons::FolderKind::GeneratedTest);
         }
         if under("generated-sources") || under("generated") {
@@ -2023,6 +2023,8 @@ mod folder_tests {
         assert_eq!(kind("app/target/classes", false), FolderKind::Excluded);
         assert_eq!(kind("lib/build/generated/sources", false), FolderKind::Generated);
         assert_eq!(kind("lib/build/generated/sources/test", false), FolderKind::GeneratedTest);
+        assert_eq!(kind("lib/build/generated/sources/testFixtures", false), FolderKind::Generated);
+        assert_eq!(kind("lib/build/generated/test/java", false), FolderKind::GeneratedTest);
         assert_eq!(kind("lib/build/classes", false), FolderKind::Plain);
         assert_eq!(kind("docs", true), FolderKind::Excluded);
         assert_eq!(kind("app", false), FolderKind::Module);
