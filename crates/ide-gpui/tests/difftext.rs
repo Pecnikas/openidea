@@ -133,11 +133,41 @@ fn a_deleted_file_has_its_text_on_the_left_in_unified_and_side_by_side(cx: &mut 
     }
 }
 
-
 #[gpui_kit::test]
 fn switching_the_mode_keeps_the_text_of_an_added_file(cx: &mut TestAppContext) {
     for (from, to) in [(DiffMode::Unified, DiffMode::Split), (DiffMode::Split, DiffMode::Unified)] {
         let seen = sweep_via(cx, &patch(false, true), from, to);
         assert_eq!(texts(&seen, DiffSide::Modified), sorted(), "{from:?} then {to:?}: {seen:?}");
     }
+}
+
+/// What the first frame after `set_files` painted on the Modified side, with `before` frames drawn while loading.
+fn first_frame(cx: &mut TestAppContext, before: usize) -> Vec<String> {
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let (handle, state) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        let state = cx.new(|cx| DiffState::new(Vec::new(), cx).with_mode(DiffMode::Split));
+        let kept = state.clone();
+        let (handle, _) =
+            gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| cx.new(|_| Host { state, heard })).unwrap();
+        (handle, kept)
+    });
+    let mut cx = VisualTestContext::from_window(handle, cx);
+    for _ in 0..before {
+        cx.update(|window, cx| _ = window.draw(cx));
+    }
+    state.update(&mut cx, |s, cx| s.set_files(DiffFile::parse(&patch(false, true)).unwrap(), cx));
+    cx.update(|window, cx| _ = window.draw(cx));
+    state.read_with(&cx, |s, _| s.painted_lines(DiffSide::Modified))
+}
+
+#[gpui_kit::test]
+fn the_first_frame_after_the_load_already_paints_the_text_side_by_side(cx: &mut TestAppContext) {
+    for before in [0, 1, 3] {
+        assert_eq!(first_frame(cx, before), sorted_in_order(), "after {before} frames while loading");
+    }
+}
+
+fn sorted_in_order() -> Vec<&'static str> {
+    GO.iter().copied().collect()
 }

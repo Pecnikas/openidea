@@ -748,3 +748,25 @@ fn the_commit_diff_of_an_added_file_paints_its_text_on_the_right_in_both_modes(c
         assert_eq!(painted, ["package money", "func Add(a, b int) int { return a + b }"], "{mode:?}");
     }
 }
+
+#[gpui_kit::test]
+fn a_side_by_side_diff_paints_its_text_on_the_first_frames_after_the_load(cx: &mut TestAppContext) {
+    use gpui_kit::component::diff::{DiffMode, DiffSide};
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("money.go"), "package money\n\nfunc Add(a, b int) int { return a + b }\n").unwrap();
+    git_cli(&dir, &["add", "-A"]);
+    git_cli(&dir, &["commit", "-qm", "money"]);
+    show_log(&mut rig, &git, true);
+    let at = rig.cx.debug_bounds("git-details-file-0").expect("the file").center();
+    double_click(&mut rig, at);
+    let tab = diff_tab(&rig);
+    rig.until("the added file", |cx| {
+        tab.read_with(cx, |t, cx| !t.is_loading() && !t.state().read(cx).files().is_empty())
+    });
+    rig.cx.run_until_parked();
+    let (mode, painted) =
+        tab.read_with(&rig.cx, |t, cx| (t.state().read(cx).mode(), t.state().read(cx).painted_lines(DiffSide::Modified)));
+    assert_eq!(mode, DiffMode::Split);
+    assert_eq!(painted, ["package money", "func Add(a, b int) int { return a + b }"]);
+}
