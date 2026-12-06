@@ -319,15 +319,24 @@ fn the_run_menu_is_drawn_inside_the_window_above_the_panels_and_escape_closes_it
         (s.row_bounds(13).unwrap(), s.line_height().unwrap(), x + width)
     });
     let window = rig.cx.update(|window, _| window.bounds().size);
+    rig.cx.update(|window, cx| window.blur(cx));
     rig.cx.simulate_mouse_down(point(icons - lh * 0.8 - px(6.), rb.center().y), MouseButton::Left, Modifiers::none());
     rig.cx.simulate_mouse_down(point(icons - px(6.), rb.center().y), MouseButton::Left, Modifiers::none());
     rig.cx.run_until_parked();
     assert!(view.read_with(&rig.cx, |v, _| v.decor.run_menu.is_some()));
     let menu = rig.cx.debug_bounds("run-menu").expect("the menu");
     assert!(menu.bottom() <= window.height && menu.top() >= px(0.), "{menu:?} inside {window:?}");
-    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.focus(window, cx)));
     rig.cx.simulate_keystrokes("escape");
     assert!(view.read_with(&rig.cx, |v, _| v.decor.run_menu.is_none()), "Escape closes the menu");
+
+    rig.cx.simulate_mouse_down(point(icons - px(6.), rb.center().y), MouseButton::Left, Modifiers::none());
+    assert!(view.read_with(&rig.cx, |v, _| v.decor.run_menu.is_some()));
+    rig.cx.update(|window, cx| window.blur(cx));
+    for _ in 0..2 {
+        rig.cx.update(|window, cx| _ = window.draw(cx));
+        rig.cx.run_until_parked();
+    }
+    assert!(view.read_with(&rig.cx, |v, _| v.decor.run_menu.is_none()), "losing focus closes the menu");
 }
 
 #[gpui_kit::test]
