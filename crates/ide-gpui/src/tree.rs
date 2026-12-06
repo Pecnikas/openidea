@@ -91,6 +91,7 @@ mod cmd {
     pub const ASSOCIATED_APP: usize = 36;
     pub const GIT_HISTORY: usize = 37;
     pub const BOOKMARK: usize = 40;
+    pub const COMPACT: usize = 41;
     pub const LOCAL_HISTORY: usize = 38;
     pub const PUT_LABEL: usize = 39;
     pub const NEW_PACKAGE: usize = 100;
@@ -113,6 +114,7 @@ struct Options {
     single_click_open: bool,
     show_root_paths: bool,
     file_details: bool,
+    compact: bool,
 }
 
 impl Default for Options {
@@ -127,7 +129,16 @@ impl Default for Options {
             single_click_open: false,
             show_root_paths: true,
             file_details: false,
+            compact: true,
         }
+    }
+}
+
+/// A path with the home folder as `~`.
+fn tilde(path: &Path) -> String {
+    match dirs::home_dir().and_then(|h| path.strip_prefix(h).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
     }
 }
 
@@ -239,6 +250,16 @@ struct Row {
     kind: icons::FolderKind,
     /// The row of the name editor of a new file or folder.
     new: bool,
+    /// Grey text after the name: where a module root lies.
+    detail: Option<String>,
+}
+
+/// A folder outside the project shown as a top-level row: a module root or the scratches.
+struct Extra {
+    path: PathBuf,
+    label: String,
+    /// Shows its path beside the name (Show Root Paths).
+    module: bool,
 }
 
 pub(crate) fn status_colour(kind: ChangeKind, p: &theme::Palette) -> Hsla {
@@ -350,6 +371,20 @@ pub fn package_segments(raw: &str, kind: PackageKind) -> Result<Vec<String>, Str
     if segments.iter().all(|s| ident(s)) { Ok(segments) } else { Err(format!("Not a valid package name: '{name}'")) }
 }
 
+const JVM_SOURCES: [&str; 4] = ["java", "kotlin", "scala", "groovy"];
+
+/// A chain of folders ends at `src/main/kotlin`-style source roots: the packages below compact on their own.
+fn ends_chain(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    matches!(parts.as_slice(), [.., "main" | "test", s] if JVM_SOURCES.contains(s))
+}
+
+/// The name of a compacted chain: packages below a JVM source folder join with `.`, other folders with `/`.
+pub fn chain_label(names: &[String], rel_parent: &str) -> String {
+    let jvm = rel_parent.split('/').any(|s| JVM_SOURCES.contains(&s));
+    names.join(if jvm { "." } else { "/" })
+}
+
 fn template_row(t: usize) -> MenuRow {
     use cmd::*;
     let template = &crate::newfile::TEMPLATES[t];
@@ -424,6 +459,7 @@ pub struct Tree {
     autoscroll_to_source: bool,
     show_root_paths: bool,
     file_details: bool,
+    compact: bool,
     sort: Sort,
     folders_first: bool,
     show_hidden: bool,
@@ -437,6 +473,7 @@ pub struct Tree {
     status: HashMap<PathBuf, ChangeKind>,
     dirs: HashMap<PathBuf, ChangeKind>,
     roots: Vec<SourceFolder>,
+    extras: Vec<Extra>,
     focus: FocusHandle,
     overlay: Entity<Overlay>,
     bookmarks: Option<Entity<crate::bookmarks::Bookmarks>>,
@@ -457,6 +494,7 @@ impl Tree {
         let subscription = cx.subscribe_in(&backend.events.clone(), window, |this, _, event, window, cx| {
             if matches!(event, BackendEvent::Ide(IdeEvent::ProjectRootsChanged { .. })) {
                 this.load_roots(cx);
+                this.load_extras(cx);
             }
             if let BackendEvent::Ide(IdeEvent::FsChanged { created, modified, removed, .. }) = event {
                 let changed: HashSet<PathBuf> = created
@@ -487,6 +525,7 @@ impl Tree {
             autoscroll_to_source: o.autoscroll_to_source,
             show_root_paths: o.show_root_paths,
             file_details: o.file_details,
+            compact: o.compact,
             sort: o.sort,
             folders_first: o.folders_first,
             show_hidden: o.show_hidden,
@@ -500,6 +539,7 @@ impl Tree {
             status: HashMap::new(),
             dirs: HashMap::new(),
             roots: Vec::new(),
+            extras: Vec::new(),
             focus: cx.focus_handle(),
             overlay,
             bookmarks: None,
@@ -518,10 +558,12 @@ impl Tree {
         self.inline = None;
         self.root = root.clone();
         self.roots.clear();
+        self.extras.clear();
         if let Some(root) = root {
             self.expanded.insert(root.clone());
             self.load(root, window, cx);
             self.load_roots(cx);
+            self.load_extras(cx);
         }
         self.rebuild();
         cx.notify();
@@ -531,11 +573,12 @@ impl Tree {
     pub fn root_label(&self) -> Option<(String, String)> {
         let root = self.root.as_deref()?;
         let name = root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned());
-        let path = match dirs::home_dir().and_then(|h| root.strip_prefix(h).ok().map(Path::to_path_buf)) {
-            Some(rest) => format!("~/{}", rest.display()),
-            None => root.display().to_string(),
-        };
-        Some((name, path))
+        Some((name, tilde(root)))
+    }
+
+    /// The extra top-level rows: module roots outside the project (with their path) and the scratches.
+    pub fn extra_roots(&self) -> Vec<(String, Option<String>)> {
+        self.rows.iter().filter(|r| r.depth == 0).map(|r| (r.name.clone(), r.detail.clone())).collect()
     }
 
     pub fn selected(&self) -> Option<&Path> {
@@ -607,7 +650,7 @@ impl Tree {
     }
 
     pub fn visible(&self) -> Vec<String> {
-        self.rows.iter().map(|r| r.name.clone()).collect()
+        self.rows.iter().filter(|r| r.depth > 0).map(|r| r.name.clone()).collect()
     }
 
     fn load(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -617,10 +660,11 @@ impl Tree {
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(entries) => {
-                        this.children.insert(dir, entries);
+                        this.children.insert(dir.clone(), entries);
+                        this.prefetch(&dir, window, cx);
                     }
                     Err(e) => {
                         let message = format!("Cannot read {}: {}", dir.display(), e.message);
@@ -664,6 +708,36 @@ impl Tree {
         .detach();
     }
 
+    /// The module folders outside the project and the scratches folder, listed after the project's own rows.
+    fn load_extras(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        let task = self.backend.call(cx, move |host, w| async move {
+            let build = ops::build::build_model(&host, &w).await.ok();
+            let attached = ops::project::project_workspace_members(&host, &w)
+                .map(|members| members.into_iter().map(|m| m.root.into_path_buf()).collect())
+                .unwrap_or_default();
+            let modules = crate::modules::module_dirs(&root, build.as_ref(), attached);
+            let scratches = ops::fs::fs_scratches_dir(&host).ok().map(|d| d.into_path_buf());
+            Ok((modules, scratches))
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok((modules, scratches)) = task.await {
+                this.update(cx, |this, cx| {
+                    let name = |p: &Path| p.file_name().map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned());
+                    this.extras = modules
+                        .into_iter()
+                        .map(|path| Extra { label: name(&path), path, module: true })
+                        .chain(scratches.map(|path| Extra { path, label: "Scratches and Consoles".into(), module: false }))
+                        .collect();
+                    this.rebuild();
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     pub fn folder_kinds(&self) -> Vec<(String, icons::FolderKind)> {
         self.rows.iter().filter(|r| r.dir).map(|r| (r.name.clone(), r.kind)).collect()
     }
@@ -672,10 +746,72 @@ impl Tree {
         self.dirs.get(dir).copied()
     }
 
+    /// The one folder a compacted chain continues into: the only visible entry of `dir`, if it is a folder.
+    fn chain_next(&self, dir: &FileEntry) -> Option<&FileEntry> {
+        let mut shown = self.shown(&dir.path);
+        let only = shown.next().filter(|_| shown.next().is_none())?;
+        (only.kind == EntryKind::Dir
+            && only.ignored == dir.ignored
+            && only.excluded == dir.excluded
+            && self.inline.as_ref().is_none_or(|i| *i.dir != *only.path))
+        .then_some(only)
+    }
+
+    fn shown<'a>(&'a self, dir: &Path) -> impl Iterator<Item = &'a FileEntry> {
+        self.children
+            .get(dir)
+            .into_iter()
+            .flatten()
+            .filter(|e| self.show_hidden || !self.ignored.is_ignored_name(&e.name))
+            .filter(|e| self.show_excluded || !e.excluded)
+    }
+
+    /// A compacted chain needs the folders it runs into: below an open folder every folder is read, then only the
+    /// single folder a chain continues with.
+    fn prefetch(&mut self, dir: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.compact {
+            return;
+        }
+        let open = self.expanded.contains(dir);
+        let next: Vec<PathBuf> = {
+            let shown: Vec<&FileEntry> = self.shown(dir).collect();
+            shown
+                .iter()
+                .filter(|e| e.kind == EntryKind::Dir && (open || shown.len() == 1))
+                .filter(|e| !self.children.contains_key(&*e.path))
+                .map(|e| e.path.to_path_buf())
+                .collect()
+        };
+        for dir in next {
+            self.load(dir, window, cx);
+        }
+    }
+
+    /// `path` below the project root, `/`-separated (the whole path outside it).
+    fn relative(&self, path: &Path) -> String {
+        let below = self.root.as_deref().and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path);
+        below.to_string_lossy().replace('\\', "/")
+    }
+
     fn rebuild(&mut self) {
         let mut rows = Vec::new();
         if let Some(root) = self.root.as_ref().filter(|r| self.expanded.contains(*r)) {
             self.walk(root, 1, &mut rows);
+        }
+        for extra in &self.extras {
+            rows.push(Row {
+                path: extra.path.clone(),
+                name: extra.label.clone(),
+                depth: 0,
+                dir: true,
+                dimmed: false,
+                kind: icons::FolderKind::Plain,
+                new: false,
+                detail: extra.module.then(|| tilde(&extra.path)),
+            });
+            if self.expanded.contains(&extra.path) {
+                self.walk(&extra.path, 1, &mut rows);
+            }
         }
         self.rows = rows;
         if let Some(path) = self.reveal.clone()
@@ -699,16 +835,10 @@ impl Tree {
                 dimmed: false,
                 kind: icons::FolderKind::Plain,
                 new: true,
+                detail: None,
             });
         }
-        let mut entries: Vec<&FileEntry> = self
-            .children
-            .get(dir)
-            .into_iter()
-            .flatten()
-            .filter(|e| self.show_hidden || !self.ignored.is_ignored_name(&e.name))
-            .filter(|e| self.show_excluded || !e.excluded)
-            .collect();
+        let mut entries: Vec<&FileEntry> = self.shown(dir).collect();
         let is_dir = |e: &FileEntry| e.kind == EntryKind::Dir || e.target_kind == Some(EntryKind::Dir);
         let extension = |e: &FileEntry| e.name.rsplit_once('.').map(|(_, x)| x.to_lowercase()).unwrap_or_default();
         entries.sort_by(|a, b| {
@@ -720,25 +850,37 @@ impl Tree {
             })
         });
         for entry in entries {
-            let path = entry.path.to_path_buf();
             let is_dir = is_dir(entry);
+            let mut end = entry;
+            let mut names = vec![entry.name.clone()];
+            while self.compact
+                && is_dir
+                && entry.kind == EntryKind::Dir
+                && !ends_chain(&self.relative(&end.path))
+                && let Some(next) = self.chain_next(end)
+            {
+                end = next;
+                names.push(next.name.clone());
+            }
+            let path = end.path.to_path_buf();
+            let name = if names.len() > 1 {
+                chain_label(&names, &self.relative(dir))
+            } else {
+                entry.name.clone()
+            };
             rows.push(Row {
                 path: path.clone(),
-                name: entry.name.clone(),
+                name,
                 depth,
                 dir: is_dir,
                 dimmed: entry.ignored || entry.excluded || entry.hidden,
                 kind: if is_dir {
-                    let rel = self
-                        .root
-                        .as_deref()
-                        .and_then(|r| path.strip_prefix(r).ok())
-                        .map_or_else(String::new, |r| r.to_string_lossy().replace('\\', "/"));
-                    folder_kind(&rel, &self.roots, entry.excluded)
+                    folder_kind(&self.relative(&path), &self.roots, end.excluded)
                 } else {
                     icons::FolderKind::Plain
                 },
                 new: false,
+                detail: None,
             });
             if is_dir && self.expanded.contains(&path) {
                 self.walk(&path, depth + 1, rows);
@@ -749,7 +891,9 @@ impl Tree {
     fn toggle(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if !self.expanded.remove(&path) {
             self.expanded.insert(path.clone());
-            if !self.children.contains_key(&path) {
+            if self.children.contains_key(&path) {
+                self.prefetch(&path, window, cx);
+            } else {
                 self.load(path, window, cx);
             }
         }
@@ -1121,8 +1265,13 @@ impl Tree {
         .detach();
     }
 
+    /// The project root and the extra top-level folders cannot be renamed, moved or deleted from the tree.
+    fn is_fixed(&self, path: &Path) -> bool {
+        self.root.as_deref() == Some(path) || self.extras.iter().any(|e| e.path == path)
+    }
+
     fn selected_item(&self, cx: &mut Context<Self>) -> Option<PathBuf> {
-        let path = self.selected.clone().filter(|p| Some(p) != self.root.as_ref());
+        let path = self.selected.clone().filter(|p| !self.is_fixed(p));
         if path.is_none() {
             self.overlay.update(cx, |o, cx| o.notify(Level::Info, "Select a file or folder first", cx));
         }
@@ -1147,7 +1296,7 @@ impl Tree {
         let targets: Vec<crate::bookmarks::PathBookmark> = self
             .selection()
             .into_iter()
-            .filter(|p| Some(p) != self.root.as_ref())
+            .filter(|p| !self.is_fixed(p))
             .map(|path| crate::bookmarks::PathBookmark { dir: path.is_dir(), path })
             .collect();
         store.update(cx, |s, cx| s.toggle_paths(&targets, cx));
@@ -1206,7 +1355,7 @@ impl Tree {
     }
 
     pub fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths: Vec<PathBuf> = self.selection().into_iter().filter(|p| Some(p) != self.root.as_ref()).collect();
+        let paths: Vec<PathBuf> = self.selection().into_iter().filter(|p| !self.is_fixed(p)).collect();
         if paths.is_empty() {
             return self.overlay.update(cx, |o, cx| o.notify(Level::Info, "Select a file or folder first", cx));
         }
@@ -1372,6 +1521,7 @@ impl Tree {
             MenuRow::item(AUTOSCROLL_TO_SOURCE, "Autoscroll to Source").hint(mark(self.autoscroll_to_source)),
             MenuRow::item(SHOW_ROOT_PATHS, "Show Root Paths").hint(mark(self.show_root_paths)),
             MenuRow::item(FILE_DETAILS, "File Details").hint(mark(self.file_details)),
+            MenuRow::item(COMPACT, "Compact Middle Packages").hint(mark(self.compact)),
             MenuRow::Sep,
             MenuRow::item(SORT_NAME, "Sort by Name").hint(mark(self.sort == Sort::Name)),
             MenuRow::item(SORT_TYPE, "Sort by Type").hint(mark(self.sort == Sort::Type)),
@@ -1542,9 +1692,16 @@ impl Tree {
             AUTOSCROLL_TO_SOURCE => self.autoscroll_to_source = !self.autoscroll_to_source,
             SHOW_ROOT_PATHS => self.show_root_paths = !self.show_root_paths,
             FILE_DETAILS => self.file_details = !self.file_details,
+            COMPACT => self.compact = !self.compact,
             _ => {}
         }
-        if (AUTOSCROLL..=SORT_MODIFIED).contains(&command) || (SHOW_HIDDEN..=FILE_DETAILS).contains(&command) {
+        if command == COMPACT {
+            let loaded: Vec<PathBuf> = self.children.keys().cloned().collect();
+            for dir in loaded {
+                self.prefetch(&dir, window, cx);
+            }
+        }
+        if (AUTOSCROLL..=SORT_MODIFIED).contains(&command) || (SHOW_HIDDEN..=FILE_DETAILS).contains(&command) || command == COMPACT {
             let options = Options {
                 always_select: self.autoscroll,
                 autoscroll_to_source: self.autoscroll_to_source,
@@ -1555,6 +1712,7 @@ impl Tree {
                 single_click_open: self.single_click_open,
                 show_root_paths: self.show_root_paths,
                 file_details: self.file_details,
+                compact: self.compact,
             };
             crate::session::ui_store(&self.backend.dirs.data, "tree", &options);
         }
@@ -1574,15 +1732,19 @@ impl Tree {
 
     /// The Move / Copy dialog: asks for the folder the selection goes to (relative paths start at the project root).
     fn ask_destination(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let paths: Vec<PathBuf> = self.selection().into_iter().filter(|p| Some(p) != self.root.as_ref()).collect();
-        let Some(first) = paths.first() else { return };
+        let paths: Vec<PathBuf> = self.selection().into_iter().filter(|p| !self.is_fixed(p)).collect();
+        let Some(dir) = paths.first().and_then(|p| p.parent()).map(Path::to_path_buf) else { return };
+        self.ask_move(paths, dir, cut, window, cx);
+    }
+
+    /// The Move / Copy dialog for `paths`, with `dir` as the first answer.
+    fn ask_move(&mut self, paths: Vec<PathBuf>, dir: PathBuf, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
         if cut && paths.iter().any(|p| self.blocked_by_unsaved(p, cx)) {
             return;
         }
         let this = cx.entity();
         let root = self.root.clone().unwrap_or_default();
-        let initial =
-            first.parent().map(|d| d.strip_prefix(&root).unwrap_or(d).display().to_string()).unwrap_or_default();
+        let initial = dir.strip_prefix(&root).unwrap_or(&dir).display().to_string();
         let what = match paths.as_slice() {
             [one] => format!(
                 "{} '{}'",
@@ -1638,15 +1800,25 @@ impl Tree {
         .detach();
     }
 
-    /// A drop on row `i`: the dragged rows move into that folder (into the parent folder of a file); alt copies.
-    fn drop_on(&mut self, i: usize, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(i).filter(|r| !r.new) else { return };
-        let dir = if row.dir { Some(row.path.clone()) } else { row.path.parent().map(Path::to_path_buf) };
+    fn row_dir(&self, i: usize) -> Option<PathBuf> {
+        let row = self.rows.get(i).filter(|r| !r.new)?;
+        drop_dir(&row.path, row.dir)
+    }
+
+    /// A drop of tree rows on a folder: the Move dialog (Copy with alt) opens for them, as for Cut and Paste.
+    fn drop_on(&mut self, dir: Option<PathBuf>, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dir) = dir else { return };
         let paths: Vec<PathBuf> =
-            paths.into_iter().filter(|p| Some(p) != self.root.as_ref() && p.parent() != Some(dir.as_path())).collect();
+            paths.into_iter().filter(|p| !self.is_fixed(p) && p.parent() != Some(dir.as_path())).collect();
         if !paths.is_empty() {
-            self.transfer(paths, dir, !window.modifiers().alt, window, cx);
+            self.ask_move(paths, dir, !window.modifiers().alt, window, cx);
+        }
+    }
+
+    /// Files dropped from outside the window (Finder) are copied into the folder.
+    fn drop_external(&mut self, dir: Option<PathBuf>, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dir) = dir {
+            self.transfer(paths, dir, false, window, cx);
         }
     }
 
@@ -1718,6 +1890,11 @@ impl Tree {
     }
 }
 
+/// The folder a drop on a row lands in: the folder itself, the parent folder of a file.
+pub fn drop_dir(path: &Path, is_dir: bool) -> Option<PathBuf> {
+    if is_dir { Some(path.to_path_buf()) } else { path.parent().map(Path::to_path_buf) }
+}
+
 fn valid_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
         return Err("Enter a name without slashes".into());
@@ -1762,6 +1939,18 @@ impl Render for Tree {
                 .when(show_root_paths, |d| {
                     d.child(div().min_w_0().truncate().text_size(metrics::FS_SMALL).text_color(p.fg_subtle).child(path))
                 })
+                .drag_over::<TreeDrag>(|d, _, _, cx| d.bg(theme::palette(cx).hover))
+                .drag_over::<ExternalPaths>(|d, _, _, cx| d.bg(theme::palette(cx).hover))
+                .on_drop(cx.listener({
+                    let root = root.clone();
+                    move |this, drag: &TreeDrag, window, cx| this.drop_on(Some(root.clone()), drag.paths.clone(), window, cx)
+                }))
+                .on_drop(cx.listener({
+                    let root = root.clone();
+                    move |this, drop: &ExternalPaths, window, cx| {
+                        this.drop_external(Some(root.clone()), drop.paths().to_vec(), window, cx)
+                    }
+                }))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.select(root.clone(), cx);
                     this.toggle(root.clone(), window, cx);
@@ -1856,6 +2045,9 @@ impl Render for Tree {
                                 icons::file_icon(&row.name, metrics::ICON, cx)
                             })
                             .child(name)
+                            .when_some(row.detail.clone().filter(|_| this.show_root_paths), |d, text| {
+                                d.child(div().min_w_0().truncate().text_size(metrics::FS_SMALL).text_color(p.fg_subtle).child(text))
+                            })
                             .on_drag(
                                 TreeDrag {
                                     paths: if selected { this.selection() } else { vec![row.path.clone()] },
@@ -1866,8 +2058,12 @@ impl Render for Tree {
                                 },
                             )
                             .drag_over::<TreeDrag>(move |d, _, _, cx| d.bg(theme::palette(cx).hover))
+                            .drag_over::<ExternalPaths>(move |d, _, _, cx| d.bg(theme::palette(cx).hover))
                             .on_drop(cx.listener(move |this, drag: &TreeDrag, window, cx| {
-                                this.drop_on(i, drag.paths.clone(), window, cx)
+                                this.drop_on(this.row_dir(i), drag.paths.clone(), window, cx)
+                            }))
+                            .on_drop(cx.listener(move |this, drop: &ExternalPaths, window, cx| {
+                                this.drop_external(this.row_dir(i), drop.paths().to_vec(), window, cx)
                             }))
                             .when_some(details, |d, text| {
                                 d.child(

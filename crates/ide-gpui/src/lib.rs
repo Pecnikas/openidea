@@ -41,6 +41,7 @@ pub mod lens;
 pub mod links;
 pub mod lsp;
 pub mod menus;
+pub mod modules;
 pub mod nav;
 pub mod newfile;
 pub mod outline;

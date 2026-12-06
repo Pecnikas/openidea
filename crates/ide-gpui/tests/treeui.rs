@@ -80,6 +80,10 @@ impl Rig {
 }
 
 fn rig(cx: &mut TestAppContext) -> Rig {
+    rig_with(cx, |_| {})
+}
+
+fn rig_with(cx: &mut TestAppContext, layout: impl FnOnce(&std::path::Path)) -> Rig {
     cx.executor().allow_parking();
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
@@ -89,6 +93,7 @@ fn rig(cx: &mut TestAppContext) -> Rig {
         std::fs::write(project.join(name), name).unwrap();
     }
     std::fs::write(project.join("sub/job.py"), "if __name__ == \"__main__\":\n    pass\n").unwrap();
+    layout(&project);
     let project = project.canonicalize().unwrap();
     let (start, base) = (project.clone(), dir.path().to_path_buf());
     let (handle, ws) = cx.update(|cx| {
@@ -101,7 +106,7 @@ fn rig(cx: &mut TestAppContext) -> Rig {
         .unwrap()
     });
     let mut rig = Rig { ws, cx: VisualTestContext::from_window(handle, cx), project, _dir: dir };
-    rig.until("the listing", |r| r.visible() == ["sub", "a.txt", "b.txt", "bee.txt"]);
+    rig.until("the listing", |r| r.visible().iter().any(|n| n == "bee.txt"));
     rig
 }
 
@@ -477,7 +482,7 @@ fn the_options_are_kept_and_autoscroll_to_source_opens_the_selected_file(cx: &mu
 }
 
 #[gpui_kit::test]
-fn a_row_dragged_onto_a_folder_moves_into_it(cx: &mut TestAppContext) {
+fn a_row_dragged_onto_a_folder_asks_and_then_moves_into_it(cx: &mut TestAppContext) {
     let mut rig = rig(cx);
     let from = rig.bounds("tree-row-1").center();
     let to = rig.bounds("tree-row-0").center();
@@ -487,6 +492,10 @@ fn a_row_dragged_onto_a_folder_moves_into_it(cx: &mut TestAppContext) {
         rig.cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
     }
     rig.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    rig.cx.run_until_parked();
+    assert_eq!(rig.prompt().as_deref(), Some("Move file 'a.txt'"));
+    assert!(rig.project.join("a.txt").is_file(), "nothing moves before the dialog is confirmed");
+    rig.answer("Refactor");
     rig.until("the file inside sub", |r| r.project.join("sub/a.txt").is_file() && !r.project.join("a.txt").exists());
 }
 
@@ -537,4 +546,83 @@ fn a_kotlin_class_in_a_gradle_project_is_made_with_its_package_folders(cx: &mut 
     let file = rig.project.join("src/main/kotlin/com/acme/Greeter.kt");
     rig.until("the class", |_| std::fs::metadata(&file).is_ok_and(|m| m.len() > 0));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "package com.acme\n\nclass Greeter {\n    \n}\n");
+}
+
+fn compact_layout(project: &std::path::Path) {
+    std::fs::create_dir_all(project.join("pkg/a/b")).unwrap();
+    std::fs::write(project.join("pkg/a/b/d.txt"), "d").unwrap();
+    std::fs::create_dir_all(project.join("src/main/kotlin/com/acme/orders")).unwrap();
+    std::fs::write(project.join("src/main/kotlin/com/acme/orders/Order.kt"), "").unwrap();
+}
+
+#[gpui_kit::test]
+fn single_child_folders_show_as_one_row_that_opens_and_closes_as_one(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, compact_layout);
+    rig.until("the chain", |r| r.visible().contains(&"pkg/a/b".to_owned()));
+    rig.until("the source chain", |r| r.visible().contains(&"src/main/kotlin".to_owned()));
+    let row = rig.visible().iter().position(|n| n == "pkg/a/b").unwrap();
+    rig.click(Box::leak(format!("tree-row-{row}").into_boxed_str()));
+    assert!(rig.visible().contains(&"d.txt".to_owned()));
+    rig.click(Box::leak(format!("tree-row-{row}").into_boxed_str()));
+    assert!(!rig.visible().contains(&"d.txt".to_owned()));
+
+    let row = rig.visible().iter().position(|n| n == "src/main/kotlin").unwrap();
+    rig.click(Box::leak(format!("tree-row-{row}").into_boxed_str()));
+    rig.until("the package chain", |r| r.visible().contains(&"com.acme.orders".to_owned()));
+
+    run_command(&mut rig, 41);
+    rig.until("the plain folders", |r| r.visible().contains(&"pkg".to_owned()) && r.visible().contains(&"src".to_owned()));
+}
+
+#[gpui_kit::test]
+fn a_file_inside_a_compacted_chain_is_revealed_and_selected(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, compact_layout);
+    rig.until("the chain", |r| r.visible().contains(&"pkg/a/b".to_owned()));
+    let file = rig.project.join("pkg/a/b/d.txt");
+    let tree = rig.tree();
+    rig.cx.update(|window, cx| tree.update(cx, |t, cx| t.select_opened(&file, window, cx)));
+    rig.until("the file selected", |r| r.selection() == ["d.txt"]);
+    assert!(rig.visible().contains(&"pkg/a/b".to_owned()));
+}
+
+#[gpui_kit::test]
+fn files_dropped_from_the_finder_onto_a_folder_are_copied_in(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let outside = rig._dir.path().join("outside.txt");
+    std::fs::write(&outside, "from finder").unwrap();
+    let at = rig.bounds("tree-row-0").center();
+    rig.cx.simulate_event(gpui_kit::FileDropEvent::Entered {
+        position: at,
+        paths: gpui_kit::ExternalPaths(vec![outside.clone()].into()),
+    });
+    rig.cx.simulate_event(gpui_kit::FileDropEvent::Submit { position: at });
+    rig.cx.run_until_parked();
+    rig.until("the copy", |r| r.project.join("sub/outside.txt").is_file());
+    assert!(outside.is_file());
+}
+
+#[test]
+fn a_drop_on_a_file_lands_in_its_folder() {
+    let file = PathBuf::from("/p/sub/a.txt");
+    assert_eq!(ide_gpui::tree::drop_dir(&file, false), Some(PathBuf::from("/p/sub")));
+    assert_eq!(ide_gpui::tree::drop_dir(&file, true), Some(file));
+}
+
+#[gpui_kit::test]
+fn a_workspace_member_outside_the_project_and_the_scratches_are_extra_roots(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, |project| {
+        std::fs::write(project.join("Cargo.toml"), "[workspace]\nmembers = [\"../shared\", \"inner\"]\n").unwrap();
+        std::fs::create_dir_all(project.join("../shared")).unwrap();
+        std::fs::write(project.join("../shared/lib.rs"), "").unwrap();
+    });
+    rig.until("the extra roots", |r| {
+        let extras = r.tree().read_with(&r.cx, |t, _| t.extra_roots());
+        extras.len() == 2
+    });
+    let extras = rig.tree().read_with(&rig.cx, |t, _| t.extra_roots());
+    assert_eq!(extras[0].0, "shared");
+    assert!(extras[0].1.as_deref().is_some_and(|p| p.ends_with("/shared")), "the path hint: {:?}", extras[0]);
+    assert_eq!(extras[1], ("Scratches and Consoles".to_owned(), None));
+    rig.click(Box::leak(format!("tree-row-{}", rig.visible().len()).into_boxed_str()));
+    rig.until("the member opened", |r| r.tree().read_with(&r.cx, |t, _| t.is_loaded(&r.project.parent().unwrap().join("shared"))));
 }
