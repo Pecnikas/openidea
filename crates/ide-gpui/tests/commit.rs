@@ -764,6 +764,122 @@ fn the_stash_tab_stashes_applies_pops_and_drops(cx: &mut TestAppContext) {
     assert_eq!(git_cli(&dir, &["stash", "list"]), "");
 }
 
+/// The shelf keeps its own files in the project, so the tree is clean when `a.txt` is.
+fn touches_a(g: &Git) -> bool {
+    g.changes.iter().any(|c| c.path.0.ends_with("a.txt"))
+}
+
+#[gpui_kit::test]
+fn the_shelf_tab_shelves_shows_unshelves_and_deletes(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("a.txt"), "a changed\n").unwrap();
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.refresh(cx)));
+    wait(&mut rig, &git, "a change", |g| g.changes.len() == 1);
+    let panel = panel(&mut rig);
+    rig.until("the change ticked", |cx| panel.read_with(cx, |p, _| p.checked().len() == 1));
+    let at = bounds(&mut rig, "commit-shelve").center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    answer(&mut rig, "Shelve");
+    wait(&mut rig, &git, "the shelf", |g| g.shelves.len() == 1 && !touches_a(g));
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a\n");
+
+    let at = bounds(&mut rig, "commit-tab-shelf").center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    let at = bounds(&mut rig, "shelf-row-0").center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    let shelf = panel.read_with(&rig.cx, |p, _| p.shelf().clone());
+    rig.until("the shelf's files", |cx| shelf.read_with(cx, |s, cx| s.files(cx).len() == 1));
+    let at = bounds(&mut rig, "shelf-file-0").center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    let ws = rig.ws.clone();
+    rig.until("the diff of the shelf", |cx| cx.read(|cx| rig_has_diff(&ws, cx)));
+
+    let at = bounds(&mut rig, "shelf-pop").center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    wait(&mut rig, &git, "unshelved", |g| touches_a(g) && g.shelves.is_empty());
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "a changed\n");
+
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.shelve("again".into(), vec![dir.join("a.txt")], cx)));
+    wait(&mut rig, &git, "shelved again", |g| g.shelves.len() == 1 && !touches_a(g));
+    let at = bounds(&mut rig, "shelf-delete").center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    answer(&mut rig, "Delete");
+    wait(&mut rig, &git, "deleted", |g| g.shelves.is_empty());
+}
+
+fn shelve_now(rig: &mut Rig, git: &Entity<Git>, files: Vec<PathBuf>) {
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.shelve("work".into(), files, cx)));
+    wait(rig, git, "the shelf", |g| !g.shelves.is_empty());
+}
+
+#[gpui_kit::test]
+fn an_untracked_file_is_shelved_and_comes_back(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("n.txt"), "new\n").unwrap();
+    shelve_now(&mut rig, &git, vec![dir.join("n.txt")]);
+    assert!(!dir.join("n.txt").exists());
+    let id = git.read_with(&rig.cx, |g, _| g.shelves[0].id.clone());
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.unshelve(id, true, cx)));
+    wait(&mut rig, &git, "unshelved", |g| g.shelves.is_empty());
+    assert_eq!(std::fs::read_to_string(dir.join("n.txt")).unwrap(), "new\n");
+}
+
+#[gpui_kit::test]
+fn unshelve_saves_the_open_buffer_of_the_same_file_first(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    let lines = |last: &str| format!("{}{last}\n", (1..12).map(|n| format!("l{n}\n")).collect::<String>());
+    std::fs::write(dir.join("a.txt"), lines("l12")).unwrap();
+    git_cli(&dir, &["commit", "-qam", "lines"]);
+    std::fs::write(dir.join("a.txt"), lines("shelved")).unwrap();
+    shelve_now(&mut rig, &git, vec![dir.join("a.txt")]);
+    rig.cx.update(|window, cx| {
+        let file = dir.join("a.txt");
+        rig.ws.update(cx, |w, cx| w.open_file(file, None, window, cx))
+    });
+    let ws = rig.ws.clone();
+    rig.until("the tab", |cx| ws.read_with(cx, |w, cx| w.editors().read(cx).tabs().len() == 1));
+    let view = rig.ws.read_with(&rig.cx, |w, cx| w.active_editor(cx)).unwrap();
+    let state = view.read_with(&rig.cx, |v, _| v.state.clone());
+    rig.cx.update(|window, cx| state.update(cx, |s, cx| s.insert("x".to_owned(), window, cx)));
+    rig.until("the edit", |cx| view.read_with(cx, |v, _| v.is_dirty()));
+    let id = git.read_with(&rig.cx, |g, _| g.shelves[0].id.clone());
+    rig.cx.update(|_, cx| git.update(cx, |g, cx| g.unshelve(id, true, cx)));
+    wait(&mut rig, &git, "unshelved", |g| g.shelves.is_empty());
+    let text = std::fs::read_to_string(dir.join("a.txt")).unwrap();
+    assert!(text.starts_with("xl1\n"), "the buffer edit was saved: {text:?}");
+    assert!(text.ends_with("shelved\n"), "the shelved change was applied: {text:?}");
+}
+
+#[gpui_kit::test]
+fn a_conflicting_unshelve_keeps_the_shelf_and_rename_renames_it(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let (git, dir) = repo(&mut rig);
+    std::fs::write(dir.join("a.txt"), "a changed\n").unwrap();
+    shelve_now(&mut rig, &git, vec![dir.join("a.txt")]);
+    std::fs::write(dir.join("a.txt"), "different\n").unwrap();
+    git_cli(&dir, &["commit", "-qam", "other"]);
+    let panel = panel(&mut rig);
+    for selector in ["commit-tab-shelf", "shelf-pop"] {
+        let at = bounds(&mut rig, selector).center();
+        rig.cx.simulate_click(at, Modifiers::default());
+    }
+    wait(&mut rig, &git, "the attempt", |_| true);
+    rig.until("the conflict", |cx| git.read_with(cx, |g, _| g.output.contains("conflicts")));
+    assert_eq!(git.read_with(&rig.cx, |g, _| g.shelves.len()), 1, "the shelf stays");
+
+    let at = bounds(&mut rig, "shelf-rename").center();
+    rig.cx.simulate_click(at, Modifiers::default());
+    let overlay = rig.ws.read_with(&rig.cx, |w, _| w.overlay().clone());
+    let input = overlay.read_with(&rig.cx, |o, _| o.input().cloned()).unwrap();
+    rig.cx.update(|window, cx| input.update(cx, |i, cx| i.set_value("renamed", window, cx)));
+    answer(&mut rig, "OK");
+    wait(&mut rig, &git, "renamed", |g| g.shelves.first().is_some_and(|s| s.name == "renamed"));
+    drop(panel);
+}
+
 #[gpui_kit::test]
 fn show_history_lists_the_commits_of_the_file_and_selecting_one_opens_its_diff(cx: &mut TestAppContext) {
     let mut rig = rig(cx);

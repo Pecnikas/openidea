@@ -487,3 +487,16 @@ fn deleted_files_keep_dirty_tabs_and_recreated_ones_keep_theirs(cx: &mut TestApp
     let names: Vec<String> = (0..4).map(|i| view(&rig, i).read_with(&rig.cx, |v, _| v.name())).collect();
     assert!(names.contains(&"kept.txt".to_owned()) && !names.contains(&"lost.txt".to_owned()), "{names:?}");
 }
+
+#[gpui_kit::test]
+fn the_empty_editor_keeps_its_first_hints_in_a_short_window(cx: &mut TestAppContext) {
+    let all = names(1);
+    let mut rig = rig(cx, &all);
+    rig.cx.simulate_resize(gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(330.)));
+    rig.cx.run_until_parked();
+    let first = rig.bounds("empty-hint-0");
+    let height = rig.cx.update(|window, _| window.bounds().size.height);
+    let area = rig.bounds("empty-editor");
+    assert!(first.bottom() <= height, "the first hint {first:?} fits in {height:?}");
+    assert!(first.top() >= area.top() && first.bottom() <= area.bottom(), "the first hint {first:?} is inside {area:?}");
+}

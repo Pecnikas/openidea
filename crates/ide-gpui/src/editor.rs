@@ -4592,7 +4592,9 @@ impl EditorArea {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .pt(relative(0.3))
+                    .p(px(16.))
+                    .overflow_y_scroll()
+                    .debug_selector(|| "empty-editor".into())
                     .text_size(metrics::FS_UI + px(3.))
                     .line_height(relative(1.8))
                     .text_color(p.fg_muted)
@@ -4601,7 +4603,8 @@ impl EditorArea {
                             this.open(path.clone(), None, window, cx);
                         }
                     }))
-                    .child(div().flex().flex_col().children(EMPTY_HINTS.iter().enumerate().filter_map(
+                    .child(div().flex_basis(relative(0.375)).flex_shrink_1().min_h_0().mb(-((metrics::FS_UI + px(3.)) * 1.5)))
+                    .child(div().flex().flex_col().flex_none().children(EMPTY_HINTS.iter().enumerate().filter_map(
                         |(i, (label, action))| {
                             if i == 1 && !hidden {
                                 return None;
