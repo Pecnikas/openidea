@@ -348,15 +348,29 @@ impl TermView {
         if self.size() != (cols, rows) {
             let before = self.history();
             self.term.resize(Dims { cols: cols as usize, rows: rows as usize });
-            // Reflowing a narrower grid pushes the head of a wrapped line into the scrollback while blank rows stay
-            // below the cursor; growing and shrinking the height again takes those blank rows instead.
-            let pushed = self.history().saturating_sub(before);
-            if pushed > 0 {
-                self.term.resize(Dims { cols: cols as usize, rows: rows as usize + pushed });
-                self.term.resize(Dims { cols: cols as usize, rows: rows as usize });
-            }
+            self.reclaim_blank_rows(before, cols as usize, rows as usize);
             (self.resized)(cols, rows, cx);
         }
+    }
+
+    /// Reflowing a narrower grid pushes the head of a wrapped line into the scrollback while blank rows stay below
+    /// the cursor; growing and shrinking the height again takes those blank rows instead. The rows below the cursor
+    /// that hold text, a view scrolled up, and the saved cursor stay as they are.
+    fn reclaim_blank_rows(&mut self, history_before: usize, cols: usize, rows: usize) {
+        let pushed = self.history().saturating_sub(history_before);
+        if pushed == 0 || self.display_offset() > 0 {
+            return;
+        }
+        let cursor = self.term.grid().cursor.point.line.0.max(0) as usize;
+        let blank = (cursor + 1..rows).rev().take_while(|r| self.line_text(Line(*r as i32)).trim_end().is_empty()).count();
+        let take = pushed.min(blank);
+        if take == 0 {
+            return;
+        }
+        let saved = self.term.grid().saved_cursor.point.line;
+        self.term.resize(Dims { cols, rows: rows + take });
+        self.term.resize(Dims { cols, rows });
+        self.term.grid_mut().saved_cursor.point.line = saved;
     }
 
     fn set_grid(&mut self, cols: u16, rows: u16, cell: Size2, bounds: Bounds<Pixels>, cx: &mut App) {
@@ -486,7 +500,7 @@ impl TermView {
         };
         let (line, col) = hits[index];
         let mut selection = Selection::new(SelectionType::Simple, GridPoint::new(Line(line), Column(col)), Side::Left);
-        selection.update(GridPoint::new(Line(line), Column(col + query.chars().count() - 1)), Side::Right);
+        selection.update(GridPoint::new(Line(line), Column(col + query.to_lowercase().chars().count() - 1)), Side::Right);
         self.term.selection = Some(selection);
         let visible = self.term.screen_lines() as i32;
         let offset = self.display_offset() as i32;
@@ -501,11 +515,15 @@ impl TermView {
     /// Which cells of the screen (row by row) lie in a match of the find bar's query; only the visible rows are scanned.
     pub fn found_cells(&self) -> Vec<bool> {
         let (columns, screen) = (self.term.columns(), self.term.screen_lines() as i32);
-        let offset = self.display_offset() as i32;
         let mut hit = vec![false; columns * screen as usize];
+        if self.found.is_empty() {
+            return hit;
+        }
+        let offset = self.display_offset() as i32;
+        let len = self.found.to_lowercase().chars().count();
         for (line, col) in self.matches_in(&self.found, -offset..=screen - 1 - offset) {
             let row = (line + offset) as usize;
-            let end = (col + self.found.chars().count()).min(columns);
+            let end = (col + len).min(columns);
             hit[row * columns + col..row * columns + end].fill(true);
         }
         hit
@@ -1316,6 +1334,9 @@ impl TermPanel {
         if let Some((bar, _)) = self.find.as_ref().filter(|(bar, _)| bar.read(cx).view_id() == view.entity_id()) {
             bar.update(cx, |b, cx| b.focus(window, cx));
         } else {
+            if let Some((old, _)) = self.find.take() {
+                old.update(cx, |b, cx| b.release(cx));
+            }
             let bar = cx.new(|cx| FindBar::new(view, window, cx));
             let sub = cx.subscribe(&bar, |this, _, _: &Closed, cx| {
                 this.find = None;

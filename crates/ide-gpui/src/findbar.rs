@@ -78,6 +78,13 @@ impl FindBar {
         .detach();
     }
 
+    /// The bar is replaced by one over another terminal: the old one stops tinting its matches.
+    pub fn release(&self, cx: &mut Context<Self>) {
+        if let Some(view) = self.view.upgrade() {
+            view.update(cx, |v, cx| v.end_find(cx));
+        }
+    }
+
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.view.upgrade() {
             view.update(cx, |v, cx| v.end_find(cx));
