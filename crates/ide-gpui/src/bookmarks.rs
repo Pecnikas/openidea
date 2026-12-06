@@ -473,7 +473,7 @@ impl Render for BookmarksPanel {
                     .id(("bookmark-row", i))
                     .debug_selector(move || format!("bookmark-row-{i}"))
                     .w_full()
-                    .h(metrics::ROW)
+                    .h(metrics::row())
                     .flex_none()
                     .flex()
                     .flex_row()

@@ -494,7 +494,7 @@ impl Render for Overlay {
                 )
                 .absolute()
                 .right(px(8.))
-                .bottom(px(30.))
+                .bottom(metrics::statusbar())
                 .w(px(420.))
                 .max_h(px(360.))
                 .overflow_y_scroll()

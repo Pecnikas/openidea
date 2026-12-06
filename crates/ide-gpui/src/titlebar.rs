@@ -38,7 +38,7 @@ pub fn window_options(bounds: Bounds<Pixels>) -> WindowOptions {
 pub fn bar(window: &Window, cx: &App) -> gpui_kit::component::TitleBar {
     let lights = if cfg!(target_os = "macos") && !window.is_fullscreen() { LIGHTS } else { px(0.) };
     gpui_kit::component::TitleBar::new()
-        .h(metrics::TITLEBAR)
+        .h(metrics::titlebar())
         .pl(lights)
         .pr(px(0.))
         .border_b_0()
@@ -88,7 +88,7 @@ pub fn popup_frame(id: &'static str, up: bool, width: Pixels, cx: &App) -> State
         .id(id)
         .key_context("TitlePopup")
         .absolute()
-        .when(up, |d| d.bottom(px(30.)).right_0())
+        .when(up, |d| d.bottom(metrics::statusbar()).right_0())
         .when(!up, |d| d.top(metrics::TOOLBAR_WIDGET).left_0())
         .w(width)
         .max_h(px(360.))

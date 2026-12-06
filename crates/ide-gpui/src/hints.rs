@@ -447,7 +447,13 @@ impl Hints {
         .size_full()
     }
 
+    /// The sizes the menus read once; called again when compact mode changes.
+    pub fn set_density(state: &mut EditorState) {
+        state.lsp_mut().code_action_menu.row_height = crate::theme::metrics::row();
+    }
+
     pub fn install(provider: &Rc<Provider>, state: &mut EditorState) {
+        Self::set_density(state);
         let lsp = state.lsp_mut();
         lsp.semantic_tokens_provider = Some(Rc::new(Semantic { provider: provider.clone(), slot: Slot::default() }));
         lsp.code_action_providers.push(Rc::new(Fixes {
@@ -464,7 +470,6 @@ impl Hints {
         lsp.completion_menu.match_color = Some(|cx| crate::theme::palette(cx).completion_match);
         lsp.code_action_menu.font_family = Some(crate::theme::UI_FONT);
         lsp.code_action_menu.text_size = crate::theme::metrics::FS_UI;
-        lsp.code_action_menu.row_height = crate::theme::metrics::ROW;
         lsp.code_action_menu.icon = Some(action_icon);
     }
 

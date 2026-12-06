@@ -288,3 +288,38 @@ fn tab_with_the_list_open_takes_the_selected_template_row(cx: &mut TestAppContex
     assert_eq!(text(&rig, &state).0, "p d".replace(' ', ""), "one undo step");
     rig.cx.executor().advance_clock(Duration::from_secs(1));
 }
+
+#[gpui_kit::test]
+fn typing_the_closing_quote_over_the_auto_closed_one_closes_the_list(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"")]);
+    let state = open(&mut rig);
+    rig.cx.simulate_keystrokes("\" d");
+    let s = state.clone();
+    rig.until("the menu", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        s.read_with(cx, |s, _| s.completion_menu_state().open)
+    });
+    assert_eq!(text(&rig, &state), ("\"d\"".into(), 2..2));
+    rig.cx.simulate_keystrokes("\"");
+    assert_eq!(text(&rig, &state), ("\"d\"".into(), 3..3), "the caret stepped over the quote");
+    assert!(!state.read_with(&rig.cx, |s, _| s.completion_menu_state().open), "the list closed");
+    rig.cx.simulate_keystrokes("tab");
+    rig.cx.executor().advance_clock(Duration::from_secs(1));
+    assert!(text(&rig, &state).0.starts_with("\"d\""), "{:?}", text(&rig, &state));
+    assert!(!text(&rig, &state).0.contains("20"), "no date template: {:?}", text(&rig, &state));
+}
+
+#[gpui_kit::test]
+fn typing_a_closing_bracket_over_the_auto_closed_one_closes_the_list(cx: &mut TestAppContext) {
+    let mut rig = rig_with(cx, &[("a.rs", b"")]);
+    let state = open(&mut rig);
+    rig.cx.simulate_keystrokes("( d");
+    let s = state.clone();
+    rig.until("the menu", move |cx| {
+        cx.executor().advance_clock(Duration::from_millis(30));
+        s.read_with(cx, |s, _| s.completion_menu_state().open)
+    });
+    rig.cx.simulate_keystrokes(")");
+    assert_eq!(text(&rig, &state), ("(d)".into(), 3..3));
+    assert!(!state.read_with(&rig.cx, |s, _| s.completion_menu_state().open), "the list closed");
+}

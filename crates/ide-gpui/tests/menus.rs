@@ -26,7 +26,7 @@ fn every_area_has_a_menu() {
     assert!(
         ["Undo", "Redo", "Cut", "Copy", "Paste", "Select All"].iter().all(|n| items("Edit").contains(&n.to_string()))
     );
-    assert_eq!(items("View").len(), 9);
+    assert_eq!(items("View").len(), 10);
     assert!(items("Navigate").iter().any(|n| n.starts_with("Go to Definition")));
     assert!(items("Code").iter().any(|n| n.starts_with("Rename")));
 }
@@ -114,4 +114,34 @@ fn paste_with_the_focus_in_the_tree_leaves_the_document(cx: &mut TestAppContext)
     rig.cx.update(|window, cx| window.dispatch_action(Box::new(Paste), cx));
     rig.cx.run_until_parked();
     assert_eq!(view.read_with(&rig.cx, |v, cx| v.text(cx)), "one\n");
+}
+
+#[gpui_kit::test]
+fn view_compact_mode_shrinks_the_tool_window_header_live(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    let header_bottom = |rig: &mut common::Rig| {
+        let island = rig.cx.debug_bounds("island-Project").expect("the Project window");
+        let button = rig.cx.debug_bounds("tree-options-button").expect("a header button");
+        (button.center().y - island.top()) * 2.
+    };
+    let before = header_bottom(&mut rig);
+    rig.cx.update(|window, cx| window.dispatch_action(Box::new(ide_gpui::menus::ToggleCompactMode), cx));
+    rig.cx.run_until_parked();
+    assert!(ide_gpui::theme::compact());
+    let checked = || {
+        menus().iter().find(|m| m.name == "View").unwrap().items.iter().any(
+            |i| matches!(i, MenuItem::Action { name, checked: true, .. } if name == "Compact Mode"),
+        )
+    };
+    assert!(checked(), "the menu item is checked");
+    rig.until("the stored setting", |cx| {
+        cx.update(|_, cx| ide_gpui::backend::Backend::appearance(cx).is_some_and(|a| a.compact_mode))
+    });
+    assert!(header_bottom(&mut rig) < before, "the header got lower");
+    rig.cx.update(|window, cx| window.dispatch_action(Box::new(ide_gpui::menus::ToggleCompactMode), cx));
+    assert!(!ide_gpui::theme::compact());
+    assert!(!checked(), "the check mark follows");
+    rig.until("the stored setting", |cx| {
+        cx.update(|_, cx| ide_gpui::backend::Backend::appearance(cx).is_some_and(|a| !a.compact_mode))
+    });
 }

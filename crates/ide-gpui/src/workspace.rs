@@ -206,7 +206,7 @@ impl ToolId {
 
 /// The tallest bottom panel: the title bar, the status bar and a few lines of editor always stay.
 pub fn bottom_max(window_height: Pixels) -> Pixels {
-    (window_height - metrics::TITLEBAR - px(28.) - px(160.)).clamp(px(80.), px(900.))
+    (window_height - metrics::titlebar() - px(28.) - px(160.)).clamp(px(80.), px(900.))
 }
 
 pub struct ProjectState {
@@ -1123,6 +1123,27 @@ impl Workspace {
         cx.notify();
     }
 
+    /// View › Compact Mode: flips `appearance.compactMode` in every window, stores it and refreshes the menu check mark.
+    pub fn toggle_compact_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut setting = cx.global::<theme::Setting>().clone();
+        setting.compact_mode = !setting.compact_mode;
+        let on = setting.compact_mode.to_string();
+        theme::set_setting(setting, window.appearance() == WindowAppearance::Dark, cx);
+        cx.set_menus(crate::menus::menus());
+        for view in self.editors.read(cx).tabs().to_vec() {
+            let state = view.read(cx).state.clone();
+            state.update(cx, |s, _| crate::hints::Hints::set_density(s));
+        }
+        self.backend
+            .call(cx, move |host, w| async move {
+                use ide_host::ops::project::settings_set;
+                use ide_workspace::SettingsScope::Global;
+                settings_set(&host, &w, Global, "appearance.compactMode".into(), on).map(drop)
+            })
+            .detach();
+        cx.refresh_windows();
+    }
+
     /// A tool key: shows the window and gives it the focus; a window without a focus target takes it from the one before.
     pub fn open_tool(&mut self, tool: ToolId, window: &mut Window, cx: &mut Context<Self>) {
         self.show_tool(tool, cx);
@@ -1787,7 +1808,7 @@ impl Workspace {
             )
             .when(project, |d| d.opacity(0.).group_hover("island", |s| s.opacity(1.)));
         div()
-            .h(metrics::HEADER)
+            .h(metrics::header())
             .flex_none()
             .flex()
             .flex_row()
@@ -1796,7 +1817,6 @@ impl Workspace {
             .pl(px(12.))
             .pr(px(8.))
             .text_size(metrics::FS_UI)
-            .font_weight(FontWeight::MEDIUM)
             .text_color(p.fg_strong)
             .on_mouse_down(
                 MouseButton::Left,
@@ -1989,8 +2009,8 @@ impl Render for Workspace {
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .mx(metrics::ISLAND_GAP)
-                    .mb(metrics::ISLAND_GAP)
+                    .mx(metrics::island_gap())
+                    .mb(metrics::island_gap())
                     .px_3()
                     .py_1()
                     .rounded(metrics::ISLAND_RADIUS)
@@ -2268,28 +2288,28 @@ impl Render for Workspace {
         let right_strip = (!right_buttons.is_empty()).then(|| {
             div()
                 .flex_none()
-                .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::ISLAND_GAP)
+                .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::island_gap())
                 .flex()
                 .flex_col()
                 .pr(metrics::STRIPE_PAD)
-                .pl(metrics::ISLAND_GAP)
+                .pl(metrics::island_gap())
                 .pt(px(5.))
                 .child(strip(right_buttons))
         });
-        let right = self.right.map(|t| div().size_full().pl(metrics::ISLAND_GAP / 2.).child(self.island(t, cx)));
+        let right = self.right.map(|t| div().size_full().pl(metrics::island_gap() / 2.).child(self.island(t, cx)));
         let left_strip = div()
             .flex_none()
-            .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::ISLAND_GAP)
+            .w(metrics::STRIPE_BUTTON + metrics::STRIPE_PAD + metrics::island_gap())
             .flex()
             .flex_col()
             .justify_between()
             .pl(metrics::STRIPE_PAD)
-            .pr(metrics::ISLAND_GAP)
+            .pr(metrics::island_gap())
             .pt(px(5.))
-            .pb(metrics::ISLAND_GAP)
+            .pb(metrics::island_gap())
             .child(strip(top))
             .child(strip(low));
-        let half = metrics::ISLAND_GAP / 2.;
+        let half = metrics::island_gap() / 2.;
         let editors = div().size_full().pl(half).pb(half).child(
             div()
                 .size_full()
@@ -2359,7 +2379,7 @@ impl Render for Workspace {
                     .flex()
                     .flex_row()
                     .child(left_strip)
-                    .child(div().flex_1().min_w_0().pr(metrics::ISLAND_GAP).children(maximized).when(
+                    .child(div().flex_1().min_w_0().pr(metrics::island_gap()).children(maximized).when(
                         self.maximized.is_none(),
                         |d| {
                             d.child(
@@ -2411,7 +2431,7 @@ mod bottom_tests {
     #[test]
     fn the_bottom_panel_leaves_room_for_the_title_status_bar_and_editor() {
         assert_eq!(bottom_max(px(1200.)), px(900.));
-        assert_eq!(bottom_max(px(500.)), px(500.) - metrics::TITLEBAR - px(188.));
+        assert_eq!(bottom_max(px(500.)), px(500.) - metrics::titlebar() - px(188.));
         assert_eq!(bottom_max(px(100.)), px(80.));
     }
 }

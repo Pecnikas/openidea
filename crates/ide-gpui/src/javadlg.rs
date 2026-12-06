@@ -326,7 +326,7 @@ impl DocView {
                 .debug_selector(move || id.to_owned())
                 .occlude()
                 .absolute()
-                .top(px(40.))
+                .top(metrics::titlebar())
                 .left_0()
                 .right_0()
                 .mx_auto()
