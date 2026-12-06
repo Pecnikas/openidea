@@ -428,80 +428,64 @@ impl TermView {
         })
     }
 
-    /// Selects the next (or previous) line holding `query`, from the current selection, and scrolls to it.
+    /// Every match of `query` (case-insensitive) in the scrollback, as (line, column) in reading order.
+    fn matches(&self, query: &str) -> Vec<(i32, usize)> {
+        let q: Vec<char> = query.to_lowercase().chars().collect();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for line in self.term.topmost_line().0..=self.term.bottommost_line().0 {
+            let lower: Vec<char> =
+                self.line_text(Line(line)).chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
+            out.extend((0..lower.len()).filter(|&c| lower.get(c..c + q.len()) == Some(&q[..])).map(|c| (line, c)));
+        }
+        out
+    }
+
+    fn selected_start(&self) -> Option<(i32, usize)> {
+        let range = self.term.selection.as_ref()?.to_range(&self.term)?;
+        Some((range.start.line.0, range.start.column.0))
+    }
+
+    /// Selects the next (or previous) match of `query` from the current selection and scrolls to it.
     pub fn find(&mut self, query: &str, forward: bool, cx: &mut Context<Self>) -> bool {
-        if query.is_empty() {
-            return false;
+        self.find_counted(query, forward, cx).1 > 0
+    }
+
+    /// Like [`find`](Self::find), from one pass over the scrollback: the number (1-based, 0 when none) of the
+    /// match now selected and the number of matches.
+    pub fn find_counted(&mut self, query: &str, forward: bool, cx: &mut Context<Self>) -> (usize, usize) {
+        let hits = self.matches(query);
+        if hits.is_empty() {
+            return (0, 0);
         }
-        let (top, bottom) = (self.term.topmost_line().0, self.term.bottommost_line().0);
-        let from = self
-            .term
-            .selection
-            .as_ref()
-            .and_then(|s| s.to_range(&self.term))
-            .map(|r| (r.start.line.0, r.start.column.0));
-        let hit = |line: i32, skip_to: Option<usize>, back: bool| -> Option<usize> {
-            let text = self.line_text(Line(line));
-            let chars: Vec<char> = text.chars().collect();
-            let q: Vec<char> = query.to_lowercase().chars().collect();
-            let lower: Vec<char> = chars.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
-            let at = |i: usize| lower.get(i..i + q.len()) == Some(&q[..]);
-            if back {
-                (0..=chars.len().saturating_sub(q.len())).rev().find(|&i| skip_to.is_none_or(|s| i < s) && at(i))
-            } else {
-                (0..chars.len()).find(|&i| skip_to.is_none_or(|s| i > s) && at(i))
-            }
+        let from = self.selected_start();
+        let index = match (from, forward) {
+            (None, true) => 0,
+            (None, false) => hits.len() - 1,
+            (Some(f), true) => hits.iter().position(|h| *h > f).unwrap_or(0),
+            (Some(f), false) => hits.iter().rposition(|h| *h < f).unwrap_or(hits.len() - 1),
         };
-        let order: Vec<i32> = if forward { (top..=bottom).collect() } else { (top..=bottom).rev().collect() };
-        let start = from.map_or(if forward { top } else { bottom }, |(l, _)| l);
-        let begin = order.iter().position(|&l| l == start).unwrap_or(0);
-        let len = order.len();
-        for k in 0..=len {
-            let line = order[(begin + k) % len];
-            let skip = (k == 0).then(|| from.map(|(_, c)| c)).flatten();
-            let Some(col) = hit(line, skip, !forward) else { continue };
-            let mut selection =
-                Selection::new(SelectionType::Simple, GridPoint::new(Line(line), Column(col)), Side::Left);
-            selection.update(GridPoint::new(Line(line), Column(col + query.chars().count() - 1)), Side::Right);
-            self.term.selection = Some(selection);
-            let visible = self.term.screen_lines() as i32;
-            let offset = self.display_offset() as i32;
-            if line + offset < 0 || line + offset >= visible {
-                self.term.scroll_display(Scroll::Delta(-(line + offset) + visible / 2));
-                self.follow = self.display_offset() == 0;
-            }
-            cx.notify();
-            return true;
+        let (line, col) = hits[index];
+        let mut selection = Selection::new(SelectionType::Simple, GridPoint::new(Line(line), Column(col)), Side::Left);
+        selection.update(GridPoint::new(Line(line), Column(col + query.chars().count() - 1)), Side::Right);
+        self.term.selection = Some(selection);
+        let visible = self.term.screen_lines() as i32;
+        let offset = self.display_offset() as i32;
+        if line + offset < 0 || line + offset >= visible {
+            self.term.scroll_display(Scroll::Delta(-(line + offset) + visible / 2));
+            self.follow = self.display_offset() == 0;
         }
-        false
+        cx.notify();
+        (index + 1, hits.len())
     }
 
     /// The number (1-based, 0 when none is selected) of the selected match of `query` and the number of matches.
     pub fn find_status(&self, query: &str) -> (usize, usize) {
-        if query.is_empty() {
-            return (0, 0);
-        }
-        let q: Vec<char> = query.to_lowercase().chars().collect();
-        let selected = self
-            .term
-            .selection
-            .as_ref()
-            .and_then(|s| s.to_range(&self.term))
-            .map(|r| (r.start.line.0, r.start.column.0));
-        let (mut total, mut at) = (0, 0);
-        for line in self.term.topmost_line().0..=self.term.bottommost_line().0 {
-            let lower: Vec<char> =
-                self.line_text(Line(line)).chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
-            for col in 0..lower.len() {
-                if lower.get(col..col + q.len()) == Some(&q[..]) {
-                    total += 1;
-                    if selected == Some((line, col)) {
-                        at = total;
-                    }
-                }
-            }
-        }
-        (at, total)
+        let hits = self.matches(query);
+        let at = self.selected_start().and_then(|f| hits.iter().position(|h| *h == f)).map_or(0, |i| i + 1);
+        (at, hits.len())
     }
 
     fn palette(&self, index: usize, cx: &App) -> Rgb {
@@ -1289,7 +1273,7 @@ impl TermPanel {
     /// Opens the find bar over the active terminal, or puts the cursor back in it.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(view) = self.active_view().cloned() else { return };
-        if let Some((bar, _)) = self.find.as_ref().filter(|(bar, _)| bar.read(cx).view() == &view) {
+        if let Some((bar, _)) = self.find.as_ref().filter(|(bar, _)| bar.read(cx).view_id() == view.entity_id()) {
             bar.update(cx, |b, cx| b.focus(window, cx));
         } else {
             let bar = cx.new(|cx| FindBar::new(view, window, cx));
@@ -1804,7 +1788,7 @@ impl TermPanel {
         let view =
             self.selected.get(&g).and_then(|s| self.tabs.iter().find(|t| t.serial == *s)).map(|t| t.view.clone());
         let find = self.find.as_ref().map(|(bar, _)| bar.clone()).filter(|bar| {
-            view.as_ref().is_some_and(|v| bar.read(cx).view() == v)
+            view.as_ref().is_some_and(|v| bar.read(cx).view_id() == v.entity_id())
         });
         let own_single = cx.try_global::<DragFrom>().is_some_and(|f| self.tab_group(f.0) == Some(g))
             && self.group_tabs(g).len() == 1;

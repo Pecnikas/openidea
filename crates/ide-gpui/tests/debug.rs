@@ -1149,3 +1149,20 @@ fn a_live_adapter_offers_exception_filters_and_accepts_a_choice(cx: &mut TestApp
     let d = dbg.clone();
     rig.until("the end", |cx| d.read_with(cx, |d, _| !d.is_live()));
 }
+
+#[gpui_kit::test]
+fn exception_choices_are_kept_and_sent_whole(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    rig.trust();
+    let dbg = debugger(&mut rig);
+    rig.cx.update(|_, cx| {
+        dbg.update(cx, |d, cx| {
+            d.set_exception_choice("caught", true, cx);
+            d.set_exception_choice("uncaught", false, cx);
+        })
+    });
+    rig.cx.run_until_parked();
+    let choices = dbg.read_with(&rig.cx, |d, _| d.exception_choices().clone());
+    assert_eq!(choices, [("caught".to_owned(), true), ("uncaught".to_owned(), false)].into());
+    assert_eq!(dbg.read_with(&rig.cx, |d, _| d.exception_error().map(str::to_owned)), None);
+}

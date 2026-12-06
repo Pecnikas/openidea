@@ -154,6 +154,10 @@ impl Run {
         self.soft_wrap
     }
 
+    pub fn find_query(&self, cx: &App) -> Option<String> {
+        self.find.as_ref().map(|(bar, _)| bar.read(cx).query(cx))
+    }
+
     pub fn find_open(&self) -> bool {
         self.find_open
     }
@@ -1139,7 +1143,7 @@ impl Run {
 
     fn find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<FindBar>> {
         let view = self.tabs.get(self.active)?.view.clone();
-        if !self.find.as_ref().is_some_and(|(bar, _)| bar.read(cx).view() == &view) {
+        if !self.find.as_ref().is_some_and(|(bar, _)| bar.read(cx).view_id() == view.entity_id()) {
             let bar = cx.new(|cx| FindBar::new(view, window, cx));
             let sub = cx.subscribe(&bar, |this, _, _: &Closed, cx| {
                 this.find_open = false;
@@ -1320,9 +1324,12 @@ impl Render for Run {
             .size_full()
             .flex()
             .flex_col()
-            .on_action(cx.listener(|this, _: &crate::term::Find, _, cx| {
+            .on_action(cx.listener(|this, _: &crate::term::Find, window, cx| {
                 this.find_open = true;
                 cx.notify();
+                if let Some(bar) = this.find.as_ref().map(|(bar, _)| bar.clone()) {
+                    window.defer(cx, move |window, cx| bar.update(cx, |b, cx| b.focus(window, cx)));
+                }
             }))
             .child(
                 div()

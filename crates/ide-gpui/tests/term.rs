@@ -684,6 +684,14 @@ fn cmd_f_in_the_terminal_finds_in_real_shell_output_and_escape_closes(cx: &mut T
     rig.cx.simulate_keystrokes("escape");
     rig.cx.run_until_parked();
     assert!(panel.read_with(&rig.cx, |p, _| p.find_bar().is_none()));
+    rig.cx.simulate_keystrokes("cmd-f");
+    rig.cx.run_until_parked();
+    assert!(panel.read_with(&rig.cx, |p, _| p.find_bar().is_some()));
+    let close = rig.cx.debug_bounds("find-close").expect("the close button");
+    rig.cx.simulate_click(close.center(), gpui_kit::Modifiers::default());
+    rig.cx.run_until_parked();
+    assert!(panel.read_with(&rig.cx, |p, _| p.find_bar().is_none()));
+    assert!(rig.cx.update(|window, cx| view.focus_handle(cx).is_focused(window)), "the terminal has the focus again");
 }
 
 #[gpui_kit::test]

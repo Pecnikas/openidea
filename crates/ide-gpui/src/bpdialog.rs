@@ -2,6 +2,7 @@
 
 use crate::backend::Backend;
 use crate::breakpoints::Breakpoints;
+use crate::debug::Debugger;
 use crate::lsp::Intel;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::checkbox::Checkbox;
@@ -10,30 +11,29 @@ use gpui_kit::*;
 use ide_core::Pos;
 use ide_dap::SessionExceptionFilters;
 use ide_host::ops;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 pub struct BreakpointsDialog {
-    backend: Backend,
+    debugger: Entity<Debugger>,
     breakpoints: Entity<Breakpoints>,
     intel: Entity<Intel>,
     filters: Vec<SessionExceptionFilters>,
-    choices: BTreeMap<String, bool>,
-    error: Option<String>,
     edit: Rc<dyn Fn(PathBuf, u32, &mut Window, &mut App)>,
-    _observe: Subscription,
+    _observe: [Subscription; 2],
 }
 
 impl BreakpointsDialog {
     pub fn new(
+        debugger: Entity<Debugger>,
         backend: Backend,
         breakpoints: Entity<Breakpoints>,
         intel: Entity<Intel>,
         edit: impl Fn(PathBuf, u32, &mut Window, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        let observe = cx.observe(&breakpoints, |_, _, cx| cx.notify());
+        let observe = [cx.observe(&breakpoints, |_, _, cx| cx.notify()), cx.observe(&debugger, |_, _, cx| cx.notify())];
         let task = backend.call_trusted(cx, |host, w| async move { ops::debug::debug_exception_filters(&host, &w) });
         cx.spawn(async move |this, cx| {
             if let Ok(filters) = task.await {
@@ -46,12 +46,10 @@ impl BreakpointsDialog {
         })
         .detach();
         Self {
-            backend,
+            debugger,
             breakpoints,
             intel,
             filters: Vec::new(),
-            choices: BTreeMap::new(),
-            error: None,
             edit: Rc::new(edit),
             _observe: observe,
         }
@@ -61,36 +59,8 @@ impl BreakpointsDialog {
         &self.filters
     }
 
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
-    }
-
-    pub fn choices(&self) -> &BTreeMap<String, bool> {
-        &self.choices
-    }
-
-    /// Flips one filter and sends every choice to the host, which applies them to all sessions.
-    pub fn toggle_filter(&mut self, filter: &str, on: bool, cx: &mut Context<Self>) {
-        self.choices.insert(filter.to_owned(), on);
-        let choices = self.choices.clone();
-        let task =
-            self.backend.call_trusted(cx, move |host, _| async move {
-                ops::debug::debug_set_exception_breakpoints(&host, choices).await
-            });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                this.error = result.err().map(|e| e.message);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-
-    fn enabled(&self, filter: &str, default: bool) -> bool {
-        self.choices.get(filter).copied().unwrap_or(default)
+    fn enabled(&self, filter: &str, default: bool, cx: &App) -> bool {
+        self.debugger.read(cx).exception_choices().get(filter).copied().unwrap_or(default)
     }
 }
 
@@ -156,31 +126,34 @@ impl Render for BreakpointsDialog {
                 )
         });
         let empty = self.breakpoints.read(cx).all().next().is_none();
+        let mut seen = BTreeSet::new();
         let exceptions: Vec<AnyElement> = self
             .filters
             .iter()
             .flat_map(|s| s.filters.iter())
+            .filter(|f| seen.insert(f.filter.clone()))
             .enumerate()
             .map(|(i, f)| {
-                let (id, on) = (f.filter.clone(), self.enabled(&f.filter, f.default));
+                let (id, on) = (f.filter.clone(), self.enabled(&f.filter, f.default, cx));
                 div()
                     .debug_selector(move || format!("bpd-filter-{i}"))
                     .child(
                         Checkbox::new(("bpd-filter", i))
                             .label(f.label.clone())
                             .checked(on)
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_filter(&id, !on, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| { let id = id.clone(); this.debugger.update(cx, |d, cx| d.set_exception_choice(&id, !on, cx)) })),
                     )
                     .into_any_element()
             })
             .collect();
         div()
+            .id("bpd-body")
             .flex()
             .flex_col()
             .gap_2()
             .min_h(px(160.))
             .max_h(px(420.))
-            .overflow_hidden()
+            .overflow_y_scroll()
             .child(heading("Line breakpoints", "bpd-lines"))
             .when(empty, |d| d.child(div().text_color(theme.muted_foreground).child("No breakpoints")))
             .children(lines)
@@ -194,6 +167,6 @@ impl Render for BreakpointsDialog {
                 )
             })
             .children(exceptions)
-            .children(self.error.clone().map(|e| div().text_color(theme.danger).child(e)))
+            .children(self.debugger.read(cx).exception_error().map(|e| e.to_owned()).map(|e| div().text_color(theme.danger).child(e)))
     }
 }

@@ -266,6 +266,10 @@ pub struct Debugger {
     breakpoints: Entity<Breakpoints>,
     intel: Entity<Intel>,
     sessions: Vec<Session>,
+    /// Exception filter choices (filter id to enabled), sent whole: the host replaces its map.
+    exception_choices: BTreeMap<String, bool>,
+    exception_error: Option<String>,
+    exception_task: Option<Task<()>>,
     /// Sessions that ended, newest last: a late result or output of one must not bring it back.
     ended: Vec<DebugSessionId>,
     late: Option<Session>,
@@ -353,6 +357,9 @@ impl Debugger {
             breakpoints,
             intel,
             sessions: Vec::new(),
+            exception_choices: BTreeMap::new(),
+            exception_error: None,
+            exception_task: None,
             ended: Vec::new(),
             late: None,
             active: None,
@@ -410,6 +417,40 @@ impl Debugger {
 
     pub fn is_live(&self) -> bool {
         !self.sessions.is_empty()
+    }
+
+    pub fn exception_choices(&self) -> &BTreeMap<String, bool> {
+        &self.exception_choices
+    }
+
+    pub fn exception_error(&self) -> Option<&str> {
+        self.exception_error.as_deref()
+    }
+
+    /// Records one filter choice and sends every choice to the host; sends follow each other in order.
+    pub fn set_exception_choice(&mut self, filter: &str, on: bool, cx: &mut Context<Self>) {
+        self.exception_choices.insert(filter.to_owned(), on);
+        let choices = self.exception_choices.clone();
+        let before = self.exception_task.take();
+        self.exception_task = Some(cx.spawn(async move |this, cx| {
+            if let Some(before) = before {
+                before.await;
+            }
+            let Ok(task) = this.update(cx, |this, cx| {
+                this.backend.call_trusted(cx, move |host, _| async move {
+                    ops::debug::debug_set_exception_breakpoints(&host, choices).await
+                })
+            }) else {
+                return;
+            };
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.exception_error = result.err().map(|e| e.message);
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     pub fn sessions(&self) -> Vec<(DebugSessionId, String)> {
@@ -1049,6 +1090,12 @@ impl Debugger {
     pub fn close_session(&mut self, id: DebugSessionId, cx: &mut Context<Self>) {
         match self.sessions.iter().find(|s| s.id == id) {
             Some(s) if s.exit.is_some() => {
+                // An adapter may never report `terminated` (kotlin-lsp's): the host still lists the session.
+                let stopped = self.backend.call(cx, move |host, _| async move { ops::debug::debug_stop(&host, id).await });
+                cx.spawn(async move |_, _| {
+                    stopped.await.ok();
+                })
+                .detach();
                 self.end(id, cx);
                 cx.notify();
             }
@@ -1730,8 +1777,10 @@ pub fn open_breakpoints(debugger: Entity<Debugger>, window: &mut Window, cx: &mu
         let d = debugger.read(cx);
         (d.backend.clone(), d.breakpoints.clone(), d.intel.clone())
     };
+    let owner = debugger.clone();
     let body = cx.new(|cx| {
         BreakpointsDialog::new(
+            owner,
             backend,
             breakpoints.clone(),
             intel,

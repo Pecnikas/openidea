@@ -12,11 +12,13 @@ pub struct Closed;
 
 pub struct FindBar {
     input: Entity<InputState>,
-    view: Entity<TermView>,
+    view: WeakEntity<TermView>,
+    refresh_pending: bool,
     status: (usize, usize),
     /// The query the last search used: a change event that leaves it alone does not restart the search.
     searched: String,
     _sub: Subscription,
+    _output: Subscription,
 }
 
 impl EventEmitter<Closed> for FindBar {}
@@ -30,22 +32,58 @@ impl FindBar {
                 if query == this.searched {
                     return;
                 }
-                this.view.update(cx, |v, cx| {
-                    v.unselect();
-                    v.find(&query, true, cx);
-                });
+                if let Some(view) = this.view.upgrade() {
+                    this.status = view.update(cx, |v, cx| {
+                        v.unselect();
+                        v.find_counted(&query, true, cx)
+                    });
+                }
                 this.searched = query;
-                this.refresh(cx);
+                cx.notify();
             }
             InputEvent::PressEnter { shift, .. } => this.step(!*shift, cx),
             _ => {}
         });
         input.update(cx, |i, cx| i.focus(window, cx));
-        Self { input, view, status: (0, 0), searched: String::new(), _sub: sub }
+        let output = cx.subscribe(&view, |this, _, _: &(), cx| this.refresh_soon(cx));
+        Self {
+            input,
+            view: view.downgrade(),
+            refresh_pending: false,
+            status: (0, 0),
+            searched: String::new(),
+            _sub: sub,
+            _output: output,
+        }
     }
 
-    pub fn view(&self) -> &Entity<TermView> {
-        &self.view
+    pub fn view_id(&self) -> EntityId {
+        self.view.entity_id()
+    }
+
+    /// New output changes the count; recount at most every 250 ms.
+    fn refresh_soon(&mut self, cx: &mut Context<Self>) {
+        if self.refresh_pending || self.searched.is_empty() {
+            return;
+        }
+        self.refresh_pending = true;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+            this.update(cx, |this, cx| {
+                this.refresh_pending = false;
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.view.upgrade() {
+            let focus = view.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        cx.emit(Closed);
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -57,20 +95,24 @@ impl FindBar {
         self.status
     }
 
-    fn query(&self, cx: &App) -> String {
+    pub fn query(&self, cx: &App) -> String {
         self.input.read(cx).value().to_string()
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let query = self.query(cx);
-        self.status = self.view.read(cx).find_status(&query);
+        if let Some(view) = self.view.upgrade() {
+            self.status = view.read(cx).find_status(&query);
+        }
         cx.notify();
     }
 
     pub fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
         let query = self.query(cx);
-        self.view.update(cx, |v, cx| v.find(&query, forward, cx));
-        self.refresh(cx);
+        if let Some(view) = self.view.upgrade() {
+            self.status = view.update(cx, |v, cx| v.find_counted(&query, forward, cx));
+        }
+        cx.notify();
     }
 
     fn button(&self, id: &'static str, icon: &'static str, tip: &'static str, cx: &App) -> Stateful<Div> {
@@ -106,11 +148,7 @@ impl Render for FindBar {
         };
         div()
             .key_context("FindBar")
-            .on_action(cx.listener(|this, _: &QuickClose, window, cx| {
-                let focus = this.view.read(cx).focus_handle(cx);
-                window.focus(&focus, cx);
-                cx.emit(Closed);
-            }))
+            .on_action(cx.listener(|this, _: &QuickClose, window, cx| this.close(window, cx)))
             .flex_none()
             .flex()
             .flex_row()
@@ -131,7 +169,7 @@ impl Render for FindBar {
             )
             .child(
                 self.button("find-close", "close", "Close", cx)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Closed))),
+                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
             )
     }
 }
