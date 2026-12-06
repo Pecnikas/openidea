@@ -159,6 +159,63 @@ pub fn merge(path: &Path, fixes: &[&CodeAction]) -> Option<WorkspaceEdit> {
     })
 }
 
+/// Some servers (typescript-language-server) carry an import fix as a command whose arguments hold an LSP WorkspaceEdit;
+/// lifted into the action's edit when it only edits `path`.
+pub fn with_command_edit(mut action: CodeAction, path: &Path) -> CodeAction {
+    let Some(command) = action.command.as_ref().filter(|_| action.edit.is_none()) else { return action };
+    let mut files = Vec::new();
+    for raw in &command.arguments {
+        let arg = match raw {
+            serde_json::Value::String(s) => match serde_json::from_str(s) {
+                Ok(v) => v,
+                Err(_) => continue,
+            },
+            v => v.clone(),
+        };
+        let mut docs: Vec<(String, Option<i32>, Vec<serde_json::Value>)> = Vec::new();
+        if let Some(changes) = arg.get("documentChanges").and_then(|c| c.as_array()) {
+            for c in changes {
+                let (Some(uri), Some(edits)) = (
+                    c.pointer("/textDocument/uri").and_then(|u| u.as_str()),
+                    c.get("edits").and_then(|e| e.as_array()),
+                ) else {
+                    return action;
+                };
+                let version = c.pointer("/textDocument/version").and_then(|v| v.as_i64()).map(|v| v as i32);
+                docs.push((uri.to_owned(), version, edits.clone()));
+            }
+        } else if let Some(changes) = arg.get("changes").and_then(|c| c.as_object()) {
+            for (uri, edits) in changes {
+                docs.push((uri.clone(), None, edits.as_array().cloned().unwrap_or_default()));
+            }
+        }
+        for (uri, version, edits) in docs {
+            let Some(file) = uri.parse::<lsp_types::Uri>().ok().map(|u| lsp::path_of(&u)).filter(|f| same_file(f, path)) else {
+                return action;
+            };
+            let pos = |v: &serde_json::Value| {
+                Some(Pos::new(v.get("line")?.as_u64()? as u32, v.get("character")?.as_u64()? as u32))
+            };
+            let mut list = Vec::new();
+            for e in &edits {
+                let (Some(start), Some(end), Some(text)) = (
+                    e.pointer("/range/start").and_then(pos),
+                    e.pointer("/range/end").and_then(pos),
+                    e.get("newText").and_then(|t| t.as_str()),
+                ) else {
+                    return action;
+                };
+                list.push(TextEdit { range: PosRange::new(start, end), new_text: text.to_owned() });
+            }
+            files.push(FileEdit::Edit { path: file.into(), edits: list, version });
+        }
+    }
+    if !files.is_empty() {
+        action.edit = Some(WorkspaceEdit { files, preconditions: Vec::new() });
+    }
+    action
+}
+
 /// Where the edits (ascending, disjoint, against the old text) put what they insert.
 pub fn inserted(edits: &[(Range<usize>, String)]) -> Vec<(Range<usize>, String)> {
     let mut shift = 0isize;
@@ -205,6 +262,11 @@ fn current(view: &DocView, cx: &App) -> bool {
 
 /// The host reported diagnostics for the file: once they stop coming, look for imports.
 pub fn published(view: &mut DocView, cx: &mut Context<DocView>) {
+    let len = view.state.read(cx).text().len();
+    // Only what the host reports after it holds the pasted text counts.
+    if view.sync_state(len) != Some(true) {
+        return;
+    }
     let Some(p) = view.pasted.as_mut().filter(|p| !p.running && p.found.is_empty()) else { return };
     p.settle += 1;
     let (id, settle) = (p.id, p.settle);
@@ -220,7 +282,8 @@ fn collect(view: &mut DocView, id: u64, settle: u64, cx: &mut Context<DocView>) 
         view.pasted = None;
         return;
     }
-    let Some(p) = view.pasted.as_mut().filter(|p| p.id == id && p.settle == settle && !p.running) else { return };
+    let synced = view.sync_state(view.state.read(cx).text().len()) == Some(true);
+    let Some(p) = view.pasted.as_mut().filter(|p| synced && p.id == id && p.settle == settle && !p.running) else { return };
     let text = view.state.read(cx).text().clone();
     let ranges: Vec<PosRange> =
         p.ranges.iter().map(|(r, _)| PosRange::new(lsp::pos_at(&text, r.start), lsp::pos_at(&text, r.end))).collect();
@@ -260,13 +323,14 @@ async fn find(
         let query = ide_host::ops::lsp::lsp_code_action_query(host, window, request, doc, d.range, vec!["quickfix".into()]).await;
         let Ok(query) = query else { return Ok(Vec::new()) };
         let scoped: Vec<CodeAction> = actions_for(&query.actions, &d).into_iter().cloned().collect();
-        let Some(mut fix) = pasted_import(&scoped).cloned() else { continue };
+        let Some(mut fix) = pasted_import(&scoped).cloned().map(|f| with_command_edit(f, path)) else { continue };
         if fix.edit.is_none() {
             match ide_host::ops::lsp::lsp_resolve_code_action(host, window, doc, fix.clone()).await {
                 Ok(resolved) => fix = resolved,
                 Err(_) => continue,
             }
         }
+        fix = with_command_edit(fix, path);
         if pasted_import(std::slice::from_ref(&fix)).is_none() || merge(path, &[&fix]).is_none() {
             continue;
         }
@@ -282,8 +346,18 @@ async fn find(
     Ok(found)
 }
 
+/// A later edit of the pasted text drops the pending import.
+pub fn edited(view: &mut DocView, cx: &mut Context<DocView>) {
+    if view.pasted.is_some() && !current(view, cx) {
+        view.pasted = None;
+        if listed(view) {
+            view.menu = None;
+        }
+    }
+}
+
 fn finish(view: &mut DocView, id: u64, found: Vec<Fix>, cx: &mut Context<DocView>) {
-    if view.pasted.as_ref().is_none_or(|p| p.id != id) || !current(view, cx) || found.is_empty() {
+    if view.pasted.as_ref().is_none_or(|p| p.id != id) || !current(view, cx) || found.is_empty() || view.menu.is_some() {
         view.pasted = None;
         return;
     }
@@ -422,5 +496,19 @@ mod tests {
     fn inserted_text_is_located_in_the_new_document() {
         let edits = vec![(2..4, "xyz".to_owned()), (8..8, "!".to_owned())];
         assert_eq!(inserted(&edits), vec![(2..5, "xyz".to_owned()), (9..10, "!".to_owned())]);
+    }
+
+    #[test]
+    fn a_command_with_an_lsp_edit_becomes_the_actions_edit() {
+        let mut a = action("Add import from \"./x\"", (0, 0), "");
+        a.edit = None;
+        a.command = Some(ide_lsp::types::Command {
+            title: "t".into(),
+            command: "c".into(),
+            arguments: vec![serde_json::json!(r#"{"changes":{"file:///p/a.rs":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"import x;\n"}]}}"#)],
+        });
+        let lifted = with_command_edit(a.clone(), Path::new("/p/a.rs"));
+        assert_eq!(merge(Path::new("/p/a.rs"), &[&lifted]).unwrap().files.len(), 1);
+        assert!(with_command_edit(a, Path::new("/p/b.rs")).edit.is_none());
     }
 }

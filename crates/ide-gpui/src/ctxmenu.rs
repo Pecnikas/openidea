@@ -226,7 +226,7 @@ pub fn menu_view(view: &DocView, window: &Window, cx: &mut Context<DocView>) -> 
                             let chosen = if id >= n { (0..n).collect() } else { vec![id] };
                             crate::importpaste::apply(v, &chosen, cx);
                         }
-                        if !text && id == gutter::ANNOTATE {
+                        if gutter_row.is_some() && id == gutter::ANNOTATE {
                             v.blame.update(cx, |b, cx| b.toggle_annotate(cx));
                         }
                         if let (Some(row), true) = (gutter_row, id == gutter::BOOKMARK || id == gutter::RENAME_BOOKMARK)
@@ -264,6 +264,9 @@ pub fn menu_view(view: &DocView, window: &Window, cx: &mut Context<DocView>) -> 
             move |_, cx| {
                 close.update(cx, |v, cx| {
                     v.menu = None;
+                    if imports {
+                        v.pasted = None;
+                    }
                     cx.notify()
                 })
             },

@@ -703,10 +703,11 @@ pub fn reindent_paste(t: &str, sel: &Sel, text: &str, indent: &crate::indent::In
     let line = line_start(t, r.start);
     let before = &t[line..r.start];
     let at_indent = before.trim().is_empty();
+    let blank_line = t[line..line_end(t, line)].trim().is_empty();
     let mut target = columns(if at_indent { before } else { &t[line..] }, indent.tab_size);
     let (tabs, tab) = (!indent.insert_spaces, indent.tab_size);
     let mut prefix = String::new();
-    if at_indent && target == 0 {
+    if blank_line && target == 0 {
         // No language indent here: a paste on an empty line starts at the indent of the line above.
         let above = indent_above(t, line, tab);
         if above > 0 {
@@ -714,7 +715,7 @@ pub fn reindent_paste(t: &str, sel: &Sel, text: &str, indent: &crate::indent::In
         }
     }
     let block = indent_pasted(&text, target, tabs, tab, indent.width());
-    let block = if prefix.is_empty() { block } else { prefix + block.trim_start() };
+    let block = if prefix.is_empty() { block } else { prefix + block.trim_start_matches([' ', '\t']) };
     let caret = r.start + block.len();
     Some(Out { edits: vec![(r, block)], sels: vec![Sel::caret(caret)] })
 }
@@ -1799,5 +1800,16 @@ mod tests {
         assert_eq!(run(t, &o), "fn f() {\n    a;\n    if x {\n        y\n    }\n}");
         let o = reindent_paste("a\n\nb", &caret(2), "p\n  q", &indent).unwrap();
         assert_eq!(run("a\n\nb", &o), "a\np\nq\nb");
+    }
+
+    #[test]
+    fn reindent_fallback_needs_a_blank_line_and_keeps_leading_newlines_out_of_the_trim() {
+        let indent = crate::indent::Indent { tab_size: 4, insert_spaces: true, indent_size: None };
+        let t = "    a;\nb\n";
+        let o = reindent_paste(t, &caret(7), "p\n  q", &indent).unwrap();
+        assert_eq!(run(t, &o), "    a;\np\nqb\n");
+        let t = "    a;\n\n";
+        let o = reindent_paste(t, &caret(7), "\nfoo\n  bar", &indent).unwrap();
+        assert_eq!(run(t, &o), "    a;\n    \n    foo\n      bar\n");
     }
 }

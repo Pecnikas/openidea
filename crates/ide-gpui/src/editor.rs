@@ -1389,6 +1389,7 @@ impl DocView {
     }
 
     fn on_edits(&mut self, event: &InputEditsEvent, window: &mut Window, cx: &mut Context<Self>) {
+        crate::importpaste::edited(self, cx);
         let mut last = None;
         let mut pasted_cr = false;
         let breakpoints = self.breakpoints.clone();
