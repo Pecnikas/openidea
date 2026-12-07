@@ -277,7 +277,7 @@ pub fn menus() -> Vec<Menu> {
         run.extend(debug);
     }
     vec![
-        menu("OpenIDEA", vec![MenuItem::action("Quit", Quit)]),
+        menu("OpenIDEA GPUI", vec![MenuItem::action("Quit", Quit)]),
         menu(
             "File",
             vec![

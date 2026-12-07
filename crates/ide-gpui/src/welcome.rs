@@ -78,7 +78,7 @@ impl Render for Welcome {
                             .text_size(px(15.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.fg_strong)
-                            .child("OpenIDEA"),
+                            .child("OpenIDEA GPUI"),
                     )
                     .child(
                         div()

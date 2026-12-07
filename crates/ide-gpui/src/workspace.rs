@@ -1736,7 +1736,7 @@ impl Workspace {
                         if let Err(e) = this.backend.recent.touch(&root, None) {
                             tracing::warn!("recent projects: {e}");
                         }
-                        window.set_window_title(&format!("{} \u{2014} OpenIDEA", info.name));
+                        window.set_window_title(&format!("{} \u{2014} OpenIDEA GPUI", info.name));
                         this.project = Some(ProjectState {
                             root: root.clone(),
                             name: info.name,

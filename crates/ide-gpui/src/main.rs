@@ -8,6 +8,7 @@ fn main() {
     ide_gpui::signals::restore_defaults();
     ide_gpui::daemons::mark_process();
     let dirs = Dirs::from_env();
+    ide_tools::drop_moved_venvs(&dirs.data.join("tools"));
     let refresh_shell_path = ide_host::shell_env::inherit_login_shell_path(IDENTITY);
     ide_tools::extend_process_path(&dirs.data);
     if let Some(refresh) = refresh_shell_path {

@@ -7,7 +7,7 @@
 	<key>CFBundleDisplayName</key>
 	<string>OpenIDEA GPUI</string>
 	<key>CFBundleIdentifier</key>
-	<string>ai.l0ng.openidea.gpui</string>
+	<string>io.github.pecnikas.openidea-gpui</string>
 	<key>CFBundleExecutable</key>
 	<string>openidea-gpui</string>
 	<key>CFBundleIconFile</key>

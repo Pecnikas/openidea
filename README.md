@@ -12,7 +12,7 @@ This is an unofficial build, not a release of the OpenIDEA project; the OpenIDEA
 
 ## Status
 
-Version 0.1.0. Tested on macOS 27.2.1 (Apple Silicon); no other platform has been tested.
+Version 0.1.1. Tested on macOS 27.2.1 (Apple Silicon); no other platform has been tested.
 
 The work was tracked against a matrix of 171 rows. Each row is one visible element or behaviour of the WebView version (tab strip, completion popup, Git Log columns, and so on). 134 of the rows are "core": things a developer meets within a normal hour of editing, running, debugging or committing.
 
@@ -44,10 +44,10 @@ The two non-core partial rows are dragging tabs to reorder or split (the inserti
 
 ## Install
 
-1. Download `OpenIDEA-GPUI-0.1.0-macos-arm64.dmg` and `OpenIDEA-GPUI-0.1.0-macos-arm64.dmg.sha256` from the Releases page. In the download folder, check the file:
+1. From the latest release on the Releases page, download `OpenIDEA-GPUI-<version>-macos-arm64.dmg` and its `.dmg.sha256` file. In the download folder, check the file:
 
 ```sh
-shasum -a 256 -c OpenIDEA-GPUI-0.1.0-macos-arm64.dmg.sha256
+shasum -a 256 -c OpenIDEA-GPUI-*-macos-arm64.dmg.sha256
 ```
 
 2. Drag OpenIDEA GPUI to Applications.
@@ -71,7 +71,9 @@ A clean build takes a long time: gpui, gpui-component and the OpenIDEA crates ar
 
 ## Data locations
 
-On macOS the app keeps its settings and its data in `~/Library/Application Support/ai.l0ng.openidea.gpui`. The folder name is the app identity `ai.l0ng.openidea.gpui`; the official OpenIDEA app uses `ai.l0ng.openidea`, and the GPUI build never reads or writes that one, so both can be installed and run side by side without sharing settings, keymaps or state.
+On macOS the app keeps its settings and its data in `~/Library/Application Support/io.github.pecnikas.openidea-gpui`. The folder name is the app identity `io.github.pecnikas.openidea-gpui`. Version 0.1.0 used `ai.l0ng.openidea.gpui`; 0.1.1 moves that folder to the new name on first start (only when the new folder does not exist yet and no override variable is set); the official OpenIDEA app uses `ai.l0ng.openidea`, and the GPUI build never reads or writes that one, so both can be installed and run side by side without sharing settings, keymaps or state.
+
+Quit 0.1.0 before the first start of 0.1.1, because the folder is moved on that start. macOS treats 0.1.1 as a new app, so privacy permission prompts and saved window state start fresh. The first start also reads the login shell PATH again (a one-time cache under `~/Library/Caches`).
 
 Configuration and data share that folder by default; move them separately with these environment variables (absolute paths only):
 
