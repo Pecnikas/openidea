@@ -1,85 +1,109 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="src-tauri/icons/source/openidea-wordmark-dark.svg">
-    <img src="src-tauri/icons/source/openidea-wordmark.svg" alt="OpenIDEA" height="56">
-  </picture>
+  <img src="packaging/macos/AppIcon.png" alt="OpenIDEA GPUI" width="128">
 </p>
 
-<p align="center">
-  The IDE you know, rebuilt in Rust.
-</p>
+# OpenIDEA GPUI
 
-<p align="center">
-  English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a>
-</p>
+OpenIDEA GPUI is a native desktop front end for [OpenIDEA](https://github.com/l0ng-ai/openidea), the Rust IDE that follows the IntelliJ IDEA way of working. It is drawn with GPUI, the GPU UI framework from Zed (vendored here together with gpui-component), and it replaces the Tauri/WebView front end. The backend is still OpenIDEA's: the `ide-*` Rust crates for editing, language servers, debugging, git, search and running code are reused, with some changes for Java, Kotlin and Gradle support in ide-host, ide-lsp, ide-sdk and ide-build. The new code is in `crates/ide-gpui`.
 
-<p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Download</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh">Docs</a>
-  &nbsp;·&nbsp;
-  <a href="#benchmark">Benchmark</a>
-  &nbsp;·&nbsp;
-  <a href="#plugins">Plugins</a>
-  &nbsp;·&nbsp;
-  <a href="#community">Community</a>
-</p>
+This is an unofficial build, not a release of the OpenIDEA project; the OpenIDEA name refers to the upstream project.
 
-https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
+![OpenIDEA GPUI with a Rust project open](.github/screenshot.png)
 
-OpenIDEA brings the IntelliJ IDEA way of working — its keymap, its tool windows,
-its search-everything habits — to a native app with a Rust core.
+## Status
 
-Editor, code insight, debugger, Git, terminal, database and HTTP clients,
-for 60+ languages. Builds for macOS, Windows and Linux.
+Version 0.1.0. Tested on macOS 27.2.1 (Apple Silicon); no other platform has been tested.
 
-On macOS you can also install it with Homebrew:
+The work was tracked against a matrix of 171 rows. Each row is one visible element or behaviour of the WebView version (tab strip, completion popup, Git Log columns, and so on). 134 of the rows are "core": things a developer meets within a normal hour of editing, running, debugging or committing.
 
-```bash
-brew install --cask l0ng-ai/tap/openidea
+- Core rows: 128 of 134 are done and were seen working on screen.
+- All rows: 163 of 171 are done, 8 are partial.
+
+"Seen on screen" means the row was exercised in the running release build (clicking, typing, looking at the result), not only covered by a unit test. A few inputs could not be driven by the test tooling, so six core rows are checked by hand only and are not counted as done:
+
+- multiple carets with held modifiers (Alt+Shift+click, rectangular selection by mouse)
+- type-ahead in the tab overflow list
+- Back/Forward with mouse buttons 4/5 and trackpad swipe
+- Search Everywhere opened by double Shift
+- typing in the project tree to filter (speed search)
+- GitHub check marks in the Git Log (need a github.com remote)
+
+The two non-core partial rows are dragging tabs to reorder or split (the insertion line is unchecked) and Alt-drag to copy in the project tree. There is also a list of known smaller defects that I have not fixed yet; see Known limits.
+
+## What works
+
+- Editor: syntax highlighting, completion with documentation, hover, signature help, inlay hints, quick fixes, go to definition and implementations, rename, find usages, multiple carets, soft wrap, whitespace display, snippets, indent handling, large-file mode, font zoom (see Status for the rows checked by hand). Refactorings other than rename (Safe Delete, Pull Up/Push Down, Extract Method/Variable/Constant/Interface, Inline, Move, Change Signature) and Local History are included but were outside the parity matrix, so they are not checked on screen.
+- Languages: Rust, Go, Kotlin and Java, including Gradle multi-module projects (module rows in the project tree, External Libraries, Scratches). Run and debug configurations for these, with the gutter run icons.
+- Navigation: tabs (pinned, preview, overflow, drag), Search Everywhere, Go to File, Recent Files and Locations, project tree with compact packages and speed search, Structure, Bookmarks, TODO, Problems (see Status for the rows checked by hand).
+- Diff viewer: side by side with hunk staging, and file history and history for a selection.
+- Git: Commit window with Shelf and Stash tabs, Git Log, blame in the editor, branches and file history.
+- Run and debug: run configurations, console with find/soft-wrap/scroll-to-end, debugger session tabs, breakpoints dialog, conditional/log/hit-count breakpoints, test tree with export.
+- Terminal: tabs, split right/down, find, shell integration through the OpenIDEA terminal crate.
+- Search: Find in Files with masks and history, Search Everywhere.
+- Windows: several project windows in one process; recovery of unsaved files after a crash.
+
+## Install
+
+1. Download `OpenIDEA-GPUI-0.1.0-macos-arm64.dmg` and `OpenIDEA-GPUI-0.1.0-macos-arm64.dmg.sha256` from the Releases page. In the download folder, check the file:
+
+```sh
+shasum -a 256 -c OpenIDEA-GPUI-0.1.0-macos-arm64.dmg.sha256
 ```
 
-## Benchmark
+2. Drag OpenIDEA GPUI to Applications.
+3. The app is not notarized and is signed ad hoc only, so Gatekeeper blocks the first launch. Open the app once and close the warning, then go to System Settings > Privacy & Security and click Open Anyway. Or remove the quarantine flag:
 
-Opening [freqtrade](https://github.com/freqtrade/freqtrade) (Python, ~770 files)
-with warm caches, median of 5 runs:
+```sh
+xattr -dr com.apple.quarantine "/Applications/OpenIDEA GPUI.app"
+```
 
-|                             | OpenIDEA          | IntelliJ IDEA 2026.2.3 |
-| --------------------------- | ----------------- | ---------------------- |
-| Window with the project     | **0.9 s**         | 3.1 s                  |
-| Ready (CPU settled)         | **1.1 s**         | 13.2 s                 |
-| Memory (USS, all processes) | **169 MB**        | 2011 MB                |
-| CPU time until ready        | **2.4 s**         | 47.9 s                 |
-| Idle CPU                    | **4 %** of a core | 7 % of a core          |
-| Quit                        | **0.3 s**         | 5.9 s                  |
+## Build from source
 
-A release build of OpenIDEA from `main` and IDEA with default settings and plugins, on
-Windows 11, 32-core AMD, 62 GB RAM.
-IDEA analyses Python more deeply, so "ready" doesn't mean the same work on
-both sides. Both are measured from the outside, the same way: see
-[`perf/compare`](perf/compare) to run it on your machine and projects.
+You need the Rust toolchain pinned in `mise.toml` (currently 1.100.0 with rustfmt and clippy; `mise install rust` sets it up) and the Xcode command line tools (`xcode-select --install`); full Xcode is not needed, because GPUI's shaders are compiled at run time.
 
-## Plugins
+```sh
+cargo build --release -p ide-gpui
+packaging/macos/bundle.sh          # dist/OpenIDEA GPUI.app
+packaging/macos/bundle.sh --dmg    # also writes a .dmg
+```
 
-Plugins add actions, completion, quick fixes, tool windows, custom editors,
-themes, file icons and languages. They run as sandboxed WebAssembly components;
-themes, icon themes and languages need no code at all.
+A clean build takes a long time: gpui, gpui-component and the OpenIDEA crates are compiled from source. Later builds are incremental.
 
-Install them from Settings › Plugins, or start your own with
-`openidea-plugin new` — see [Writing OpenIDEA plugins](https://openidea.sh/en/plugins) and
-the [official plugins](plugins/official). The plugin API is still a preview.
+## Data locations
 
-## Community
+On macOS the app keeps its settings and its data in `~/Library/Application Support/ai.l0ng.openidea.gpui`. The folder name is the app identity `ai.l0ng.openidea.gpui`; the official OpenIDEA app uses `ai.l0ng.openidea`, and the GPUI build never reads or writes that one, so both can be installed and run side by side without sharing settings, keymaps or state.
 
-- [Discord](https://discord.gg/AsZqMgxZm) — questions, feedback and release news.
-- WeChat group — scan to join:
+Configuration and data share that folder by default; move them separately with these environment variables (absolute paths only):
 
-  <img src=".github/assets/wechat-group-4.png" alt="WeChat group QR code" width="200">
+- `OPENIDEA_GPUI_CONFIG_DIR` for configuration
+- `OPENIDEA_GPUI_DATA_DIR` for data (UI state, recovery files, caches)
 
-- Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [contributor docs](https://openidea.sh/en/contribute/setup).
+Things that live outside these folders are shared with any other tool, as usual: your projects, the per-project `.openidea/` folder, and toolchain folders such as `~/.cargo` and `~/go` that language support reads.
 
-## License
+## Known limits
 
-[Apache 2.0](LICENSE). Bundled third-party assets are listed in [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md).
+- Tested on macOS (Apple Silicon) only. Other platforms are not tested; I do not ship builds for them.
+- Not notarized, ad-hoc signed.
+- The six manual-only rows and two partial rows listed under Status.
+- Debugging Rust with lldb-dap works but conditions and expressions use C syntax; CodeLLDB does better and is offered for installation.
+- Run while the same configuration runs opens a second tab instead of replacing it.
+- A second launch of the binary starts a second process; only New Window, Open in New Window and several folder arguments share one process.
+- A recovered file that no longer exists on disk is not restored into a tab.
+- Rebuilding over a debuggee that still runs can hang lldb-dap when the program was started by Run or from a terminal.
+- Not in this version: a settings window, plugins, databases, Docker, notebooks, remote development.
+- Refactorings beyond rename and Local History are included but were outside the parity matrix and are not checked on screen.
 
-<sub>Not affiliated with JetBrains. IntelliJ IDEA is a trademark of JetBrains s.r.o.</sub>
+## Relationship to upstream
+
+This is derived from [l0ng-ai/openidea](https://github.com/l0ng-ai/openidea) at commit 304674d0f. It is not affiliated with or endorsed by the OpenIDEA authors. The original Tauri/WebView app is still in this tree (`src`, `src-tauri`) and the native front end sits next to it; some backend crates carry changes; `git log 304674d0f..` lists every change on top of upstream. Please report problems with this fork in this repository's issues, not upstream. If a bug is in a backend crate that upstream also ships, say so and I will check it against upstream.
+
+## License and credits
+
+Apache-2.0, see [LICENSE](LICENSE). [NOTICE](NOTICE) is kept and extended. Third-party assets (icons, fonts, grammars) are listed in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+Vendored in `vendor/`:
+
+- `vendor/gpui-pre`: GPUI (`gpui-pre` 0.3.15 from crates.io, library name `gpui`), the GPU UI framework from Zed, Apache-2.0.
+- `vendor/gpui-base` and `vendor/gpui-component`: version 0.12.0 of the [gpui-component](https://github.com/longbridge/gpui-component) crates by Longbridge, Apache-2.0.
+
+Each folder keeps its `LICENSE-APACHE` and an `OPENIDEA.md` with origin and changes; local patches are listed in `vendor/README.md`. OpenIDEA is by its contributors; the IntelliJ icons and test data belong to JetBrains s.r.o. (Apache-2.0), see NOTICE. IntelliJ IDEA is a trademark of JetBrains s.r.o.; this project is not affiliated with it.
