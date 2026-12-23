@@ -488,7 +488,12 @@ export function activate(): () => void {
       kind: "git-log",
       standalone: true,
       component: lazyComponent(() => import("./LogScope").then((m) => m.GitLogEditor)),
-      title: (input) => (input.data as { label: string }).label,
+      title: (input) => {
+        const { id, label } = input.data as { id: string; label: string };
+        // A history tab's paths follow its filter; the label is the path it was opened with.
+        const tab = useGitLog.getState().logTabs.find((t) => t.id === id && t.kind === "history");
+        return tab ? (tab.paths?.join(", ") ?? tab.target) : label;
+      },
       icon: () => "toolwindow-git",
       restorable: true,
       onClose: (input) => closeLogTab((input.data as { id: string }).id),

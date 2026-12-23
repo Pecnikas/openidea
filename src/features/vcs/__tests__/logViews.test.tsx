@@ -16,11 +16,14 @@ vi.mock("@/platform/ipc", async (original) => {
   };
 });
 
+import { commands } from "@/platform/ipc";
+import { gitTabs } from "../gitTabs";
 import { LogScope } from "../LogScope";
 import { DEFAULT_LOG_OPTIONS, useLogOptions } from "../logOptions";
 import {
   closeLogTab,
   emptyFilters,
+  goToRef,
   installGitLog,
   openLogTab,
   recentLogFilters,
@@ -156,5 +159,113 @@ describe("independent log views", () => {
         expect.objectContaining({ range: "main..feature" }),
       ]),
     );
+  });
+});
+
+describe("history tabs and the Paths filter", () => {
+  const label = (id: string) =>
+    gitTabs({
+      modal: false,
+      combine: false,
+      shelfCount: 0,
+      stashCount: 0,
+      tab: "log",
+      logTabs: useGitLog.getState().logTabs,
+    }).find((t) => t.id === id)?.label;
+  // What the filter bar sends for the chosen paths.
+  const choosePaths = (...paths: string[]) => setLogFilters({ path: null, paths, repositories: [] });
+
+  it("names the repository once its path is cleared, and Show History opens the path's history again", () => {
+    const tab = openLogTab("history", "/repo/perf");
+    expect(label(tab)).toBe("History: perf");
+    choosePaths();
+    expect(label(tab)).toBe("History: repo");
+
+    const again = openLogTab("history", "/repo/perf");
+    expect(again).not.toBe(tab);
+    expect(label(again)).toBe("History: perf");
+    expect(useGitLog.getState().filters.path).toBe("/repo/perf");
+    // The cleared tab shows what Show History shows for the repository.
+    expect(openLogTab("history", "/repo")).toBe(tab);
+  });
+
+  it("follows the path to another one and back", () => {
+    const tab = openLogTab("history", "/repo/perf");
+    choosePaths("/repo/src");
+    expect(label(tab)).toBe("History: src");
+    selectGitTab("log");
+    expect(openLogTab("history", "/repo/src")).toBe(tab);
+    choosePaths();
+    choosePaths("/repo/perf");
+    expect(label(tab)).toBe("History: perf");
+    selectGitTab("log");
+    expect(openLogTab("history", "/repo/perf")).toBe(tab);
+  });
+
+  it("names every path when several are chosen and is no longer the history of one", () => {
+    const tab = openLogTab("history", "/repo/perf");
+    choosePaths("/repo/perf", "/repo/src");
+    expect(label(tab)).toBe("History: perf, src");
+    for (const path of ["/repo/perf", "/repo"]) expect(openLogTab("history", path)).not.toBe(tab);
+  });
+
+  it("keeps its name when other filters change, and leaves other tabs alone", () => {
+    const other = openLogTab("history", "/repo/src");
+    const tab = openLogTab("history", "/repo/perf");
+    setLogFilters({ text: "fix" });
+    setLogBranches(["main"]);
+    expect(label(tab)).toBe("History: perf");
+    choosePaths();
+    expect(label(other)).toBe("History: src");
+  });
+
+  it("names its own repository in a project of several", () => {
+    useVcs.setState({ root: "/repo", repo: "/repo", roots: ["/repo", "/repo/libs/core"] });
+    const tab = openLogTab("history", "/repo/libs/core/perf");
+    choosePaths();
+    expect(label(tab)).toBe("History: core");
+  });
+
+  it("follows Go to Hash clearing the filters that hide the commit", async () => {
+    const commit = { id: "abc", shortId: "abc", parents: [], refs: [], author: "", email: "", summary: "", timeMs: 0 };
+    const log = vi
+      .spyOn(commands, "vcsLog")
+      .mockImplementation((_repo, query) =>
+        Promise.resolve({ status: "ok", data: query.path ? [] : [commit] } as never),
+      );
+    try {
+      const tab = openLogTab("history", "/repo/perf");
+      await reloadLog();
+      expect(await goToRef("abc")).toBe(true);
+      expect(label(tab)).toBe("History: repo");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("restores the name, also of a tab cleared before names followed the filter", async () => {
+    const off = installGitLog();
+    const reopen = () => {
+      useVcs.setState({ root: "/another", repo: "/another", roots: ["/another"] });
+      useVcs.setState({ root: "/repo", repo: "/repo", roots: ["/repo"] });
+    };
+    const cleared = openLogTab("history", "/repo/perf");
+    choosePaths();
+    const several = openLogTab("history", "/repo/perf");
+    choosePaths("/repo/perf", "/repo/src");
+    const kept = openLogTab("history", "/repo/docs");
+    await reloadLog();
+    reopen();
+    expect([cleared, several, kept].map(label)).toEqual(["History: repo", "History: perf, src", "History: docs"]);
+
+    // The session as an earlier version saved it: the cleared tab still has its first path.
+    useVcs.setState({ root: "/another", repo: "/another", roots: ["/another"] });
+    const key = "openidea.vcs.logSession.v1:/repo";
+    const session = JSON.parse(localStorage.getItem(key)!) as { tabs: { id: string; target: string }[] };
+    session.tabs.find((t) => t.id === cleared)!.target = "/repo/perf";
+    localStorage.setItem(key, JSON.stringify(session));
+    useVcs.setState({ root: "/repo", repo: "/repo", roots: ["/repo"] });
+    expect(label(cleared)).toBe("History: repo");
+    off();
   });
 });

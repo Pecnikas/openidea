@@ -46,7 +46,8 @@ export function stashTabs({ combine, shelfCount, stashCount, tab, noGit }: Stash
 /** Title of a log tab of its own. */
 export function logTabLabel(t: LogTab): string {
   if (t.kind === "update") return tx`Update Info: ${t.target}`;
-  return t.kind === "history" ? tx`History: ${baseName(t.target)}` : tx`Log: ${t.target}`;
+  if (t.kind === "history") return tx`History: ${(t.paths ?? [t.target]).map(baseName).join(", ")}`;
+  return tx`Log: ${t.target}`;
 }
 
 export interface GitTabsInput extends StashTabsInput {
