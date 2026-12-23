@@ -78,6 +78,7 @@ const deferred: Feature[] = [
   { name: "build-tools", load: () => import("./build-tools") },
   { name: "build", load: () => import("./build") },
   { name: "templates", load: () => import("./templates") },
+  { name: "export-html", load: () => import("./export-html") },
   { name: "todo", load: () => import("./todo") },
   { name: "settings", load: () => import("./settings") },
   ...settingsPages,
