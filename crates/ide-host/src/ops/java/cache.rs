@@ -506,8 +506,13 @@ impl Session {
             );
         }
         let mut outputs = Outputs { fingerprint: None, snapshot, originals, output_stamps, failure, authoritative };
-        if outputs.failure.is_none() && pending.before.is_some() && pending.before == after && consistent && complete {
-            outputs.fingerprint = pending.before;
+        let unchanged = pending
+            .before
+            .zip(after)
+            .filter(|(before, after)| before.same_but_rewritten_resources(after))
+            .map(|(_, after)| after);
+        if outputs.failure.is_none() && unchanged.is_some() && consistent && complete {
+            outputs.fingerprint = unchanged;
             write_record(&pending.record, &outputs)?;
             self.unreferenced.retain(|path| path != &outputs.snapshot);
         }
@@ -549,8 +554,8 @@ pub(super) fn unchanged_build(
 }
 
 /// Records a Maven build of a launch without jdtls for [`unchanged_build`]: `fingerprint` is
-/// that of its inputs when it succeeded and they didn't change while it ran, else `None`,
-/// which forgets the last one.
+/// that of its inputs after it succeeded, when they didn't change while it ran
+/// ([`LaunchFingerprint::same_but_rewritten_resources`]), else `None`, which forgets the last one.
 pub(super) fn record_build(
     root: &Path,
     cache: &Path,
@@ -1498,6 +1503,34 @@ mod tests {
         assert!(outputs.snapshot.join("0/Main.class").is_file());
         drop(session);
         assert!(!outputs.snapshot.exists());
+    }
+
+    /// A resource generator writes the same bytes into the source tree on every build (#12400).
+    #[test]
+    fn a_resource_rewritten_with_the_same_content_during_the_build_keeps_the_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let model = fixture(root);
+        let css = root.join("src/main/resources/static/app.css");
+        fs::create_dir_all(css.parent().unwrap()).unwrap();
+        fs::write(&css, "body {}").unwrap();
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let backdate = || fs::File::options().write(true).open(&css).unwrap().set_modified(old).unwrap();
+        backdate();
+        let script = root.join("mvnw");
+        let mut text = fs::read_to_string(&script).unwrap();
+        text.push_str("printf 'body {}' > src/main/resources/static/app.css\n");
+        fs::write(script, text).unwrap();
+        let mut session = Session::new(root.join("cache"));
+        let mut build =
+            || session.build(root, &model, root, BuildOptions::default(), None, &CancellationToken::new()).unwrap();
+        let first = build();
+        assert_ne!(fs::metadata(&css).unwrap().modified().unwrap(), old, "the build rewrote the resource");
+        assert_eq!(build().snapshot, first.snapshot);
+        // A timestamp changed between launches still builds.
+        backdate();
+        assert_ne!(build().snapshot, first.snapshot);
+        assert_eq!(fs::read_to_string(root.join("calls")).unwrap().lines().count(), 2);
     }
 
     /// An external `mvn` removes a dependency module's classes (`clean`) while this launch
