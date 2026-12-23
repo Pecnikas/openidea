@@ -14,7 +14,6 @@ import {
   showDuplicatesDialog,
   showInspectCodeDialog,
   showReformatCodeDialog,
-  showRunInspectionByName,
   showStructuralDialog,
 } from "./AnalysisDialogs";
 import { AnalysisDialogHost } from "./dialogs";
@@ -76,15 +75,6 @@ export function activate(): () => void {
         when: "projectOpen && textEditorActive",
         keywords: ["inspect code with editor settings", "inspection", "analyze file"],
         run: () => runInspection(defaultScope("file")),
-      },
-      {
-        id: "analyze.runInspectionByName",
-        title: "Run Inspection by Name…",
-        category: "Code",
-        icon: "toolwindow-inspection",
-        when: "projectOpen",
-        keywords: ["inspect code", "single inspection", "analyze", "diagnostic code", "lint rule"],
-        run: () => showRunInspectionByName(),
       },
       {
         id: "code.cleanup",
