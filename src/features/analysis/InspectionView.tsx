@@ -247,7 +247,8 @@ export function InspectionHeaderActions() {
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 export function InspectionView() {
-  const { files, running, total, done, summary, scopeLabel, error, excluded, toggled, expandAll } = useInspection();
+  const { files, running, total, done, summary, scopeLabel, inspection, error, excluded, toggled, expandAll } =
+    useInspection();
   const bySeverity = useInspectionOptions((o) => o.groupBySeverity);
   const root = useProject((s) => s.project?.root ?? "");
   const roots = useMemo(() => buildInspectionNodes(groupInspection(files.values()), bySeverity), [files, bySeverity]);
@@ -335,11 +336,14 @@ export function InspectionView() {
     }
   };
 
+  const subject = inspection ? `${inspection.label} · ${scopeLabel}` : (scopeLabel ?? "");
   const status = running
-    ? `Inspecting ${scopeLabel ?? ""}… ${done}/${total || "?"} files`
+    ? `Inspecting ${subject}… ${done}/${total || "?"} files`
     : summary
-      ? `${scopeLabel}: ${plural(summary.problems, "problem")} in ${plural(summary.files, "file")}` +
-        (summary.skipped ? `, ${summary.skipped} without a language server` : "") +
+      ? `${subject}: ${plural(summary.problems, "problem")} in ${plural(summary.files, "file")}` +
+        (summary.skipped
+          ? `, ${summary.skipped} ${inspection ? `not checked by ${inspection.server}` : "without a language server"}`
+          : "") +
         (summary.failed ? `, ${summary.failed} failed` : "") +
         (summary.cancelled ? " (stopped)" : "") +
         (excluded.size ? `, ${excluded.size} excluded` : "")

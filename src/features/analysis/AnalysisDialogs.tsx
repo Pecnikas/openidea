@@ -18,7 +18,7 @@ import { basename, relativePath, useProject } from "@/platform/project";
 import { Button, Checkbox, Dialog, Input, Select, Spinner, T } from "@/ui";
 import { ScopeFields, openDialog } from "./dialogs";
 import { locateDuplicates, loadDuplicateOptions } from "./duplicates";
-import { runInspection } from "./inspect";
+import { runInspection, type NamedInspection } from "./inspect";
 import { runCodeCleanup, runReformat, type CleanupOptions, type ReformatOptions, type ReformatTarget } from "./cleanup";
 import { currentFile, defaultScope, type ScopeChoice } from "./scope";
 import {
@@ -37,7 +37,8 @@ import { tx } from "@/platform/i18n";
 import { notifications } from "@/workbench/contributions";
 import { reformatChangedTextOnly, setReformatChangedTextOnly } from "@/editor/lsp/reformatScope";
 
-function InspectCodeDialog({ onClose }: { onClose: () => void }) {
+/** With `inspection`, runs that one only (Run Inspection by Name…) under the profile in effect. */
+function InspectCodeDialog({ inspection, onClose }: { inspection?: NamedInspection; onClose: () => void }) {
   const [scope, setScope] = useState<ScopeChoice>(() => defaultScope());
   const [profile, setProfile] = useState<ProfileId>(activeProfileId);
   const hasProject = useProject((s) => !!s.project);
@@ -53,12 +54,12 @@ function InspectCodeDialog({ onClose }: { onClose: () => void }) {
   );
   const ok = () => {
     onClose();
-    void runInspection(scope, profile);
+    void runInspection(scope, profile, inspection);
   };
   return (
     <Dialog
       open
-      title="Specify Inspection Scope"
+      title={inspection ? tx`Run Inspection '${inspection.label}'` : "Specify Inspection Scope"}
       onClose={onClose}
       width={440}
       buttons={[
@@ -68,26 +69,35 @@ function InspectCodeDialog({ onClose }: { onClose: () => void }) {
     >
       <div className={styles.form}>
         <ScopeFields name="inspect-scope" value={scope} onChange={setScope} />
-        <div className={styles.fieldRow}>
-          <span>
-            <T>Inspection profile:</T>
-          </span>
-          <Select
-            className={styles.grow}
-            aria-label="Inspection profile"
-            value={profile}
-            options={profiles}
-            onChange={setProfile}
-          />
-          <Button
-            aria-label="Configure inspections"
-            onClick={() => void executeAction("file.settings", "editor.inspections")}
-          >
-            …
-          </Button>
-        </div>
+        {!inspection && (
+          <div className={styles.fieldRow}>
+            <span>
+              <T>Inspection profile:</T>
+            </span>
+            <Select
+              className={styles.grow}
+              aria-label="Inspection profile"
+              value={profile}
+              options={profiles}
+              onChange={setProfile}
+            />
+            <Button
+              aria-label="Configure inspections"
+              onClick={() => void executeAction("file.settings", "editor.inspections")}
+            >
+              …
+            </Button>
+          </div>
+        )}
         <div className={styles.hint}>
-          <T>Files are checked by their language servers; files without one are skipped.</T>
+          {inspection ? (
+            <T>
+              The inspection runs even if it is off in the inspection profile. Files its server doesn't check are
+              skipped.
+            </T>
+          ) : (
+            <T>Files are checked by their language servers; files without one are skipped.</T>
+          )}
         </div>
       </div>
     </Dialog>
@@ -495,7 +505,8 @@ function ReplacePreviewDialog({
   );
 }
 
-export const showInspectCodeDialog = () => openDialog((close) => <InspectCodeDialog onClose={close} />);
+export const showInspectCodeDialog = (inspection?: NamedInspection) =>
+  openDialog((close) => <InspectCodeDialog inspection={inspection} onClose={close} />);
 export const showDuplicatesDialog = () => openDialog((close) => <DuplicatesDialog onClose={close} />);
 export const showCodeCleanupDialog = () => openDialog((close) => <CodeCleanupDialog onClose={close} />);
 export const showReformatCodeDialog = (targets: readonly ReformatTarget[]) =>

@@ -1,6 +1,7 @@
 import { lazyPage } from "../lazyPage";
 import type { PageSpec } from "../spec";
-import { INSPECTION_KEYWORDS, cachedInspectionLanguages } from "./inspectionsModel";
+import { cachedInspectionLanguages } from "@/platform/inspectionLanguages";
+import { INSPECTION_KEYWORDS } from "./inspectionsModel";
 
 const InspectionsPage = lazyPage("editor.inspections", () =>
   import("./InspectionsBody").then((m) => m.InspectionsPage),

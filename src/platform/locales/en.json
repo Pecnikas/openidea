@@ -484,6 +484,7 @@
   "menu.find.structural": "Search Structurally…",
   "menu.find.replaceStructural": "Replace Structurally…",
   "menu.analyze.inspectCode": "Inspect Code…",
+  "menu.analyze.runInspection": "Run Inspection by Name…",
   "menu.analyzeCode": "Analyze Code",
   "menu.analyze.locateDuplicates": "Locate Duplicates…",
   "menu.analyze.stackTrace": "Analyze Stack Trace or Thread Dump…",

@@ -68,6 +68,8 @@ export interface PickItemsOptions {
    * list it always had, with the arrows and Enter doing what they did.
    */
   filter?: boolean;
+  /** Whether the item `key` matches the query (default: a fuzzy match of its label or description). */
+  matches?: (key: string, query: string) => boolean;
   /** The filter field's placeholder; only read with `filter`. */
   filterPlaceholder?: string;
   /**
@@ -431,9 +433,11 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
   // A filtered pick keeps every item reachable by typing, so a checked item that the current
   // query hides is still returned from the full set of loaded items.
   const { all } = remote;
+  const { matches } = options;
   const items = useMemo(() => {
     if (options.fetch || !filtering || !query.trim()) return all;
     const q = query.trim();
+    if (matches) return all.filter((i) => matches(i.key, q));
     const needles = queryForms(q);
     return all.filter((i) => {
       if (remote.matches.has(i.key)) return true;
@@ -441,7 +445,7 @@ function PickDialog({ options, done }: { options: PickItemsOptions; done: (v: st
       const description = i.description;
       return !!description && needles.some((n) => fuzzyMatch(description, n));
     });
-  }, [filtering, options.fetch, all, remote.matches, query]);
+  }, [filtering, options.fetch, matches, all, remote.matches, query]);
   // The selection returns to the first match as the query narrows, so Enter acts on what is shown.
   // Reset from the change that causes it rather than from an effect, which would render twice.
   const narrow = (value: string) => {

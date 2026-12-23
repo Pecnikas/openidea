@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { Diagnostic, InspectEvent } from "@/platform/ipc";
+import type { Diagnostic, InspectEvent, Settings } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 import {
   installInspectionProfileSync,
@@ -7,11 +7,13 @@ import {
   resetInspection,
   runInspection,
   useInspection,
+  type NamedInspection,
 } from "./inspect";
 
 const mock = vi.hoisted(() => ({
   channel: null as null | { onmessage: (event: InspectEvent) => void },
   scopes: [] as unknown[],
+  servers: [] as unknown[],
   active: "/p/a.ts",
 }));
 vi.mock("@/editor/api", async (original) => ({
@@ -28,8 +30,9 @@ vi.mock("@/platform/ipc", async (original) => ({
   isTauri: () => true,
   call: (value: unknown) => value,
   commands: {
-    inspectCode: (_id: unknown, scope: unknown, channel: typeof mock.channel) => {
+    inspectCode: (_id: unknown, scope: unknown, server: unknown, channel: typeof mock.channel) => {
       mock.scopes.push(scope);
+      mock.servers.push(server);
       mock.channel = channel;
       return Promise.resolve();
     },
@@ -132,4 +135,86 @@ it("starts every run with groups at the default depth", async () => {
   await runInspection({ kind: "project", directory: "" }, "default");
   expect(useInspection.getState().expandAll).toBeNull();
   expect(useInspection.getState().toggled.size).toBe(0);
+});
+
+const server = "typescript-language-server";
+const byCode = { id: `lsp:${server}:2322`, server, code: "2322", label: `${server} 2322` };
+const byServer = { id: `lsp:${server}`, server, label: server };
+const project = { kind: "project", directory: "" } as const;
+const mixed = [
+  diagnostic,
+  { ...diagnostic, code: "6133", message: "Unused" },
+  { ...diagnostic, server: "eslint", message: "Another server's 2322" },
+];
+function mixedFile() {
+  mock.channel!.onmessage({
+    type: "file",
+    done: 1,
+    file: { path: "/p/a.ts", relPath: "a.ts", diagnostics: mixed },
+  });
+}
+const messages = () => [...useInspection.getState().files.values()].flatMap((f) => f.diagnostics.map((d) => d.message));
+
+it("keeps only the problems of the inspection run by name, and counts those", async () => {
+  mock.servers = [];
+  profile({});
+  await runInspection(project, "default", byCode);
+  mixedFile();
+  done();
+  expect(mock.servers).toEqual([server]);
+  expect(messages()).toEqual(["Wrong type"]);
+  expect(useInspection.getState().summary!.problems).toBe(1);
+  await runInspection(project, "default", byServer);
+  mixedFile();
+  done();
+  expect(messages()).toEqual(["Wrong type", "Unused"]);
+  expect(useInspection.getState().summary!.problems).toBe(2);
+});
+
+it("runs an inspection by name that is off in the profile, at the profile's severity", async () => {
+  const dispose = installInspectionProfileSync();
+  try {
+    // Turning a server off in Settings also turns off each of its codes.
+    const overrides = {
+      [`lsp:${server}`]: { enabled: false },
+      [`lsp:${server}:2322`]: { enabled: false, severity: "warning" },
+    };
+    const settings = { inspections: { default: overrides } } as Partial<Settings> as Settings;
+    const before = JSON.stringify(settings);
+    useProject.setState({ settings });
+    const run = async (inspection: NamedInspection, count: number) => {
+      await runInspection(project, "default", inspection);
+      mixedFile();
+      done();
+      expect(messages()).toHaveLength(count);
+      expect(useInspection.getState().files.get("/p/a.ts")!.diagnostics[0]!.severity).toBe("warning");
+    };
+    await run(byCode, 1);
+    await run(byServer, 2);
+    expect(JSON.stringify(useProject.getState().settings)).toBe(before);
+    // Edits to the profile re-grade the results but don't hide them.
+    profile({ enabled: false, severity: "info" });
+    expect(messages()).toHaveLength(2);
+  } finally {
+    dispose();
+  }
+});
+
+it("reruns the chosen inspection; Inspect Code afterwards runs the whole profile", async () => {
+  mock.servers = [];
+  mock.scopes = [];
+  profile({});
+  await runInspection(project, "default", byCode);
+  rerunInspection();
+  await vi.waitFor(() => expect(mock.servers).toHaveLength(2));
+  mixedFile();
+  done();
+  expect(messages()).toEqual(["Wrong type"]);
+  await runInspection(project);
+  mixedFile();
+  done();
+  expect(mock.servers).toEqual([server, server, null]);
+  expect(mock.scopes).toEqual([{ kind: "project" }, { kind: "project" }, { kind: "project" }]);
+  expect(messages()).toHaveLength(3);
+  expect(useInspection.getState().inspection).toBeNull();
 });

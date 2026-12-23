@@ -122,24 +122,30 @@ pub struct StructuralLanguage {
 
 /// Inspect Code: diagnostics of every file in `scope` that a language server
 /// serves. Files stream through `on_event` as they finish; ends with `Done`.
+/// With `server` (Run Inspection by Name), only that language server is asked,
+/// and files it doesn't serve are skipped.
 #[command(trust = trusted)]
 pub async fn inspect_code(
     host: &Host,
     window: &str,
     request: RequestId,
     scope: SearchScope,
+    server: Option<String>,
     on_event: Channel<InspectEvent>,
 ) -> IdeResult<()> {
     let started = Instant::now();
     let project = host.project(window)?;
     let cancel = host.begin_request(request);
     let listed = {
-        let (project, cancel) = (project.clone(), cancel.clone());
+        let (project, cancel, server) = (project.clone(), cancel.clone(), server.clone());
         blocking(move || {
             let files = files_in_scope(&project, &scope, &cancel)?;
             let total = files.len() as u32;
-            let rel: std::collections::HashMap<_, _> =
-                files.into_iter().filter(|f| project.lsp.serves_path(&f.path)).map(|f| (f.path, f.rel_path)).collect();
+            let rel: std::collections::HashMap<_, _> = files
+                .into_iter()
+                .filter(|f| project.lsp.serves_path(&f.path, server.as_deref()))
+                .map(|f| (f.path, f.rel_path))
+                .collect();
             Ok((total, rel))
         })
         .await
@@ -161,7 +167,7 @@ pub async fn inspect_code(
     let docs = Arc::new(DocumentsHost(project.documents.clone()));
     project
         .lsp
-        .inspect_files(docs, paths, InspectOptions::default(), cancel.clone(), &|path, outcome| {
+        .inspect_files(docs, paths, server.as_deref(), InspectOptions::default(), cancel.clone(), &|path, outcome| {
             let done = done.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
             let diagnostics = {
                 let mut t = tally.lock();
