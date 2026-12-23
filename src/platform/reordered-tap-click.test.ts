@@ -104,6 +104,44 @@ describe("installReorderedTapClick", () => {
     expect(log.filter((l) => /^(click|dblclick)/.test(l))).toEqual(["click:1", "click:2", "dblclick:2"]);
   });
 
+  it("finishes a reordered tap whose press and release share a timestamp", () => {
+    reversedTap(1393, 1393);
+    expect(log).toEqual(["pointerup:0", "mouseup:0", "pointerdown:0", "pointerup:0", "mouseup:1", "click:1"]);
+  });
+
+  it("finishes every one of several reordered taps with equal timestamps, also after an in-order tap", () => {
+    inOrderTap(10, 20);
+    reversedTap(1393, 1393);
+    reversedTap(2000, 2000);
+    expect(log.filter((l) => l.startsWith("click"))).toEqual(["click:1", "click:1", "click:1"]);
+  });
+
+  it("leaves a press alone that shares its timestamp with the release of the press the engine skipped", () => {
+    reversedTap(1393, 1393);
+    log = [];
+    // The bare mousedown is that release's press, so the release is not a reordered tap's.
+    el.dispatchEvent(ev("mousedown", 2000, { detail: 1 }));
+    el.dispatchEvent(ev("pointerup", 2050));
+    el.dispatchEvent(ev("mouseup", 2050));
+    el.dispatchEvent(ev("click", 2050, { detail: 1 }));
+    el.dispatchEvent(ev("pointerdown", 2050));
+    el.dispatchEvent(ev("mousedown", 2050, { detail: 2 }));
+    vi.runAllTimers();
+    expect(log.filter((l) => l.startsWith("click"))).toEqual(["click:1"]);
+  });
+
+  it("leaves a press held after a drag alone when it shares the drag's release timestamp", () => {
+    el.dispatchEvent(ev("pointerdown", 10));
+    el.dispatchEvent(ev("mousedown", 10, { detail: 1 }));
+    el.dispatchEvent(ev("pointermove", 50));
+    el.dispatchEvent(ev("pointerup", 90));
+    el.dispatchEvent(ev("mouseup", 90));
+    el.dispatchEvent(ev("pointerdown", 90));
+    el.dispatchEvent(ev("mousedown", 90, { detail: 1 }));
+    vi.runAllTimers();
+    expect(log).toEqual(["pointerdown:0", "pointerup:0", "mouseup:0", "pointerdown:0"]);
+  });
+
   it("finishes nothing when the engine releases the press before the tick", () => {
     el.dispatchEvent(ev("pointerup", 1393));
     el.dispatchEvent(ev("pointerdown", 1386));
