@@ -8517,5 +8517,14 @@
   "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.": "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.",
   "Conversation exported": "Conversation exported",
   "Cannot export conversation": "Cannot export conversation",
-  "This task has no messages to export": "This task has no messages to export"
+  "This task has no messages to export": "This task has no messages to export",
+  "Check RegExp": "Check RegExp",
+  "Sample text": "Sample text",
+  "Flags: {flags}": "Flags: {flags}",
+  "Type a sample to check": "Type a sample to check",
+  "Matches the whole sample": "Matches the whole sample",
+  "Matches only part of the sample": "Matches only part of the sample",
+  "Does not match the sample": "Does not match the sample",
+  "Timed out: the expression is too slow on this sample": "Timed out: the expression is too slow on this sample",
+  "The expression could not be checked": "The expression could not be checked"
 }

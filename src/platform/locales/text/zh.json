@@ -15295,5 +15295,14 @@
   "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.": "将对话中的提示词、回复和工具调用保存到本机的 Markdown 文件。",
   "Conversation exported": "对话已导出",
   "Cannot export conversation": "无法导出对话",
-  "This task has no messages to export": "此任务没有可导出的消息"
+  "This task has no messages to export": "此任务没有可导出的消息",
+  "Check RegExp": "检查正则表达式",
+  "Sample text": "示例文本",
+  "Flags: {flags}": "标志：{flags}",
+  "Type a sample to check": "输入示例文本以进行检查",
+  "Matches the whole sample": "匹配整个示例文本",
+  "Matches only part of the sample": "仅匹配示例文本的一部分",
+  "Does not match the sample": "与示例文本不匹配",
+  "Timed out: the expression is too slow on this sample": "已超时：该表达式在此示例文本上运行过慢",
+  "The expression could not be checked": "无法检查该表达式"
 }
