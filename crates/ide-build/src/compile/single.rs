@@ -323,7 +323,7 @@ pub fn module_classpaths(
             && let Ok(bytes) = fs::read(path)
             && let Ok(cached) = serde_json::from_slice::<CachedClasspath>(&bytes)
             && cached.version == CLASSPATH_CACHE_VERSION
-            && cached.fingerprint.is_some_and(|cached| cached.same_but_rewritten_resources(fingerprint))
+            && cached.fingerprint.as_ref() == Some(fingerprint)
             && classpath_entries_exist(root, &cached.classpath)
         {
             if i == 0 {
@@ -1365,7 +1365,6 @@ done
         let root = root_buf.as_path();
         fixture(root);
         write(root, "lib/src/main/java/demo/Lib.java", "class Lib {}");
-        write(root, "lib/src/main/resources/app.css", "body {}");
         let script = root.join("mvnw");
         fs::write(
             &script,
@@ -1385,11 +1384,6 @@ done
         let lib = module_classpath(root, &model, &root.join("lib"), false, false, None, &cache, &cancel).unwrap();
         assert!(lib.contains("/repo/lib.jar"), "{lib}");
         assert_eq!(calls(), 1, "lib's classpath came from the shared probe");
-        // The build rewrote a resource with the same content (#12400).
-        let css = fs::File::options().write(true).open(root.join("lib/src/main/resources/app.css")).unwrap();
-        css.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
-        module_classpath(root, &model, &root.join("lib"), false, false, None, &cache, &cancel).unwrap();
-        assert_eq!(calls(), 1, "a rewritten resource doesn't change the classpath");
         // A probe another module breaks is retried for the first module alone.
         write(root, "lib/src/main/java/demo/Lib.java", "class Lib { int changed; }");
         write(root, "lib/broken", "");

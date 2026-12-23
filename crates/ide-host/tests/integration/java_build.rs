@@ -212,8 +212,7 @@ async fn maven_launch_compiles_with_the_ides_java_build() {
 }
 
 /// A module the IDE's Java build leaves to Maven for a `process-classes` goal (#11389): Maven runs
-/// that phase, and a launch with nothing changed reuses the build instead of running Maven again,
-/// also when the build rewrites a resource with the same content (#12400).
+/// that phase, and a launch with nothing changed reuses the build instead of running Maven again.
 /// Needs `mvn` and a JDK (`JAVA_HOME`), else it is skipped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
@@ -237,8 +236,6 @@ async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
     <groupId>org.apache.maven.plugins</groupId><artifactId>maven-antrun-plugin</artifactId><version>3.1.0</version>
     <executions><execution><id>mark</id><phase>process-classes</phase><goals><goal>run</goal></goals>
       <configuration><target><touch file="${project.build.outputDirectory}/marked.txt"/></target></configuration>
-    </execution><execution><id>css</id><phase>generate-resources</phase><goals><goal>run</goal></goals>
-      <configuration><target><echo file="${project.basedir}/src/main/resources/app.css">body {}</echo></target></configuration>
     </execution></executions>
   </plugin></plugins></build>
 </project>"#,
@@ -260,10 +257,6 @@ async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
             .set(SettingsScope::Global, &format!("languageServers.{server}.enabled"), serde_json::json!(false))
             .unwrap();
     }
-    let css = root.join("lib/src/main/resources/app.css");
-    write(&root, "lib/src/main/resources/app.css", "body {}");
-    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
-    fs::File::options().write(true).open(&css).unwrap().set_modified(old).unwrap();
     let host = Host::new(common::host_config(&base));
     host.trust.decide(&root, true, false).unwrap();
     host.open_project("main", &root).unwrap();
@@ -299,7 +292,6 @@ async fn maven_launch_runs_process_classes_and_reuses_an_unchanged_build() {
     let (first, maven) = launch().await;
     assert!(maven.len() == 1 && maven[0].ends_with("-pl app -am process-classes"), "{maven:?}");
     assert!(root.join("lib/target/classes/marked.txt").is_file(), "the process-classes goal ran");
-    assert_ne!(fs::metadata(&css).unwrap().modified().unwrap(), old, "the build rewrote the resource");
     let (again, maven) = launch().await;
     assert!(maven.is_empty(), "nothing changed: {maven:?}");
     assert_eq!(again.class_paths, first.class_paths);

@@ -20,16 +20,13 @@ pub struct LaunchFingerprint {
     files: BTreeMap<PathBuf, Option<Stamp>>,
 }
 
-/// Recorded instead of a hash for a file that disappeared before it could be read.
-const MISSING: &str = "missing";
-
 /// `blake3` hex of a file's bytes, streamed in chunks so memory stays bounded. An
 /// unreadable file records a sentinel so one permission problem does not drop the whole
 /// fingerprint (that would just force a normal rebuild).
 fn content_hash(path: &Path) -> IdeResult<String> {
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(MISSING.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok("missing".into()),
         Err(e) => return Err(e.into()),
     };
     let mut hasher = blake3::Hasher::new();
@@ -284,27 +281,6 @@ pub(super) fn module_fingerprint(
     Ok(Some(LaunchFingerprint { version: 2, parameters, files: scan_all(root, inputs, cancel)? }))
 }
 
-/// Whether both stamps hold the hash of the same bytes. Files without one never match.
-fn same_content(a: &Option<Stamp>, b: &Option<Stamp>) -> bool {
-    match (a, b) {
-        (Some((a_len, _, Some(a_hash))), Some((b_len, _, Some(b_hash)))) => {
-            a_len == b_len && a_hash == b_hash && a_hash != MISSING
-        }
-        _ => false,
-    }
-}
-
-/// Whether a build may rewrite the input at `path` (relative to the project): not a compiled
-/// source, a POM, or the Maven wrapper and its configuration.
-fn may_be_rewritten(path: &Path) -> bool {
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let source = path.extension().is_some_and(|x| x == "java" || x == "kt" || x == "groovy" || x == "scala");
-    let configuration = maven::pom_name_ok(name)
-        || matches!(name, "mvnw" | "mvnw.cmd")
-        || path.components().any(|c| c.as_os_str() == ".mvn");
-    !source && !configuration
-}
-
 impl LaunchFingerprint {
     /// The fingerprint of `parameters` and the files under `inputs` (see [`scan_all`]).
     pub(crate) fn new(parameters: String, files: BTreeMap<PathBuf, Option<Stamp>>) -> Self {
@@ -314,20 +290,6 @@ impl LaunchFingerprint {
     /// Whether an input path present in the previous fingerprint disappeared from the current one.
     pub fn has_removed_input(&self, current: &Self) -> bool {
         self.files.keys().any(|path| !current.files.contains_key(path))
-    }
-
-    /// Whether nothing but the timestamps of resources differs. A Maven run may rewrite a resource
-    /// with the same bytes (a Sass plugin writing into `src/main/resources`): that is no change of
-    /// the inputs, and `after` holds the timestamps the next launch finds. Compiled sources and
-    /// build configuration must keep their timestamps: a build doesn't normally write them, so a
-    /// new one can be an edit that was undone after the build had read it.
-    pub fn same_but_rewritten_resources(&self, after: &Self) -> bool {
-        self.version == after.version
-            && self.parameters == after.parameters
-            && self.files.len() == after.files.len()
-            && self.files.iter().zip(&after.files).all(|((path, old), (after_path, new))| {
-                path == after_path && (old == new || (may_be_rewritten(path) && same_content(old, new)))
-            })
     }
 
     /// Folders (relative to the project) of the Maven projects whose POM is an input.
@@ -511,66 +473,6 @@ mod tests {
         write(root, "lib/src/main/kotlin/Channel.kt", "valve!");
         let normal = fingerprint(root, &model).unwrap();
         assert!(before.mtime_preserved_edits(&normal).is_empty());
-    }
-
-    fn touch(path: &Path) {
-        let file = fs::File::options().write(true).open(path).unwrap();
-        file.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(42)).unwrap();
-    }
-
-    #[test]
-    fn a_build_may_rewrite_resources_with_the_same_content() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let model = fixture(root);
-        let before = fingerprint(root, &model).unwrap();
-        assert!(before.same_but_rewritten_resources(&before));
-        touch(&root.join("app/src/main/resources/app.properties"));
-        touch(&root.join("lib/conf/custom.properties"));
-        let after = fingerprint(root, &model).unwrap();
-        assert_ne!(before, after);
-        assert!(before.same_but_rewritten_resources(&after));
-    }
-
-    #[test]
-    fn changes_during_a_build_are_not_recorded() {
-        let resource = "app/src/main/resources/app.properties";
-        type Change<'a> = (&'a str, &'a dyn Fn(&Path));
-        let changes: [Change; 8] = [
-            ("edited", &|root| write(root, resource, "key=other")),
-            ("edited to the same length", &|root| write(root, resource, "key=valve")),
-            ("added", &|root| write(root, "app/src/main/resources/new.properties", "")),
-            ("deleted", &|root| fs::remove_file(root.join(resource)).unwrap()),
-            // Possibly edited and reverted after the build read it.
-            ("source", &|root| touch(&root.join("lib/code/Custom.java"))),
-            ("Kotlin source", &|root| touch(&root.join("lib/src/main/kotlin/Channel.kt"))),
-            ("POM", &|root| touch(&root.join("app/pom.xml"))),
-            ("Maven configuration", &|root| touch(&root.join(".mvn/maven.config"))),
-        ];
-        for (name, change) in changes {
-            let dir = tempfile::tempdir().unwrap();
-            let root = dir.path();
-            write(root, ".mvn/maven.config", "-B");
-            let model = fixture(root);
-            let before = fingerprint(root, &model).unwrap();
-            change(root);
-            assert!(!before.same_but_rewritten_resources(&fingerprint(root, &model).unwrap()), "{name}");
-        }
-    }
-
-    #[test]
-    fn a_new_timestamp_without_a_content_hash_is_a_change() {
-        let prints = |secs, hash: Option<&str>, parameters: &str| {
-            let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
-            let files = [("app.css".into(), Some((5, time, hash.map(str::to_owned))))].into();
-            LaunchFingerprint::new(parameters.into(), files)
-        };
-        // Files outside the project have no hash; one that vanished before it was read has no content.
-        for hash in [None, Some(MISSING)] {
-            assert!(!prints(1, hash, "").same_but_rewritten_resources(&prints(2, hash, "")), "{hash:?}");
-        }
-        assert!(prints(1, Some("a"), "").same_but_rewritten_resources(&prints(2, Some("a"), "")));
-        assert!(!prints(1, Some("a"), "").same_but_rewritten_resources(&prints(2, Some("a"), "-o")));
     }
 
     #[test]

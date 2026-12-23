@@ -559,10 +559,7 @@ async fn resolve_launch_without_jdtls(
 ) -> IdeResult<JavaLaunchInfo> {
     let started = std::time::Instant::now();
     let kind = if policy == BuildPolicy::Rebuild { compile::BuildKind::Rebuild } else { compile::BuildKind::Build };
-    // The recorded inputs of a Maven build that ran for this launch.
-    let recorded = std::sync::Arc::new(std::sync::OnceLock::new());
     let (model, built, by_service) = {
-        let built_inputs = recorded.clone();
         let (scope, module, cancel, events) = (scope.clone(), module.clone(), cancel.clone(), events.clone());
         let (service, data_dir) = (host.java_build.clone(), host.local_data_dir.clone());
         let structure_project = project.clone();
@@ -647,13 +644,8 @@ async fn resolve_launch_without_jdtls(
                 built => built,
             };
             let succeeded = built.as_ref().ok().filter(|b| b.failure.is_none());
-            let unchanged = succeeded
-                .and(before)
-                .and_then(|before| inputs().filter(|after| before.same_but_rewritten_resources(after)));
+            let unchanged = succeeded.and(before).filter(|before| inputs().as_ref() == Some(before));
             let class_dirs = succeeded.map(|b| b.class_dirs.clone()).unwrap_or_default();
-            if let Some(inputs) = &unchanged {
-                let _ = built_inputs.set(inputs.clone());
-            }
             cache::record_build(root, cache_dir, &module, test, unchanged, &class_dirs);
             (model, Some(built), false)
         })
@@ -700,7 +692,6 @@ async fn resolve_launch_without_jdtls(
     tokio::task::spawn_blocking(move || {
         let (root, cache, settings) = (&scope.root, &scope.cache, &scope.settings);
         let is_maven = is_maven_module(root, &model, &module);
-        let build_dirs: Vec<PathBuf> = class_paths.iter().map(PathBuf::from).collect();
         let delegated_maven = !by_service && settings.languages.java.maven.delegate_build && is_maven;
         apply_without_jdtls_classpath(
             &mut class_paths,
@@ -726,17 +717,6 @@ async fn resolve_launch_without_jdtls(
                 }
             },
         )?;
-        // Resolving the classpath can run Maven's `compile` once more, which rewrites generated
-        // resources again: record the timestamps the next launch finds.
-        if let Some(recorded) = recorded.get() {
-            let local_repo = ide_sdk::apply::maven_local_repository(root, settings);
-            if let Ok(Some(now)) = cache::fingerprint(root, &model, &module, test, &local_repo, &cancel)
-                && now != *recorded
-                && recorded.same_but_rewritten_resources(&now)
-            {
-                cache::record_build(root, cache, &module, test, Some(now), &build_dirs);
-            }
-        }
         info.class_paths = class_paths;
         if !by_service {
             apply_maven_system_classpath(&mut info, root, &model, &module);
