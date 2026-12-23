@@ -13,12 +13,20 @@ import {
 import { executeAction } from "@/platform/actions";
 import { editorPrefs } from "@/platform/editorSettings";
 import { monoFontFamily } from "@/platform/fonts";
-import { activeProfileId, listProfiles, validateInspections, type ProfileId } from "@/platform/inspections";
+import {
+  activeProfileId,
+  listProfiles,
+  seenDiagnosticCodes,
+  validateInspections,
+  type ProfileId,
+} from "@/platform/inspections";
 import { basename, relativePath, useProject } from "@/platform/project";
 import { Button, Checkbox, Dialog, Input, Select, Spinner, T } from "@/ui";
 import { ScopeFields, openDialog } from "./dialogs";
 import { locateDuplicates, loadDuplicateOptions } from "./duplicates";
 import { runInspection } from "./inspect";
+import { inspectionChoices, type NamedInspection } from "./inspectionByName";
+import { InspectionByNamePopup } from "./InspectionByNamePopup";
 import { runCodeCleanup, runReformat, type CleanupOptions, type ReformatOptions, type ReformatTarget } from "./cleanup";
 import { currentFile, defaultScope, type ScopeChoice } from "./scope";
 import {
@@ -86,6 +94,38 @@ function InspectCodeDialog({ onClose }: { onClose: () => void }) {
             …
           </Button>
         </div>
+        <div className={styles.hint}>
+          <T>Files are checked by their language servers; files without one are skipped.</T>
+        </div>
+      </div>
+    </Dialog>
+  );
+}
+
+/** The scope of Run Inspection by Name, once the inspection is chosen. */
+function InspectionByNameDialog({ inspection, onClose }: { inspection: NamedInspection; onClose: () => void }) {
+  const [scope, setScope] = useState<ScopeChoice>(() => defaultScope());
+  return (
+    <Dialog
+      open
+      title="Specify Inspection Scope"
+      onClose={onClose}
+      width={440}
+      buttons={[
+        {
+          label: "Analyze",
+          role: "default",
+          onClick: () => {
+            onClose();
+            void runInspection(scope, activeProfileId(), inspection);
+          },
+        },
+        { label: "Cancel", role: "cancel" },
+      ]}
+    >
+      <div className={styles.form}>
+        <div className={styles.subject}>{inspection.name}</div>
+        <ScopeFields name="inspection-by-name-scope" value={scope} onChange={setScope} />
         <div className={styles.hint}>
           <T>Files are checked by their language servers; files without one are skipped.</T>
         </div>
@@ -175,7 +215,7 @@ function ReformatCodeDialog({ targets, onClose }: { targets: readonly ReformatTa
       ]}
     >
       <div className={fieldsetStyles.body}>
-        <div className={styles.reformatSubject}>{subject}</div>
+        <div className={styles.subject}>{subject}</div>
         <fieldset className={fieldsetStyles.group}>
           <legend className={fieldsetStyles.legend}>
             <T>Options</T>
@@ -496,6 +536,23 @@ function ReplacePreviewDialog({
 }
 
 export const showInspectCodeDialog = () => openDialog((close) => <InspectCodeDialog onClose={close} />);
+export async function showRunInspectionByName() {
+  const languages = isTauri() ? await commands.languages() : [];
+  const choices = inspectionChoices(
+    languages.map((l) => ({ name: l.name, servers: l.languageServers ?? [] })),
+    seenDiagnosticCodes(),
+  );
+  openDialog((close) => (
+    <InspectionByNamePopup
+      choices={choices}
+      onClose={close}
+      onChoose={(inspection) => {
+        close();
+        openDialog((close) => <InspectionByNameDialog inspection={inspection} onClose={close} />);
+      }}
+    />
+  ));
+}
 export const showDuplicatesDialog = () => openDialog((close) => <DuplicatesDialog onClose={close} />);
 export const showCodeCleanupDialog = () => openDialog((close) => <CodeCleanupDialog onClose={close} />);
 export const showReformatCodeDialog = (targets: readonly ReformatTarget[]) =>

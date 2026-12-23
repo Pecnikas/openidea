@@ -623,6 +623,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
                 "Analyze Code",
                 vec![
                     act("analyze.inspectFile", "Inspect Current File"),
+                    act("analyze.runInspectionByName", "Run Inspection by Name…"),
                     act("analyze.locateDuplicates", "Locate Duplicates…"),
                 ],
             ),

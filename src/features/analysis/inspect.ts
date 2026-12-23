@@ -24,6 +24,7 @@ import {
 } from "@/platform/inspections";
 import { useProject } from "@/platform/project";
 import { notifications, toolWindowService } from "@/workbench/contributions";
+import { reportedBy, withInspectionOn, type NamedInspection } from "./inspectionByName";
 import { describeScope, resolveScope, type ScopeChoice } from "./scope";
 
 export type SeverityKey = "error" | "warning" | "info";
@@ -112,6 +113,8 @@ interface InspectState {
   last: ScopeChoice | null;
   /** Inspection profile of the last run. */
   profile: ProfileId | null;
+  /** The one inspection the last run was for (Run Inspection by Name), or null: the whole profile. */
+  only: NamedInspection | null;
   /** Problems excluded from the results (⌫), by `problemId`. */
   excluded: ReadonlySet<string>;
   /** Groups opened (true) or closed by hand, by tree key; they override `expandAll`. */
@@ -131,6 +134,7 @@ const initialInspection = (): InspectState => ({
   error: null,
   last: null,
   profile: null,
+  only: null,
   excluded: new Set(),
   toggled: new Map(),
   expandAll: null,
@@ -152,8 +156,13 @@ export function toggleExcludedProblems(problems: readonly InspectionProblem[]) {
 export const useInspection = create<InspectState>(initialInspection);
 
 /** Rebuild from server diagnostics rather than previously overridden severities. */
-function projectResults(rawFiles: Map<string, InspectedFileResult>, profileId: ProfileId) {
-  const profile = profileOverrides(profileId);
+function projectResults(
+  rawFiles: Map<string, InspectedFileResult>,
+  profileId: ProfileId,
+  only: NamedInspection | null,
+) {
+  const overrides = profileOverrides(profileId);
+  const profile = only ? withInspectionOn(overrides, only) : overrides;
   const files = new Map<string, InspectedFileResult>();
   for (const [path, file] of rawFiles) {
     const diagnostics = applyProfileMixed(profile, file.diagnostics);
@@ -166,9 +175,9 @@ function projectResults(rawFiles: Map<string, InspectedFileResult>, profileId: P
 export function installInspectionProfileSync() {
   return useProject.subscribe((state, prev) => {
     if (state.settings?.inspections === prev.settings?.inspections) return;
-    const { rawFiles, profile, summary } = useInspection.getState();
+    const { rawFiles, profile, only, summary } = useInspection.getState();
     if (profile === null) return;
-    const { files, problems } = projectResults(rawFiles, profile);
+    const { files, problems } = projectResults(rawFiles, profile, only);
     useInspection.setState({ files, summary: summary ? { ...summary, problems } : null });
   });
 }
@@ -187,8 +196,15 @@ export function resetInspection() {
   useInspection.setState(initialInspection());
 }
 
-/** Inspect Code over `choice` with `profileId` (default: the profile in effect). */
-export async function runInspection(choice: ScopeChoice, profileId: ProfileId = activeProfileId()): Promise<void> {
+/**
+ * Inspect Code over `choice` with `profileId` (default: the profile in effect), or for the `only`
+ * inspection, which runs even when the profile has it off.
+ */
+export async function runInspection(
+  choice: ScopeChoice,
+  profileId: ProfileId = activeProfileId(),
+  only: NamedInspection | null = null,
+): Promise<void> {
   const scope = await resolveScope(choice);
   if (typeof scope === "string") {
     notifications().notify({ group: "analysis", level: "warning", title: "Inspect Code", body: scope });
@@ -205,10 +221,11 @@ export async function runInspection(choice: ScopeChoice, profileId: ProfileId = 
     files: new Map(),
     summary: null,
     error: null,
-    scopeLabel: describeScope(choice, scope),
+    scopeLabel: only ? `${only.name} · ${describeScope(choice, scope)}` : describeScope(choice, scope),
     // Rerun repeats this run's scope: "Current file" stays the file inspected now.
     last: choice.kind === "file" && scope.kind === "files" ? { ...choice, file: scope.paths[0] } : choice,
     profile: profileId,
+    only,
     excluded: new Set(),
     toggled: new Map(),
     expandAll: null,
@@ -223,7 +240,7 @@ export async function runInspection(choice: ScopeChoice, profileId: ProfileId = 
   const publish = () => {
     flush = null;
     if (inflight === id)
-      useInspection.setState({ rawFiles: new Map(found), files: projectResults(found, profileId).files });
+      useInspection.setState({ rawFiles: new Map(found), files: projectResults(found, profileId, only).files });
   };
   const channel = new Channel<InspectEvent>();
   channel.onmessage = (ev) => {
@@ -234,20 +251,23 @@ export async function runInspection(choice: ScopeChoice, profileId: ProfileId = 
         break;
       case "file": {
         for (const d of ev.file.diagnostics) if (d.code) noteDiagnosticCodes(producerOf(d), [d]);
-        found.set(ev.file.path, ev.file);
+        found.set(
+          ev.file.path,
+          only ? { ...ev.file, diagnostics: ev.file.diagnostics.filter((d) => reportedBy(only, d)) } : ev.file,
+        );
         useInspection.setState({ done: ev.done });
         flush ??= setTimeout(publish, 150);
         break;
       }
       case "done": {
-        const { files, problems } = projectResults(found, profileId);
+        const { files, problems } = projectResults(found, profileId, only);
         if (flush) clearTimeout(flush);
         inflight = null;
         useInspection.setState({
           running: false,
           rawFiles: new Map(found),
           files,
-          // Problems the profile kept, not all the servers reported.
+          // Problems the profile (or the chosen inspection) kept, not all the servers reported.
           summary: { ...ev.summary, problems },
         });
         break;
@@ -265,6 +285,6 @@ export async function runInspection(choice: ScopeChoice, profileId: ProfileId = 
 }
 
 export function rerunInspection() {
-  const { last, profile } = useInspection.getState();
-  if (last) void runInspection(last, profile ?? undefined);
+  const { last, profile, only } = useInspection.getState();
+  if (last) void runInspection(last, profile ?? undefined, only);
 }
