@@ -796,7 +796,6 @@
   "All lines": "所有行",
   "All not merged revisions will be merged.\nSubversion will find not merged revisions using svn:mergeinfo property recorded in local copy.": "将合并所有尚未合并的修订。\nSubversion 会根据本地副本中记录的 svn:mergeinfo 属性找出尚未合并的修订。",
   "All platforms": "所有平台",
-  "All problems": "所有问题",
   "All problems in {served} files": "{served} 文件中的所有问题",
   "All recipients": "所有接收者",
   "All repositories": "所有仓库",

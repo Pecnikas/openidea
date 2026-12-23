@@ -6,8 +6,6 @@ import {
   type LanguageServers,
 } from "@/platform/inspectionLanguages";
 import {
-  BUILTIN_INSPECTIONS,
-  PLUGIN_PREFIX,
   codeInspectionId,
   inspectionProfile,
   inspectionSettings,
@@ -29,8 +27,8 @@ export interface InspectionChoice {
 }
 
 /**
- * Every language server followed by its known codes. Inspect Code runs language
- * servers only, so plugins and the IDE's own checks are left out.
+ * The servers of `languages`, each followed by its known codes. Inspect Code runs
+ * these only, so plugins, the IDE's own checks and unknown producers are left out.
  */
 export function inspectionChoices(
   languages: readonly LanguageServers[],
@@ -38,11 +36,9 @@ export function inspectionChoices(
   overrides: readonly ProfileOverrides[] = [],
 ): InspectionChoice[] {
   const known = knownDiagnosticCodes(seen, overrides);
-  const servedBy = new Map<string, string[]>([...known.keys()].map((producer) => [producer, []]));
+  const servedBy = new Map<string, string[]>();
   for (const l of languages) for (const s of l.servers) servedBy.set(s, [...(servedBy.get(s) ?? []), l.name]);
-  const builtin = new Set(BUILTIN_INSPECTIONS.map((b) => b.producer));
   return [...servedBy]
-    .filter(([server]) => !builtin.has(server) && !server.startsWith(PLUGIN_PREFIX))
     .sort(([a], [b]) => a.localeCompare(b))
     .flatMap(([server, names]) => {
       const id = producerInspectionId(server);
@@ -56,7 +52,7 @@ export function inspectionChoices(
         a.code.localeCompare(b.code, undefined, { numeric: true }),
       );
       return [
-        choice({ id, server, label: server }, served ? tx`All problems in ${served} files` : tx("All problems")),
+        choice({ id, server, label: server }, tx`All problems in ${served} files`),
         ...codes.map((c) =>
           choice(
             { id: codeInspectionId(id, c.code), server, code: c.code, label: `${server} ${c.code}` },

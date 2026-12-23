@@ -200,6 +200,15 @@ it("runs an inspection by name that is off in the profile, at the profile's seve
   }
 });
 
+it("leaves codes switched off one by one out of a run of their server", async () => {
+  const settings = { inspections: { default: { [`lsp:${server}:6133`]: { enabled: false } } } };
+  useProject.setState({ settings: settings as Partial<Settings> as Settings });
+  await runInspection(project, "default", byServer);
+  mixedFile();
+  done();
+  expect(messages()).toEqual(["Wrong type"]);
+});
+
 it("reruns the chosen inspection; Inspect Code afterwards runs the whole profile", async () => {
   mock.servers = [];
   mock.scopes = [];

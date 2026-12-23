@@ -19,11 +19,9 @@ const choices = inspectionChoices(languages, seen, [
   { "lsp:ruff:UP045": { enabled: false }, "builtin:spelling": { enabled: false } },
 ]);
 
-it("lists each language server once with its codes, without plugins or the IDE's own checks", () => {
+it("lists each language server once with its codes, without plugins, unknown producers or the IDE's own checks", () => {
   expect(choices.map((c) => c.inspection.label)).toEqual([
     "basedpyright",
-    "custom-ls",
-    "custom-ls X1",
     "ruff",
     "ruff E501",
     "ruff F401",

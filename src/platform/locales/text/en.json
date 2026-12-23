@@ -524,7 +524,6 @@
   "All in package": "All in package",
   "All not merged revisions will be merged.\nSubversion will find not merged revisions using svn:mergeinfo property recorded in local copy.": "All not merged revisions will be merged.\nSubversion will find not merged revisions using svn:mergeinfo property recorded in local copy.",
   "All platforms": "All platforms",
-  "All problems": "All problems",
   "All problems in {served} files": "All problems in {served} files",
   "All recipients": "All recipients",
   "All repositories": "All repositories",

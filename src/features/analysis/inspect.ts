@@ -18,6 +18,7 @@ import {
   activeProfileId,
   applyProfileMixed,
   noteDiagnosticCodes,
+  producerInspectionId,
   producerOf,
   profileOverrides,
   type ProfileId,
@@ -164,9 +165,20 @@ export function toggleExcludedProblems(problems: readonly InspectionProblem[]) {
 
 export const useInspection = create<InspectState>(initialInspection);
 
-/** `profile` with everything on: an inspection run by name reports even when it, or a code of it, is off. */
-const withAllEnabled = (profile: ProfileOverrides): ProfileOverrides =>
-  Object.fromEntries(Object.entries(profile).map(([id, o]) => [id, { ...o, enabled: true }]));
+/**
+ * `profile` with `inspection` on. Codes switched off one by one stay out of a run of their server,
+ * unless the server is off too: Settings switches a server off together with its codes.
+ */
+function withInspectionOn(profile: ProfileOverrides, { id, server, code }: NamedInspection): ProfileOverrides {
+  const serverId = producerInspectionId(server);
+  if (code === undefined && profile[id]?.enabled === false)
+    return Object.fromEntries(Object.entries(profile).map(([key, o]) => [key, { ...o, enabled: true }]));
+  return {
+    ...profile,
+    [serverId]: { ...profile[serverId], enabled: true },
+    [id]: { ...profile[id], enabled: true },
+  };
+}
 
 const reportedBy = (inspection: NamedInspection, d: Diagnostic) =>
   producerOf(d) === inspection.server && (inspection.code === undefined || d.code === inspection.code);
@@ -177,7 +189,7 @@ function projectResults(
   profileId: ProfileId,
   inspection: NamedInspection | null,
 ) {
-  const profile = inspection ? withAllEnabled(profileOverrides(profileId)) : profileOverrides(profileId);
+  const profile = inspection ? withInspectionOn(profileOverrides(profileId), inspection) : profileOverrides(profileId);
   const files = new Map<string, InspectedFileResult>();
   for (const [path, file] of rawFiles) {
     const reported = inspection ? file.diagnostics.filter((d) => reportedBy(inspection, d)) : file.diagnostics;
