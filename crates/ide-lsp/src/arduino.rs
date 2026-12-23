@@ -122,9 +122,9 @@ mod tests {
             }
         }));
         for name in ["blink.ino", "helper.cpp", "helper.h"] {
-            assert!(manager.serves_path(&sketch.join(name)), "{name}");
+            assert!(manager.serves_path(&sketch.join(name), None), "{name}");
         }
-        assert!(!manager.serves_path(&root.join("main.cpp")));
+        assert!(!manager.serves_path(&root.join("main.cpp"), None));
     }
 
     #[test]

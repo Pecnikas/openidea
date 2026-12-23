@@ -108,8 +108,10 @@ pub enum FileInspection {
 impl LspManager {
     /// Whether an installed language server that can run here is configured
     /// for `path` (by file name). Missing servers are not started, so a batch
-    /// run doesn't prompt to install every language it meets.
-    pub fn serves_path(&self, path: &Path) -> bool {
+    /// run doesn't prompt to install every language it meets. With `only`, just
+    /// the server of that name counts.
+    pub fn serves_path(&self, path: &Path, only: Option<&str>) -> bool {
+        let wanted = |name: &str| only.is_none_or(|o| o == name);
         let path = &*self.in_project_spelling(path);
         let lang = self.languages.detect(path, None);
         let arduino = if lang.as_str() == "arduino" {
@@ -118,13 +120,13 @@ impl LspManager {
             self.arduino_servers(&lang, path)
         };
         if let Some(servers) = arduino {
-            return servers.iter().any(|server| {
+            return servers.iter().filter(|s| wanted(&s.name)).any(|server| {
                 let cfg = self.configured(server);
                 cfg.launch_error.is_none() && self.launcher.available(&cfg, &server.root)
             });
         }
         self.language_servers(&lang).iter().any(|ls| {
-            if !self.in_scope(ls, path) {
+            if !wanted(&ls.name) || !self.in_scope(ls, path) {
                 return false;
             }
             let mut cfg = ls.clone();
@@ -136,11 +138,13 @@ impl LspManager {
     }
 
     /// Inspects `files` with up to `opts.concurrency` in flight, reporting each
-    /// through `on_file` as it completes. Stops early when cancelled.
+    /// through `on_file` as it completes. Stops early when cancelled. With `only`,
+    /// just the server of that name is asked.
     pub async fn inspect_files(
         &self,
         host: Arc<dyn InspectHost>,
         files: Vec<PathBuf>,
+        only: Option<&str>,
         opts: InspectOptions,
         cancel: CancellationToken,
         on_file: &(dyn Fn(PathBuf, FileInspection) + Send + Sync),
@@ -152,7 +156,7 @@ impl LspManager {
                 if cancel.is_cancelled() {
                     return None;
                 }
-                let outcome = self.inspect_one(host, &path, opts, &cancel).await;
+                let outcome = self.inspect_one(host, &path, only, opts, &cancel).await;
                 (!cancel.is_cancelled()).then_some((path, outcome))
             }
         });
@@ -168,6 +172,7 @@ impl LspManager {
         &self,
         host: Arc<dyn InspectHost>,
         path: &Path,
+        only: Option<&str>,
         opts: InspectOptions,
         cancel: &CancellationToken,
     ) -> FileInspection {
@@ -183,7 +188,7 @@ impl LspManager {
             Err(e) => return FileInspection::Failed(e.to_string()),
         };
         // Diagnostics of a document that was already open are current.
-        let result = self.document_diagnostics(doc, (!was_open).then_some(since), opts, cancel).await;
+        let result = self.document_diagnostics(doc, only, (!was_open).then_some(since), opts, cancel).await;
         tokio::task::spawn_blocking(move || host.close(doc)).await.ok();
         match result {
             Ok(Some(items)) => FileInspection::Inspected(items),
@@ -192,24 +197,25 @@ impl LspManager {
         }
     }
 
-    /// Diagnostics of the open document `doc` from all its servers; `None`
-    /// when no server for it became ready. With `since`, push-only servers
+    /// Diagnostics of the open document `doc` from all its servers, or just the one
+    /// named `only`; `None` when none of them became ready. With `since`, push-only servers
     /// must publish after that instant (the document was just opened).
     pub async fn document_diagnostics(
         &self,
         doc: DocId,
+        only: Option<&str>,
         since: Option<Instant>,
         opts: InspectOptions,
         cancel: &CancellationToken,
     ) -> IdeResult<Option<Vec<Diagnostic>>> {
         let snap = self.snapshot(doc)?;
+        let servers: Vec<_> = snap.servers.iter().filter(|s| only.is_none_or(|o| o == s.name)).collect();
         let ready = tokio::select! {
-            r = futures::future::join_all(snap.servers.iter().map(|s| s.wait_ready(INSPECT_START_WAIT))) => r,
+            r = futures::future::join_all(servers.iter().map(|s| s.wait_ready(INSPECT_START_WAIT))) => r,
             () = cancel.cancelled() => return Err(IdeError::cancelled()),
         };
-        let targets: Vec<Target> = snap
-            .servers
-            .iter()
+        let targets: Vec<Target> = servers
+            .into_iter()
             .zip(ready)
             .filter_map(|(s, run)| Some(Target::new(s.clone(), run?)))
             .filter(|t| t.caps().restriction.diagnostics())

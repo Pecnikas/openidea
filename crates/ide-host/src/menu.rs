@@ -618,6 +618,7 @@ pub fn spec(os: Os) -> Vec<Entry> {
             ),
             SEP,
             act("analyze.inspectCode", "Inspect Code…"),
+            act("analyze.runInspection", "Run Inspection by Name…"),
             sub(
                 "analyzeCode",
                 "Analyze Code",

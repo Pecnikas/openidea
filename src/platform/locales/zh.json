@@ -484,6 +484,7 @@
   "menu.find.structural": "结构化搜索…",
   "menu.find.replaceStructural": "结构化替换…",
   "menu.analyze.inspectCode": "检查代码…",
+  "menu.analyze.runInspection": "按名称运行检查…",
   "menu.analyzeCode": "分析代码",
   "menu.analyze.locateDuplicates": "查找重复代码…",
   "menu.analyze.stackTrace": "分析堆栈跟踪或线程转储…",

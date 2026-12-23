@@ -333,6 +333,7 @@ export const IDEA_ACTIONS: Readonly<Record<string, string>> = {
   OpenFile: "file.openFile",
   ManageRecentProjects: "welcome.recentProjects",
   CodeCleanup: "code.cleanup",
+  RunInspection: "analyze.runInspection",
   "Vcs.ShowMessageHistory": "vcs.showMessageHistory",
   ActivateBuildToolWindow: "toolwindow.build",
   ActivateDatabaseToolWindow: "toolwindow.database",

@@ -62,11 +62,13 @@ import {
   setLevel,
   withProfileOverrides,
   type InspectionNode,
+} from "./inspectionsModel";
+import styles from "./Inspections.module.css";
+import {
   cachedInspectionLanguages,
   loadInspectionLanguages,
   type LanguageServers,
-} from "./inspectionsModel";
-import styles from "./Inspections.module.css";
+} from "@/platform/inspectionLanguages";
 import { tx, txPart } from "@/platform/i18n";
 import { useLanguageListVersion } from "@/platform/languageList";
 

@@ -1431,8 +1431,10 @@ export const commands = {
 	/**
 	 *  Inspect Code: diagnostics of every file in `scope` that a language server
 	 *  serves. Files stream through `on_event` as they finish; ends with `Done`.
+	 *  With `server` (Run Inspection by Name), only that language server is asked,
+	 *  and files it doesn't serve are skipped.
 	 */
-	inspectCode: (request: RequestId, scope: SearchScope, onEvent: Channel<InspectEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("inspect_code", { request, scope, onEvent })),
+	inspectCode: (request: RequestId, scope: SearchScope, server: string | null, onEvent: Channel<InspectEvent>) => typedError<null, IdeError>(__TAURI_INVOKE("inspect_code", { request, scope, server, onEvent })),
 	/**  Booted iOS Simulators; always empty off macOS. */
 	iosBootedSimulators: () => typedError<BootedSimulator[], IdeError>(__TAURI_INVOKE("ios_booted_simulators")),
 	/**  Boots a simulator; returns once it is booted. */

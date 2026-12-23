@@ -21,6 +21,7 @@ import { resetDuplicates, showDuplicatesDiff } from "./duplicates";
 import { DuplicatesHeaderActions, DuplicatesView } from "./DuplicatesView";
 import { pythonInheritanceExtension } from "./inheritanceInspections";
 import { installInspectionProfileSync, resetInspection, runInspection } from "./inspect";
+import { runInspectionByName } from "./runByName";
 import { defaultScope } from "./scope";
 import { InspectionHeaderActions, InspectionView, useInspectionHeaderMenu } from "./InspectionView";
 
@@ -65,6 +66,15 @@ export function activate(): () => void {
         when: "projectOpen",
         keywords: ["inspection", "analyze", "diagnostics", "problems"],
         run: () => void showInspectCodeDialog(),
+      },
+      {
+        id: "analyze.runInspection",
+        title: "Run Inspection by Name…",
+        category: "Code",
+        icon: "toolwindow-inspection",
+        when: "projectOpen",
+        keywords: ["inspect code", "analyze", "diagnostics", "problems", "rule", "code"],
+        run: () => runInspectionByName(),
       },
       {
         // IDEA's "Inspect Code with Editor Settings": the current file, no scope dialog.

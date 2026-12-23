@@ -468,6 +468,9 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
   },
 ];
 
+/** Producer keys of plugins are `plugin:<id>`. */
+export const PLUGIN_PREFIX = "plugin:";
+
 const BUILTIN_BY_PRODUCER = new Map(BUILTIN_INSPECTIONS.map((b) => [b.producer, b]));
 const BUILTIN_BY_ID = new Map(BUILTIN_INSPECTIONS.map((b) => [b.id, b]));
 
@@ -697,4 +700,33 @@ export function seenDiagnosticCodes(): SeenCode[] {
   const map = loadSeen();
   for (const [k, v] of mine ?? []) if (!map.has(k)) map.set(k, v);
   return [...map.values()];
+}
+
+/**
+ * Codes by producer: those seen, plus those with stored overrides, which stay
+ * listed even if not seen in this session. A producer may have none.
+ */
+export function knownDiagnosticCodes(
+  seen: readonly SeenCode[],
+  overrides: readonly ProfileOverrides[],
+): Map<string, Map<string, SeenCode>> {
+  const codes = new Map<string, Map<string, SeenCode>>();
+  const addCode = (c: SeenCode) => {
+    let m = codes.get(c.producer);
+    if (!m) codes.set(c.producer, (m = new Map()));
+    if (!m.has(c.code)) m.set(c.code, c);
+  };
+  seen.forEach(addCode);
+  for (const profile of overrides) {
+    for (const id of Object.keys(profile)) {
+      // `lsp:<producer>[:<code>]`; a plugin's producer is `plugin:<id>`.
+      const m = /^lsp:(plugin:[^:]+|[^:]+)(?::(.+))?$/.exec(id);
+      if (m?.[2]) addCode({ producer: m[1]!, code: m[2], source: "", sample: "" });
+      else if (m && !codes.has(m[1]!)) codes.set(m[1]!, new Map());
+      const builtin = BUILTIN_INSPECTIONS.find((b) => b.byCode && id.startsWith(`${b.id}:`));
+      if (builtin)
+        addCode({ producer: builtin.producer, code: id.slice(builtin.id.length + 1), source: "", sample: "" });
+    }
+  }
+  return codes;
 }

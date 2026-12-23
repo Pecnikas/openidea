@@ -1,5 +1,3 @@
-import { commands, isTauri } from "@/platform/ipc";
-import { onLanguageListChanged } from "@/platform/languageList";
 /**
  * Editor › Inspections tree: language → language server → diagnostic codes
  * seen, plugins' problems under Plugins, plus the built-in checks; enabled /
@@ -8,9 +6,11 @@ import { onLanguageListChanged } from "@/platform/languageList";
 import {
   BUILTIN_INSPECTIONS,
   INSPECTION_LEVELS,
+  PLUGIN_PREFIX,
   codeInspectionId,
   customProfileId,
   enabledByDefault,
+  knownDiagnosticCodes,
   newProfileKey,
   overridesOf,
   producerInspectionId,
@@ -25,6 +25,7 @@ import {
   type SeenCode,
 } from "@/platform/inspections";
 import { tx } from "@/platform/i18n";
+import type { LanguageServers } from "@/platform/inspectionLanguages";
 
 export interface InspectionNode {
   /** Unique in the tree (a server serving several languages appears under each). */
@@ -36,14 +37,8 @@ export interface InspectionNode {
   children: InspectionNode[];
 }
 
-export interface LanguageServers {
-  name: string;
-  servers: readonly string[];
-}
-
 const OTHER = "Other";
 const PLUGINS = "Plugins";
-const PLUGIN_PREFIX = "plugin:";
 
 function serverNode(
   group: string,
@@ -90,25 +85,7 @@ export function buildInspectionTree(
   overrides: readonly ProfileOverrides[] = [],
   names: ReadonlyMap<string, string> = new Map(),
 ): InspectionNode[] {
-  const codes = new Map<string, Map<string, SeenCode>>();
-  const addCode = (c: SeenCode) => {
-    let m = codes.get(c.producer);
-    if (!m) codes.set(c.producer, (m = new Map()));
-    if (!m.has(c.code)) m.set(c.code, c);
-  };
-  seen.forEach(addCode);
-  // Codes with stored overrides stay listed even if not seen in this session.
-  for (const profile of overrides) {
-    for (const id of Object.keys(profile)) {
-      // `lsp:<producer>[:<code>]`; a plugin's producer is `plugin:<id>`.
-      const m = /^lsp:(plugin:[^:]+|[^:]+)(?::(.+))?$/.exec(id);
-      if (m?.[2]) addCode({ producer: m[1]!, code: m[2], source: "", sample: "" });
-      else if (m && !codes.has(m[1]!)) codes.set(m[1]!, new Map());
-      const builtin = BUILTIN_INSPECTIONS.find((b) => b.byCode && id.startsWith(`${b.id}:`));
-      if (builtin)
-        addCode({ producer: builtin.producer, code: id.slice(builtin.id.length + 1), source: "", sample: "" });
-    }
-  }
+  const codes = knownDiagnosticCodes(seen, overrides);
   const servedBy = new Map<string, string[]>();
   for (const l of languages) {
     for (const s of l.servers) servedBy.set(s, [...(servedBy.get(s) ?? []), l.name]);
@@ -309,19 +286,4 @@ function codeDescription(server: string, { code, source, sample }: SeenCode): st
       ? tx`${server} problems with code ${code} (${source}).`
       : tx`${server} problems with code ${code}.`;
   return sample ? tx`${what}\n\nExample: ${sample}` : what;
-}
-
-let languagesCache: LanguageServers[] | null = null;
-onLanguageListChanged(() => (languagesCache = null));
-
-export function cachedInspectionLanguages(): LanguageServers[] {
-  return languagesCache ?? [];
-}
-
-export async function loadInspectionLanguages(): Promise<LanguageServers[]> {
-  if (languagesCache) return languagesCache;
-  if (!isTauri()) return [];
-  const list = await commands.languages();
-  languagesCache = list.map((l) => ({ name: l.name, servers: l.languageServers ?? [] }));
-  return languagesCache;
 }

@@ -3657,7 +3657,7 @@ async fn checking_a_document_reports_servers_that_cannot_check() {
 async fn launch_error_fails_without_starting_the_server() {
     let h = harness(&[("mock", incremental_caps())]);
     h.mgr.set_config_hook(Box::new(|cfg, _| cfg.launch_error = Some("needs JDK 21".into())));
-    assert!(!h.mgr.serves_path(&h.root.join("a.mk")), "batch inspection skips it");
+    assert!(!h.mgr.serves_path(&h.root.join("a.mk"), None), "batch inspection skips it");
     h.open("a.mk", "x");
     // Not a crash: nothing ran, the configuration has to change.
     h.wait_status("mock", ServerStatus::Misconfigured).await;
@@ -7985,7 +7985,9 @@ async fn inspect(h: &Harness, lang: &str, files: Vec<PathBuf>) -> Vec<(PathBuf, 
     let host = Arc::new(InspectTestHost { mgr: h.mgr.clone(), lang: LanguageId::new(lang) });
     let out = Mutex::new(Vec::new());
     h.mgr
-        .inspect_files(host, files, inspect_opts(), ide_core::CancellationToken::new(), &|p, r| out.lock().push((p, r)))
+        .inspect_files(host, files, None, inspect_opts(), ide_core::CancellationToken::new(), &|p, r| {
+            out.lock().push((p, r))
+        })
         .await;
     let mut out = out.into_inner();
     out.sort_by(|a, b| a.0.cmp(&b.0));
@@ -8079,10 +8081,41 @@ async fn inspect_reports_files_without_a_server() {
     let h = harness(&[("mock", incremental_caps())]);
     let txt = h.root.join("notes.txt");
     std::fs::write(&txt, "hello\n").unwrap();
-    assert!(!h.mgr.serves_path(&txt));
-    assert!(h.mgr.serves_path(&h.root.join("a.mk")));
+    assert!(!h.mgr.serves_path(&txt, None));
+    assert!(h.mgr.serves_path(&h.root.join("a.mk"), None));
     let results = inspect(&h, "plaintext", vec![txt]).await;
     assert!(matches!(results[0].1, ide_lsp::FileInspection::NoServer));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inspect_asks_only_the_named_server() {
+    let mut caps = incremental_caps();
+    caps["diagnosticProvider"] = json!({ "interFileDependencies": false, "workspaceDiagnostics": false });
+    let h = harness(&[("one", caps.clone()), ("two", caps)]);
+    let a = h.root.join("a.mk");
+    std::fs::write(&a, "x\n").unwrap();
+    for name in ["one", "two"] {
+        h.launcher.state(name).respond(
+            "textDocument/diagnostic",
+            json!({ "kind": "full", "items": [{ "range": {"start":{"line":0,"character":0},"end":{"line":0,"character":1}},
+                                               "severity": 1, "message": name }] }),
+        );
+    }
+    assert!(h.mgr.serves_path(&a, Some("two")));
+    assert!(!h.mgr.serves_path(&a, Some("three")));
+    let host = Arc::new(InspectTestHost { mgr: h.mgr.clone(), lang: LanguageId::new("mock") });
+    let out = Mutex::new(Vec::new());
+    h.mgr
+        .inspect_files(host, vec![a], Some("two"), inspect_opts(), CancellationToken::new(), &|_, r| out.lock().push(r))
+        .await;
+    match &out.into_inner()[..] {
+        [ide_lsp::FileInspection::Inspected(items)] => {
+            assert_eq!(items.iter().map(|d| d.message.as_str()).collect::<Vec<_>>(), ["two"]);
+            assert_eq!(items[0].server.as_deref(), Some("two"));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(h.launcher.state("one").requested("textDocument/diagnostic").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -11734,7 +11767,7 @@ async fn gomod_files_are_served_by_gopls() {
     let text = "module example.com/app\n\ngo 1.22\n";
     let path = root.join("go.mod");
     std::fs::write(&path, text).unwrap();
-    assert!(mgr.serves_path(&path));
+    assert!(mgr.serves_path(&path, None));
     mgr.did_open(DocId::next(), &path, &LanguageId::new("go.mod"), 1, text);
     let gopls = launcher.state("gopls");
     eventually(|| !gopls.notified("textDocument/didOpen").is_empty()).await;
@@ -15701,7 +15734,7 @@ async fn dockerfile_utils_code_23_sanitizes_dot_destinations_for_publish_and_ins
 
     let inspected = h
         .mgr
-        .document_diagnostics(doc, None, inspect_opts(), &CancellationToken::new())
+        .document_diagnostics(doc, None, None, inspect_opts(), &CancellationToken::new())
         .await
         .unwrap()
         .expect("inspect result");
