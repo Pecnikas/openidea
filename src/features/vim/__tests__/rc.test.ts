@@ -213,6 +213,7 @@ describe(":action ids", () => {
   it("targets actions that exist", () => {
     const known = new Set([
       ...Object.values(PRESETS).flatMap((k) => Object.keys(k)),
+      "analyze.runInspection",
       "console.clearAll",
       "editor.closeAllTabs",
       "code.cutLineBackward",
