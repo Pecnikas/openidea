@@ -4,7 +4,8 @@
  * `pointerdown` (WebKit bug 219670). The press then has no release: the tap's click is lost,
  * and the engine, which still considers the button down, starts the next tap with a bare
  * `mousedown` (no `pointerdown`). `pointerdown.timeStamp` stays native, so a press stamped before
- * the `pointerup` just before it is a reordered tap: finish it with a synthetic
+ * the `pointerup` just before it is a reordered tap, and so is one stamped the same (WebKit rounds
+ * to 1 ms) when that `pointerup` had no press of its own: finish it with a synthetic
  * `pointerup`/`mouseup`/`click`, and give the next press the `pointerdown` the engine skips.
  * The next tap's own click lands on its own target, so it is left alone.
  *
@@ -32,7 +33,7 @@ export function installReorderedTapClick({
     own.add(e);
     target.dispatchEvent(e);
   };
-  let lastUp: number | null = null;
+  let lastUp: { time: number; hadPress: boolean } | null = null;
   // A pointer is down as far as the page has been told; a mouse press without one is a skipped pointerdown.
   let down = false;
   let pending: { target: Element; detail: number; x: number; y: number; mods: MouseEventInit } | null = null;
@@ -46,9 +47,10 @@ export function installReorderedTapClick({
 
   const onPointerUp = (e: PointerEvent) => {
     if (!isTrusted(e)) return;
+    const hadPress = down;
     down = false;
     if (!primaryMouse(e)) return;
-    lastUp = e.timeStamp;
+    lastUp = { time: e.timeStamp, hadPress };
     // The engine released the press itself, so it was not a stale one: there is nothing to finish.
     pending = null;
   };
@@ -63,8 +65,9 @@ export function installReorderedTapClick({
     const before = lastUp;
     lastUp = null;
     pending = null;
-    // A quick in-order click can stamp its press with its last release's time: only an earlier press is stale.
-    if (!primaryMouse(e) || before === null || e.timeStamp >= before) return;
+    if (!primaryMouse(e) || before === null || e.timeStamp > before.time) return;
+    // A quick in-order click can stamp its press with its last release's time, but that release had a press.
+    if (e.timeStamp === before.time && before.hadPress) return;
     if (!(e.target instanceof Element)) return;
     pending = { target: e.target, detail: 1, x: e.clientX, y: e.clientY, mods: mods(e) };
     // After this tick the page's own pointerdown/mousedown handlers have run, as for an in-order tap.
