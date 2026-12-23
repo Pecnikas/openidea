@@ -8503,5 +8503,12 @@
   "Exported {count} files to {out}": "Exported {count} files to {out}",
   "No files were exported.": "No files were exported.",
   "Export to HTML cancelled": "Export to HTML cancelled",
-  "Existing files kept: {kept}": "Existing files kept: {kept}"
+  "Existing files kept: {kept}": "Existing files kept: {kept}",
+  "Export as Markdown…": "Export as Markdown…",
+  "Export Conversation as Markdown…": "Export Conversation as Markdown…",
+  "Export Conversation as Markdown": "Export Conversation as Markdown",
+  "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.": "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.",
+  "Conversation exported": "Conversation exported",
+  "Cannot export conversation": "Cannot export conversation",
+  "This task has no messages to export": "This task has no messages to export"
 }

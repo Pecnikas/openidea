@@ -15282,5 +15282,12 @@
   "Exported {count} files to {out}": "已将 {count} 个文件导出到 {out}",
   "No files were exported.": "未导出任何文件。",
   "Export to HTML cancelled": "导出为 HTML 已取消",
-  "Existing files kept: {kept}": "保留的现有文件：{kept}"
+  "Existing files kept: {kept}": "保留的现有文件：{kept}",
+  "Export as Markdown…": "导出为 Markdown…",
+  "Export Conversation as Markdown…": "将对话导出为 Markdown…",
+  "Export Conversation as Markdown": "将对话导出为 Markdown",
+  "Saves the conversation's prompts, replies and tool calls to a Markdown file on this machine.": "将对话中的提示词、回复和工具调用保存到本机的 Markdown 文件。",
+  "Conversation exported": "对话已导出",
+  "Cannot export conversation": "无法导出对话",
+  "This task has no messages to export": "此任务没有可导出的消息"
 }
