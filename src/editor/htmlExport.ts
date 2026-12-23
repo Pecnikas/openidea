@@ -4,7 +4,7 @@ import { EditorView } from "@codemirror/view";
 import type { Tree } from "@lezer/common";
 import { codePreviewExtensions } from "@/editor/api";
 import { eachHighlightedToken, escapeHtml, highlightClassStyles } from "@/editor/core/cm/highlightedHtml";
-import { languageDescriptionFor, loadSupport, pendingLanguagesLoaded } from "@/editor/core/cm/languages";
+import { languageDescriptionFor, languageLoads, languagesLoadedSince, loadSupport } from "@/editor/core/cm/languages";
 import { parseSliced } from "@/editor/lsp/markdown";
 
 /** The editor's own limit for syntax highlighting: bigger documents stay plain, as in the editor. */
@@ -13,7 +13,7 @@ export const HIGHLIGHT_LIMIT = 5 * 1024 * 1024;
 /** Text rendered between two yields to input. */
 const SLICE_CHARS = 100_000;
 /** Nested languages found by a parse may nest others (Markdown › HTML › CSS). */
-const NESTED_PASSES = 3;
+const MAX_PASSES = 5;
 
 export interface HtmlSource {
   path: string;
@@ -38,12 +38,13 @@ async function parse(path: string, doc: Text, isCurrent: () => boolean): Promise
   const support = desc && (await loadSupport(desc));
   if (!support) return null;
   const text = doc.toString();
-  let tree = await parseSliced(support.language.parser, text, isCurrent);
-  for (let pass = 0; tree && pass < NESTED_PASSES; pass++) {
+  let tree: Tree | null = null;
+  for (let pass = 0; pass < MAX_PASSES; pass++) {
+    const mark = languageLoads();
     // oxlint-disable-next-line no-await-in-loop -- each parse finds the languages the next one needs
-    if (!(await pendingLanguagesLoaded())) break;
-    // oxlint-disable-next-line no-await-in-loop -- as above
     tree = await parseSliced(support.language.parser, text, isCurrent);
+    // oxlint-disable-next-line no-await-in-loop -- as above
+    if (!tree || !(await languagesLoadedSince(mark))) break;
   }
   return tree;
 }

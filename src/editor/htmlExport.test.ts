@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Text } from "@codemirror/state";
 import { _provideCodePreview } from "@/editor/api";
+import { languageDescriptionFor, languageLoads, languagesLoadedSince, loadSupport } from "@/editor/core/cm/languages";
 import { previewExtensions } from "@/editor/core/cm/preview";
 import { createHtmlRenderer, type HtmlRenderer, type HtmlSource } from "./htmlExport";
 
@@ -100,6 +101,14 @@ describe("HTML export", () => {
   it("colours the code blocks of Markdown, whose languages load during the parse", async () => {
     const { page } = await render('# T\n\n```python\ndef f(): return "x"\n```\n', { path: "/p/README.md" });
     expect([...page.querySelectorAll("pre span")].map((e) => e.textContent)).toContain("def");
+  });
+
+  it("notices a language that finished loading while the text was parsed", async () => {
+    const mark = languageLoads();
+    await loadSupport((await languageDescriptionFor("/p/a.rb"))!);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await languagesLoadedSince(mark)).toBe(true);
+    expect(await languagesLoadedSince(languageLoads())).toBe(false);
   });
 
   it("writes text of an unknown type and empty text plainly", async () => {
