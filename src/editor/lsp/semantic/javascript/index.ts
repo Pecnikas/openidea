@@ -7,6 +7,7 @@
 import { Tree, TreeBuffer, type NodeSet, type SyntaxNode } from "@lezer/common";
 import type { Text } from "@codemirror/state";
 import { registerLanguageSemantics, type LanguageSemantics, type SemanticRange } from "../languages";
+import { checkRegExpIntentions } from "./checkRegExp";
 
 const decoratorTypes = new WeakMap<NodeSet, number>();
 
@@ -157,6 +158,7 @@ function inTagName(tree: Tree, from: number): boolean {
 
 const javascriptSemantics: LanguageSemantics = {
   syntaxRanges: (tree) => decoratorRanges(tree),
+  intentions: checkRegExpIntentions,
   tokenClasses(token) {
     const { type, modifiers, classes, marksLocals, tree, doc } = token;
     // A component tag's name keeps the custom tag colour (#11392): svelte-language-server omits

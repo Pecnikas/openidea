@@ -167,6 +167,18 @@ export type LspPopup =
       onSubmit: (name: string) => void;
     }
   | {
+      kind: "checkRegExp";
+      anchor: PopupPoint;
+      /** The literal's text between its slashes. */
+      source: string;
+      flags: string;
+      readOnly: boolean;
+      onChange: (source: string) => void;
+      /** Returns the focus to the editor. */
+      onEscape: () => void;
+      onClose: () => void;
+    }
+  | {
       kind: "symbolRename";
       title: string;
       initial: string;
@@ -216,7 +228,7 @@ export function focusPopup() {
 }
 
 function disposed(popup: LspPopup | null) {
-  if (popup?.kind === "list" || popup?.kind === "importsOnPaste") popup.onClose?.();
+  if (popup?.kind === "list" || popup?.kind === "importsOnPaste" || popup?.kind === "checkRegExp") popup.onClose?.();
 }
 
 export function openPopup(popup: LspPopup) {

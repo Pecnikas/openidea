@@ -57,6 +57,7 @@ import { tx } from "@/platform/i18n";
 import { executeAction } from "@/platform/actions";
 import { useRowHeight } from "@/ui/density";
 import { screenInsets } from "@/ui/screenInsets";
+import { CheckRegExpPopup } from "./CheckRegExpPopup";
 import { FilePreviewPopup } from "./FilePreviewPopup";
 
 export function BulbIcon({ fix }: { fix?: boolean }) {
@@ -1209,6 +1210,8 @@ export function LspPopups() {
       return <ListPopup key={seq} popup={popup} />;
     case "rename":
       return <RenamePopup key={seq} popup={popup} />;
+    case "checkRegExp":
+      return <CheckRegExpPopup key={seq} popup={popup} />;
     case "symbolRename":
       return <SymbolRenameDialog key={seq} popup={popup} />;
     case "doc":

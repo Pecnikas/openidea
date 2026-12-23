@@ -96,6 +96,12 @@ The **Imports** tab sets how the TypeScript server writes the imports it adds (a
 
 **Rearrange Code** (Find Action, or the Code menu) orders the methods of every class in a JavaScript, TypeScript, JSX or TSX file: the constructor, static methods, then instance methods, each public, protected, then private (`private` or a `#name`), each group in its original order. Fields and static blocks before the first method stay put, since their initializers run in order. A method moves with its decorators and the comments directly above it, and overload signatures and a getter/setter pair move together. A class is left as it is when moving could change it: a field, static block or index signature among its methods, a computed method name, a decorator that names another of its methods, or a `// #region` marker. Files with syntax errors are not rearranged. Running it again changes nothing, and **Undo** reverts it in one step.
 
+### Check RegExp
+
+With the caret on a regular expression literal, `⌥⏎` / `Alt+Enter` › **Check RegExp** opens a popup with the expression and a sample text. While you type, it says whether the expression matches the whole sample, only part of it, or nothing, using the literal's flags, and shows the syntax error of an invalid expression. An expression that takes longer than a second on the sample is stopped and reported as timed out.
+
+Editing the expression updates the literal in the file, with `/` escaped where needed; an invalid expression is not written. **Undo** reverts the popup's edits in one step. The check runs in the IDE's own web engine (WebKit on macOS and Linux), so syntax a newer Node.js or browser accepts can be reported as an error.
+
 ### Biome lint
 
 In a Biome project, Biome's diagnostics show in the editor and the Problems tool window, and `⌥⏎` / `Alt+Enter` offers its quick fixes and suppressions. Biome's safe fixes (`source.fixAll.biome`) run with **Code › Code Cleanup** and, when **Settings › Tools › Actions on Save › Run code cleanup** is on, on save. When Biome's formatter is enabled, its fix-all formats the file too.

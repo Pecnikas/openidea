@@ -15263,5 +15263,14 @@
   "No complete rows in the first {loadedText}. Click Load More or open in Hex View.": "前 {loadedText} 中没有完整的行。请点击「加载更多」或在十六进制视图中打开。",
   "Extra `docker run` options, such as --network host or a mount.": "额外的 `docker run` 选项，例如 --network host 或挂载。",
   "Its variables are passed to the container.": "其中的变量会传递给容器。",
-  "Configure, build and run happen in a container of the image, with the project folder mounted at the path it has here. The tools are the image's own: leave a field empty to use the name it resolves.": "配置、构建和运行都在该镜像的容器中进行，项目文件夹以它在此处的路径挂载。工具来自镜像本身：留空即使用镜像解析到的名称。"
+  "Configure, build and run happen in a container of the image, with the project folder mounted at the path it has here. The tools are the image's own: leave a field empty to use the name it resolves.": "配置、构建和运行都在该镜像的容器中进行，项目文件夹以它在此处的路径挂载。工具来自镜像本身：留空即使用镜像解析到的名称。",
+  "Check RegExp": "检查正则表达式",
+  "Sample text": "示例文本",
+  "Flags: {flags}": "标志：{flags}",
+  "Type a sample to check": "输入示例文本以进行检查",
+  "Matches the whole sample": "匹配整个示例文本",
+  "Matches only part of the sample": "仅匹配示例文本的一部分",
+  "Does not match the sample": "与示例文本不匹配",
+  "Timed out: the expression is too slow on this sample": "已超时：该表达式在此示例文本上运行过慢",
+  "The expression could not be checked": "无法检查该表达式"
 }
