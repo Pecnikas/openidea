@@ -289,7 +289,8 @@ export function activate(): () => void {
         when: "projectOpen",
         run: async ({ arg }) => {
           const rt = await loadTerminalRuntime();
-          await rt.pluginSession(arg as Parameters<typeof rt.pluginSession>[0]);
+          const area = await rt.pluginSession(arg as Parameters<typeof rt.pluginSession>[0]);
+          if (area === "editor") return;
           toolWindowService().show(WINDOW, true);
           focusActiveSoon();
         },

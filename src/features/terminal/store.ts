@@ -10,9 +10,10 @@ import { commands, isTauri, type TerminalSessionInfo } from "@/platform/ipc";
 import { basename } from "@/platform/project";
 import { isRemoteWindow, parseRemoteLocation, projectLocation } from "@/platform/remote";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { maybeEditorService, toolWindowService } from "@/workbench/contributions";
+import { editorService, maybeEditorService, toolWindowService } from "@/workbench/contributions";
 import { confirm } from "@/workbench/messages";
 import { APP_TITLE_MAX, CLI_KIND, cliData, defaultTabBase, programTitle, trimMiddle } from "./cli";
+import { cliKeyOf } from "./cliSessions";
 import { completionAlert, completionPrefs, raiseCompletionNotification, type CompletionInfo } from "./completion";
 import { readStored, writeStored, type StoredTerminals } from "./persist";
 import { TerminalSession, type Dispose, type SessionOptions, type SessionSnapshot } from "./session";
@@ -950,9 +951,13 @@ export function unbindTerminals() {
   }
 }
 
+/** Plugin terminal operations by session key, which a session keeps when it moves to the editor and back. */
 const pluginSessions = new Map<string, string>();
 
-/** Host-authorized plugin sessions use the same tabs and PTY controls as user terminals. */
+/**
+ * Host-authorized plugin sessions use the same tabs and PTY controls as user terminals.
+ * One already running is shown where it is. Resolves to the area holding the session.
+ */
 export async function pluginSession(a: {
   kind: "terminal";
   operation: string;
@@ -963,12 +968,22 @@ export async function pluginSession(a: {
   env?: Record<string, string>;
   spawn?: NonNullable<SessionOptions["command"]>["spawn"];
   onExit: (code: number | null, closed: boolean) => void;
-}) {
-  const tab = useTerminals.getState().tabs.find((t) => t.id === pluginSessions.get(a.operation));
-  const session = tab && getSession(tab.session);
-  if (session && session.state.status === "running") {
+}): Promise<"toolWindow" | "editor"> {
+  const key = pluginSessions.get(a.operation);
+  const tab = key && tabOfSession(key);
+  if (tab && getSession(tab.session)?.state.status === "running") {
     selectTab(tab.id);
-    return;
+    return "toolWindow";
+  }
+  const cliKey = key && cliKeyOf(key);
+  const moved =
+    cliKey &&
+    maybeEditorService()
+      ?.openTabs?.()
+      .find((t) => t.input.key === cliKey);
+  if (moved) {
+    await editorService().openInput(moved.input, { focus: true });
+    return "editor";
   }
   if (!a.cwd || !a.program) throw new Error("Invalid terminal request");
   const created = newTab(a.cwd, a.title, {
@@ -981,7 +996,7 @@ export async function pluginSession(a: {
       a.onExit(code, closed);
     },
   });
-  pluginSessions.set(a.operation, created.id);
+  pluginSessions.set(a.operation, created.session);
   const started = getSession(created.session)!;
   await started.start();
   if (started.state.status === "error") {
@@ -989,4 +1004,5 @@ export async function pluginSession(a: {
     pluginSessions.delete(a.operation);
     throw new Error("Terminal did not start");
   }
+  return "toolWindow";
 }
