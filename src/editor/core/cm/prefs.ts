@@ -26,7 +26,6 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
-import { highlightTree } from "@lezer/highlight";
 import {
   getIndentUnit,
   getIndentation,
@@ -48,7 +47,7 @@ import { seamlessSelection } from "./selectionLayer";
 import { changeMarkerDisplay, useEditorRegistry } from "@/editor/api";
 import { editorPrefs, gutterIconGroupOn, type EditorExtras } from "@/platform/editorSettings";
 import { reformatOnBrace } from "./reformatOnBrace";
-import { openideaHighlightStyle } from "./highlight";
+import { eachHighlightedToken, highlightClassStyles } from "./highlightedHtml";
 import {
   cursorHumpLeft,
   cursorHumpRight,
@@ -465,42 +464,12 @@ const clipboardHtmlText = (s: string) =>
 /** HTML of `[from, to)` with the editor's syntax colours inlined (Copy as rich text). */
 export function richTextHtml(view: EditorView, from: number, to: number): string {
   const state = view.state;
-  const styleOf = new Map<string, string>();
-  const probe = document.createElement("span");
-  view.contentDOM.appendChild(probe);
-  // Bold = heavier than the editor's main weight (Typography Settings).
-  const regular = Number(getComputedStyle(view.contentDOM).fontWeight) || 400;
-  const resolve = (cls: string) => {
-    let s = styleOf.get(cls);
-    if (s === undefined) {
-      probe.className = cls;
-      const cs = getComputedStyle(probe);
-      s = `color:${cs.color};${cs.fontStyle !== "normal" ? `font-style:${cs.fontStyle};` : ""}${Number(cs.fontWeight) > regular ? "font-weight:bold;" : ""}`;
-      styleOf.set(cls, s);
-    }
-    return s;
-  };
+  const styleOf = highlightClassStyles(view.contentDOM);
   let html = "";
-  let pos = from;
-  try {
-    highlightTree(
-      syntaxTree(state),
-      openideaHighlightStyle,
-      (a, b, cls) => {
-        const s = Math.max(a, from);
-        const e = Math.min(b, to);
-        if (e <= s) return;
-        if (s > pos) html += clipboardHtmlText(state.sliceDoc(pos, s));
-        html += `<span style="${resolve(cls)}">${clipboardHtmlText(state.sliceDoc(s, e))}</span>`;
-        pos = e;
-      },
-      from,
-      to,
-    );
-  } finally {
-    probe.remove();
-  }
-  if (pos < to) html += clipboardHtmlText(state.sliceDoc(pos, to));
+  eachHighlightedToken(state.doc, syntaxTree(state), from, to, (text, cls) => {
+    const escaped = clipboardHtmlText(text);
+    html += cls === null ? escaped : `<span style="${styleOf(cls)}">${escaped}</span>`;
+  });
   const cs = getComputedStyle(view.contentDOM);
   const bg = getComputedStyle(view.dom).backgroundColor;
   return `<pre style="font-family:${cs.fontFamily.replace(/"/g, "'")};font-size:${cs.fontSize};color:${cs.color};background:${bg}">${html}</pre>`;

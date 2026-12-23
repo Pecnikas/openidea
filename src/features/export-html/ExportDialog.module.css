@@ -1,0 +1,52 @@
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--fs-ui);
+}
+
+.subject {
+  color: var(--fg-emphasis);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.directory {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.directory input {
+  flex: 1 1 0;
+}
+
+.directory button {
+  flex: none;
+}
+
+.path {
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.error {
+  color: var(--danger);
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
+}
+
+.options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1-5);
+}

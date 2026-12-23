@@ -215,6 +215,7 @@ describe(":action ids", () => {
       ...Object.values(PRESETS).flatMap((k) => Object.keys(k)),
       "console.clearAll",
       "editor.closeAllTabs",
+      "file.exportToHtml",
       "code.cutLineBackward",
       "editor.disableStickyLinesForLanguage",
       "editor.moveToOppositeGroup",

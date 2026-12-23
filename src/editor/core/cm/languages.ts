@@ -549,6 +549,18 @@ function patchedMode(desc: LanguageDescription): FencedCodeMode {
   return { name: desc.name, language: proxy };
 }
 
+/** Languages being loaded: a parse skips a nested one (a Markdown fence's) until it has. */
+const loading = new Set<Promise<unknown>>();
+
+/** Waits for the languages now loading; false when there are none. */
+export async function pendingLanguagesLoaded(): Promise<boolean> {
+  if (!loading.size) return false;
+  await Promise.all(loading);
+  // Their descriptions publish the support once the loaded promise's own callbacks have run.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return true;
+}
+
 /** Loads (once) the CodeMirror language for `desc`. */
 export function loadSupport(desc: LanguageDescription): Promise<LanguageSupport | null> {
   let p = supports.get(desc);
@@ -562,6 +574,9 @@ export function loadSupport(desc: LanguageDescription): Promise<LanguageSupport 
         return null;
       });
     supports.set(desc, p);
+    const pending = p;
+    loading.add(pending);
+    void pending.finally(() => loading.delete(pending));
   }
   return p;
 }
