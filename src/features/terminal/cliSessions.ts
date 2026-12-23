@@ -38,6 +38,12 @@ export function isCliSession(session: TerminalSession): boolean {
   return allCliSessions().includes(session);
 }
 
+/** Key of the editor tab showing the session `sessionKey`: a moved session keeps its tool window key. */
+export function cliKeyOf(sessionKey: string): string | undefined {
+  for (const [key, session] of sessions) if (session.key === sessionKey) return key;
+  return undefined;
+}
+
 /** The part of the editor tab's label that the session decides. */
 const shownTitle = (s: SessionSnapshot | undefined) => {
   const app = programTitle(s);

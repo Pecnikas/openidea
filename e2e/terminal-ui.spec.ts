@@ -580,6 +580,73 @@ test("editor terminal tabs move and drag back to the Terminal stripe, tab strip,
   expect(await page.evaluate(() => (window as unknown as { __killedPtys: number[] }).__killedPtys)).toEqual([]);
 });
 
+test("a plugin reopening its terminal focuses it in the editor area it was moved to", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const { handlers } = window.__ipc;
+    const plugins = "/src/features/plugins/backend.ts";
+    const { createMemoryPluginsBackend, setPluginsBackend } = await import(plugins);
+    const answers: unknown[] = [];
+    (window as unknown as { __pluginAnswers: unknown[] }).__pluginAnswers = answers;
+    let started = false;
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      // As the plugin host does: an operation starts once.
+      terminalSessionSpawn: async () => {
+        if (started) throw new Error("terminal operation already started");
+        started = true;
+        return { id: 1, title: "agent", pid: 1 };
+      },
+      answerCommand: async (_id: string, answer: unknown) => void answers.push(answer),
+    });
+    handlers.term_resize = () => null;
+    handlers.term_write = () => null;
+    const contributions = "/src/workbench/contributions.ts";
+    await (await import(contributions)).editorService().openFile("/dev/acme-api/App.tsx", { focus: false });
+  });
+  const open = (requestId: string) =>
+    page.evaluate(async (requestId) => {
+      const runtime = "/src/features/plugins/runtimeUi.tsx";
+      const { handleRuntimeEvent } = await import(runtime);
+      handleRuntimeEvent({
+        type: "windowRequest",
+        pluginId: "test.agent",
+        requestId,
+        request: {
+          kind: "terminal",
+          operation: "op1",
+          key: "agent",
+          title: "Agent",
+          program: "/bin/agent",
+          args: [],
+          env: {},
+          cwd: "/dev/acme-api",
+        },
+      });
+    }, requestId);
+  const answers = () => page.evaluate(() => (window as unknown as { __pluginAnswers: unknown[] }).__pluginAnswers);
+  const answered = { kind: "value", value: null };
+
+  await open("first");
+  const terminal = page.getByRole("region", { name: "Terminal", exact: true });
+  await expect(terminal.locator(".xterm-helper-textarea")).toBeFocused();
+  await page.evaluate(async () => {
+    const actions = "/src/platform/actions.ts";
+    await (await import(actions)).executeAction("terminal.moveToEditor");
+  });
+  await expect(terminal).toBeHidden();
+
+  // Another editor tab is in front when the plugin opens the same key again.
+  const editorTabs = page.getByRole("tablist", { name: "Editor tabs" });
+  await editorTabs.getByRole("tab", { name: "App.tsx" }).click();
+  await expect(page.locator("[data-pane-id] .xterm-helper-textarea")).toHaveCount(0);
+  await open("second");
+  await expect.poll(answers).toEqual([answered, answered]);
+  await expect(editorTabs.getByRole("tab", { name: "Agent", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("[data-pane-id] .xterm-helper-textarea")).toBeFocused();
+  await expect(terminal).toBeHidden();
+});
+
 test("⌘+hover turns existing terminal files and folders into hyperlinks and routes clicks by target kind and project scope", async ({
   workbench: page,
 }) => {
